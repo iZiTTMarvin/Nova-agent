@@ -17,6 +17,8 @@ import { SESSION_INDEX_DB_FILE } from './SessionIndexSchema'
 /** 打开索引的工厂；返回 null 表示本会话暂不可用（调用方走旧索引） */
 export type SessionIndexOpenFn = (sessionDir: string) => SessionIndexDb
 
+export const MAX_PERSISTENT_SESSION_INDEXES = 32
+
 const cache = new Map<string, SessionIndexDb>()
 let openFn: SessionIndexOpenFn | null = null
 /** 默认：能加载 better-sqlite3 则用 SQLite，否则用内存（仅保证进程不崩；生产 Electron 必有 native） */
@@ -37,11 +39,34 @@ function cacheKey(sessionDir: string): string {
 export function getSessionIndex(sessionDir: string): SessionIndexDb {
   const key = cacheKey(sessionDir)
   const hit = cache.get(key)
-  if (hit) return hit
+  if (hit) {
+    cache.delete(key)
+    cache.set(key, hit)
+    return hit
+  }
 
   const db = (openFn ?? defaultOpen)(sessionDir)
   cache.set(key, db)
+  evictPersistentOverflow()
   return db
+}
+
+function evictPersistentOverflow(): void {
+  let persistentCount = 0
+  for (const db of cache.values()) {
+    if (db.isPersistent) persistentCount += 1
+  }
+  for (const [key, db] of cache) {
+    if (persistentCount <= MAX_PERSISTENT_SESSION_INDEXES) return
+    if (!db.isPersistent) continue
+    cache.delete(key)
+    try {
+      db.close()
+    } catch (error) {
+      console.warn('[SessionIndexHost] 淘汰 SQLite 索引连接失败:', error)
+    }
+    persistentCount -= 1
+  }
 }
 
 function defaultOpen(sessionDir: string): SessionIndexDb {

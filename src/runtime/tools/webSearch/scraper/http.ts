@@ -20,6 +20,17 @@ export interface ScraperFetchOptions {
   body?: string
 }
 
+export const SCRAPER_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+
+export class ScraperResponseTooLargeError extends Error {
+  readonly truncated = true
+
+  constructor(readonly maxBytes: number, readonly receivedBytes: number) {
+    super(`响应过大（超过 ${maxBytes} 字节上限），已终止读取`)
+    this.name = 'ScraperResponseTooLargeError'
+  }
+}
+
 /** 限制远端响应体积；流式协议可在完整消息到达后主动结束读取。 */
 export async function readScraperText(
   response: Response,
@@ -36,7 +47,7 @@ export async function readScraperText(
       const chunk = await reader.read()
       if (chunk.done) return body + decoder.decode()
       bytes += chunk.value.byteLength
-      if (bytes > maxBytes) throw new Error('搜索响应过大')
+      if (bytes > maxBytes) throw new ScraperResponseTooLargeError(maxBytes, bytes)
       body += decoder.decode(chunk.value, { stream: true })
       if (isComplete?.(body)) return body
     }
@@ -120,6 +131,6 @@ export async function scraperFetch(
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}: ${response.statusText}`)
     }
-    return await response.text()
+    return await readScraperText(response, SCRAPER_MAX_RESPONSE_BYTES)
   })
 }

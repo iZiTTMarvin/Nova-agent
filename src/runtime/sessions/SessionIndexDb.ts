@@ -299,7 +299,10 @@ class SqliteSessionIndexStore implements SessionIndexStore {
  * 对外只暴露索引操作；正文永远在 messages.jsonl。
  */
 export class SessionIndexDb {
-  constructor(private readonly store: SessionIndexStore) {}
+  constructor(
+    private readonly store: SessionIndexStore,
+    readonly isPersistent = false
+  ) {}
 
   /** 追加或覆盖一条索引（幂等） */
   appendEntry(entry: SessionIndexEntryInput): void {
@@ -484,7 +487,7 @@ export function openIndexDb(sessionDir: string): SessionIndexDb {
   const raw = new Database(dbPath)
   const adapter = new BetterSqliteAdapter(raw)
   initSessionIndexSchema(adapter)
-  return new SessionIndexDb(new SqliteSessionIndexStore(adapter))
+  return new SessionIndexDb(new SqliteSessionIndexStore(adapter), true)
 }
 
 /**

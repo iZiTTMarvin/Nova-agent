@@ -14,6 +14,7 @@ import { checkUrlSync } from '../../../../src/runtime/tools/webFetch/urlGate'
 import { extractContent } from '../../../../src/runtime/tools/webFetch/extractor'
 import { cacheGet, cachePut } from '../../../../src/runtime/tools/webFetch/fetchCache'
 import { webFetchTool } from '../../../../src/runtime/tools/webFetch/webFetchTool'
+import { SCRAPER_MAX_RESPONSE_BYTES } from '../../../../src/runtime/tools/webSearch/scraper/http'
 import { resolvePermissionEffects } from '../../../../src/runtime/permissions/effectResolver'
 import { createReadState } from '../../../../src/runtime/tools/editTool'
 
@@ -166,7 +167,7 @@ describe('fetchCache 缓存', () => {
 })
 
 describe('webFetchTool 契约', () => {
-  it('反向断言：不声明 maxResultSizeChars（大页必须完整进归档通道，不能被执行器预截断）', () => {
+  it('反向断言：不声明 maxResultSizeChars（可读页面不做执行器预截断，原始响应另有字节上限）', () => {
     expect(webFetchTool.maxResultSizeChars).toBeUndefined()
   })
 
@@ -206,12 +207,24 @@ describe('本地 server 抓取链路', () => {
   let server: Server
   let baseUrl: string
   let redirectBodyReleased = false
+  let rawOverflowReleased = false
 
   beforeAll(async () => {
     server = createServer((req, res) => {
       if (req.url === '/page') {
         res.writeHead(200, { 'content-type': 'text/html' })
         res.end(`<html><body><article><h1>本地文档</h1><p>${'本地内容。'.repeat(50)}</p></article></body></html>`)
+        return
+      }
+      if (req.url === '/raw-overflow') {
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.flushHeaders()
+        res.write(Buffer.alloc(256 * 1024, 120))
+        const timer = setInterval(() => res.write(Buffer.alloc(256 * 1024, 120)), 5)
+        res.on('close', () => {
+          clearInterval(timer)
+          rawOverflowReleased = !res.writableEnded
+        })
         return
       }
       if (req.url === '/redirect-to-private') {
@@ -284,6 +297,19 @@ describe('本地 server 抓取链路', () => {
   it('重定向环明确报错', async () => {
     const out = await webFetchTool.execute({ url: `${baseUrl}/redirect-loop` }, minimalContext())
     expect(out.success).toBe(false)
+  })
+
+  it('原始响应超过 5 MiB 时提前取消，不缓存半页内容', async () => {
+    rawOverflowReleased = false
+    const url = `${baseUrl}/raw-overflow`
+    const out = await webFetchTool.execute({ url, force: true }, minimalContext())
+
+    expect(out.success).toBe(false)
+    if (out.success) return
+    expect(out.error).toContain(`${SCRAPER_MAX_RESPONSE_BYTES} 字节上限`)
+    expect(out.error).toContain('已终止读取')
+    await expect.poll(() => rawOverflowReleased).toBe(true)
+    expect(cacheGet(url)).toBeNull()
   })
 
   it('提取后超天花板的页面明确报错', async () => {

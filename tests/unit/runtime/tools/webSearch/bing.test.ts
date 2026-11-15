@@ -25,10 +25,10 @@ describe('bingProvider', () => {
 
   it('search 成功时返回 SearchResponse（无 answer）', async () => {
     const html = readFileSync(fixturePath, 'utf-8')
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      text: () => Promise.resolve(html)
-    } as Response)
+    mockFetch.mockResolvedValueOnce(new Response(html, {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' }
+    }))
 
     const result = await bingProvider.search(
       { query: 'react', maxResults: 2 },
@@ -57,10 +57,10 @@ describe('bingProvider', () => {
   })
 
   it('解析结果为空时抛出错误', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      text: () => Promise.resolve('<html><body>empty</body></html>')
-    } as Response)
+    mockFetch.mockResolvedValueOnce(new Response('<html><body>empty</body></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' }
+    }))
 
     await expect(
       bingProvider.search({ query: 'test' }, new AbortController().signal)

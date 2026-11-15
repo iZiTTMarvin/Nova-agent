@@ -4,7 +4,7 @@
  */
 import { createHash } from 'crypto'
 import type { ToolExecutor, ToolContext, ToolResult } from '../types'
-import { withScraperResponse } from '../webSearch/scraper/http'
+import { readScraperText, SCRAPER_MAX_RESPONSE_BYTES, withScraperResponse } from '../webSearch/scraper/http'
 import { checkUrl } from './urlGate'
 import { extractContent } from './extractor'
 import { cacheGet, withCacheWrite, type CachedFetch } from './fetchCache'
@@ -53,7 +53,7 @@ async function fetchWithGate(url: string, signal?: AbortSignal): Promise<Fetched
         if (!response.ok) throw new GateError(`HTTP ${response.status}: ${response.statusText}`)
         return {
           kind: 'page' as const,
-          body: await response.text(),
+          body: await readScraperText(response, SCRAPER_MAX_RESPONSE_BYTES),
           contentType: response.headers.get('content-type') ?? undefined
         }
       }
@@ -142,7 +142,7 @@ export function createWebFetchTool(): ToolExecutor {
     },
     executionMode: 'parallel',
     isConcurrencySafe: () => true,
-    // 保持 readable 的既有行为：大页先完整进入当轮上下文，后续由归档机制处理。
+    // 原始响应先受字节上限保护；readable 不做执行器预截断，提取后仍保留病态天花板。
     async execute(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
       const url = args.url as string
       const mode = args.mode ?? 'readable'
