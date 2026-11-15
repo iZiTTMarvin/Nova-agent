@@ -174,4 +174,121 @@ describe('AppUpdateController', () => {
     await downloading
     expect(updater.downloadUpdate).toHaveBeenCalledOnce()
   })
+
+  it('将 GitHub Atom 返回的 HTML 更新日志规范化为 Markdown 并去掉重复版本标题', () => {
+    updater.listeners?.available({
+      version: '0.2.0',
+      releaseDate: '2026-11-13T00:00:00.000Z',
+      releaseNotes: `<h2>v0.2.0 更新日志</h2>
+<h3>上下文与性能体验</h3>
+<ul>
+<li><p><strong>长会话上下文更省</strong>：支持 &amp; 复用 <code>archive_read</code> 缓存前缀。</p><ul><li>二层子项 <a href="https://example.com/docs">查看详情</a></li></ul></li>
+</ul>`,
+    })
+
+    const snapshot = controller.getSnapshot()
+    if (snapshot.status !== 'available') throw new Error('expected available snapshot')
+    expect(snapshot.update.releaseNotes).toEqual([
+      {
+        version: '',
+        note: [
+          '### 上下文与性能体验',
+          '',
+          '- **长会话上下文更省**：支持 & 复用 `archive_read` 缓存前缀。',
+          '  - 二层子项 [查看详情](https://example.com/docs)',
+        ].join('\n'),
+      },
+    ])
+  })
+
+  it('纯 Markdown 更新日志保留分组格式与行内标签写法，仅去除重复外层版本标题', () => {
+    updater.listeners?.available({
+      version: '0.2.0',
+      releaseDate: '2026-11-13T00:00:00.000Z',
+      releaseNotes: [
+        '## v0.2.0 更新日志',
+        '',
+        '### 界面修复',
+        '',
+        '- 修复 `<div>` 与 `</li>` 代码示例及管道符表格渲染',
+        '',
+        '```html',
+        '<p>保留代码中的 </p> 闭合标签</p>',
+        '```',
+      ].join('\n'),
+    })
+
+    const snapshot = controller.getSnapshot()
+    if (snapshot.status !== 'available') throw new Error('expected available snapshot')
+    expect(snapshot.update.releaseNotes).toEqual([
+      {
+        version: '',
+        note: [
+          '### 界面修复',
+          '',
+          '- 修复 `<div>` 与 `</li>` 代码示例及管道符表格渲染',
+          '',
+          '```html',
+          '<p>保留代码中的 </p> 闭合标签</p>',
+          '```',
+        ].join('\n'),
+      },
+    ])
+  })
+
+  it('混有 HTML 的更新说明仍保留 Markdown 代码中的闭合标签', () => {
+    updater.listeners?.available({
+      version: '0.2.0',
+      releaseNotes: '<div>排版改进</div>\n\n- 修复 `</li>` 代码示例',
+    })
+
+    expect(controller.getSnapshot()).toMatchObject({
+      status: 'available',
+      update: {
+        releaseNotes: [{ note: '排版改进\n\n- 修复 `</li>` 代码示例' }],
+      },
+    })
+  })
+
+  it('非法数值 HTML 实体保留原文，不把可用更新转为检查错误', () => {
+    updater.listeners?.available({
+      version: '0.2.0',
+      releaseNotes: '<p>非法实体 &#x110000; 与 &#1114112; 保留原文</p>',
+    })
+
+    expect(controller.getSnapshot()).toMatchObject({
+      status: 'available',
+      update: {
+        releaseNotes: [{ note: '非法实体 &#x110000; 与 &#1114112; 保留原文' }],
+      },
+    })
+  })
+
+  it('只去掉重复更新标题，保留以当前版本号开头的真实小节', () => {
+    updater.listeners?.available({
+      version: '0.2.0',
+      releaseNotes: '## 0.2.0 性能提升详情\n\n- 冷启动更快',
+    })
+
+    expect(controller.getSnapshot()).toMatchObject({
+      status: 'available',
+      update: {
+        releaseNotes: [{ note: '## 0.2.0 性能提升详情\n\n- 冷启动更快' }],
+      },
+    })
+  })
+
+  it('将 HTML 表格转换为带列边界的 Markdown，而不是拼接或展示原始标签', () => {
+    updater.listeners?.available({
+      version: '0.2.0',
+      releaseNotes: '<table><tr><th>项目</th><th>结果</th></tr><tr><td>冷启动</td><td><strong>更快</strong></td></tr></table>',
+    })
+
+    expect(controller.getSnapshot()).toMatchObject({
+      status: 'available',
+      update: {
+        releaseNotes: [{ note: '| 项目 | 结果 |\n| --- | --- |\n| 冷启动 | **更快** |' }],
+      },
+    })
+  })
 })

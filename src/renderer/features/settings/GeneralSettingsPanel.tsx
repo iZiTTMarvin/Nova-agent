@@ -34,6 +34,7 @@ import type { NovaSettingsDto } from '../../../shared/settings/types'
 import type { Mode } from '../../../shared/session/types'
 import type { AppUpdateSnapshot } from '../../../shared/update'
 import { FullAccessConfirmDialog } from '../permissions/FullAccessConfirmDialog'
+import { UpdateReleaseNotes } from '../update/UpdateIndicator'
 import { formatSettingsTime } from './formatDateTime'
 
 const MODE_OPTIONS: { value: Mode; label: string }[] = [
@@ -457,6 +458,20 @@ export const GeneralSettingsPanel: React.FC = () => {
             {updateActionError && (
               <span className="settings-status settings-status--error">{updateActionError}</span>
             )}
+            {(updateSnapshot?.status === 'available' ||
+              updateSnapshot?.status === 'downloading' ||
+              updateSnapshot?.status === 'ready' ||
+              (updateSnapshot?.status === 'error' && updateSnapshot.operation === 'download')) &&
+              updateSnapshot.update.releaseNotes.length > 0 && (
+                <details className="app-update-notes-disclosure">
+                  <summary className="app-update-notes-disclosure__summary">
+                    查看 {displayVersion(updateSnapshot.update.version)} 更新内容
+                  </summary>
+                  <div className="app-update-notes-disclosure__body">
+                    <UpdateReleaseNotes update={updateSnapshot.update} />
+                  </div>
+                </details>
+              )}
           </SettingsCard>
         </SettingsPage>
       </div>

@@ -63,7 +63,7 @@ function findSection(lines, predicate) {
   return null
 }
 
-function extractReleaseNotes(changelog, version) {
+export function extractReleaseNoteBody(changelog, version) {
   const lines = changelog.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n')
   const versionHeading = findSection(lines, (heading) =>
     heading.level === 2 && isVersionHeading(heading.text, version),
@@ -99,6 +99,11 @@ function extractReleaseNotes(changelog, version) {
     fail(`CHANGELOG.md 中没有 ${version} 的版本段或可用的未发布更新内容`)
   }
 
+  return body
+}
+
+export function extractReleaseNotes(changelog, version) {
+  const body = extractReleaseNoteBody(changelog, version)
   return `## v${version} 更新日志\n\n${body}`
 }
 
@@ -138,24 +143,37 @@ function main() {
 
   const changelogPath = resolve(root, 'CHANGELOG.md')
   if (!existsSync(changelogPath)) fail('缺少 CHANGELOG.md')
-  const notes = extractReleaseNotes(readFileSync(changelogPath, 'utf8'), version)
+  const changelog = readFileSync(changelogPath, 'utf8')
+  const body = extractReleaseNoteBody(changelog, version)
+  const notes = `## v${version} 更新日志\n\n${body}`
   if (!options.output) fail('缺少 --output，必须显式指定更新说明输出文件')
   const outputPath = resolveOutputPath(options.output)
   mkdirSync(dirname(outputPath), { recursive: true })
   writeFileSync(outputPath, `${notes}\n`, 'utf8')
 
+  let updaterOutputPath
+  if (options['updater-output']) {
+    updaterOutputPath = resolveOutputPath(options['updater-output'])
+    mkdirSync(dirname(updaterOutputPath), { recursive: true })
+    writeFileSync(updaterOutputPath, `${body}\n`, 'utf8')
+  }
+
   appendGithubOutputs(options['github-output'], {
     tag,
     version,
     release_notes_path: outputPath,
+    ...(updaterOutputPath ? { updater_release_notes_path: updaterOutputPath } : {}),
   })
 
   console.log(`[release] 已校验 ${tag}，更新说明写入 ${outputPath}`)
 }
 
-try {
-  main()
-} catch (error) {
-  console.error(error instanceof Error ? error.message : error)
-  process.exitCode = 1
+const isEntrypoint = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (isEntrypoint) {
+  try {
+    main()
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error)
+    process.exitCode = 1
+  }
 }

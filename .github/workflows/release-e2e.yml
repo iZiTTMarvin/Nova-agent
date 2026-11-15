@@ -46,6 +46,7 @@ jobs:
           node scripts/prepare-release.mjs
           --tag "$env:RELEASE_TAG"
           --output "$env:RUNNER_TEMP\release-notes.md"
+          --updater-output "$env:RUNNER_TEMP\updater-release-notes.md"
           --github-output "$env:GITHUB_OUTPUT"
 
       - name: Install app dependencies
@@ -73,7 +74,7 @@ jobs:
         shell: pwsh
         run: |
           npm run sync:icon
-          npx electron-builder --config electron-builder.yml --win nsis --publish never
+          npx electron-builder --config electron-builder.yml -c.releaseInfo.releaseNotesFile="$env:RUNNER_TEMP\updater-release-notes.md" --win nsis --publish never
 
       - name: Verify packaged Electron app
         run: npm --prefix tests/e2e run test:packaged

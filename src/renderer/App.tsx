@@ -331,7 +331,7 @@ function App(): React.ReactNode {
       */}
       <AppShell
         variant="surface"
-        sideNav={<Sidebar updateSnapshot={updateSnapshot} />}
+        sideNav={<Sidebar />}
         contentPadding={0}
         height="fill"
         mobileNav={false}
@@ -353,7 +353,7 @@ function App(): React.ReactNode {
         DOM 上不被任何栏位插槽裁切——留在侧栏插槽内时，折叠态插槽 0 宽会把
         按钮的 app-region 豁免区裁成空，导致看得见却点不到。
       */}
-      <SidebarChrome />
+      <SidebarChrome updateSnapshot={updateSnapshot} />
     </Theme>
   )
 }

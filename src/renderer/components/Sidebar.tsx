@@ -220,13 +220,7 @@ function SidebarRunningGrid() {
 }
 
 /** 会话导航主体内容 */
-interface SidebarSessionsProps {
-  updateSnapshot: AppUpdateSnapshot | null
-}
-
-const SidebarSessions = React.memo(function SidebarSessions({
-  updateSnapshot
-}: SidebarSessionsProps) {
+const SidebarSessions = React.memo(function SidebarSessions() {
   const sessions = useChatStore(state => state.sessions)
   const currentSessionId = useChatStore(state => state.currentSessionId)
   const currentMode = useWorkspaceStore(state => state.currentMode)
@@ -951,7 +945,6 @@ const SidebarSessions = React.memo(function SidebarSessions({
         )}
         footer={(
           <div className="sidebar-footer-actions flex items-center justify-between w-full px-2 py-1">
-            <UpdateIndicator snapshot={updateSnapshot} />
             <IconButton
               label="设置"
               icon={<SettingsIcon size={16} />}
@@ -1358,13 +1351,7 @@ const SidebarSessions = React.memo(function SidebarSessions({
   )
 })
 
-export interface SidebarProps {
-  updateSnapshot?: AppUpdateSnapshot | null
-}
-
-export const Sidebar: React.FC<SidebarProps> = ({
-  updateSnapshot = null
-}) => {
+export const Sidebar: React.FC = () => {
   const sidebarCollapsed = useLayoutStore(state => state.sidebarCollapsed)
   const sidebarWidth = useLayoutStore(state => state.sidebarWidth)
   const shellRef = useRef<HTMLDivElement>(null)
@@ -1419,9 +1406,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* 导航区域 */}
         <div className="sidebar-shell__nav">
-          <SidebarSessions
-            updateSnapshot={updateSnapshot}
-          />
+          <SidebarSessions />
         </div>
       </div>
       {!sidebarCollapsed && (
@@ -1439,16 +1424,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }
 
 /**
- * 常驻窗口 chrome：品牌与侧栏开合按钮钉在窗口左上角，不参与侧栏收放。
+ * 常驻窗口 chrome：品牌、侧栏开合与更新入口钉在窗口顶部，不被栏位插槽裁切。
  * 由 App 挂在 AppShell 之外（#root 直属）：DOM 上不被任何栏位插槽裁切——
  * Electron 的 app-region 命中按 DOM 祖先计算，留在侧栏插槽内时折叠后
  * no-drag 豁免区随 0 宽裁切成空，按钮看得见却点不到。
  */
-export const SidebarChrome: React.FC = () => {
+export interface SidebarChromeProps {
+  updateSnapshot?: AppUpdateSnapshot | null
+}
+
+export const SidebarChrome: React.FC<SidebarChromeProps> = ({
+  updateSnapshot = null
+}) => {
   const sidebarCollapsed = useLayoutStore(state => state.sidebarCollapsed)
+  const sidebarWidth = useLayoutStore(state => state.sidebarWidth)
+  const chromeRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const chrome = chromeRef.current
+    const shell = document.querySelector<HTMLElement>('.sidebar-shell')
+    if (!chrome || !shell || typeof ResizeObserver === 'undefined') return
+
+    const syncWidth = () => {
+      const width = shell.getBoundingClientRect().width
+      // 折叠时保留最近非零宽度，供展开首帧使用
+      if (width > 0) chrome.style.setProperty('--sidebar-current-width', `${width}px`)
+    }
+    syncWidth()
+    const observer = new ResizeObserver(syncWidth)
+    observer.observe(shell)
+    return () => observer.disconnect()
+  }, [])
+
+  const chromeStyle = {
+    '--sidebar-current-width': `${sidebarWidth}px`,
+    width: sidebarCollapsed ? 'auto' : 'var(--sidebar-current-width)',
+  } as React.CSSProperties
 
   return (
-    <div className="sidebar-chrome">
+    <div
+      ref={chromeRef}
+      className={`sidebar-chrome${sidebarCollapsed ? ' sidebar-chrome--collapsed' : ''}`}
+      style={chromeStyle}
+    >
       <div className="sidebar-topbar__brand">
         <NovaLogo size={24} />
       </div>
@@ -1462,6 +1480,9 @@ export const SidebarChrome: React.FC = () => {
           tooltip={sidebarCollapsed ? '展开会话导航' : '折叠会话导航'}
           onClick={() => useLayoutStore.getState().toggleSidebar()}
         />
+      </div>
+      <div className="sidebar-topbar__update">
+        <UpdateIndicator snapshot={updateSnapshot} />
       </div>
     </div>
   )

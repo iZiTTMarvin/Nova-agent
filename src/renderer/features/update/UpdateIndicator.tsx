@@ -8,8 +8,8 @@ import './UpdateIndicator.css'
 
 const POPOVER_WIDTH = 360
 const VIEWPORT_MARGIN = 12
-const POPOVER_GAP = 8
-const POPOVER_MAX_HEIGHT = 560
+const POPOVER_GAP = 6
+const POPOVER_MAX_HEIGHT = 540
 
 type VisibleUpdateSnapshot =
   | Extract<AppUpdateSnapshot, { status: 'available' | 'downloading' | 'ready' }>
@@ -63,6 +63,19 @@ function getStatusLabel(snapshot: VisibleUpdateSnapshot): string {
   }
 }
 
+function getTriggerText(snapshot: VisibleUpdateSnapshot): string {
+  switch (snapshot.status) {
+    case 'available':
+      return '更新'
+    case 'downloading':
+      return `更新 ${Math.round(clampPercent(snapshot.progress.percent))}%`
+    case 'ready':
+      return '重启更新'
+    case 'error':
+      return '更新失败'
+  }
+}
+
 function getTriggerLabel(snapshot: VisibleUpdateSnapshot): string {
   const info = getUpdateInfo(snapshot)
   switch (snapshot.status) {
@@ -81,6 +94,36 @@ function getActionErrorMessage(error: unknown): string {
   return error instanceof Error && error.message.trim()
     ? error.message
     : '操作未完成，请重试。'
+}
+
+export const UpdateReleaseNotes: React.FC<{ update: AppUpdateInfo }> = ({ update }) => {
+  if (update.releaseNotes.length === 0) {
+    return <p className="app-update-popover__empty">暂无更新说明</p>
+  }
+
+  const mainVersion = displayVersion(update.version)
+
+  return (
+    <>
+      {update.releaseNotes.map((releaseNote, index) => {
+        const noteVersion = releaseNote.version.trim()
+        const displayNoteVersion = noteVersion ? displayVersion(noteVersion) : mainVersion
+        const showEntryHeading =
+          update.releaseNotes.length > 1 && displayNoteVersion !== mainVersion
+
+        return (
+          <article key={`${releaseNote.version}-${index}`} className="app-update-popover__note">
+            {showEntryHeading && (
+              <h3 className="app-update-popover__note-version">{displayNoteVersion}</h3>
+            )}
+            <div className="app-update-popover__note-content">
+              <MarkdownRenderer content={releaseNote.note.trim() || '暂无内容'} />
+            </div>
+          </article>
+        )
+      })}
+    </>
+  )
 }
 
 export interface UpdateIndicatorProps {
@@ -106,18 +149,13 @@ export const UpdateIndicator: React.FC<UpdateIndicatorProps> = ({ snapshot }) =>
     const viewportWidth = window.innerWidth
     const viewportHeight = window.innerHeight
     const popoverWidth = Math.min(POPOVER_WIDTH, Math.max(0, viewportWidth - VIEWPORT_MARGIN * 2))
-    const spaceRight = viewportWidth - rect.right - VIEWPORT_MARGIN
     const spaceAbove = rect.top - VIEWPORT_MARGIN
     const spaceBelow = viewportHeight - rect.bottom - VIEWPORT_MARGIN
-    const openRight = spaceRight >= popoverWidth || spaceRight >= rect.left - VIEWPORT_MARGIN
-    const preferredLeft = openRight
-      ? rect.right + POPOVER_GAP
-      : Math.max(VIEWPORT_MARGIN, rect.left - popoverWidth - POPOVER_GAP)
     const left = Math.min(
-      Math.max(VIEWPORT_MARGIN, preferredLeft),
+      Math.max(VIEWPORT_MARGIN, rect.left),
       Math.max(VIEWPORT_MARGIN, viewportWidth - popoverWidth - VIEWPORT_MARGIN)
     )
-    const openUp = spaceAbove >= spaceBelow
+    const openUp = spaceBelow < 240 && spaceAbove > spaceBelow
     const availableHeight = Math.max(180, (openUp ? spaceAbove : spaceBelow) - POPOVER_GAP)
 
     setPopoverPosition({
@@ -172,15 +210,30 @@ export const UpdateIndicator: React.FC<UpdateIndicatorProps> = ({ snapshot }) =>
   useEffect(() => {
     if (!isOpen) return
 
-    updatePopoverPosition()
-    const onResize = () => updatePopoverPosition()
-    const onScroll = () => updatePopoverPosition()
-    window.addEventListener('resize', onResize)
-    window.addEventListener('scroll', onScroll, true)
-    return () => {
-      window.removeEventListener('resize', onResize)
-      window.removeEventListener('scroll', onScroll, true)
+    let frameId = 0
+    let previousGeometry = ''
+    const trackAnchor = () => {
+      const rect = triggerRef.current?.getBoundingClientRect()
+      if (rect) {
+        const geometry = [
+          rect.left,
+          rect.top,
+          rect.right,
+          rect.bottom,
+          window.innerWidth,
+          window.innerHeight,
+        ].join(',')
+        if (geometry !== previousGeometry) {
+          previousGeometry = geometry
+          updatePopoverPosition()
+        }
+      }
+      frameId = requestAnimationFrame(trackAnchor)
     }
+
+    // 侧栏拖拽和 CSS 过渡不一定触发 resize，弹窗打开期间按帧跟踪真实锚点
+    trackAnchor()
+    return () => cancelAnimationFrame(frameId)
   }, [isOpen, updatePopoverPosition])
 
   useEffect(() => {
@@ -308,20 +361,7 @@ export const UpdateIndicator: React.FC<UpdateIndicatorProps> = ({ snapshot }) =>
             )}
 
             <section className="app-update-popover__notes" aria-label="更新内容">
-              {info.releaseNotes.length === 0 ? (
-                <p className="app-update-popover__empty">暂无更新说明</p>
-              ) : (
-                info.releaseNotes.map((releaseNote, index) => (
-                  <article key={`${releaseNote.version}-${index}`} className="app-update-popover__note">
-                    <h3 className="app-update-popover__note-version">
-                      {displayVersion(releaseNote.version || info.version)}
-                    </h3>
-                    <div className="app-update-popover__note-content">
-                      <MarkdownRenderer content={releaseNote.note.trim() || '暂无内容'} />
-                    </div>
-                  </article>
-                ))
-              )}
+              <UpdateReleaseNotes update={info} />
             </section>
           </div>
 
@@ -375,15 +415,13 @@ export const UpdateIndicator: React.FC<UpdateIndicatorProps> = ({ snapshot }) =>
         onClick={togglePopover}
       >
         {visibleSnapshot.status === 'downloading' ? (
-          <SpinnerIcon size={16} aria-hidden="true" />
+          <SpinnerIcon size={13} aria-hidden="true" />
         ) : visibleSnapshot.status === 'ready' ? (
-          <CheckIcon size={16} aria-hidden="true" />
+          <CheckIcon size={13} aria-hidden="true" />
         ) : visibleSnapshot.status === 'error' ? (
-          <AlertIcon size={16} aria-hidden="true" />
-        ) : (
-          <DownloadIcon size={16} aria-hidden="true" />
-        )}
-        <span className="app-update-indicator__dot" aria-hidden="true" />
+          <AlertIcon size={13} aria-hidden="true" />
+        ) : null}
+        <span className="app-update-indicator__label">{getTriggerText(visibleSnapshot)}</span>
       </button>
       {popover}
     </div>

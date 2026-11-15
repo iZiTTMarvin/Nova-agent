@@ -62,6 +62,9 @@ test('已发布旧版可以检测、下载、安装新版并保留会话', async
     await expect.poll(async () => (await nova!.invoke('app:update:get-state')).status).toBe('available')
     const available = await nova.invoke('app:update:get-state')
     expect(available).toMatchObject({ status: 'available', currentVersion: previousVersion, update: { version } })
+    const availableReleaseNotes = available.status === 'available' ? available.update.releaseNotes : []
+    expect(availableReleaseNotes.length).toBeGreaterThan(0)
+    expect(availableReleaseNotes.map(entry => entry.note).join('\n')).not.toMatch(/<\/?(?:ul|li|h[1-6]|p|strong)>/i)
     const downloaded = await nova.invoke('app:update:download')
     expect(downloaded).toMatchObject({ status: 'ready', update: { version } })
     if (!publicFeed) {

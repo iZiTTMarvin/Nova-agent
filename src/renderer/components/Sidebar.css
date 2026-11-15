@@ -58,7 +58,7 @@
 }
 
 /*
- * 常驻 chrome（品牌 + 侧栏开合按钮）：钉在视口左上角，不参与侧栏收放。
+ * 常驻 chrome（品牌、侧栏开合与更新入口）：钉在视口顶部，不被栏位插槽裁切。
  * 组件挂在 AppShell 之外（#root 直属），fixed 锚定视口——DOM 与定位都越过
  * 栏位插槽的 overflow:clip 与 0 宽裁切，折叠态下拖拽区豁免（no-drag）不会被裁成空；
  * 侧栏展开时浮在壳顶行占位条之上，折叠时浮在内容区顶栏拖拽带之上，
@@ -69,6 +69,7 @@
   top: 0;
   left: 0;
   z-index: 30;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   height: 38px;
@@ -88,6 +89,21 @@
   gap: 2px;
   margin-left: 8px;
   -webkit-app-region: no-drag;
+}
+
+.sidebar-topbar__update {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  -webkit-app-region: no-drag;
+}
+
+.sidebar-topbar__update:empty {
+  display: none;
+}
+
+.sidebar-chrome--collapsed .sidebar-topbar__update {
+  margin-left: 8px;
 }
 
 .sidebar-shell__nav {

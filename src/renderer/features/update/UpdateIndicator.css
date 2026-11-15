@@ -3,6 +3,7 @@
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
+  -webkit-app-region: no-drag;
 }
 
 .app-update-indicator__trigger {
@@ -10,22 +11,31 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text-secondary);
+  gap: 4px;
+  height: 22px;
+  padding: 0 10px;
+  border: 0.5px solid color-mix(in srgb, var(--color-success) 70%, transparent);
+  border-radius: 999px;
+  background: var(--color-success);
+  color: #18181b;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
   outline: none;
   transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
+.app-update-indicator__label {
+  font-variant-numeric: tabular-nums;
+}
+
 .app-update-indicator__trigger:hover,
 .app-update-indicator__trigger[aria-expanded='true'] {
-  border-color: var(--border-warm);
-  background: var(--bg-sand);
-  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--color-success) 80%, var(--text-primary));
+  background: color-mix(in srgb, var(--color-success) 88%, var(--text-primary));
+  color: #18181b;
 }
 
 .app-update-indicator__trigger:focus-visible {
@@ -33,36 +43,17 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-focus) 30%, transparent);
 }
 
-.app-update-indicator__trigger--available,
-.app-update-indicator__trigger--ready {
-  color: var(--color-brand);
-}
-
-.app-update-indicator__trigger--downloading {
-  color: var(--color-accent);
-}
-
 .app-update-indicator__trigger--error {
-  color: var(--color-error);
-}
-
-.app-update-indicator__dot {
-  position: absolute;
-  top: 7px;
-  right: 7px;
-  width: 6px;
-  height: 6px;
-  border: 1px solid var(--bg-sidebar);
-  border-radius: 50%;
-  background: var(--color-brand);
-}
-
-.app-update-indicator__trigger--downloading .app-update-indicator__dot {
-  background: var(--color-accent);
-}
-
-.app-update-indicator__trigger--error .app-update-indicator__dot {
+  border-color: color-mix(in srgb, var(--color-error) 70%, transparent);
   background: var(--color-error);
+  color: #18181b;
+}
+
+.app-update-indicator__trigger--error:hover,
+.app-update-indicator__trigger--error[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--color-error) 80%, var(--text-primary));
+  background: color-mix(in srgb, var(--color-error) 88%, var(--text-primary));
+  color: #18181b;
 }
 
 .app-update-popover {
@@ -321,8 +312,41 @@
   color: var(--bg-card);
   font-size: 0.8rem;
   font-weight: 600;
+  cursor: pointer;
   outline: none;
   transition: background-color var(--transition-fast), border-color var(--transition-fast), opacity var(--transition-fast);
+}
+
+.app-update-notes-disclosure {
+  margin-top: 8px;
+  border-top: 1px solid var(--border-cream);
+  padding-top: 10px;
+}
+
+.app-update-notes-disclosure__summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-brand);
+  font-size: 0.8rem;
+  font-weight: 550;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.app-update-notes-disclosure__summary::-webkit-details-marker {
+  display: none;
+}
+
+.app-update-notes-disclosure__body {
+  margin-top: 10px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border-cream);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--bg-sand) 45%, transparent);
 }
 
 .app-update-popover__primary-action:hover:not(:disabled) {
@@ -350,7 +374,7 @@
 @keyframes app-update-popover-in {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.98);
+    transform: translateY(-4px) scale(0.98);
   }
 
   to {

@@ -147,6 +147,8 @@ describe('GeneralSettingsPanel 应用更新区块', () => {
     pushSnapshot(availableSnapshot())
 
     expect(renderer.container.textContent).toContain('发现新版本 v0.1.4')
+    expect(renderer.container.textContent).toContain('查看 v0.1.4 更新内容')
+    expect(renderer.container.textContent).toContain('更新内容')
     await click(renderer.container, '下载更新')
     expect(mockInvoke).toHaveBeenCalledWith(DOWNLOAD_APP_UPDATE)
     renderer.unmount()
