@@ -13,8 +13,16 @@ import { existsSync } from 'fs'
 import * as path from 'path'
 import { atomicWriteFileSync } from './atomicFile'
 import { readFile, realpath } from 'fs/promises'
-import sharp from 'sharp'
 import type { EvidenceReference } from '../../shared/evidence'
+
+type SharpFactory = typeof import('sharp')
+
+let sharpPromise: Promise<{ default: SharpFactory }> | null = null
+
+async function loadSharp(): Promise<SharpFactory> {
+  if (!sharpPromise) sharpPromise = import('sharp')
+  return (await sharpPromise).default
+}
 
 /** 协议 scheme（nova-image://） */
 export const NOVA_IMAGE_SCHEME = 'nova-image'
@@ -111,6 +119,7 @@ export class ImageStore {
     if (createHash('sha256').update(buffer).digest('hex').slice(0, 32) !== path.basename(actual).split('.')[0]) {
       throw new Error('图片内容已损坏')
     }
+    const sharp = await loadSharp()
     const decoded = await sharp(buffer).raw().toBuffer({ resolveWithObject: true })
     return { kind: 'image', url, mimeType: resolved.mimeType, bytes: buffer.length,
       width: decoded.info.width, height: decoded.info.height }

@@ -1,3 +1,5 @@
+import type { TreeSitterParserOptions } from './parsing/TreeSitterParser'
+
 export {
   computeCodeGraphWorkspaceIdentity,
   getCodeGraphDbPath,
@@ -101,16 +103,15 @@ export type {
   StructuralParseInput,
   StructuralParser
 } from './parsing/ParserRegistry'
-export {
-  TREE_SITTER_PARSER_SIGNATURE,
-  TreeSitterParser,
-  TreeSitterResourceError,
-  createTreeSitterParserRegistry
-} from './parsing/TreeSitterParser'
+export { TREE_SITTER_PARSER_SIGNATURE } from './parsing/parserSignature'
 export type {
   TreeSitterGrammarPaths,
   TreeSitterParserOptions
 } from './parsing/TreeSitterParser'
+export async function createTreeSitterParserRegistry(options: TreeSitterParserOptions) {
+  const { createTreeSitterParserRegistry: createRegistry } = await import('./parsing/TreeSitterParser')
+  return createRegistry(options)
+}
 export {
   MODULE_PATH_RESOLVER_SIGNATURE,
   ModulePathResolver

@@ -8,6 +8,12 @@ directories:
   output: release
   buildResources: build
 
+electronLanguages:
+  - zh-CN
+  - zh-TW
+  - en-US
+  - en-GB
+
 # electron-vite 产物在 out/；运行时依赖仍从 node_modules 加载（externalizeDeps）
 files:
   - out/**/*

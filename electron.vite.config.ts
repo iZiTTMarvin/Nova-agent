@@ -4,6 +4,7 @@ import { cpSync, existsSync } from 'fs'
 import { resolve } from 'path'
 import type { Plugin } from 'vite'
 import { copyCodeGraphAssets } from './scripts/build/codeGraphAssets'
+import { copyPlaywrightInjectedSource } from './scripts/build/playwrightInjectedSourceAssets'
 
 /** 构建时将 .nova/skills 复制到 out/main，供 app.getAppPath()/.nova/skills 读取 */
 function copyNovaBuiltinSkills(): Plugin {
@@ -39,7 +40,8 @@ export default defineConfig({
       externalizeDepsPlugin(),
       copyNovaBuiltinSkills(),
       copyAgentPrompts(),
-      copyCodeGraphAssets('out/main')
+      copyCodeGraphAssets('out/main'),
+      copyPlaywrightInjectedSource('out/main')
     ],
     resolve: {
       alias: {

@@ -1,14 +1,20 @@
 /**
  * 图片缩放工具 — 基于 sharp 实现
  *
- * 对齐 pi-main 的 resizeImage 接口设计：
  * - 最大尺寸 2000×2000（Lanczos3 采样）
  * - 最大 base64 编码体积 4.5MB
  * - EXIF 方向自动修正
  * - JPEG 质量自动调节（80 → 55 → 40）
  * - 缩放失败时返回 null，由调用方决定回退策略
  */
-import sharp from 'sharp'
+type SharpFactory = typeof import('sharp')
+
+let sharpPromise: Promise<{ default: SharpFactory }> | null = null
+
+async function loadSharp(): Promise<SharpFactory> {
+  if (!sharpPromise) sharpPromise = import('sharp')
+  return (await sharpPromise).default
+}
 
 /** 缩放配置 */
 export interface ImageResizeOptions {
@@ -70,6 +76,7 @@ export async function resizeImage(
   const jpegQuality = options?.jpegQuality ?? DEFAULT_JPEG_QUALITY
 
   try {
+    const sharp = await loadSharp()
     const pipeline = sharp(inputBytes)
       .rotate() // 自动修正 EXIF 方向
 
@@ -119,7 +126,7 @@ export async function resizeImage(
     let currentHeight = targetHeight
 
     while (true) {
-      const candidates = await tryEncodings(inputBytes, currentWidth, currentHeight, qualitySteps)
+      const candidates = await tryEncodings(sharp, inputBytes, currentWidth, currentHeight, qualitySteps)
       for (const candidate of candidates) {
         if (candidate.encodedSize < maxBytes) {
           return {
@@ -158,6 +165,7 @@ interface EncodedCandidate {
 
 /** 尝试 PNG 和多种 JPEG 质量编码，返回所有候选 */
 async function tryEncodings(
+  sharp: SharpFactory,
   inputBytes: Uint8Array,
   width: number,
   height: number,
