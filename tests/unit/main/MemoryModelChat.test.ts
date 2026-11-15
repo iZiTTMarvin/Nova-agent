@@ -33,12 +33,12 @@ beforeEach(() => {
 })
 
 describe('createExtractChatFn', () => {
-  it('后台记忆请求使用注册表中的后台模型与其最低思考档', async () => {
+  it('后台记忆请求使用注册表中的后台模型，固定思考模型保持服务商默认', async () => {
     loadRegistry.mockReturnValue({ ...registry, backgroundModel: { providerId: 'p-cheap', modelEntryId: 'm-cheap' } })
     const { createExtractChatFn } = await import('../../../src/main/services/MemoryModelChat')
     const text = await createExtractChatFn()([{ role: 'user', content: 'hi' }])
     expect(text).toBe('{"candidates":[]}')
-    expect(usedConfigs.map(c => [c.modelId, c.reasoningEffort])).toEqual([['minimax-m2.5', 'high']])
+    expect(usedConfigs.map(c => [c.modelId, c.reasoningEffort])).toEqual([['minimax-m2.5', 'auto']])
   })
 
   it('未设置后台模型时跟随当前模型并降到最低思考档', async () => {

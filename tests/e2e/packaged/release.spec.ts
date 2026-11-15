@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { launchNova, packagedExecutablePath } from '../fixtures/nova'
+import { assertWindowsNovaIcon } from '../fixtures/appIcon'
 import { BROWSER_CLOSE, BROWSER_OPEN, CODEINDEX_GET_STATUS, LEARNING_GET_SURFACE, WORKSPACE_SET_PERMISSION_MODE } from '../../../src/shared/ipc/channels'
 
 function hasCodeContextTool(tools: unknown): boolean {
@@ -170,3 +171,21 @@ test('Windows unpacked release 能进入学习模式并冷启动学习数据库 
   }
 })
 
+
+
+test('Windows unpacked release 使用 Nova 窗口与任务栏图标', async ({}, testInfo) => {
+  test.skip(process.platform !== 'win32', 'Windows 原生窗口图标检查')
+
+  const nova = await launchNova(testInfo, {
+    executablePath: packagedExecutablePath(),
+    skipWorkspaceSetup: true,
+    skipViewportResize: true,
+    recordTrace: false
+  })
+
+  try {
+    await assertWindowsNovaIcon(nova, testInfo)
+  } finally {
+    await nova.cleanup()
+  }
+})

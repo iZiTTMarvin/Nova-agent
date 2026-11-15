@@ -14,7 +14,6 @@ const ReviewTab = lazy(() => import('./ReviewTab').then(m => ({ default: m.Revie
 import { FilesTab } from './FilesTab'
 import { PlanInspectorView } from './PlanInspectorView'
 import { SubagentInspectorView } from './SubagentInspectorView'
-import { SessionStatusPanel } from '../session-status/SessionStatusPanel'
 import { BrowserPanel } from '../browser/BrowserPanel'
 import { InspectorLauncher, InspectorOpenMenu } from './InspectorLauncher'
 import { InspectorResizeHandle } from './InspectorResizeHandle'
@@ -29,6 +28,9 @@ import './InspectorPanel.css'
 // 大纲只属于学习会话：开发会话首屏不加载这一整套学习交互面。
 const LearningOutlinePane = lazy(() =>
   import('../learning/outline/LearningOutlinePane').then(m => ({ default: m.LearningOutlinePane }))
+)
+const SessionStatusPanel = lazy(() =>
+  import('../session-status/SessionStatusPanel').then(m => ({ default: m.SessionStatusPanel }))
 )
 
 /**
@@ -171,7 +173,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ onDragSessionCha
             ) : !isLearn && inspectorSurface === 'subagent' ? (
               <SubagentInspectorView />
             ) : !isLearn && inspectorSurface === 'status' && statusSessionId === currentSessionId && currentSessionId ? (
-              <SessionStatusPanel key={currentSessionId} sessionId={currentSessionId} surface="inspector" />
+              <Suspense fallback={null}>
+                <SessionStatusPanel key={currentSessionId} sessionId={currentSessionId} surface="inspector" />
+              </Suspense>
             ) : (
               <>
                 <header className="inspector-panel__header">

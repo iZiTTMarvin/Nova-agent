@@ -56,7 +56,10 @@ describe('chat panel layout contracts', () => {
     expect(flowInner).toMatch(/margin-inline:\s*auto/)
     expect(flowInner).toMatch(/background-color:\s*var\(--surface-glass\)/)
     expect(flowInner).toMatch(/--status-shift:\s*round\(\s*nearest,[\s\S]*?1px\s*\)/)
-    expect(flowInner).toMatch(/transform:\s*translate3d\(calc\(-1\s*\*\s*var\(--status-shift,\s*0px\)\),\s*0,\s*0\)/)
+    expect(flowInner).toMatch(/isolation:\s*isolate/)
+    expect(flowInner).not.toMatch(/transform:/)
+    const shiftedFlowInner = rule('.chat-workspace:has(.session-status-rail[data-expanded="true"]) .chat-messages__flow-inner')
+    expect(shiftedFlowInner).toMatch(/transform:\s*translate3d\(calc\(-1\s*\*\s*var\(--status-shift,\s*0px\)\),\s*0,\s*0\)/)
     expect(flowInner).not.toMatch(/transition:[\s\S]*?max-width/)
 
     const virtualList = rule('.chat-messages__virtual')

@@ -9,7 +9,7 @@ import {
   useLayoutStore
 } from '../../../../src/renderer/stores/useLayoutStore'
 import { useWorkspaceStore } from '../../../../src/renderer/stores/useWorkspaceStore'
-import { act, renderDom } from '../../../unit/renderer/renderDom'
+import { act, renderDom, waitFor } from '../../../unit/renderer/renderDom'
 
 vi.mock('../../../../src/renderer/components/Icons', () => ({
   CloseIcon: () => null,
@@ -259,14 +259,14 @@ describe('InspectorPanel', () => {
     renderer.unmount()
   })
 
-  it('切换会话退出旧状态详情并恢复原标准视图，返回也不复活旧目标', () => {
+  it('切换会话退出旧状态详情并恢复原标准视图，返回也不复活旧目标', async () => {
     useWorkspaceStore.setState({ currentSessionId: 's1', currentMode: 'default' })
     const renderer = renderDom(<InspectorPanel />)
     act(() => {
       useLayoutStore.getState().openFiles()
       useLayoutStore.getState().openStatus('s1')
     })
-    expect(renderer.container.querySelector('[data-testid="status-inspector"]')?.textContent).toBe('s1')
+    await waitFor(() => renderer.container.querySelector('[data-testid="status-inspector"]')?.textContent === 's1')
     act(() => useWorkspaceStore.setState({ currentSessionId: 's2' }))
     expect(useLayoutStore.getState()).toMatchObject({
       inspectorSurface: 'standard', statusSessionId: null, detailReturnState: null,

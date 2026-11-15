@@ -4,7 +4,7 @@ import { registerPrivilegedSchemes } from './protocol/privilegedSchemes'
 import { registerNovaImageHandler } from './protocol/novaImageProtocol'
 import { bindVisualizationFramePolicy, registerNovaVizHandler } from './protocol/novaVizProtocol'
 import { registerWindowHandler, watchWindowMaximizeState } from './ipc/windowHandler'
-import { resolveAppIconPath } from './appIcon'
+import { resolveAppIconPath, resolveAppUserModelId } from './appIcon'
 import { join } from 'path'
 import { spawn } from 'child_process'
 import { registerIpcHandlers } from './ipc/registerHandlers'
@@ -265,7 +265,7 @@ async function bootstrap(): Promise<void> {
 
   // Windows 任务栏分组与固定快捷方式需要稳定的 AppUserModelId
   if (process.platform === 'win32') {
-    app.setAppUserModelId('com.nova-agent.app')
+    app.setAppUserModelId(resolveAppUserModelId())
   }
 
   // 0. 主进程 event-loop lag 采样（只读观测，dev 下暴露 window.__novaMainLoopLag）

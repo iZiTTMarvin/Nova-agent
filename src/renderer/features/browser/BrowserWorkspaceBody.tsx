@@ -5,11 +5,12 @@ import { InspectorToggleButton } from '../inspector/InspectorToggleButton'
 import { GlassSessionHeader } from '../../components/ContentTopBar'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { useChatStore } from '../../stores/useChatStore'
-import { SessionStatusPanel } from '../session-status/SessionStatusPanel'
-
 // 学习表面是另一套完整交互面，开发会话首屏用不到：按需加载，不进首屏包。
 const LearningSurface = lazy(() =>
   import('../learning/LearningSurface').then(m => ({ default: m.LearningSurface }))
+)
+const SessionStatusPanel = lazy(() =>
+  import('../session-status/SessionStatusPanel').then(m => ({ default: m.SessionStatusPanel }))
 )
 
 /**
@@ -40,7 +41,9 @@ export function BrowserWorkspaceBody(): ReactNode {
             <div className="chat-workspace">
               <ChatPanel />
               {currentSessionId && sessionKind && !isSessionLoading && (
-                <SessionStatusPanel key={currentSessionId} sessionId={currentSessionId} />
+                <Suspense fallback={null}>
+                  <SessionStatusPanel key={currentSessionId} sessionId={currentSessionId} />
+                </Suspense>
               )}
             </div>
           )}

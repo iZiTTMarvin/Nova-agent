@@ -553,7 +553,7 @@ describe('SubagentRuntimeFactory 模型请求', () => {
           id: 'child-a', name: 'Child A', baseUrl: 'https://child-a.invalid/v1',
           apiKey: 'test-child-a', enabled: true, toolDialect: 'native',
           models: [{
-            id: 'entry-a', modelId: 'model-a', reasoningEffort: 'low',
+            id: 'entry-a', modelId: 'gpt-5.2', reasoningEffort: 'low',
             contextWindow: 48_000, supportsVision: true
           }]
         },
@@ -579,7 +579,7 @@ describe('SubagentRuntimeFactory 模型请求', () => {
       )
     })
     const headers: SubagentSessionHeader[] = [
-      { providerId: 'child-a', modelEntryId: 'entry-a', modelId: 'model-a', reasoningEffort: 'high' },
+      { providerId: 'child-a', modelEntryId: 'entry-a', modelId: 'gpt-5.2', reasoningEffort: 'high' },
       { providerId: 'child-b', modelEntryId: 'entry-b', modelId: 'model-b', reasoningEffort: 'auto' }
     ]
     const children = headers.map((header, index) => {
@@ -626,7 +626,7 @@ describe('SubagentRuntimeFactory 模型请求', () => {
       const requestB = requests.find((request) => request.url.startsWith('https://child-b.invalid/'))
       expect(requestA).toMatchObject({
         url: 'https://child-a.invalid/v1/chat/completions',
-        body: { model: 'model-a', reasoning_effort: 'high' }
+        body: { model: 'gpt-5.2', reasoning_effort: 'high' }
       })
       expect(requestB).toMatchObject({
         url: 'https://child-b.invalid/v1/chat/completions', body: { model: 'model-b' }

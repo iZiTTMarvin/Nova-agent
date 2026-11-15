@@ -76,3 +76,7 @@ playwright-report/
 # Agent 工具本地工作目录
 .workbuddy/
 .playwright-mcp/
+.alma-snapshots/
+.qoder/
+.vscode/
+!.vscode/settings.json

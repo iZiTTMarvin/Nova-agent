@@ -85,7 +85,9 @@ describe('SkillService', () => {
     const replacement = service.get('visible')!
     expect(replacement.skillId).not.toBe(selected.skillId)
     service.load(null)
-    expect(service.get('visible')?.skillId).not.toBe(selected.skillId)
+    expect(service.get('visible')?.source).toBe('global')
+    expect(service.get('visible')?.skillId).toBe(selected.skillId)
+    expect(service.listForPilot([selected.skillId]).map(skill => skill.name)).toEqual(['visible'])
   })
 
   it('create 写入 global 目录并可 list', () => {

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { launchNova } from '../fixtures/nova'
+import { assertWindowsNovaIcon } from '../fixtures/appIcon'
 
 test('隔离新 profile 下窗口、preload 与基础 UI 可冷启动', async ({}, testInfo) => {
   const nova = await launchNova(testInfo, {
@@ -65,6 +66,19 @@ test('首次显示后的提交通知与 reload 不会重新弹出最小化窗口
     await nova.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].restore())
     await expect(nova.page.getByLabel('消息输入')).toBeEditable()
     expect(nova.pageErrors).toEqual([])
+  } finally {
+    await nova.cleanup()
+  }
+})
+
+
+test('Windows 窗口使用 Nova 图标而不是 Electron 默认图标', async ({}, testInfo) => {
+  test.skip(process.platform !== 'win32', 'Windows 原生窗口图标检查')
+  const nova = await launchNova(testInfo, {
+    skipWorkspaceSetup: true, skipViewportResize: true, recordTrace: false
+  })
+  try {
+    await assertWindowsNovaIcon(nova, testInfo)
   } finally {
     await nova.cleanup()
   }

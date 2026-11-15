@@ -23,3 +23,8 @@ export function resolveAppIconPath(): string | undefined {
   }
   return undefined
 }
+
+/** 正式包与安装快捷方式共用 ID；开发态独立分组，避免任务栏沿用 Electron 条目。 */
+export function resolveAppUserModelId(): string {
+  return app.isPackaged ? 'com.nova-agent.app' : 'com.nova-agent.app.dev'
+}
