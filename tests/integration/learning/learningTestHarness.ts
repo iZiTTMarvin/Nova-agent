@@ -5,6 +5,8 @@ import { LearningProgress } from '../../../src/runtime/learning/progress/Learnin
 import { ProjectKnowledgeRepository } from '../../../src/runtime/learning/knowledge/ProjectKnowledgeRepository'
 import { ProjectKnowledge } from '../../../src/runtime/learning/knowledge/ProjectKnowledgeRepository'
 import { ProjectKnowledgeReader } from '../../../src/runtime/learning/knowledge/ProjectKnowledgeReader'
+import { LearnerProfile } from '../../../src/runtime/learning/profile/LearnerProfile'
+import { LearnerProfileRepository } from '../../../src/runtime/learning/profile/LearnerProfileRepository'
 
 export const learningWorkerJs = join(process.cwd(), 'out', 'main', 'learningDbWorker.js')
 
@@ -13,6 +15,7 @@ export async function createLearningDbHarness(dbPath: string): Promise<{
   progress: LearningProgress
   knowledge: ProjectKnowledge
   reader: ProjectKnowledgeReader
+  profile: LearnerProfile
   close: () => Promise<void>
 }> {
   const client = new LearningDbWorkerClient(learningWorkerJs)
@@ -26,6 +29,7 @@ export async function createLearningDbHarness(dbPath: string): Promise<{
     progress: new LearningProgress(progressRepo),
     knowledge: new ProjectKnowledge(knowledgeRepo),
     reader,
+    profile: new LearnerProfile(new LearnerProfileRepository(client)),
     close: async () => {
       await client.close()
     }

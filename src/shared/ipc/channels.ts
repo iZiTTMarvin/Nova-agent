@@ -39,11 +39,17 @@ export const CODEINDEX_REBUILD = 'codeindex:rebuild' as const
 export const CODEINDEX_OPEN_DIR = 'codeindex:open-dir' as const
 /** 学习表面：投影、节点材料与学习命令 */
 export const LEARNING_GET_SURFACE = 'learning:get-surface' as const
+export const LEARNING_LIST_CHANGES = 'learning:list-changes' as const
+export const LEARNING_USAGE_DIAGNOSTICS = 'learning:usage-diagnostics' as const
 export const LEARNING_GET_NODE_MATERIAL = 'learning:get-node-material' as const
 export const LEARNING_COMMAND = 'learning:command' as const
 export const LEARNING_BUILD = 'learning:build' as const
 export const LEARNING_CANCEL_BUILD = 'learning:cancel-build' as const
 export const LEARNING_GET_SOURCE = 'learning:get-source' as const
+export const LEARNING_UPDATE_PROFILE = 'learning:update-profile' as const
+export const LEARNING_CLEAR_PROFILE = 'learning:clear-profile' as const
+export const LEARNING_DISMISS_PROFILE_ONBOARDING = 'learning:dismiss-profile-onboarding' as const
+export const LEARNING_CLEAR_PROJECT = 'learning:clear-project-progress' as const
 /** Rules 管理 */
 export const RULES_LIST = 'rules:list' as const
 export const RULES_READ = 'rules:read' as const

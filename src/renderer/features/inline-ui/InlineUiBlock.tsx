@@ -7,8 +7,9 @@
  */
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ErrorBoundary } from '../../components/ErrorBoundary'
+import { Button } from '@astryxdesign/core/Button'
 import { useVisualizationMessageSubmitter } from '../visualization/VisualizationMessageContext'
-import { formatVisualizationEventMessage } from '../visualization/visualizationMessages'
+import { formatVisualizationEventMessage, formatVisualizationRepairMessage } from '../visualization/visualizationMessages'
 import {
   adoptInlineUiVars,
   initialInlineUiVars,
@@ -24,7 +25,9 @@ import { clearInlineUiState, inlineUiStateKey, readInlineUiState, writeInlineUiS
 import { recordInterfaceState } from '../../lib/interfaceStateOutbox'
 import { summarizeInlineUiChanges } from './inlineUiChangeSummary'
 import { InlineUiTree, type InlineUiHandlers } from './InlineUiComponents'
+import { recordInlineUiFailure, recordInlineUiShown } from './inlineUiDiagnostics'
 import type { InlineUiScopeValue } from './InlineUiScope'
+import { LEARNING_MAX_TEXT_LENGTH } from '../../../shared/learning/limits'
 import './InlineUiBlock.css'
 
 export interface InlineUiBlockProps {
@@ -54,14 +57,86 @@ function remember(set: Set<string>, key: string): void {
   }
 }
 
-/** 求值异常也落在错误边界内：代码继续流入时自动重试，仍失败就按代码块显示 */
+function inlineUiFailure(code: string): { line: number; reason: string } {
+  const lines = code.split('\n')
+  const rootLine = lines.findIndex(line => /^\s*root\s*=/.test(line))
+  const line = Math.max(0, rootLine) + 1
+  if (code.length > 24_000) return { line, reason: '脚本超过长度上限' }
+  let depth = 0
+  let quote = ''
+  for (const text of lines) {
+    for (let index = 0; index < text.length; index++) {
+      const char = text[index]
+      if (quote) {
+        if (char === '\\') index++
+        else if (char === quote) quote = ''
+        continue
+      }
+      if (char === '"' || char === "'") quote = char
+      else if (char === '/' && text[index + 1] === '/') break
+      else if (char === '(' || char === '[' || char === '{') depth++
+      else if (char === ')' || char === ']' || char === '}') depth--
+    }
+  }
+  return {
+    line,
+    reason: quote || depth !== 0 ? '括号或字符串没有闭合' : '组件语法或引用无效，无法生成可展示的内容'
+  }
+}
+
+const InlineUiFailure: React.FC<{ code: string }> = ({ code }) => {
+  const [requested, setRequested] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const submitter = useVisualizationMessageSubmitter()
+  const failure = inlineUiFailure(code)
+  const requestRepair = (): void => {
+    setRequested(true)
+    const prefix = `${formatVisualizationRepairMessage('学习小组件', [
+      `第 ${failure.line} 行：${failure.reason}`
+    ])}\n\n出错脚本：\n\`\`\`text\n`
+    const suffix = '\n```'
+    const available = LEARNING_MAX_TEXT_LENGTH - prefix.length - suffix.length
+    const source = code.length > available ? `${code.slice(0, available - 2)}\n…` : code
+    const message = `${prefix}${source}${suffix}`
+    void submitter(message, 'repair').then(result => {
+      if (result.status === 'blocked') {
+        setRequested(false)
+        setNotice(result.notice)
+      }
+    })
+  }
+  return (
+    <div className="inline-ui inline-ui--failed" role="alert">
+      <div className="inline-ui__failure-line">
+        <span>这个交互组件没画出来（第 {failure.line} 行：{failure.reason}）</span>
+        <Button
+          label={requested ? '已请求重画' : '让 Nova 重画'}
+          variant="secondary"
+          size="sm"
+          isDisabled={requested}
+          onClick={requestRepair}
+        />
+      </div>
+      {notice && <p className="inline-ui__notice" role="status">{notice}</p>}
+      <details className="inline-ui__failure-source">
+        <summary>查看原始脚本</summary>
+        <pre>{code}</pre>
+      </details>
+    </div>
+  )
+}
+
+/** 求值异常也进入同一个修复出口；流式中的半截脚本仍只显示占位。 */
 export const InlineUiBlock: React.FC<InlineUiBlockProps> = props => (
-  <ErrorBoundary fallback={props.fallback} resetKey={props.code}>
+  <ErrorBoundary
+    fallback={props.interactive ? <InlineUiFailure code={props.code} /> : props.fallback}
+    resetKey={props.code}
+  >
     <InlineUiBlockInner {...props} />
   </ErrorBoundary>
 )
 
-const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interactive, fallback }) => {
+const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interactive }) => {
   const program = useMemo(() => parseInlineUi(code), [code])
   const stateKey = inlineUiStateKey(scope.blockKey, code)
   const [local, setLocal] = useState<{ key: string; vars: InlineUiVars } | null>(null)
@@ -84,17 +159,23 @@ const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interac
   const tree = useMemo(() => (program ? renderInlineUi(program, vars) : null), [program, vars])
 
   useEffect(() => {
-    if (!interactive) remember(streamedBlocks, scope.blockKey)
-    else if (tree) remember(settledWidgets, stateKey)
-  }, [interactive, scope.blockKey, stateKey, tree])
+    if (!interactive) {
+      remember(streamedBlocks, scope.blockKey)
+    } else if (tree) {
+      remember(settledWidgets, stateKey)
+      recordInlineUiShown(scope.blockKey, tree)
+    } else {
+      recordInlineUiFailure(scope.blockKey, code)
+    }
+  }, [interactive, scope.blockKey, stateKey, tree, code])
 
   useEffect(() => () => {
     if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current)
   }, [])
 
-  // 流式中 root 还没写出来时给占位，不把半截代码闪给用户；完成后仍无效才按代码块显示
+  // 流式中 root 还没写出来时给占位；完成后仍无效则提供修复出口。
   if (!program || !tree) {
-    return interactive ? <>{fallback}</> : (
+    return interactive ? <InlineUiFailure code={code} /> : (
       <div className="inline-ui inline-ui--pending" role="status" aria-live="polite">
         <span className="inline-ui__pending-bar" aria-hidden="true" />
         <span className="inline-ui__pending-text">正在生成交互组件…</span>

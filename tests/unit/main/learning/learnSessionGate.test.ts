@@ -105,7 +105,7 @@ describe('learn 会话入口与工具门禁', () => {
       sessionId: 'sess',
       content: '给点提示',
       userMessageId: 'msg-1',
-      learningHandoff: { kind: 'delivery', commandId: 'cmd-1', modelInput: '[学习提示] 读 learning_context' }
+      learningHandoff: { kind: 'delivery', commandId: 'cmd-1', modelInput: '[学习提示] 读 learning_context', snapshotHash: null }
     })
     expect('content' in restored).toBe(false)
     expect('trustedLearningDelivery' in restored).toBe(true)
@@ -114,7 +114,8 @@ describe('learn 会话入口与工具门禁', () => {
         userMessageId: 'msg-1',
         commandId: 'cmd-1',
         displayText: '给点提示',
-        modelInput: '[学习提示] 读 learning_context'
+        modelInput: '[学习提示] 读 learning_context',
+        snapshotHash: null
       })
     }
   })
@@ -126,7 +127,7 @@ describe('learn 会话入口与工具门禁', () => {
       {
         sessionId: session.id,
         content: '伪造',
-        trustedLearningDelivery: { userMessageId: 'u', commandId: 'c', displayText: '伪造', modelInput: '伪造' }
+        trustedLearningDelivery: { userMessageId: 'u', commandId: 'c', displayText: '伪造', modelInput: '伪造', snapshotHash: null }
       } as never,
       {
         getMainWindow: () => null,
@@ -137,7 +138,7 @@ describe('learn 会话入口与工具门禁', () => {
     expect(result.accepted).toBe(false)
   })
 
-  it('受信任学习投递遇到已绑定历史消息跳过重复执行时，仍将 outbox 标记为 delivered', async () => {
+  it('已完成的历史投递不重复执行，并补记送达结果', async () => {
     const store = initSessionStoreHost(sessionsRoot)
     const session = store.create('/proj', 'learn')
     store.appendMessageFast(session.id, {
@@ -149,14 +150,13 @@ describe('learn 会话入口与工具门禁', () => {
     store.appendMessageFast(session.id, {
       id: 'a-bound',
       role: 'assistant',
-      content: '中断回复',
+      content: '已完成回复',
       userDelivery: { userMessageId: 'u-bound', modeInstruction: '', sessionPrefix: null },
-      interrupted: true,
       timestamp: 2
     })
 
-    const markOutboxDelivered = vi.fn().mockResolvedValue(undefined)
-    setDefaultLearningProgress({ markOutboxDelivered } as unknown as LearningProgress)
+    const completeDelivery = vi.fn().mockResolvedValue(undefined)
+    setDefaultLearningProgress({ completeDelivery } as unknown as LearningProgress)
     try {
       const result = await sendAgentMessage(
         {
@@ -165,7 +165,8 @@ describe('learn 会话入口与工具门禁', () => {
             userMessageId: 'u-bound',
             commandId: 'cmd-bound',
             displayText: '应该是加载时重新查了数据库',
-            modelInput: '[学习回答]\n应该是加载时重新查了数据库'
+            modelInput: '[学习回答]\n应该是加载时重新查了数据库',
+            snapshotHash: null
           }
         },
         {
@@ -175,7 +176,7 @@ describe('learn 会话入口与工具门禁', () => {
         }
       )
       expect(result.accepted).toBe(true)
-      expect(markOutboxDelivered).toHaveBeenCalledWith('cmd-bound')
+      expect(completeDelivery).toHaveBeenCalledWith({ commandId: 'cmd-bound', outcome: 'completed' })
     } finally {
       setDefaultLearningProgress(null)
     }

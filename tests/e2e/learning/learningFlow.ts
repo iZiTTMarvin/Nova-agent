@@ -140,7 +140,7 @@ export function outlineTopicRow(pane: Locator, title: string): Locator {
 
 export async function expectSingleLearningInput(nova: NovaHarness): Promise<void> {
   const main = learningMain(nova)
-  const textboxes = main.getByRole('textbox')
+  const textboxes = main.getByRole('textbox').or(main.getByRole('combobox'))
   await expect(textboxes).toHaveCount(1)
   await expect(textboxes).toBeVisible()
   await expect.poll(() => main.evaluate(element => {
@@ -265,7 +265,7 @@ export function createCompileOutput(firstSourceId: string | null): string {
     ? [{ kind: 'source_fact', text: '启动入口负责装配核心模块', sourceIds: [firstSourceId] }]
     : []
   return JSON.stringify({
-    schemaVersion: 1,
+    schemaVersion: 2,
     nodes: [
       compileNode('topic-purpose', '这个项目解决什么问题', 'project_purpose', null, '一句话说清项目用途。', '说清项目的目标'),
       compileNode('topic-startup', '应用如何启动', 'startup_runtime', null, '入口文件与启动顺序。', '说清启动顺序', claims),

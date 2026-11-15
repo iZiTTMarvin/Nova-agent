@@ -17,8 +17,9 @@ export type LearningAction =
   | { type: 'skip'; checkpointId: string }
   | { type: 'dispute'; assessmentId: string; reason: string }
   | { type: 'resume' }
-  /** 从开发会话的一条助手回复发起；改动文件由主进程从该消息的写入记录推导。 */
-  | { type: 'explain_change'; devSessionId: string; devMessageId: string }
+  /** 从学习侧选中一条持久化改动记录；正文与差异由主进程读取。 */
+  | { type: 'explain_change'; source: 'nova_turn'; devSessionId: string; devMessageId: string }
+  | { type: 'explain_change'; source: 'git_commit'; sha: string }
 
 export interface LearningCommand {
   readonly commandId: string
@@ -120,11 +121,18 @@ export function parseLearningAction(raw: unknown): LearningAction {
     case 'resume':
       return { type: 'resume' }
     case 'explain_change':
-      return {
-        type: 'explain_change',
-        devSessionId: readBoundedString(value.devSessionId, 'devSessionId', LEARNING_MAX_COMMAND_ID_LENGTH),
-        devMessageId: readBoundedString(value.devMessageId, 'devMessageId', LEARNING_MAX_COMMAND_ID_LENGTH)
+      if (value.source === 'nova_turn') {
+        return {
+          type: 'explain_change',
+          source: 'nova_turn',
+          devSessionId: readBoundedString(value.devSessionId, 'devSessionId', LEARNING_MAX_COMMAND_ID_LENGTH),
+          devMessageId: readBoundedString(value.devMessageId, 'devMessageId', LEARNING_MAX_COMMAND_ID_LENGTH)
+        }
       }
+      if (value.source === 'git_commit' && typeof value.sha === 'string' && /^[0-9a-f]{7,40}$/i.test(value.sha)) {
+        return { type: 'explain_change', source: 'git_commit', sha: value.sha.toLowerCase() }
+      }
+      throw new Error('learning: 改动来源无效')
     default:
       throw new Error(`learning: 未知 action 类型 ${String(type)}`)
   }

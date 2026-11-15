@@ -1,12 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import { resolveLearningDelivery, type LearningDeliveryPorts } from '../../../../src/main/learning/LearningDelivery'
+import { resolveLearningDelivery, resolveLearningDeliveryOutcome, type LearningDeliveryPorts } from '../../../../src/main/learning/LearningDelivery'
 
 const ports = {
   loadTopicTitle: async () => null,
-  loadDevChange: () => ({ ok: false as const, message: 'unused' })
+  loadChange: async () => ({ ok: false as const, message: 'unused' }),
+  loadSnapshot: async () => null
 }
 
 describe('学习投递的界面状态', () => {
+  it('只有实际讲解与权威运行都完成才记为讲过，截断和落盘失败保留恢复资格', () => {
+    expect(resolveLearningDeliveryOutcome('completed', { status: 'completed' })).toBe('completed')
+    expect(resolveLearningDeliveryOutcome('incomplete', { status: 'completed', incompleteReason: 'max_rounds' })).toBe('interrupted')
+    expect(resolveLearningDeliveryOutcome('completed', { status: 'completed', incompleteReason: 'max_rounds' })).toBe('interrupted')
+    expect(resolveLearningDeliveryOutcome('completed', { status: 'interrupted' })).toBe('interrupted')
+    expect(resolveLearningDeliveryOutcome('completed', null)).toBe('interrupted')
+    expect(resolveLearningDeliveryOutcome('failed', { status: 'failed' })).toBe('failed')
+    expect(resolveLearningDeliveryOutcome('cancelled', { status: 'cancelled' })).toBe('cancelled')
+  })
   it('界面状态只进模型输入；Renderer 送来的脏数据在边界被截断或丢弃', async () => {
     const text = await resolveLearningDelivery(JSON.stringify({
       kind: 'deliver_command',
@@ -38,7 +48,7 @@ describe('学习投递的界面状态', () => {
       kind: 'deliver_command',
       action: { type: 'message', text: '继续', interfaceState: { widgets: [] } }
     }), ports)
-    expect(text).toEqual({ displayText: '继续', modelInput: '继续' })
+    expect(text).toEqual({ displayText: '继续', modelInput: '继续', snapshotHash: null })
   })
 
   it('选点、直接讲解与改动讲解都不强制展示代码或配图', async () => {
@@ -61,19 +71,46 @@ describe('学习投递的界面状态', () => {
     expect(explained.modelInput).not.toContain('并给出代码位置')
 
     const changed = await deliver(
-      { type: 'explain_change', devSessionId: 'dev-session', devMessageId: 'dev-message' },
+      { type: 'explain_change', source: 'nova_turn', devSessionId: 'dev-session', devMessageId: 'dev-message' },
       {
         loadTopicTitle: async () => null,
-        loadDevChange: () => ({
+        loadChange: async () => ({
           ok: true as const,
-          sessionTitle: '保存数据',
-          files: ['src/data.ts'],
-          excerpt: '完成保存'
-        })
+          context: {
+            source: { source: 'nova_turn' as const, devSessionId: 'dev-session', devMessageId: 'dev-message' },
+            title: '保存数据', reason: '让保存结果可靠', assistantExcerpt: '完成保存',
+            files: ['src/data.ts'], diffText: '+await save()', hasBeforeSnapshots: true,
+            omittedFileCount: 0, omittedLineCount: 0
+          }
+        }),
+        loadSnapshot: async () => null
       }
     )
     expect(changed.modelInput).toContain('默认不展示代码位置')
     expect(changed.modelInput).toContain('用户追问实现或证据时再给最少必要的位置')
     expect(changed.modelInput).not.toContain('再给出关键代码位置')
+  })
+
+  it('连续追问只在快照变化的第一轮附完整学情', async () => {
+    const snapshots = [
+      { hash: 'hash-a', text: '[学情 · 游标 1 · 以最新一份为准]\n学习者: 会 Java', shouldAttach: true },
+      { hash: 'hash-a', text: '[学情 · 游标 2 · 以最新一份为准]\n学习者: 会 Java', shouldAttach: false },
+      { hash: 'hash-a', text: '[学情 · 游标 3 · 以最新一份为准]\n学习者: 会 Java', shouldAttach: false }
+    ]
+    const changingPorts: LearningDeliveryPorts = {
+      ...ports,
+      loadSnapshot: async () => snapshots.shift() ?? null
+    }
+    const ask = (text: string) => resolveLearningDelivery(JSON.stringify({
+      kind: 'deliver_command', action: { type: 'message', text }
+    }), changingPorts)
+
+    const first = await ask('第一问')
+    const second = await ask('第二问')
+    const third = await ask('第三问')
+    expect(first.modelInput).toContain('学习者: 会 Java')
+    expect(first.snapshotHash).toBe('hash-a')
+    expect(second).toEqual({ displayText: '第二问', modelInput: '第二问', snapshotHash: null })
+    expect(third).toEqual({ displayText: '第三问', modelInput: '第三问', snapshotHash: null })
   })
 })

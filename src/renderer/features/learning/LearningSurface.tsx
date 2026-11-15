@@ -11,6 +11,7 @@ import { useChatStore } from '../../stores/useChatStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { selectSessionIsRunning, useRunStore } from '../../stores/useRunStore'
 import { isTerminalRunStatus } from '../../../shared/run/types'
+import type { LearningDepth } from '../../../shared/learning/profile'
 import {
   AUTO_SCROLL_BOTTOM_THRESHOLD_PX,
   getDistanceFromBottom,
@@ -66,11 +67,26 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
   const userScrolledUpRef = useRef(false)
   const userScrollCooldownUntilRef = useRef(0)
   const lastScrollTopRef = useRef(0)
+  const onboardingDismissedForSessionRef = useRef<string | null>(null)
 
   const hasMessages = messages.length > 0
   // 切会话水合期间消息尚未到达：显示加载态，不能误判为空会话而露出开场引导
   const showConversation = hasMessages && !isSessionLoading
   const isEmptyState = !hasMessages && !isSessionLoading
+
+  // 当前空状态仍展示选项；只把“已经问过”写入全局档案，避免换项目重复询问。
+  useEffect(() => {
+    if (
+      !isEmptyState ||
+      !projection ||
+      projection.profile.onboardingSeen ||
+      onboardingDismissedForSessionRef.current === sessionId
+    ) return
+    onboardingDismissedForSessionRef.current = sessionId
+    void window.api.invoke('learning:dismiss-profile-onboarding', { sessionId }).catch(() => {
+      onboardingDismissedForSessionRef.current = null
+    })
+  }, [isEmptyState, projection, sessionId])
 
   // 滚动跟随状态属于单个会话；不重置会让新会话沿用上一会话的「已上滚」而停在顶部
   useEffect(() => {
@@ -191,12 +207,20 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
     [sendCommand, sessionId]
   )
 
+  const handleSelectBackground = useCallback((background: string, depth: LearningDepth) => {
+    void window.api.invoke('learning:update-profile', {
+      sessionId,
+      update: { background, depth }
+    }).then(() => refresh(sessionId)).catch(() => undefined)
+  }, [refresh, sessionId])
+
   const busy = isGenerating || commandPending
   const visualizationSubmitter = useMemo(() => createLearningVisualizationSubmitter(sessionId), [sessionId])
-  const firstTopic = useMemo(
-    () => (projection && projection.tree.nodes.length > 0 ? firstOutlineTopic(projection.tree) : null),
-    [projection]
-  )
+  const firstTopic = useMemo(() => {
+    if (!projection || projection.tree.nodes.length === 0) return null
+    return projection.tree.nodes.find(node => node.nodeId === projection.project.suggestedNodeId)
+      ?? firstOutlineTopic(projection.tree)
+  }, [projection])
 
   const composer = (
     <LearningComposer
@@ -286,11 +310,15 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
           <div className="w-full flex flex-col items-center pointer-events-none">
             {isEmptyState ? (
               <LearningEmptyState
+                sessionId={sessionId}
                 workspaceRoot={projection?.workspaceRoot ?? null}
                 firstTopic={firstTopic}
+                continueLearning={(projection?.nodeProgress.length ?? 0) > 0}
+                profile={projection?.profile ?? null}
                 disabled={busy}
                 onSelectTopic={handleSelectTopic}
                 onSendMessage={handleSuggestionMessage}
+                onSelectBackground={handleSelectBackground}
               >
                 {composer}
               </LearningEmptyState>

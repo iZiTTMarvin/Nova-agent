@@ -37,6 +37,7 @@ function compileJsonFromEvidence(
       learningGoal: '跟一遍保存路径',
       navDimension: 'key_user_flows',
       parentNodeId: null,
+      concepts: ['数据持久化', 'persistence', '项目私有概念'],
       claims: [
         {
           kind: 'source_fact',
@@ -107,7 +108,43 @@ describe('knowledge skeleton build', () => {
 
     const body = JSON.parse(material?.bodyJson ?? '{}')
     expect(body.claims.some((c: { kind: string }) => c.kind === 'unverified')).toBe(true)
+    expect(body.concepts).toEqual(['数据持久化'])
     await harness.close()
+  })
+
+  it('单主题更新只读取其出处，保留其他主题、层级、关系与最后可用版本', async () => {
+    const { harness, workspace } = await openHarness()
+    try {
+      const builder = new SkeletonKnowledgeBuild()
+      const initial = new EvidenceAwareMockModelClient(evidence => compileJsonFromEvidence(evidence, nodes => {
+        nodes.push({ ...nodes[0], nodeId: 'project-root', title: '项目入口' })
+        nodes[0]!.parentNodeId = 'project-root'
+        nodes[0]!.relatedNodeIds = ['project-root']
+      }))
+      expect((await builder.run({ workspaceRoot: workspace, modelClient: initial, knowledge: harness.knowledge, reader: harness.reader })).ok).toBe(true)
+      const before = await harness.reader.getTreeProjection(workspace)
+      const untouched = await harness.reader.getNodeMaterial(workspace, 'project-root')
+      writeFileSync(join(workspace, 'src/save.ts'), 'export function save(): boolean { return false }\n')
+      const update = new EvidenceAwareMockModelClient(evidence => compileJsonFromEvidence(evidence, nodes => {
+        nodes[0]!.summary = '保存现在返回失败结果'
+      }))
+      const result = await builder.run({ workspaceRoot: workspace, nodeId: 'flow-save', modelClient: update, knowledge: harness.knowledge, reader: harness.reader })
+      expect(result.ok).toBe(true)
+      const after = await harness.reader.getTreeProjection(workspace)
+      expect(after.nodes.map(node => node.nodeId).sort()).toEqual(['flow-save', 'project-root'])
+      expect(after.edges).toEqual(before.edges)
+      expect(after.nodes.find(node => node.nodeId === 'flow-save')).toMatchObject({ summary: '保存现在返回失败结果', parentNodeId: 'project-root' })
+      expect(await harness.reader.getNodeMaterial(workspace, 'project-root')).toEqual(untouched)
+      const prompt = JSON.parse(String(update.calls[0]?.messages[0]?.content)) as { evidenceFragments: { path: string }[] }
+      expect(prompt.evidenceFragments.length).toBeGreaterThan(0)
+      expect(prompt.evidenceFragments.every(fragment => fragment.path === 'src/save.ts')).toBe(true)
+
+      const invalid = new EvidenceAwareMockModelClient(evidence => compileJsonFromEvidence(evidence, nodes => { nodes[0]!.nodeId = 'wrong-topic' }))
+      expect((await builder.run({ workspaceRoot: workspace, nodeId: 'flow-save', modelClient: invalid, knowledge: harness.knowledge, reader: harness.reader })).ok).toBe(false)
+      expect(await harness.reader.getTreeProjection(workspace)).toEqual(after)
+    } finally {
+      await harness.close()
+    }
   })
 
   it('模型返回包裹在 ```json 围栏中且包含四类 claim 时，单次调用直接编译通过', async () => {
@@ -441,7 +478,7 @@ describe('knowledge skeleton build', () => {
   it('超预算输出拒绝发布', () => {
     const huge = 'x'.repeat(LEARNING_MAX_COMPILE_OUTPUT_BYTES + 16)
     expect(() =>
-      parseCompileOutputText(JSON.stringify({ schemaVersion: 1, nodes: [], pad: huge }))
+      parseCompileOutputText(JSON.stringify({ schemaVersion: COMPILE_OUTPUT_SCHEMA_VERSION, nodes: [], pad: huge }))
     ).toThrow(/字节上限/)
   })
 

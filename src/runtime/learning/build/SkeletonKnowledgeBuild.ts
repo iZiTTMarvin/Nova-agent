@@ -18,6 +18,7 @@ import { takeEvidencePrefix, WorkspaceEvidencePort } from '../knowledge/evidence
 import type { EvidenceFragment, EvidencePackage, ProjectLayoutEntry } from '../knowledge/evidence/evidenceTypes'
 import {
   buildCompileRepairUserMessage,
+  COMPILE_OUTPUT_SCHEMA_VERSION,
   parseCompileOutputText,
   type CompileOutput
 } from './compileOutputSchema'
@@ -26,6 +27,8 @@ import type { CompileValidationResult } from '../knowledge/validation/validateCo
 import { serializeNodeBody, type PublishedNodeBody } from '../knowledge/nodeBody'
 import type { ProjectKnowledge } from '../knowledge/ProjectKnowledgeRepository'
 import type { ProjectKnowledgeReader } from '../knowledge/ProjectKnowledgeReader'
+import { LEARNING_CONCEPT_VOCABULARY } from '../../../shared/learning/concepts'
+import type { KnowledgeNodeSummaryView } from '../../../shared/learning/knowledgeProjection'
 
 export type SkeletonBuildFailureCode =
   | 'no_model'
@@ -45,10 +48,13 @@ class BudgetExceededError extends Error {}
 /** 模型端失败（HTTP 5xx、鉴权、限流）；与「输出不合规」是两类失败，必须分开上报。 */
 class ProviderRequestError extends Error {}
 
-function evidencePrompt(fragments: readonly EvidenceFragment[], layout: readonly ProjectLayoutEntry[]): string {
+type TopicIdentity = Pick<KnowledgeNodeSummaryView, 'nodeId' | 'title' | 'summary'>
+
+function evidencePrompt(fragments: readonly EvidenceFragment[], layout: readonly ProjectLayoutEntry[], topic?: TopicIdentity): string {
   return JSON.stringify({
     schemaVersion: 1,
     task: 'skeleton_knowledge_compile',
+    ...(topic ? { updateTopic: topic } : {}),
     evidenceFragments: fragments.map(f => ({
       sourceId: f.sourceId,
       path: f.relativePath,
@@ -59,7 +65,8 @@ function evidencePrompt(fragments: readonly EvidenceFragment[], layout: readonly
     })),
     projectLayout: layout,
     outputContract: {
-      schemaVersion: 1,
+      schemaVersion: COMPILE_OUTPUT_SCHEMA_VERSION,
+      conceptVocabulary: LEARNING_CONCEPT_VOCABULARY,
       nodes: [
         {
           nodeId: 'string',
@@ -68,6 +75,7 @@ function evidencePrompt(fragments: readonly EvidenceFragment[], layout: readonly
           learningGoal: 'string',
           navDimension: 'project_purpose | startup_runtime | module_roles | key_user_flows | data_and_state | design_tradeoffs',
           parentNodeId: 'string | null',
+          concepts: ['从 conceptVocabulary 最多选 3 个；没有适用概念则为空数组'],
           claims: [
             { kind: 'source_fact', text: 'string', sourceIds: ['sourceId'] },
             { kind: 'inference', text: 'string', sourceIds: ['sourceId'], uncertainty: 'string' },
@@ -81,7 +89,9 @@ function evidencePrompt(fragments: readonly EvidenceFragment[], layout: readonly
       ]
     },
     rules: [
+      ...(topic ? [`只更新 updateTopic，nodes 必须只有一个节点且 nodeId 为 ${topic.nodeId}；保留主题范围，不生成其他主题或节点关系`] : []),
       '只有 evidenceFragments 可以作为 source_fact 的出处；projectLayout 只说明项目规模，不能当作事实出处',
+      'concepts 只能使用 conceptVocabulary 中的通用概念，每个主题最多 3 个，不要把项目专名或函数名当概念',
       'source_fact 只能引用 evidenceFragments 中的 sourceId',
       '设计原因无文档时用 inference',
       'inference 必须包含非空的 sourceIds 与 uncertainty（说明推断的不确定性）',
@@ -111,10 +121,11 @@ export function measureSkeletonRequest(model: ModelClient, messages: ChatMessage
 export function packEvidence(
   model: ModelClient,
   evidence: EvidencePackage,
-  budget: number
+  budget: number,
+  topic?: TopicIdentity
 ): { package: EvidencePackage; prompt: string; estimatedTokens: number } {
   const measure = (count: number) => {
-    const prompt = evidencePrompt(evidence.fragments.slice(0, count), evidence.projectLayout)
+    const prompt = evidencePrompt(evidence.fragments.slice(0, count), evidence.projectLayout, topic)
     return { prompt, tokens: measureSkeletonRequest(model, [{ role: 'user', content: prompt }]) }
   }
   let count = 0
@@ -162,6 +173,7 @@ export class SkeletonKnowledgeBuild {
     knowledge: ProjectKnowledge
     reader: ProjectKnowledgeReader
     focusRelativePaths?: readonly string[]
+    nodeId?: string
     expectedCurrentRevision?: string | null
     signal?: AbortSignal
     onProgress?: (stage: LearningBuildStage) => void
@@ -175,13 +187,23 @@ export class SkeletonKnowledgeBuild {
       return { ok: false, code: 'context_too_small', reason: `输入预算 ${budget} 低于下限`, modelCallCount: 0 }
     }
 
+    const tree = params.nodeId ? await params.reader.getTreeProjection(params.workspaceRoot) : null
+    const topic = tree?.nodes.find(node => node.nodeId === params.nodeId)
+    if (params.nodeId && !topic) {
+      return { ok: false, code: 'invalid_output', reason: '找不到要更新的主题', modelCallCount: 0 }
+    }
+    const material = topic ? await params.reader.getNodeMaterial(params.workspaceRoot, topic.nodeId) : null
+    if (topic && !material?.sources.length) {
+      return { ok: false, code: 'invalid_output', reason: '这个主题没有可更新的源码出处', modelCallCount: 0 }
+    }
     params.onProgress?.('collecting')
     const candidates = await this.evidencePort.collectSkeletonEvidence({
       workspaceRoot: params.workspaceRoot,
-      focusRelativePaths: params.focusRelativePaths,
+      focusRelativePaths: material ? material.sources.map(source => source.filePath) : params.focusRelativePaths,
+      restrictToFocus: Boolean(topic),
       signal: params.signal
     })
-    const packed = packEvidence(model, candidates, budget)
+    const packed = packEvidence(model, candidates, budget, topic)
     if (packed.estimatedTokens > budget) {
       return { ok: false, code: 'context_too_small', reason: '固定部分已超出输入预算', modelCallCount: 0 }
     }
@@ -190,7 +212,7 @@ export class SkeletonKnowledgeBuild {
     const current =
       params.expectedCurrentRevision !== undefined
         ? params.expectedCurrentRevision
-        : await params.reader.getCurrentKnowledgeRevision(params.workspaceRoot)
+        : tree?.knowledgeRevision ?? await params.reader.getCurrentKnowledgeRevision(params.workspaceRoot)
 
     params.onProgress?.('analyzing')
     let modelCallCount = 0
@@ -216,7 +238,16 @@ export class SkeletonKnowledgeBuild {
         return { ok: false, code: reason === '大纲输出超出上限' ? 'invalid_output' : 'provider_error', reason, modelCallCount }
       }
       try {
-        const candidate = parseCompileOutputText(text)
+        let candidate = parseCompileOutputText(text)
+        if (topic) {
+          if (candidate.nodes.length !== 1 || candidate.nodes[0]?.nodeId !== topic.nodeId) {
+            throw new Error('单主题更新必须只返回指定主题')
+          }
+          // 局部更新只替换材料；层级和节点关系继续使用当前大纲。
+          candidate = { ...candidate, nodes: candidate.nodes.map(node => ({
+            ...node, parentNodeId: null, prerequisiteNodeIds: [], relatedNodeIds: [], flowNextNodeIds: []
+          })) }
+        }
         params.onProgress?.('validating')
         validation = await validateCompileCandidate({ workspaceRoot: params.workspaceRoot, evidence, output: candidate })
         if (!validation.ok) {
@@ -256,8 +287,9 @@ export class SkeletonKnowledgeBuild {
         learningGoal: node.learningGoal,
         claims: node.claims,
         materialStatus,
-        navDimension: node.navDimension,
-        parentNodeId: node.parentNodeId
+        navDimension: topic ? topic.navDimension : node.navDimension,
+        parentNodeId: topic ? topic.parentNodeId : node.parentNodeId,
+        concepts: node.concepts
       }
       const nodeRevision = createHash('sha256')
         .update(JSON.stringify(body))
@@ -266,7 +298,7 @@ export class SkeletonKnowledgeBuild {
       return {
         nodeId: node.nodeId,
         nodeRevision,
-        title: node.title,
+        title: topic?.title ?? node.title,
         bodyJson: serializeNodeBody(body),
         sourceReceiptIds: validation.nodeSources.get(node.nodeId) ?? []
       }
@@ -300,8 +332,11 @@ export class SkeletonKnowledgeBuild {
           title: n.title,
           bodyJson: n.bodyJson
         })),
-        members: nodePayloads.map(n => ({ nodeId: n.nodeId, nodeRevision: n.nodeRevision })),
-        edges: validation.edges,
+        members: tree ? tree.nodes.map(node => ({
+          nodeId: node.nodeId,
+          nodeRevision: nodePayloads.find(updated => updated.nodeId === node.nodeId)?.nodeRevision ?? node.nodeRevision
+        })) : nodePayloads.map(n => ({ nodeId: n.nodeId, nodeRevision: n.nodeRevision })),
+        edges: tree ? tree.edges : validation.edges,
         sourceReceipts,
         nodeSources: nodePayloads.flatMap(n =>
           n.sourceReceiptIds.map(receiptId => ({

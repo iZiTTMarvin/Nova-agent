@@ -1,5 +1,5 @@
 /** 学习库 schema 版本；与 SessionStore 独立版本化。 */
-export const CURRENT_LEARNING_SCHEMA_VERSION = 5
+export const CURRENT_LEARNING_SCHEMA_VERSION = 8
 
 export const LEARNING_SCHEMA_META_KEY = 'schema_version'
 
@@ -207,5 +207,77 @@ export function learningSchemaV5Statements(): readonly string[] {
     `ALTER TABLE checkpoints ADD COLUMN node_id TEXT`,
     `CREATE INDEX idx_checkpoints_project_node ON checkpoints(project_id, node_id)`,
     `CREATE INDEX idx_learning_observations_project_kind ON learning_observations(project_id, kind, created_at)`
+  ]
+}
+
+/** 全局用户声明与系统轮次结果分层保存；快照只在正常完成时记账。 */
+export function learningSchemaV6Statements(): readonly string[] {
+  return [
+    `CREATE TABLE learner_profile (
+      profile_id INTEGER PRIMARY KEY NOT NULL CHECK (profile_id = 1),
+      background TEXT,
+      goal TEXT,
+      depth TEXT NOT NULL DEFAULT 'default' CHECK (depth IN ('beginner','default','experienced')),
+      onboarding_seen INTEGER NOT NULL DEFAULT 0 CHECK (onboarding_seen IN (0,1)),
+      updated_at INTEGER NOT NULL
+    )`,
+    `CREATE TABLE learning_turn_results (
+      command_id TEXT PRIMARY KEY NOT NULL,
+      session_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      action_type TEXT NOT NULL,
+      node_id TEXT,
+      run_status TEXT NOT NULL CHECK (run_status IN ('completed','failed','cancelled','interrupted')),
+      snapshot_hash TEXT,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (project_id) REFERENCES projects(project_id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX idx_learning_turn_results_project_node
+      ON learning_turn_results(project_id, node_id, run_status)`,
+    `CREATE INDEX idx_learning_turn_results_session_created
+      ON learning_turn_results(session_id, created_at)`,
+    `ALTER TABLE learning_cursors ADD COLUMN last_snapshot_hash TEXT`
+  ]
+}
+
+/** 开发改动先形成候选，主进程核对真实出处后才呈现过期。 */
+export function learningSchemaV7Statements(): readonly string[] {
+  return [
+    `CREATE TABLE learning_source_changes (
+      project_id TEXT NOT NULL,
+      dev_message_id TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (project_id, dev_message_id, file_path),
+      FOREIGN KEY (project_id) REFERENCES projects(project_id) ON DELETE CASCADE
+    )`,
+    `CREATE TABLE learning_stale_candidates (
+      project_id TEXT NOT NULL,
+      node_id TEXT NOT NULL,
+      dev_message_id TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (project_id, node_id, dev_message_id, file_path),
+      FOREIGN KEY (project_id) REFERENCES projects(project_id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX idx_learning_stale_candidates_project_node
+      ON learning_stale_candidates(project_id, node_id)`
+  ]
+}
+
+/** 概念按项目聚合，跨项目只读理解记录；清除项目不会污染其他项目。 */
+export function learningSchemaV8Statements(): readonly string[] {
+  return [
+    `CREATE TABLE learner_concept_mastery (
+      project_id TEXT NOT NULL,
+      concept TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('understanding_observed','needs_clarification')),
+      source_assessment_id TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (project_id, concept),
+      FOREIGN KEY (project_id) REFERENCES projects(project_id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX idx_learner_concept_mastery_global
+      ON learner_concept_mastery(concept, state, project_id)`
   ]
 }

@@ -82,6 +82,8 @@ import { resolveToDataUrl } from './imageResolve'
 import { registerBuiltinTools } from './registerBuiltinTools'
 import { resolveSessionAgentBinding } from './sessionAgentBinding/resolveSessionAgentBinding'
 import { assertLearningModuleAvailable } from './learningModuleGate'
+import { noteLearningCompaction } from '../../learning/LearningUsageDiagnostics'
+import { getLearningProgressOrNull } from '../../learning/LearningDbHost'
 import { getVisualizationStoreFor } from '../../services/VisualizationStoreHost'
 import { loadDiagnosticState, saveDiagnosticState } from './diagnosticPersistence'
 import { isReadablePlanInWorkspace } from '../../../runtime/plans'
@@ -460,6 +462,12 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
     toolDialectOverride: persistedConfig?.toolDialect,
     promptCacheKey,
     onIdleSettled,
+    onCompaction: () => {
+      if (session.mode !== 'learn') return
+      noteLearningCompaction(sessionId)
+      const progress = getLearningProgressOrNull()
+      if (progress) void progress.invalidateSnapshot(sessionId).catch(() => undefined)
+    },
     reasoningEffort: session.reasoningEffortOverride,
     permissionMode: session.permissionMode,
     permissionManager,

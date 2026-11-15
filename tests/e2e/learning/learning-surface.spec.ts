@@ -293,7 +293,7 @@ test.describe('学习表面主路径', () => {
     expect(nova.pageErrors).toEqual([])
   })
 
-  test('返回开发恢复原会话与草稿，学懂这次改动回到学习', async ({ nova }) => {
+  test('开发无学习入口，学习侧最近改动保留原会话与草稿', async ({ nova }) => {
     test.setTimeout(150_000)
     const devWorkspace = await nova.createSession('default')
     const devSessionId = devWorkspace.currentSessionId
@@ -313,7 +313,7 @@ test.describe('学习表面主路径', () => {
     expect(backWorkspace.currentSessionId).toBe(devSessionId)
     expect(backWorkspace.currentMode).toBe('default')
 
-    // 确实改过代码的开发回复才有「学懂这次改动」入口
+    // 开发回复不再提供学习入口，改动只从学习侧列表进入
     nova.provider.enqueue(
       {
         kind: 'tool',
@@ -329,19 +329,24 @@ test.describe('学习表面主路径', () => {
 
     const assistantMessage = nova.page.getByRole('article', { name: 'Message from assistant' }).last()
     await assistantMessage.hover()
-    const learnEntry = assistantMessage.getByRole('button', { name: '学懂这次改动' })
+    await expect(assistantMessage.getByRole('button', { name: '学懂这次改动' })).toHaveCount(0)
+
+    await nova.page.getByRole('button', { name: '学习' }).first().click()
+    const learnEntry = nova.page.getByRole('region', { name: '最近的改动' })
+      .getByRole('button', { name: /改一下保存入口/ })
     await expect(learnEntry).toBeVisible()
 
     // 教练回合在点击时即发起：响应必须先入队
     nova.provider.enqueue({ kind: 'text', text: 'DEV_LINK_COACH_REPLY' })
     await learnEntry.click()
 
-    // 进入学习表面并自动发起讲解回合
+    // 学习侧选中改动后立即发起讲解回合
     await expect(nova.page.getByLabel('学习提问')).toBeVisible()
     const switchedWorkspace = await nova.getWorkspace()
     expect(switchedWorkspace.currentSessionId).toBe(learnSessionId)
     await expect(nova.page.getByText('DEV_LINK_COACH_REPLY', { exact: false })).toBeVisible()
     await waitLearnTurnSettled(nova, learnSessionId)
+    expect(JSON.stringify(nova.provider.requests.at(-1)?.body)).toContain('change-log.md')
 
     // 用户气泡是一句短话：不带指令、摘录或会话 id
     const lastBubble = learningMain(nova).getByRole('article', { name: 'Message from user' }).last()
@@ -443,6 +448,10 @@ test.describe('学习表面主路径', () => {
     await pane.getByRole('button', { name: '生成大纲' }).click()
     await expect(outlineTopicRow(pane, '应用如何启动')).toBeVisible({ timeout: 60_000 })
     await expect(pane.getByRole('heading', { name: '模块职责' })).toBeVisible()
+    const recentChanges = pane.locator('.learning-outline__changes')
+    await recentChanges.locator('summary').click()
+    await expect(recentChanges.getByText('还没有可讲解的改动。先在开发模式改一点代码，再来这里看。')).toBeVisible()
+    await recentChanges.locator('summary').click()
     // 部分推断的主题带 ≈ 标记
     await expect(pane.getByLabel('部分内容是推断').first()).toBeVisible()
     // 右上 ⋯ 菜单只有重新生成

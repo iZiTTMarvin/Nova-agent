@@ -3,6 +3,7 @@ import { parseKnowledgeClaims } from '../../../shared/learning/knowledgeClaim'
 import type { LearningNavDimensionId } from '../../../shared/learning/navigation'
 import { LEARNING_NAV_DIMENSIONS } from '../../../shared/learning/navigation'
 import type { KnowledgeNodeMaterialStatus } from '../../../shared/learning/knowledgeProjection'
+import { normalizeLearningConcepts } from '../../../shared/learning/concepts'
 
 export interface PublishedNodeBody {
   readonly summary: string
@@ -11,6 +12,7 @@ export interface PublishedNodeBody {
   readonly materialStatus: KnowledgeNodeMaterialStatus
   readonly navDimension: LearningNavDimensionId | null
   readonly parentNodeId: string | null
+  readonly concepts: readonly string[]
 }
 
 export function serializeNodeBody(body: PublishedNodeBody): string {
@@ -30,7 +32,8 @@ export function parsePublishedNodeBody(bodyJson: string): PublishedNodeBody {
     claims: parseKnowledgeClaims(raw.claims ?? []),
     materialStatus: (raw.materialStatus as KnowledgeNodeMaterialStatus) ?? 'unverified',
     navDimension,
-    parentNodeId: typeof raw.parentNodeId === 'string' ? raw.parentNodeId : null
+    parentNodeId: typeof raw.parentNodeId === 'string' ? raw.parentNodeId : null,
+    concepts: normalizeLearningConcepts(Array.isArray(raw.concepts) ? raw.concepts : [])
   }
 }
 

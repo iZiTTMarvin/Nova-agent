@@ -25,6 +25,87 @@ function bashArgs(command: string): string {
 }
 
 describe('planToolResultSupersession', () => {
+  function learningContextResult(
+    nodeId: string | null,
+    page = 0,
+    outlineNodes: readonly { nodeId: string; title: string }[] = []
+  ): string {
+    return JSON.stringify({
+      status: 'ok',
+      nodeId,
+      outlineNodes,
+      material: nodeId === null ? null : { bodyPage: page, bodySlice: 'material' }
+    })
+  }
+
+  it('learning_context 按结果中的实际主题和页码覆盖，参数可省略 nodeId', () => {
+    const messages: ChatMessage[] = [
+      asst('lc1', 'learning_context', JSON.stringify({ page: 0 })),
+      tool('lc1', learningContextResult('node-a')),
+      asst('lc2', 'learning_context', JSON.stringify({ nodeId: 'node-a', page: 0 })),
+      tool('lc2', learningContextResult('node-a'))
+    ]
+    const plan = planToolResultSupersession(messages)
+    expect(plan.get('lc1')).toBe('idempotent_snapshot')
+    expect(plan.has('lc2')).toBe(false)
+  })
+
+  it('learning_context 不同主题或页码互不覆盖', () => {
+    const messages: ChatMessage[] = [
+      asst('lc1', 'learning_context', JSON.stringify({})),
+      tool('lc1', learningContextResult('node-a', 0)),
+      asst('lc2', 'learning_context', JSON.stringify({ page: 1 })),
+      tool('lc2', learningContextResult('node-a', 1)),
+      asst('lc3', 'learning_context', JSON.stringify({ nodeId: 'node-b' })),
+      tool('lc3', learningContextResult('node-b', 0))
+    ]
+    expect(planToolResultSupersession(messages).size).toBe(0)
+  })
+
+  it('learning_context 不带大纲的新结果不能覆盖带大纲的旧结果', () => {
+    const outline = [{ nodeId: 'node-a', title: '主题 A' }]
+    const messages: ChatMessage[] = [
+      asst('lc1', 'learning_context', JSON.stringify({ includeOutline: true })),
+      tool('lc1', learningContextResult('node-a', 0, outline)),
+      asst('lc2', 'learning_context', JSON.stringify({})),
+      tool('lc2', learningContextResult('node-a'))
+    ]
+    expect(planToolResultSupersession(messages).size).toBe(0)
+  })
+
+  it('learning_context 完整大纲仍由同主题同页的新完整大纲覆盖', () => {
+    const outline = [{ nodeId: 'node-a', title: '主题 A' }]
+    const messages: ChatMessage[] = [
+      asst('lc1', 'learning_context', JSON.stringify({ includeOutline: true })),
+      tool('lc1', learningContextResult('node-a', 0, outline)),
+      asst('lc2', 'learning_context', JSON.stringify({ includeOutline: true })),
+      tool('lc2', learningContextResult('node-a', 0, outline))
+    ]
+    const plan = planToolResultSupersession(messages)
+    expect(plan.get('lc1')).toBe('idempotent_snapshot')
+    expect(plan.has('lc2')).toBe(false)
+  })
+
+  it('learning_context 结果结构无法确认时不参与覆盖', () => {
+    const messages: ChatMessage[] = [
+      asst('lc1', 'learning_context', JSON.stringify({})),
+      tool('lc1', '{invalid'),
+      asst('lc2', 'learning_context', JSON.stringify({})),
+      tool('lc2', JSON.stringify({ status: 'ok', outlineNodes: [] }))
+    ]
+    expect(planToolResultSupersession(messages).size).toBe(0)
+  })
+
+  it('learning_context 较晚失败结果不覆盖较早成功结果', () => {
+    const messages: ChatMessage[] = [
+      asst('lc1', 'learning_context', JSON.stringify({})),
+      tool('lc1', learningContextResult('node-a')),
+      asst('lc2', 'learning_context', JSON.stringify({})),
+      tool('lc2', '工具执行失败: 学习存储不可用')
+    ]
+    expect(planToolResultSupersession(messages).size).toBe(0)
+  })
+
   it('exact_duplicate：两次相同 read(file_path=a)，第一次被标记', () => {
     const messages: ChatMessage[] = [
       asst('r1', 'read', readArgs()),

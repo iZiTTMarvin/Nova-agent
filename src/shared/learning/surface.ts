@@ -3,6 +3,18 @@ import type {
   KnowledgeTreeProjectionView
 } from './knowledgeProjection'
 import type { LearningAssessVerdict } from './rubric'
+import type { LearningProfile } from './profile'
+
+export interface LearningMisconceptionView {
+  readonly nodeId: string
+  readonly summary: string
+}
+
+export interface LearningProjectProgressView {
+  readonly suggestedNodeId: string | null
+  readonly missingPrerequisiteNodeIds: readonly string[]
+  readonly misconceptions: readonly LearningMisconceptionView[]
+}
 
 export type LearningCheckpointUiState =
   | 'awaiting_answer'
@@ -48,16 +60,22 @@ export type LearningBuildFailureReason =
  * 大纲生成状态，由主进程调度器唯一写入。成功后回到 idle，是否已有大纲看 tree.nodes。
  * paused.autoResume 表示前台任务结束后会自动续接。
  */
-export type LearningBuildState =
+export type LearningBuildState = (
   | { readonly status: 'idle' }
   | { readonly status: 'queued' }
   | { readonly status: 'running'; readonly stage: LearningBuildStage }
   | { readonly status: 'paused'; readonly autoResume: boolean }
   | { readonly status: 'failed'; readonly reason: LearningBuildFailureReason; readonly detail?: string }
+) & { readonly nodeId?: string }
 
 export type LearningSourceResult =
   | { readonly ok: true; readonly filePath: string; readonly startLine: number; readonly text: string; readonly changed: boolean }
   | { readonly ok: false; readonly reason: 'missing' | 'denied' | 'unavailable'; readonly message: string }
+
+export interface LearningTopicStartView {
+  readonly messageId: string
+  readonly nodeId: string
+}
 
 export interface LearningSurfaceProjection {
   readonly sessionId: string
@@ -70,9 +88,11 @@ export interface LearningSurfaceProjection {
   readonly currentCheckpointId: string | null
   /** 本会话全部核对问题，按创建时间升序。 */
   readonly questions: readonly LearningQuestionView[]
-  /** 由「选主题」产生的用户消息 id，界面渲染为主题分隔线。 */
-  readonly topicStartMessageIds: readonly string[]
+  /** 由「选主题」产生的用户消息与主题编号，界面按编号取当前大纲标题。 */
+  readonly topicStarts: readonly LearningTopicStartView[]
   readonly nodeProgress: readonly LearningNodeProgressView[]
+  readonly project: LearningProjectProgressView
+  readonly profile: LearningProfile
   readonly build: LearningBuildState
   readonly tree: KnowledgeTreeProjectionView
 }

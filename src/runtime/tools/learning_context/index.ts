@@ -22,7 +22,11 @@ export function createLearningContextTool(
       type: 'object',
       properties: {
         nodeId: { type: 'string' },
-        page: { type: 'integer' }
+        page: { type: 'integer' },
+        includeOutline: {
+          type: 'boolean',
+          description: 'Include the complete outline only when it is explicitly needed.'
+        }
       }
     },
     async execute(args, context) {
@@ -46,7 +50,8 @@ export function createLearningContextTool(
           workspaceRoot: workingDir,
           sessionId,
           nodeId,
-          page
+          page,
+          includeOutline: args.includeOutline === true
         })
         return { success: true, output: JSON.stringify(view) }
       } catch (error) {

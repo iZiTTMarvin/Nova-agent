@@ -6,7 +6,10 @@ import {
   learningSchemaV2Statements,
   learningSchemaV3Statements,
   learningSchemaV4Statements,
-  learningSchemaV5Statements
+  learningSchemaV5Statements,
+  learningSchemaV6Statements,
+  learningSchemaV7Statements,
+  learningSchemaV8Statements
 } from './schema'
 
 export { CURRENT_LEARNING_SCHEMA_VERSION, LEARNING_SCHEMA_META_KEY } from './schema'
@@ -45,7 +48,10 @@ const SCHEMA_VERSION_STEPS: readonly {
   { version: 2, statements: learningSchemaV2Statements },
   { version: 3, statements: learningSchemaV3Statements },
   { version: 4, statements: learningSchemaV4Statements },
-  { version: 5, statements: learningSchemaV5Statements }
+  { version: 5, statements: learningSchemaV5Statements },
+  { version: 6, statements: learningSchemaV6Statements },
+  { version: 7, statements: learningSchemaV7Statements },
+  { version: 8, statements: learningSchemaV8Statements }
 ]
 
 function setStoredVersion(db: BetterSqlite3.Database, version: number): void {

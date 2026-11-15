@@ -38,6 +38,8 @@ import {
 } from '../../../shared/commands'
 import { executePlanCommand } from '../commands/executePlanCommand'
 import type { MessageBlock, Mode, PermissionMode } from '../../../shared/session/types'
+import { isDevelopmentMode } from '../../../shared/session/mode'
+import { resolveLearningDeliveryOutcome } from '../../learning/LearningDelivery'
 import { extractTextFromSerializableContent, generateSessionTitleFromText } from '../../../runtime/sessions/types'
 import { isTerminalRunStatus, type SubagentRelayTrigger } from '../../../shared/run/types'
 import type { SubagentRelayAdmission } from '../../../runtime/subagents'
@@ -201,6 +203,7 @@ export interface SendAgentMessageLearningDeliveryParams {
     readonly commandId: string
     readonly displayText: string
     readonly modelInput: string
+    readonly snapshotHash: string | null
   }
   content?: never
   userMessageId?: never
@@ -667,31 +670,40 @@ export async function sendAgentMessage(
     if (userAppend.ok && userAppend.status === 'already_exists') {
       // 崩溃窗口：append 返回 already_exists 但 turn 未建 run 时，
       // 按是否已绑定到既有 run 来决定是否跳过执行
-      const isBoundToRun = (): boolean => {
-        // (a) 已完成的 turn 在 assistant 消息上持久化了投递事实
-        const completedBound = session.messages.some((m): boolean => {
+      const boundRunKind = (): ReturnType<typeof resolveLearningDeliveryOutcome> | 'active' | null => {
+        const boundAssistant = [...session.messages].reverse().find(m => {
           if (m.role !== 'assistant') return false
           const msg = m as { userDelivery?: { userMessageId: string } }
           return msg.userDelivery?.userMessageId === turnUserMessageId
         })
-        if (completedBound) return true
-        // (b) 在途 turn 的 turnDraft.userDelivery
+        if (boundAssistant) {
+          const message = boundAssistant as { interrupted?: boolean; isError?: boolean }
+          const messageOutcome = message.interrupted ? 'interrupted' : message.isError ? 'failed' : 'completed'
+          const boundRun = runCoordinator.listSnapshotsForSession(params.sessionId)
+            .find(snapshot => snapshot.messageId === boundAssistant.id)
+          if (boundRun && !isTerminalRunStatus(boundRun.status)) return 'active'
+          return boundRun ? resolveLearningDeliveryOutcome(messageOutcome, boundRun) : messageOutcome
+        }
         const activeSnapshots = runCoordinator.listSnapshotsForSession(params.sessionId)
         const draftBound = activeSnapshots.some(
           snap =>
             !isTerminalRunStatus(snap.status) &&
             snap.turnDraft?.userDelivery?.userMessageId === turnUserMessageId
         )
-        return draftBound
+        return draftBound ? 'active' : null
       }
-      if (isBoundToRun()) {
-        // 同一 userMessageId 已绑定既有 run（已完成或在途）：重复提交不再执行；
-        // 学习交付意图若此前因崩溃未标记完成，补标 delivered 以免阻塞后续 resume。
-        if (trustedDelivery) {
+      const boundKind = boundRunKind()
+      if (boundKind && (!trustedDelivery || boundKind === 'completed' || boundKind === 'active')) {
+        // 已完成的重复投递只补对账；在途轮次不能提前记为已学或已送达。
+        if (trustedDelivery && boundKind !== 'active') {
           const progress = (await import('../../learning/LearningDbHost')).getLearningProgressOrNull()
           if (progress) {
-            const { markLearningDeliveryComplete } = await import('../../learning/LearningHost')
-            await markLearningDeliveryComplete(progress, trustedDelivery.commandId).catch(() => undefined)
+            const { settleLearningDelivery } = await import('../../learning/LearningHost')
+            await settleLearningDelivery(progress, {
+              commandId: trustedDelivery.commandId,
+              outcome: boundKind,
+              snapshotHash: trustedDelivery.snapshotHash
+            }).catch(() => undefined)
           }
         }
         console.info(`[AgentTurnService] already_exists 且已绑定，跳过重复执行: userMessageId=${turnUserMessageId}`)
@@ -761,6 +773,7 @@ export async function sendAgentMessage(
   // 执行前销毁上一轮 idle loop：否则其空闲压缩计时器会在本轮执行中提交，抢跑压缩版本号
   retireIdleLoopForSession(params.sessionId)
 
+  let turnResult: Awaited<ReturnType<AgentTurnExecutor['execute']>>
   try {
     // @ 文件引用：模型侧任务注入提示行（用户消息落盘保持纯净）
     let modelTask: string | ContentBlock[] = sendContent
@@ -769,7 +782,7 @@ export async function sendAgentMessage(
       if (refs.length > 0) modelTask = buildFileReferencePrefix(refs) + modelTask
     }
 
-    await turnExecutor.execute({
+    turnResult = await turnExecutor.execute({
       agentLoop: loopForRun,
       task: modelTask,
       route: turnRoute,
@@ -793,6 +806,16 @@ export async function sendAgentMessage(
         // incomplete 轮次同样已结束（被停止策略截断），对话内容照样值得固化
         if (outcome.status === 'completed' || outcome.status === 'incomplete') {
           onUserTurnCompleteForExtract(params.sessionId, projectPath)
+        }
+        if (outcome.status === 'completed' && isDevelopmentMode(capturedMode) && turnUserMessageId) {
+          const userMessageId = turnUserMessageId
+          void import('../../learning/LearningSourceChangeHost')
+            .then(({ recordDevelopmentTurnChanges }) => recordDevelopmentTurnChanges({
+              workspaceRoot: capturedWorkspaceRoot,
+              sessionId: capturedSessionId,
+              userMessageId
+            }))
+            .catch(error => console.error('[AgentTurnService] 记录学习出处改动失败:', error))
         }
       },
       onCleanup: (context) => {
@@ -821,10 +844,15 @@ export async function sendAgentMessage(
   if (trustedDelivery) {
     const progress = (await import('../../learning/LearningDbHost')).getLearningProgressOrNull()
     if (progress) {
-      const { markLearningDeliveryComplete } = await import('../../learning/LearningHost')
-      // 轮次已结束：标记失败只让 outbox 留在 pending，不能把整轮已成功的回执变失败
+      const { settleLearningDelivery } = await import('../../learning/LearningHost')
+      const outcome = resolveLearningDeliveryOutcome(turnResult.outcome.status, runCoordinator.getSnapshot(runRefs.runId))
+      // 只有 completed 记账快照并点亮选主题进度；其他终态保留待恢复意图。
       try {
-        await markLearningDeliveryComplete(progress, trustedDelivery.commandId)
+        await settleLearningDelivery(progress, {
+          commandId: trustedDelivery.commandId,
+          outcome,
+          snapshotHash: trustedDelivery.snapshotHash
+        })
       } catch (error) {
         console.error(
           `[AgentTurnService] 学习交付完成标记失败，留待 resume 续接 commandId=${trustedDelivery.commandId}:`,
@@ -893,7 +921,8 @@ function handleEntryLock(params: SendAgentMessageParams): boolean {
       learningHandoff: {
         kind: 'delivery',
         commandId: params.trustedLearningDelivery.commandId,
-        modelInput: params.trustedLearningDelivery.modelInput
+        modelInput: params.trustedLearningDelivery.modelInput,
+        snapshotHash: params.trustedLearningDelivery.snapshotHash
       }
     })
   } else if (isPublicUserMessageParams(params)) {
@@ -1011,7 +1040,8 @@ export function fromSteeringMessage(msg: SteeringMessage): SendAgentMessageParam
         userMessageId: msg.userMessageId ?? '',
         commandId: msg.learningHandoff.commandId,
         displayText: msg.content,
-        modelInput: msg.learningHandoff.modelInput
+        modelInput: msg.learningHandoff.modelInput,
+        snapshotHash: msg.learningHandoff.snapshotHash
       }
     }
   }

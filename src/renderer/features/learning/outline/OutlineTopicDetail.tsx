@@ -38,6 +38,8 @@ interface OutlineTopicDetailProps {
   sessionId: string
   node: KnowledgeNodeSummaryView
   onBack: () => void
+  onUpdate: () => void
+  updatePending: boolean
 }
 
 interface ParsedNodeBody {
@@ -71,7 +73,7 @@ interface SourceState {
   readonly result: LearningSourceResult | null
 }
 
-export function OutlineTopicDetail({ sessionId, node, onBack }: OutlineTopicDetailProps): React.ReactElement {
+export function OutlineTopicDetail({ sessionId, node, onBack, onUpdate, updatePending }: OutlineTopicDetailProps): React.ReactElement {
   const [materialState, setMaterialState] = useState<LearningNodeMaterialResult | 'loading' | null>('loading')
   const [expandedReceiptId, setExpandedReceiptId] = useState<string | null>(null)
   const [sourceState, setSourceState] = useState<SourceState | null>(null)
@@ -101,7 +103,7 @@ export function OutlineTopicDetail({ sessionId, node, onBack }: OutlineTopicDeta
           setMaterialState({ ok: false, message: error instanceof Error ? error.message : String(error) })
         }
       })
-  }, [sessionId, node.nodeId])
+  }, [sessionId, node.nodeId, node.nodeRevision])
 
   const material = materialState !== 'loading' && materialState?.ok ? materialState.material : null
   const body = useMemo(() => (material ? parseBody(material.bodyJson) : null), [material])
@@ -200,6 +202,13 @@ export function OutlineTopicDetail({ sessionId, node, onBack }: OutlineTopicDeta
           items={[{ label: LEARNING_DETAIL_EDIT_IN_DEV, onClick: handleEditInDev }]}
         />
       </div>
+
+      {(node.materialStatus === 'stale' || material?.materialStatus === 'stale') && (
+        <div className="learning-detail__state">
+          <p role="note">出处代码已变化。</p>
+          <Button label="更新这个主题" variant="secondary" size="sm" isDisabled={updatePending || materialState === 'loading'} onClick={onUpdate} />
+        </div>
+      )}
 
       {materialState === 'loading' && (
         <p className="learning-detail__state" role="status">{LEARNING_OUTLINE_LOADING}</p>

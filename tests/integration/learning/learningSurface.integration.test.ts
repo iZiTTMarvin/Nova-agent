@@ -108,11 +108,19 @@ describe('learning surface projection', () => {
   it('质疑保留原评估并记为待复核', async () => {
     const { harness, workspace } = await openHarness()
 
+    await harness.knowledge.publishVersion({
+      workspaceRoot: workspace, knowledgeRevision: 'rev-dispute', parentRevision: null,
+      inputFingerprint: 'fp-dispute', expectedCurrentRevision: null,
+      nodes: [{ nodeId: 'node-dispute', nodeRevision: 'nr-dispute', title: '设计取舍', bodyJson: '{"summary":"设计取舍","claims":[]}' }],
+      members: [{ nodeId: 'node-dispute', nodeRevision: 'nr-dispute' }]
+    })
+
     await harness.progress.saveCheckpoint({
       workspaceRoot: workspace,
       sessionId: 'sess-dispute',
       runId: 'run-dispute',
       checkpointId: 'ckpt-dispute',
+      nodeId: 'node-dispute',
       cursorVersion: await cursorOf(harness, workspace, 'sess-dispute'),
       question: '这段实现为什么这样写？',
       rubricJson: JSON.stringify({
@@ -147,6 +155,7 @@ describe('learning surface projection', () => {
       })
     })
     const assessed = await harness.progress.getSurface(workspace, 'sess-dispute')
+    expect(assessed.project.misconceptions).toEqual([{ nodeId: 'node-dispute', summary: '还可以再确认代价' }])
     const assessmentId = assessed.questions[0]?.assessment?.assessmentId
     expect(assessmentId).toBeTruthy()
 
@@ -160,6 +169,9 @@ describe('learning surface projection', () => {
 
     const disputed = await harness.progress.getSurface(workspace, 'sess-dispute')
     expect(disputed.questions[0]?.assessment).toMatchObject({ assessmentId, verdict: 'needs_clarification', disputed: true })
+    expect(disputed.nodeProgress).toEqual([{ nodeId: 'node-dispute', state: 'pending_review' }])
+    expect(disputed.project.misconceptions).toEqual([])
+    expect((await harness.progress.getSnapshot(workspace, 'sess-dispute')).text).not.toContain('还可以再确认代价')
 
     // 质疑不存在的评估：stale 拒绝
     const receipt = await harness.progress.applyCommand(
@@ -375,8 +387,9 @@ describe('learning surface projection', () => {
     surface = await harness.progress.getSurface(workspace, sessionId)
     expect(surface.currentCheckpointId).toBe('ckpt-b')
     expect(surface.questions.map(q => [q.checkpointId, q.state])).toEqual([['ckpt-a', 'superseded'], ['ckpt-b', 'awaiting_answer']])
-    // 两次选主题各对应一条主题分隔线，顺序与命令一致
-    expect(surface.topicStartMessageIds).toHaveLength(2)
+    // 两次选主题各对应一条带主题编号的分隔线，顺序与命令一致
+    expect(surface.topicStarts.map(start => start.nodeId)).toEqual(['node-a', 'node-b'])
+    expect(surface.topicStarts.every(start => start.messageId.length > 0)).toBe(true)
 
     await harness.close()
   })
@@ -629,7 +642,7 @@ describe('learning surface projection', () => {
             factReferences: []
           })
         })
-        await harness.progress.markOutboxDelivered(commandId)
+        await harness.progress.completeDelivery({ commandId, outcome: 'completed' })
         cursors.set(sessionId, cursorVersion + 3)
       }
     }
@@ -725,9 +738,17 @@ describe('learning surface projection', () => {
     }
     expect(context.status).toBe('ok')
     expect(context.nodeId).toBeNull()
-    expect(context.outlineNodes).toEqual([
-      { nodeId: 'node-flow', title: '请求链路' },
-      { nodeId: 'node-legacy', title: '旧状态模块' }
+    expect(context.outlineNodes).toEqual([])
+
+    const withOutline = (await harness.progress.getLearningContext({
+      workspaceRoot: workspace,
+      sessionId,
+      page: 0,
+      includeOutline: true
+    })) as typeof context
+    expect(withOutline.outlineNodes).toEqual([
+      { nodeId: 'node-flow', title: '请求链路', state: 'none' },
+      { nodeId: 'node-legacy', title: '旧状态模块', state: 'none' }
     ])
 
     await expect(
@@ -842,6 +863,100 @@ describe('learning surface projection', () => {
       })
     ).rejects.toThrow(/nodeId 不属于当前有效大纲/)
 
+    await harness.close()
+  })
+
+  it('只有正常完成的选主题轮次点亮进度，快照、档案与分层清除重启后仍一致', async () => {
+    const opened = await openHarness()
+    let harness = opened.harness
+    const workspace = opened.workspace
+    const otherWorkspace = join(tempDir, 'ws-other')
+    const sessionId = 'sess-progress'
+    await harness.profile.update({ background: '大三，会 Java', goal: '答辩', depth: 'beginner' })
+    await harness.knowledge.publishVersion({
+      workspaceRoot: workspace,
+      knowledgeRevision: 'rev-progress',
+      parentRevision: null,
+      inputFingerprint: 'fp-progress',
+      expectedCurrentRevision: null,
+      nodes: [
+        {
+          nodeId: 'node-entry', nodeRevision: 'nr-entry', title: '入口',
+          bodyJson: '{"summary":"入口","learningGoal":"入口","claims":[]}'
+        },
+        {
+          nodeId: 'node-next', nodeRevision: 'nr-next', title: '下一步',
+          bodyJson: '{"summary":"下一步","learningGoal":"下一步","claims":[]}'
+        }
+      ],
+      members: [
+        { nodeId: 'node-entry', nodeRevision: 'nr-entry' },
+        { nodeId: 'node-next', nodeRevision: 'nr-next' }
+      ],
+      edges: [
+        { fromNodeId: 'node-entry', toNodeId: 'node-next', edgeKind: 'flow_next' },
+        { fromNodeId: 'node-next', toNodeId: 'node-entry', edgeKind: 'prerequisite' }
+      ]
+    })
+
+    const selected = await harness.progress.applyCommand(command(
+      sessionId,
+      await cursorOf(harness, workspace, sessionId),
+      { type: 'select_node', nodeId: 'node-entry' }
+    ))
+    expect(selected.ok).toBe(true)
+    const selectedSnapshot = await harness.progress.getSnapshot(workspace, sessionId)
+    expect(selectedSnapshot.shouldAttach).toBe(true)
+    await harness.progress.completeDelivery({ commandId: (await harness.progress.getPendingOutbox(sessionId))!.command_id, outcome: 'failed', snapshotHash: selectedSnapshot.hash })
+    expect((await harness.progress.getSurface(workspace, sessionId)).nodeProgress).toEqual([])
+    expect((await harness.progress.getSnapshot(workspace, sessionId)).shouldAttach).toBe(true)
+
+    await harness.progress.completeDelivery({
+      commandId: (await harness.progress.getPendingOutbox(sessionId))!.command_id,
+      outcome: 'completed',
+      snapshotHash: selectedSnapshot.hash
+    })
+    let surface = await harness.progress.getSurface(workspace, sessionId)
+    expect(surface.nodeProgress).toEqual([{ nodeId: 'node-entry', state: 'explained' }])
+    expect(surface.project.suggestedNodeId).toBe('node-next')
+    expect(surface.profile).toMatchObject({ background: '大三，会 Java', goal: '答辩', depth: 'beginner' })
+
+    await harness.progress.applyCommand(command(sessionId, await cursorOf(harness, workspace, sessionId), { type: 'message', text: '第一问' }))
+    const first = await harness.progress.getSnapshot(workspace, sessionId)
+    expect(first.shouldAttach).toBe(true)
+    await harness.progress.completeDelivery({
+      commandId: (await harness.progress.getPendingOutbox(sessionId))!.command_id,
+      outcome: 'completed', snapshotHash: first.hash
+    })
+    await harness.progress.applyCommand(command(sessionId, await cursorOf(harness, workspace, sessionId), { type: 'message', text: '第二问' }))
+    const unchangedSnapshot = await harness.progress.getSnapshot(workspace, sessionId)
+    expect(unchangedSnapshot.shouldAttach).toBe(false)
+    await harness.progress.invalidateSnapshot(sessionId)
+    const compactedSnapshot = await harness.progress.getSnapshot(workspace, sessionId)
+    expect(compactedSnapshot.shouldAttach).toBe(true)
+    expect(compactedSnapshot.hash).toBe(unchangedSnapshot.hash)
+    await harness.progress.completeDelivery({
+      commandId: (await harness.progress.getPendingOutbox(sessionId))!.command_id,
+      outcome: 'completed', snapshotHash: compactedSnapshot.hash
+    })
+    await harness.progress.applyCommand(command(sessionId, await cursorOf(harness, workspace, sessionId), { type: 'message', text: '第三问' }))
+    expect((await harness.progress.getSnapshot(workspace, sessionId)).shouldAttach).toBe(false)
+
+    await harness.close()
+    harness = await createLearningDbHarness(join(tempDir, 'learning.db'))
+    surface = await harness.progress.getSurface(workspace, sessionId)
+    expect(surface.nodeProgress).toEqual([{ nodeId: 'node-entry', state: 'explained' }])
+    expect((await harness.progress.getSurface(otherWorkspace, 'sess-other')).profile.background).toBe('大三，会 Java')
+    expect((await harness.progress.getSurface(otherWorkspace, 'sess-other')).nodeProgress).toEqual([])
+
+    await harness.progress.clearProjectRecords(workspace)
+    expect((await harness.progress.getSurface(workspace, sessionId)).nodeProgress).toEqual([])
+    expect((await harness.progress.getSurface(workspace, sessionId)).profile.background).toBe('大三，会 Java')
+    expect((await harness.progress.getSurface(otherWorkspace, 'sess-other')).profile.background).toBe('大三，会 Java')
+    await harness.profile.clear()
+    expect((await harness.progress.getSurface(otherWorkspace, 'sess-other')).profile).toMatchObject({
+      background: null, goal: null, depth: 'default'
+    })
     await harness.close()
   })
 })

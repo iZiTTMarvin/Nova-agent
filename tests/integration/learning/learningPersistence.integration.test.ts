@@ -4,8 +4,14 @@ import { tmpdir } from 'os'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   CURRENT_LEARNING_SCHEMA_VERSION,
-  LEARNING_SCHEMA_META_KEY
+  LEARNING_SCHEMA_META_KEY,
+  learningSchemaV1Statements,
+  learningSchemaV2Statements,
+  learningSchemaV3Statements,
+  learningSchemaV4Statements,
+  learningSchemaV5Statements
 } from '../../../src/runtime/learning/storage/schema'
+import { deriveProjectId } from '../../../src/runtime/learning/storage/workerCommand'
 import { createLearningDbHarness, learningWorkerJs } from './learningTestHarness'
 import type { LearningCommand } from '../../../src/shared/learning/command'
 
@@ -95,6 +101,45 @@ describe('learning persistence integration', () => {
     db.close()
     expect(row?.user_message_id.length).toBeGreaterThan(0)
     expect(JSON.parse(row?.payload_json ?? '{}').text).toBe('来自数据库')
+  })
+
+  it('旧版学习库保留游标并迁移出档案与轮次结果结构', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'nova-learning-migrate-'))
+    const dbPath = join(tempDir, 'learning.db')
+    const workspace = join(tempDir, 'ws')
+    const Database = (await import('better-sqlite3')).default
+    const db = new Database(dbPath)
+    for (const statements of [
+      learningSchemaV1Statements,
+      learningSchemaV2Statements,
+      learningSchemaV3Statements,
+      learningSchemaV4Statements,
+      learningSchemaV5Statements
+    ]) {
+      for (const sql of statements()) db.exec(sql)
+    }
+    db.prepare(`INSERT INTO schema_meta (key, value) VALUES (?, '5')`).run(LEARNING_SCHEMA_META_KEY)
+    db.prepare(`INSERT INTO projects (
+      project_id, workspace_path, workspace_path_hash, clear_generation, created_at, updated_at
+    ) VALUES (?, ?, ?, 0, 1, 1)`).run(deriveProjectId(workspace), workspace, deriveProjectId(workspace))
+    db.prepare(`INSERT INTO learning_cursors (
+      session_id, project_id, cursor_version, selected_node_id, clear_generation, updated_at
+    ) VALUES ('sess-old', ?, 7, 'node-old', 0, 1)`).run(deriveProjectId(workspace))
+    db.close()
+
+    const harness = await createLearningDbHarness(dbPath)
+    const surface = await harness.progress.getSurface(workspace, 'sess-old')
+    expect(surface.cursorVersion).toBe(7)
+    expect(surface.selectedNodeId).toBe('node-old')
+    expect(surface.profile.depth).toBe('default')
+    const migrated = new Database(dbPath, { readonly: true })
+    const cursorColumns = migrated.prepare(`PRAGMA table_info(learning_cursors)`).all() as { name: string }[]
+    expect(cursorColumns.some(column => column.name === 'last_snapshot_hash')).toBe(true)
+    expect(migrated.prepare(`SELECT value FROM schema_meta WHERE key = ?`).get(LEARNING_SCHEMA_META_KEY)).toEqual({
+      value: String(CURRENT_LEARNING_SCHEMA_VERSION)
+    })
+    migrated.close()
+    await harness.close()
   })
 
   it('未来 schema 拒绝写入', async () => {

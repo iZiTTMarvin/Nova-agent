@@ -10,6 +10,11 @@ import { existsSync } from 'fs'
 import { isAbsolute, resolve } from 'path'
 import { promisify } from 'util'
 import type {
+  LearningChangeContext,
+  LearningChangeResult,
+  LearningChangeSummary
+} from '../../shared/learning/changes'
+import type {
   GitStatusSummary,
   GitBranchListResult,
   GitBranchIssue,
@@ -367,4 +372,96 @@ export async function createGitBranchAndSwitch(
     created: true,
     summary: await getGitStatus(workspaceRoot)
   }
+}
+
+const GIT_CHANGE_MAX_FILES = 20
+const GIT_CHANGE_MAX_FILE_LINES = 240
+const GIT_CHANGE_MAX_TOTAL_LINES = 1_200
+
+/** 学习侧只读提交列表；非仓库与未安装 Git 都按无来源处理。 */
+export async function listRecentGitChanges(workspaceRoot: string): Promise<LearningChangeSummary[]> {
+  if (await ensureRepository(workspaceRoot)) return []
+  const result = await runGit([
+    'log', '-30', '--format=%x1e%H%x1f%cI%x1f%s', '--name-only', '--no-renames', '--relative', '--', '.'
+  ], workspaceRoot)
+  if (!result.ok) return []
+  const changes: LearningChangeSummary[] = []
+  for (const record of result.stdout.split('\x1e').slice(1)) {
+    const lines = record.split(/\r?\n/)
+    const [sha, committedAt, subject] = (lines.shift() ?? '').split('\x1f')
+    if (!sha || !/^[0-9a-f]{40}$/i.test(sha)) continue
+    const files = new Set(lines.map(line => line.trim()).filter(Boolean))
+    changes.push({
+      source: { source: 'git_commit', sha: sha.toLowerCase() },
+      title: (subject || `${sha.slice(0, 8)} 的提交`).slice(0, 160),
+      createdAt: Date.parse(committedAt) || 0,
+      fileCount: files.size,
+      hasCompleteDiff: true
+    })
+  }
+  return changes
+}
+
+/** 固定子命令读取提交差异；提交号与路径都作为 execFile 参数传递。 */
+export async function loadGitLearningChange(
+  workspaceRoot: string,
+  requestedSha: string
+): Promise<LearningChangeResult> {
+  if (!/^[0-9a-f]{7,40}$/i.test(requestedSha)) return { ok: false, message: 'Git 提交号无效' }
+  if (await ensureRepository(workspaceRoot)) return { ok: false, message: '当前工作区不是 Git 仓库' }
+  const resolved = await runGit(['rev-parse', '--verify', `${requestedSha}^{commit}`], workspaceRoot)
+  const sha = resolved.ok ? resolved.stdout.trim().toLowerCase() : ''
+  if (!/^[0-9a-f]{40}$/.test(sha)) return { ok: false, message: '找不到这次 Git 提交' }
+  const [metadata, fileList] = await Promise.all([
+    runGit(['show', '-s', '--format=%H%x1f%cI%x1f%s%x1f%B', sha], workspaceRoot),
+    runGit(['-c', 'core.quotepath=false', 'diff-tree', '--root', '--no-commit-id', '--name-only', '-r', '-z', '--relative', sha, '--', '.'], workspaceRoot)
+  ])
+  if (!metadata.ok || !fileList.ok) return { ok: false, message: '读取 Git 提交失败' }
+  const [, , subject, ...body] = metadata.stdout.trimEnd().split('\x1f')
+  const files = [...new Set(fileList.stdout.split('\0').filter(Boolean))]
+  const contextFiles = files.slice(0, 200)
+  const parts: string[] = []
+  let omittedFileCount = Math.max(0, files.length - contextFiles.length)
+  let omittedLineCount = 0
+  let totalLines = 0
+  let hasBeforeSnapshots = true
+
+  for (const filePath of contextFiles) {
+    if (parts.length >= GIT_CHANGE_MAX_FILES || totalLines >= GIT_CHANGE_MAX_TOTAL_LINES) {
+      omittedFileCount++
+      continue
+    }
+    const patch = await runGit([
+      'show', '--format=', '--no-color', '--no-ext-diff', '--no-renames', '--relative', '--unified=3', sha, '--', `:(literal)${filePath}`
+    ], workspaceRoot)
+    if (!patch.ok) {
+      omittedFileCount++
+      hasBeforeSnapshots = false
+      continue
+    }
+    if (!patch.stdout.trim()) continue
+    const lines = patch.stdout.replace(/\r\n/g, '\n').split('\n')
+    const available = Math.min(GIT_CHANGE_MAX_FILE_LINES, GIT_CHANGE_MAX_TOTAL_LINES - totalLines)
+    const shown = lines.slice(0, available)
+    const omitted = Math.max(0, lines.length - shown.length)
+    omittedLineCount += omitted
+    totalLines += shown.length
+    if (omitted > 0) {
+      shown.push(`… 此文件还有 ${omitted} 行差异未展示`)
+      totalLines++
+    }
+    parts.push(shown.join('\n'))
+  }
+  const context: LearningChangeContext = {
+    source: { source: 'git_commit', sha },
+    title: (subject || `${sha.slice(0, 8)} 的提交`).slice(0, 160),
+    reason: (body.join('\x1f').trim() || subject || '').slice(0, 400),
+    assistantExcerpt: '',
+    files: contextFiles,
+    diffText: parts.join('\n\n'),
+    hasBeforeSnapshots,
+    omittedFileCount,
+    omittedLineCount
+  }
+  return { ok: true, context }
 }

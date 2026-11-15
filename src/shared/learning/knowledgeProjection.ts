@@ -34,10 +34,21 @@ export interface KnowledgeNodeSourceView {
   readonly snippetHash: string
 }
 
+export interface LearningSourceCheck {
+  readonly nodeId: string
+  readonly receiptId: string
+  readonly filePath: string
+  readonly startLine: number
+  readonly endLine: number
+  readonly snippetHash: string
+  readonly hasChangeCandidate: boolean
+}
+
 export interface KnowledgeNodeMaterialView {
   readonly nodeId: string
   readonly nodeRevision: string
   readonly title: string
   readonly bodyJson: string
+  readonly materialStatus: KnowledgeNodeMaterialStatus
   readonly sources: readonly KnowledgeNodeSourceView[]
 }

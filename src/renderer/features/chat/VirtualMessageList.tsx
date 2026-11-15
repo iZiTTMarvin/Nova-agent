@@ -41,8 +41,6 @@ export interface VirtualMessageListProps {
   isPausedForUserInput: boolean
   pausedMessageId: string | null
   pendingPlanReview: PendingPlanReview | null
-  /** 缺省表示当前会话不提供「学懂这次改动」 */
-  onLearnChange?: (messageId: string) => void
 }
 
 function renderMessageRow(
@@ -100,7 +98,6 @@ function renderMessageRow(
       onTurnProcessOpenChange={onTurnProcessOpenChange}
       isPausedForInput={isPausedForUserInput && msg.id === pausedMessageId}
       pendingPlanReview={pendingPlanReviewForRow}
-      {...(props.onLearnChange ? { onLearnChange: props.onLearnChange } : {})}
     />
   )
 }

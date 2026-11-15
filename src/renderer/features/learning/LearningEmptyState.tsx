@@ -3,27 +3,37 @@
  * 其余作为普通消息发送。输入区通过 children 插在标题与建议之间。
  */
 import { Button } from '@astryxdesign/core/Button'
+import type { LearningDepth, LearningProfile } from '../../../shared/learning/profile'
 import {
   LEARNING_START_SUGGESTIONS,
   learningEmptyStateTitle,
   learningTopicSuggestion
 } from './learningCopy'
+import { RecentChanges } from './RecentChanges'
 
 interface LearningEmptyStateProps {
+  sessionId: string
   workspaceRoot: string | null
   firstTopic: { readonly nodeId: string; readonly title: string } | null
+  continueLearning: boolean
+  profile: LearningProfile | null
   disabled: boolean
   onSelectTopic: (nodeId: string) => void
   onSendMessage: (text: string) => void
+  onSelectBackground: (background: string, depth: LearningDepth) => void
   children: React.ReactNode
 }
 
 export function LearningEmptyState({
+  sessionId,
   workspaceRoot,
   firstTopic,
+  continueLearning,
+  profile,
   disabled,
   onSelectTopic,
   onSendMessage,
+  onSelectBackground,
   children
 }: LearningEmptyStateProps): React.ReactElement {
   const messageSuggestions = firstTopic ? LEARNING_START_SUGGESTIONS.slice(1) : LEARNING_START_SUGGESTIONS
@@ -31,10 +41,19 @@ export function LearningEmptyState({
     <div className="learning-empty w-full flex flex-col items-center">
       <h2 className="learning-empty__title">{learningEmptyStateTitle(workspaceRoot)}</h2>
       {children}
+      {profile && !profile.onboardingSeen && (
+        <div className="learning-empty__profile" aria-label="可选的学习背景">
+          <span>可以告诉我你的基础（只问这一次）</span>
+          <Button label="我是编程新手" variant="ghost" size="sm" onClick={() => onSelectBackground('编程新手', 'beginner')} />
+          <Button label="我会一些编程" variant="ghost" size="sm" onClick={() => onSelectBackground('会一些编程', 'default')} />
+          <Button label="我有项目开发基础" variant="ghost" size="sm" onClick={() => onSelectBackground('有项目开发基础', 'experienced')} />
+        </div>
+      )}
+      <RecentChanges sessionId={sessionId} disabled={disabled} />
       <div className="learning-empty__suggestions">
         {firstTopic && (
           <Button
-            label={learningTopicSuggestion(firstTopic.title)}
+            label={learningTopicSuggestion(firstTopic.title, continueLearning)}
             variant="secondary"
             size="sm"
             isDisabled={disabled}

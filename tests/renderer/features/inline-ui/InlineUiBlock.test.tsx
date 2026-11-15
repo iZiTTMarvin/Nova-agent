@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import React from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, renderDom, waitFor, type DomRenderResult } from '../../../unit/renderer/renderDom'
 import { InlineUiBlock } from '../../../../src/renderer/features/inline-ui/InlineUiBlock'
+import { readInlineUiUsage, recordInlineUiShown } from '../../../../src/renderer/features/inline-ui/inlineUiDiagnostics'
+import type { InlineUiNode } from '../../../../src/renderer/features/inline-ui/inlineUiLanguage'
 import { InlineUiScope, type InlineUiScopeValue } from '../../../../src/renderer/features/inline-ui/InlineUiScope'
 import { claimInterfaceState } from '../../../../src/renderer/lib/interfaceStateOutbox'
 import { MarkdownRenderer } from '../../../../src/renderer/features/chat/MarkdownRenderer'
 import { VisualizationMessageContext } from '../../../../src/renderer/features/visualization/VisualizationMessageContext'
 import type { VisualizationSubmitOutcome } from '../../../../src/renderer/features/visualization/visualizationMessages'
+import { parseLearningAction } from '../../../../src/shared/learning/command'
 
 const CODE = 'root = Card([Stat("吞吐", $v + "x"), Button("加一", @Set($v, $v + 1)), Button("复原", @Reset(), "secondary")], "吞吐估算")\n$v = 2'
 const ASK_CODE = 'root = Button("问", @AskNova("瓶颈", "现在卡在哪？"))'
@@ -39,7 +42,7 @@ const clickButton = (container: HTMLElement, label: string): void => {
 
 describe('InlineUiBlock', () => {
   let view: DomRenderResult | null = null
-  afterEach(() => { view?.unmount(); view = null })
+  afterEach(() => { view?.unmount(); view = null; vi.restoreAllMocks() })
 
   it('同作用域、同代码卸载再挂载后变量恢复', () => {
     view = renderDom(wrap('s1:m1:0'))
@@ -48,6 +51,32 @@ describe('InlineUiBlock', () => {
     view.unmount()
     view = renderDom(wrap('s1:m1:0'))
     expect(view.container.textContent).toContain('3x')
+  })
+
+  it('本机使用记录按组件类型计数，同一块重渲染不重复累计', () => {
+    const before = readInlineUiUsage().card?.shown ?? 0
+    view = renderDom(wrap('usage:m1:0'))
+    expect(readInlineUiUsage().card?.shown).toBe(before + 1)
+    view.render(wrap('usage:m1:0'))
+    expect(readInlineUiUsage().card?.shown).toBe(before + 1)
+  })
+
+  it('饼图可读取，整棵组件树只写一次聚合计数', () => {
+    const beforePie = readInlineUiUsage().pie?.shown ?? 0
+    const beforeStat = readInlineUiUsage().stat?.shown ?? 0
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    const tree: InlineUiNode = {
+      type: 'col',
+      children: [
+        { type: 'pie', items: [{ label: '甲', value: 1, display: '1' }], donut: false, unit: null },
+        { type: 'stat', label: '一', value: '1', tone: 'neutral', hint: null },
+        { type: 'stat', label: '二', value: '2', tone: 'neutral', hint: null }
+      ]
+    }
+    recordInlineUiShown('usage:aggregate:0', tree)
+    expect(readInlineUiUsage().pie?.shown).toBe(beforePie + 1)
+    expect(readInlineUiUsage().stat?.shown).toBe(beforeStat + 2)
+    expect(setItem).toHaveBeenCalledTimes(1)
   })
 
   it('作用域不同时互不影响', () => {
@@ -86,12 +115,58 @@ describe('InlineUiBlock', () => {
     expect(view.container.querySelector('.inline-ui--animate')).toBeNull()
   })
 
-  it('流式中 root 还没写出时显示占位，完成后仍无效才回退为代码块', () => {
-    view = renderDom(wrap('s4:m1:0', 'a = Text("x")', false))
+  it('最终解析失败时隐藏脚本并提供带位置的修复出口', async () => {
+    const sent: string[] = []
+    const submitter = async (text: string): Promise<VisualizationSubmitOutcome> => {
+      sent.push(text)
+      return { status: 'sent' as const }
+    }
+    const invalid = 'root = Flow([{title: "未闭合"}'
+    view = renderDom(wrap('s4:m1:0', invalid, false, submitter))
     expect(view.container.querySelector('.inline-ui--pending')).not.toBeNull()
     expect(view.container.querySelector('[data-testid="fallback"]')).toBeNull()
-    view.render(wrap('s4:m1:0', 'a = Text("x")', true))
-    expect(view.container.querySelector('[data-testid="fallback"]')).not.toBeNull()
+    view.render(wrap('s4:m1:0', invalid, true, submitter))
+    expect(view.container.querySelector('[data-testid="fallback"]')).toBeNull()
+    expect(view.container.querySelector('.inline-ui--failed')?.textContent).toContain('第 1 行')
+    const source = view.container.querySelector('.inline-ui__failure-source')
+    expect(source?.hasAttribute('open')).toBe(false)
+    expect(readInlineUiUsage().flow?.failed).toBeGreaterThan(0)
+    clickButton(view.container, '让 Nova 重画')
+    await waitFor(() => sent.length === 1)
+    expect(sent[0]).toContain('第 1 行')
+    expect(sent[0]).toContain('括号或字符串没有闭合')
+    expect(sent[0]).toContain(invalid)
+  })
+
+  it('同一段正文的多个组件中，修复消息准确携带损坏脚本', async () => {
+    const sent: string[] = []
+    const invalid = 'root = Card([Text("第二个组件")'
+    view = renderDom(
+      <VisualizationMessageContext.Provider value={async text => { sent.push(text); return { status: 'sent' } }}>
+        <InlineUiScope.Provider value={scopeOf('repair:message:0')}>
+          <MarkdownRenderer content={`\`\`\`openui\nroot = Text("第一个组件")\n\`\`\`\n\n\`\`\`openui\n${invalid}\n\`\`\``} />
+        </InlineUiScope.Provider>
+      </VisualizationMessageContext.Provider>
+    )
+    await waitFor(() => view!.container.querySelector('.inline-ui--failed') !== null)
+    clickButton(view.container, '让 Nova 重画')
+    await waitFor(() => sent.length === 1)
+    expect(sent[0]).toContain(invalid)
+    expect(sent[0]).not.toContain('第 1 个小组件')
+  })
+
+  it('长脚本的修复消息仍在学习命令预算内并保留脚本开头', async () => {
+    const invalid = `root = Card([\n// ${'x'.repeat(9_000)}`
+    const sent: string[] = []
+    view = renderDom(wrap('long-repair:m:0', invalid, true, async text => {
+      parseLearningAction({ type: 'message', text })
+      sent.push(text)
+      return { status: 'sent' }
+    }))
+    clickButton(view.container, '让 Nova 重画')
+    await waitFor(() => sent.length === 1)
+    expect(sent[0]).toContain('root = Card([')
+    expect(sent[0]).toContain('\n…\n```')
   })
 
   it('滑块在流式中禁用', () => {

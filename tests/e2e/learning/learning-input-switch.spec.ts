@@ -1,0 +1,37 @@
+import { expect, test } from '../fixtures/nova'
+import { createLearnSession, learningEmptyHeading, waitLearnTurnSettled } from './learningFlow'
+
+test('学习输入框选择 @ 文件并把引用交给真实发送链', async ({ nova }) => {
+  const sessionId = await createLearnSession(nova)
+  const input = nova.page.getByLabel('学习提问')
+  await input.fill('@e2e-marker')
+  const option = nova.page.getByRole('option', { name: /e2e-marker\.txt/ })
+  await expect(option).toBeVisible()
+  await input.press('Enter')
+  await expect(input).toContainText('@e2e-marker.txt')
+  await input.press('End')
+  await input.pressSequentially(' 这个文件在流程里有什么用？')
+  nova.provider.enqueue({ kind: 'text', text: 'FILE_REFERENCE_DONE' })
+  await nova.page.getByRole('button', { name: '发送' }).click()
+  await waitLearnTurnSettled(nova, sessionId)
+  const request = nova.provider.requests.at(-1)
+  expect(JSON.stringify(request?.body)).toContain('[用户引用了文件：e2e-marker.txt')
+  expect(JSON.stringify(request?.body)).toContain('这个文件在流程里有什么用？')
+  await expect(nova.page.getByText('FILE_REFERENCE_DONE', { exact: false })).toBeVisible()
+})
+
+test('Ctrl+Alt+L 在开发和学习之间往返并保留各自会话', async ({ nova }) => {
+  await createLearnSession(nova)
+  const devButton = nova.page.getByRole('button', { name: '开发', exact: true })
+  const learnButton = nova.page.getByRole('button', { name: '学习', exact: true })
+  await expect(devButton).toHaveAttribute('title', /Ctrl\+Alt\+L/)
+  await expect(learnButton).toHaveAttribute('title', /Ctrl\+Alt\+L/)
+  await nova.page.keyboard.press('Control+Alt+L')
+  await expect(learnButton).toBeEnabled()
+  await expect(devButton).toBeDisabled()
+  await expect(learningEmptyHeading(nova)).toHaveCount(0)
+  await nova.page.keyboard.press('Control+Alt+L')
+  await expect(learnButton).toBeDisabled()
+  await expect(devButton).toBeEnabled()
+  await expect(learningEmptyHeading(nova)).toBeVisible()
+})

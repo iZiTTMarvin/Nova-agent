@@ -474,6 +474,17 @@ const SidebarSessions = React.memo(function SidebarSessions() {
   const sidebarActiveSessionId = resolveSidebarActiveSessionId(sessions, currentSessionId)
   const surface: 'dev' | 'learn' = currentMode === 'learn' ? 'learn' : 'dev'
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || !event.altKey || event.shiftKey) return
+      if (event.key.toLowerCase() !== 'l' || !currentProject) return
+      event.preventDefault()
+      void (currentMode === 'learn' ? switchToDevSurface() : switchToLearningSurface())
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [currentMode, currentProject])
+
   // 项目分组派生：会话抽屉按面过滤（§20.2）
   const rootSessions = listSidebarSessionsForSurface(sessions, surface)
   const projectGroups = useMemo(() => {
@@ -835,7 +846,7 @@ const SidebarSessions = React.memo(function SidebarSessions() {
                 className={`sidebar-surface-switch__btn${surface === 'dev' ? ' sidebar-surface-switch__btn--active' : ''}`}
                 aria-pressed={surface === 'dev'}
                 disabled={!currentProject || surface === 'dev'}
-                title="开发"
+                title="开发（Ctrl+Alt+L 切换开发/学习）"
                 onClick={() => void switchToDevSurface()}
               >
                 <CodeIcon size={14} />
@@ -846,7 +857,7 @@ const SidebarSessions = React.memo(function SidebarSessions() {
                 className={`sidebar-surface-switch__btn${surface === 'learn' ? ' sidebar-surface-switch__btn--active' : ''}`}
                 aria-pressed={surface === 'learn'}
                 disabled={!currentProject || surface === 'learn'}
-                title="学习"
+                title="学习（Ctrl+Alt+L 切换开发/学习）"
                 onClick={() => void switchToLearningSurface()}
               >
                 <BookIcon size={14} />

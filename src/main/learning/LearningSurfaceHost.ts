@@ -5,25 +5,42 @@ import type {
 } from '../../shared/learning/surface'
 import { parseLearningCommand } from '../../shared/learning/command'
 import type { LearningCommand, LearningCommandReceipt } from '../../shared/learning/command'
-import { extractChangedFilePaths } from '../../shared/learning/devChangeFiles'
-import type { LearningDeliveryPorts, LearningDevChangeResult } from './LearningDelivery'
+import {
+  parseLearningProfileUpdate,
+  type LearningProfile
+} from '../../shared/learning/profile'
+import type { LearningDeliveryPorts } from './LearningDelivery'
+import {
+  listNovaLearningChanges,
+  loadNovaLearningChange
+} from './LearningChangeHost'
 import type { LearningProgress } from '../../runtime/learning/progress/LearningProgress'
 import type { ProjectKnowledgeReader } from '../../runtime/learning/knowledge/ProjectKnowledgeReader'
 import type { SendAgentMessageDeps } from '../agent/turn/AgentTurnService'
 import { getSessionStore } from '../services/SessionStoreHost'
 import {
   ensureLearningDatabaseReady,
+  getLearnerProfileOrNull,
   getLearningKnowledgeReaderOrNull,
   getLearningProgressOrNull
 } from './LearningDbHost'
-import { isDevelopmentMode } from '../../shared/session/mode'
+import type {
+  LearningChangeResult,
+  LearningChangeSource,
+  LearningChangeSummary
+} from '../../shared/learning/changes'
+import { listRecentGitChanges, loadGitLearningChange } from '../services/gitService'
 import { submitLearningCommandTurn } from './LearningHost'
 import { cancelLearningBuild, getLearningBuildState, requestLearningBuild, setLearningBuildChangedListener } from './LearningKnowledgeHost'
 import { readKnowledgeSource } from '../../runtime/learning/knowledge/evidence/WorkspaceEvidencePort'
 import type { ModelClient } from '../../runtime/model/ModelClient'
+import { applySourceStalenessCached, invalidateSourceStaleness, isNodeSourceStale } from './LearningSourceStaleness'
+import { recordLearningTopicSelection } from './LearningUsageDiagnostics'
 
 let surfaceRevision = 0
 let broadcaster: ((sessionId: string | null, workspaceRoot: string) => void) | null = null
+const changeListCache = new Map<string, { expiresAt: number; value: Promise<LearningChangeSummary[]> }>()
+const CHANGE_LIST_CACHE_MS = 5_000
 
 export function setLearningSurfaceBroadcaster(fn: ((sessionId: string | null, workspaceRoot: string) => void) | null): void {
   broadcaster = fn
@@ -39,6 +56,13 @@ export function notifyLearningSurfaceChanged(sessionId: string): void {
   surfaceRevision += 1
   const session = getSessionStore().loadMetadata(sessionId)
   if (session) broadcaster?.(sessionId, session.workspaceRoot)
+}
+
+export function notifyLearningWorkspaceChanged(workspaceRoot: string): void {
+  surfaceRevision += 1
+  changeListCache.delete(workspaceRoot)
+  invalidateSourceStaleness(workspaceRoot)
+  broadcaster?.(null, workspaceRoot)
 }
 
 function requireLearnSession(sessionId: string): { sessionId: string; workspaceRoot: string } {
@@ -89,10 +113,12 @@ export async function loadLearningSurface(sessionId: string): Promise<LearningSu
     selectedNodeId: surface.selectedNodeId,
     currentCheckpointId: surface.currentCheckpointId,
     questions: surface.questions,
-    topicStartMessageIds: surface.topicStartMessageIds,
+    topicStarts: surface.topicStarts,
     nodeProgress: surface.nodeProgress,
+    project: surface.project,
+    profile: surface.profile,
     build: getLearningBuildState(workspaceRoot),
-    tree
+    tree: await applySourceStalenessCached(workspaceRoot, tree)
   }
 }
 
@@ -108,81 +134,72 @@ export async function loadLearningNodeMaterial(
       return { ok: false, message: '学习数据库未就绪' }
     }
     const material = await reader.getNodeMaterial(workspaceRoot, nodeId.trim())
+    if (material && await isNodeSourceStale(workspaceRoot, material.nodeId)) {
+      return { ok: true, material: { ...material, materialStatus: 'stale' } }
+    }
     return { ok: true, material }
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   }
 }
 
-function extractText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  const parts: string[] = []
-  for (const block of content) {
-    if (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text') {
-      const text = (block as { text?: unknown }).text
-      if (typeof text === 'string') parts.push(text)
-    }
-  }
-  return parts.join('\n')
-}
-
-/**
- * 校验开发改动来源并推导改动文件：会话真实存在、是开发会话、同一工作区、消息是助手回复。
- * 改动文件只从该消息持久化的写入/编辑记录推导，不接受 Renderer 自报。
- */
+/** 保留同一来源校验入口；实际内容只从检查点清单与备份读取。 */
 export function verifyDevLinkReference(
   workspaceRoot: string,
   devSessionId: string,
   devMessageId: string
-): LearningDevChangeResult {
-  const store = getSessionStore()
-  const devSession = store.loadMetadata(devSessionId)
-  if (!devSession || devSession.kind !== 'primary') {
-    return { ok: false, message: '找不到这次改动所在的开发会话' }
-  }
-  if (!isDevelopmentMode(devSession.mode)) {
-    return { ok: false, message: '这条回复不在开发会话里' }
-  }
-  if (devSession.workspaceRoot !== workspaceRoot) {
-    return { ok: false, message: '这次改动不属于当前项目' }
-  }
-  const detail = store.load(devSessionId)
-  const message = detail?.messages.find(item => item.id === devMessageId)
-  if (!detail || !message) {
-    return { ok: false, message: '找不到这条开发回复' }
-  }
-  if (message.role !== 'assistant') {
-    return { ok: false, message: '这条消息不是开发回复' }
-  }
-  const files = extractChangedFilePaths(message.blocks)
-  if (files.length === 0) {
-    return { ok: false, message: '这条回复没有改过代码' }
-  }
-  return {
-    ok: true,
-    sessionTitle: detail.title ?? null,
-    files,
-    excerpt: extractText(message.content).slice(0, 600)
-  }
+): LearningChangeResult {
+  return loadNovaLearningChange(workspaceRoot, devSessionId, devMessageId)
 }
 
-function createDeliveryPorts(workspaceRoot: string): LearningDeliveryPorts {
+async function loadChange(workspaceRoot: string, source: LearningChangeSource): Promise<LearningChangeResult> {
+  if (source.source === 'nova_turn') {
+    return loadNovaLearningChange(workspaceRoot, source.devSessionId, source.devMessageId)
+  }
+  return loadGitLearningChange(workspaceRoot, source.sha)
+}
+
+function createDeliveryPorts(workspaceRoot: string, sessionId: string): LearningDeliveryPorts {
   return {
     loadTopicTitle: async (nodeId) => {
       const reader = getLearningKnowledgeReaderOrNull()
       const material = reader ? await reader.getNodeMaterial(workspaceRoot, nodeId) : null
       return material?.title ?? null
     },
-    loadDevChange: (devSessionId, devMessageId) =>
-      verifyDevLinkReference(workspaceRoot, devSessionId, devMessageId)
+    loadChange: source => loadChange(workspaceRoot, source),
+    loadSnapshot: async () => (await requireProgress()).getSnapshot(workspaceRoot, sessionId),
+    recordTopicSelection: async (nodeId, commandId) => {
+      const repeat = await (await requireProgress()).getTopicRepeat(workspaceRoot, sessionId, nodeId, commandId)
+      await recordLearningTopicSelection({ sessionId, commandId, ...repeat })
+    }
+  }
+}
+
+export async function listLearningChanges(sessionId: string): Promise<LearningChangeSummary[]> {
+  const { workspaceRoot } = requireLearnSession(sessionId)
+  const cached = changeListCache.get(workspaceRoot)
+  if (cached && cached.expiresAt > Date.now()) return cached.value
+  const value = (async () => {
+    const [nova, git] = await Promise.all([
+      Promise.resolve().then(() => listNovaLearningChanges(workspaceRoot)),
+      listRecentGitChanges(workspaceRoot)
+    ])
+    return [...nova, ...git].sort((a, b) => b.createdAt - a.createdAt).slice(0, 30)
+  })()
+  changeListCache.set(workspaceRoot, { expiresAt: Date.now() + CHANGE_LIST_CACHE_MS, value })
+  try {
+    return await value
+  } catch (error) {
+    changeListCache.delete(workspaceRoot)
+    throw error
   }
 }
 
 /** 接纳即返回；进度与结果经 learning:surface-changed 通知 Renderer 重新拉取投影。 */
-export function startLearningBuild(sessionId: string, model: ModelClient | null): void {
+export function startLearningBuild(sessionId: string, model: ModelClient | null, nodeId?: string): void {
   const { workspaceRoot } = requireLearnSession(sessionId)
-  requestLearningBuild(workspaceRoot, model)
+  if (nodeId !== undefined && (typeof nodeId !== 'string' || !nodeId.trim())) throw new Error('主题编号无效')
+  requestLearningBuild(workspaceRoot, model, nodeId?.trim())
 }
 
 export function stopLearningBuild(sessionId: string): void {
@@ -215,11 +232,14 @@ export async function submitLearningSurfaceCommand(
   const command = parseLearningCommand(input.command)
   const { workspaceRoot } = requireLearnSession(sessionId)
   const scoped: LearningCommand = { ...command, sessionId }
-  const ports = createDeliveryPorts(workspaceRoot)
+  const ports = createDeliveryPorts(workspaceRoot, sessionId)
 
   // 改动来源在落库前校验：不合法的来源不应推进游标或留下交付意图
   if (scoped.action.type === 'explain_change') {
-    const verified = ports.loadDevChange(scoped.action.devSessionId, scoped.action.devMessageId)
+    const source: LearningChangeSource = scoped.action.source === 'nova_turn'
+      ? { source: 'nova_turn', devSessionId: scoped.action.devSessionId, devMessageId: scoped.action.devMessageId }
+      : { source: 'git_commit', sha: scoped.action.sha }
+    const verified = await ports.loadChange(source)
     if (!verified.ok) return { ok: false, code: 'invalid', message: verified.message }
   }
 
@@ -236,4 +256,37 @@ export async function submitLearningSurfaceCommand(
   } finally {
     notifyLearningSurfaceChanged(sessionId)
   }
+}
+
+async function requireProfile() {
+  await ensureLearningDatabaseReady()
+  const profile = getLearnerProfileOrNull()
+  if (!profile) throw new Error('学习数据库未就绪')
+  return profile
+}
+
+export async function updateLearningProfile(sessionId: string, input: unknown): Promise<LearningProfile> {
+  requireLearnSession(sessionId)
+  const updated = await (await requireProfile()).update(parseLearningProfileUpdate(input))
+  notifyLearningSurfaceChanged(sessionId)
+  return updated
+}
+
+export async function clearLearningProfile(sessionId: string): Promise<LearningProfile> {
+  requireLearnSession(sessionId)
+  const cleared = await (await requireProfile()).clear()
+  notifyLearningSurfaceChanged(sessionId)
+  return cleared
+}
+
+export async function dismissLearningProfileOnboarding(sessionId: string): Promise<void> {
+  requireLearnSession(sessionId)
+  await (await requireProfile()).dismissOnboarding()
+}
+
+export async function clearLearningProjectProgress(sessionId: string): Promise<void> {
+  const { workspaceRoot } = requireLearnSession(sessionId)
+  await (await requireProgress()).clearProjectRecords(workspaceRoot)
+  surfaceRevision += 1
+  broadcaster?.(null, workspaceRoot)
 }

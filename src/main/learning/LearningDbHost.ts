@@ -10,11 +10,14 @@ import {
 } from '../../runtime/learning/progress/LearningProgress'
 import { ProjectKnowledgeReader } from '../../runtime/learning/knowledge/ProjectKnowledgeReader'
 import { ProjectKnowledge, ProjectKnowledgeRepository } from '../../runtime/learning/knowledge/ProjectKnowledgeRepository'
+import { LearnerProfile } from '../../runtime/learning/profile/LearnerProfile'
+import { LearnerProfileRepository } from '../../runtime/learning/profile/LearnerProfileRepository'
 import { isLearningModuleAssembled } from '../agent/runtime/learningModuleGate'
 
 let client: LearningDbWorkerClient | null = null
 let reader: ProjectKnowledgeReader | null = null
 let knowledge: ProjectKnowledge | null = null
+let profile: LearnerProfile | null = null
 let readyPromise: Promise<LearningProgress | null> | null = null
 
 export function getLearningProgressOrNull(): LearningProgress | null {
@@ -28,6 +31,10 @@ export function getLearningKnowledgeReaderOrNull(): ProjectKnowledgeReader | nul
 
 export function getLearningKnowledgeOrNull(): ProjectKnowledge | null {
   return knowledge
+}
+
+export function getLearnerProfileOrNull(): LearnerProfile | null {
+  return profile
 }
 
 export function learningDbWorkerPath(): string {
@@ -44,6 +51,7 @@ export async function ensureLearningDatabaseReady(): Promise<LearningProgress | 
     setDefaultLearningProgress(null)
     reader = null
     knowledge = null
+    profile = null
     readyPromise = null
     await stale.close().catch(() => undefined)
   }
@@ -69,6 +77,7 @@ export async function ensureLearningDatabaseReady(): Promise<LearningProgress | 
       setDefaultLearningProgress(progress)
       reader = new ProjectKnowledgeReader(client)
       knowledge = new ProjectKnowledge(new ProjectKnowledgeRepository(client))
+      profile = new LearnerProfile(new LearnerProfileRepository(client))
       return progress
     })().catch(error => {
       readyPromise = null
@@ -85,6 +94,7 @@ export async function shutdownLearningDatabase(): Promise<void> {
   setDefaultLearningProgress(null)
   reader = null
   knowledge = null
+  profile = null
   readyPromise = null
   await active?.close()
 }

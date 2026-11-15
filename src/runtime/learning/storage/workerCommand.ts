@@ -5,6 +5,10 @@ import {
   parseLearningCommand,
   parseLearningCommandReceipt
 } from '../../../shared/learning/command'
+import {
+  parseLearningProfileUpdate,
+  type LearningProfileUpdate
+} from '../../../shared/learning/profile'
 
 export type LearningDbWorkerOp =
   | {
@@ -49,6 +53,7 @@ export type LearningDbWorkerOp =
       sessionId: string
       nodeId?: string
       page: number
+      includeOutline?: boolean
     }
   | { domain: 'progress'; op: 'get_cursor'; workspaceRoot: string; sessionId: string }
   | {
@@ -58,7 +63,21 @@ export type LearningDbWorkerOp =
       sessionId: string
     }
   | { domain: 'progress'; op: 'get_pending_outbox'; sessionId: string; commandId?: string }
-  | { domain: 'progress'; op: 'mark_outbox_delivered'; commandId: string }
+  | {
+      domain: 'progress'
+      op: 'complete_delivery'
+      commandId: string
+      outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted'
+      snapshotHash?: string
+    }
+  | { domain: 'progress'; op: 'get_snapshot'; workspaceRoot: string; sessionId: string }
+  | { domain: 'progress'; op: 'invalidate_snapshot'; sessionId: string }
+  | { domain: 'progress'; op: 'get_topic_repeat'; workspaceRoot: string; sessionId: string; nodeId: string; commandId: string }
+  | { domain: 'progress'; op: 'clear_project'; workspaceRoot: string }
+  | { domain: 'profile'; op: 'get_profile' }
+  | { domain: 'profile'; op: 'update_profile'; update: LearningProfileUpdate }
+  | { domain: 'profile'; op: 'dismiss_onboarding' }
+  | { domain: 'profile'; op: 'clear_profile' }
   | {
       domain: 'knowledge'
       op: 'publish_version'
@@ -96,6 +115,14 @@ export type LearningDbWorkerOp =
         receiptId: string
       }[]
     }
+  | {
+      domain: 'knowledge'
+      op: 'record_source_changes'
+      workspaceRoot: string
+      devMessageId: string
+      filePaths: readonly string[]
+    }
+  | { domain: 'knowledge'; op: 'get_source_checks'; workspaceRoot: string }
   | { domain: 'knowledge'; op: 'get_current_revision'; workspaceRoot: string }
   | { domain: 'knowledge'; op: 'get_tree_projection'; workspaceRoot: string }
   | {
@@ -245,7 +272,8 @@ export function parseLearningDbWorkerOp(raw: unknown): LearningDbWorkerOp {
       ...(typeof value.nodeId === 'string' && value.nodeId.trim()
         ? { nodeId: value.nodeId.trim() }
         : {}),
-      page: readInt(value.page ?? 0, 'page')
+      page: readInt(value.page ?? 0, 'page'),
+      ...(value.includeOutline === true ? { includeOutline: true } : {})
     }
   }
   if (domain === 'progress' && op === 'get_cursor') {
@@ -274,12 +302,60 @@ export function parseLearningDbWorkerOp(raw: unknown): LearningDbWorkerOp {
         : {})
     }
   }
-  if (domain === 'progress' && op === 'mark_outbox_delivered') {
+  if (domain === 'progress' && op === 'complete_delivery') {
+    const outcome = value.outcome
+    if (outcome !== 'completed' && outcome !== 'failed' && outcome !== 'cancelled' && outcome !== 'interrupted') {
+      throw new Error('outcome 无效')
+    }
     return {
       domain: 'progress',
-      op: 'mark_outbox_delivered',
+      op: 'complete_delivery',
+      commandId: readString(value.commandId, 'commandId'),
+      outcome,
+      ...(typeof value.snapshotHash === 'string' && value.snapshotHash.trim()
+        ? { snapshotHash: value.snapshotHash.trim() }
+        : {})
+    }
+  }
+  if (domain === 'progress' && op === 'get_snapshot') {
+    return {
+      domain: 'progress',
+      op: 'get_snapshot',
+      workspaceRoot: readString(value.workspaceRoot, 'workspaceRoot'),
+      sessionId: readString(value.sessionId, 'sessionId')
+    }
+  }
+  if (domain === 'progress' && op === 'invalidate_snapshot') {
+    return { domain: 'progress', op: 'invalidate_snapshot', sessionId: readString(value.sessionId, 'sessionId') }
+  }
+  if (domain === 'progress' && op === 'get_topic_repeat') {
+    return {
+      domain: 'progress',
+      op: 'get_topic_repeat',
+      workspaceRoot: readString(value.workspaceRoot, 'workspaceRoot'),
+      sessionId: readString(value.sessionId, 'sessionId'),
+      nodeId: readString(value.nodeId, 'nodeId'),
       commandId: readString(value.commandId, 'commandId')
     }
+  }
+  if (domain === 'progress' && op === 'clear_project') {
+    return {
+      domain: 'progress',
+      op: 'clear_project',
+      workspaceRoot: readString(value.workspaceRoot, 'workspaceRoot')
+    }
+  }
+  if (domain === 'profile' && op === 'get_profile') {
+    return { domain: 'profile', op: 'get_profile' }
+  }
+  if (domain === 'profile' && op === 'update_profile') {
+    return { domain: 'profile', op: 'update_profile', update: parseLearningProfileUpdate(value.update) }
+  }
+  if (domain === 'profile' && op === 'dismiss_onboarding') {
+    return { domain: 'profile', op: 'dismiss_onboarding' }
+  }
+  if (domain === 'profile' && op === 'clear_profile') {
+    return { domain: 'profile', op: 'clear_profile' }
   }
   if (domain === 'knowledge' && op === 'publish_version') {
     const nodesRaw = value.nodes
@@ -330,6 +406,25 @@ export function parseLearningDbWorkerOp(raw: unknown): LearningDbWorkerOp {
       edges,
       sourceReceipts,
       nodeSources
+    }
+  }
+  if (domain === 'knowledge' && op === 'record_source_changes') {
+    if (!Array.isArray(value.filePaths) || value.filePaths.length > 200) {
+      throw new Error('filePaths 必须是最多 200 项的数组')
+    }
+    return {
+      domain: 'knowledge',
+      op: 'record_source_changes',
+      workspaceRoot: readString(value.workspaceRoot, 'workspaceRoot'),
+      devMessageId: readString(value.devMessageId, 'devMessageId'),
+      filePaths: [...new Set(value.filePaths.map((path, index) => readString(path, `filePaths[${index}]`)))]
+    }
+  }
+  if (domain === 'knowledge' && op === 'get_source_checks') {
+    return {
+      domain: 'knowledge',
+      op: 'get_source_checks',
+      workspaceRoot: readString(value.workspaceRoot, 'workspaceRoot')
     }
   }
   if (domain === 'knowledge' && op === 'get_current_revision') {

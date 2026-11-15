@@ -21,10 +21,19 @@ interface OutlineListProps {
   tree: KnowledgeTreeProjectionView
   nodeProgress: readonly LearningNodeProgressView[]
   selectedNodeId: string | null
+  suggestedNodeId: string | null
+  missingPrerequisiteNodeIds: readonly string[]
   onOpenDetail: (nodeId: string) => void
 }
 
-export function OutlineList({ tree, nodeProgress, selectedNodeId, onOpenDetail }: OutlineListProps): React.ReactElement {
+export function OutlineList({
+  tree,
+  nodeProgress,
+  selectedNodeId,
+  suggestedNodeId,
+  missingPrerequisiteNodeIds,
+  onOpenDetail
+}: OutlineListProps): React.ReactElement {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
   const byParent = useMemo(() => buildOutlineChildrenMap(tree), [tree])
   const groups = useMemo(() => groupOutlineRoots(tree), [tree])
@@ -32,6 +41,7 @@ export function OutlineList({ tree, nodeProgress, selectedNodeId, onOpenDetail }
     () => new Map(nodeProgress.map(item => [item.nodeId, item.state] as const)),
     [nodeProgress]
   )
+  const missingPrerequisites = useMemo(() => new Set(missingPrerequisiteNodeIds), [missingPrerequisiteNodeIds])
 
   // 正在学的主题被折叠隐藏没有意义：选中变化时自动展开其全部祖先
   useEffect(() => {
@@ -109,6 +119,8 @@ export function OutlineList({ tree, nodeProgress, selectedNodeId, onOpenDetail }
                 title={progressLabel}
               />
               <span className="learning-outline__item-title">{node.title}</span>
+              {node.nodeId === suggestedNodeId && <span className="learning-outline__next">建议下一步</span>}
+              {missingPrerequisites.has(node.nodeId) && <span className="learning-outline__prerequisite" title="当前主题的前置还没学">前置未学</span>}
               {node.materialStatus === 'partial' && (
                 <span className="learning-outline__mark learning-outline__mark--partial" title={LEARNING_MARK_PARTIAL_TOOLTIP} aria-label={LEARNING_MARK_PARTIAL_TOOLTIP}>
                   ≈

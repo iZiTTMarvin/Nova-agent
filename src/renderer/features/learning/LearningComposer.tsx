@@ -2,7 +2,7 @@
  * 学习输入区：自由提问走 message 命令；当前题等待回答时整个输入区换成停靠问题面板，
  * 保证同屏只有一个可编辑输入框。Enter 语义与开发输入框一致，命令未被接纳不清空草稿。
  */
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { ChatComposerInput, type ChatComposerInputHandle } from '@astryxdesign/core/Chat'
 import { IconButton } from '@astryxdesign/core/IconButton'
@@ -15,6 +15,8 @@ import { ReasoningEffortControl } from '../chat/ReasoningEffortControl'
 import { CodeIndexStatusChip } from '../chat/CodeIndexStatusChip'
 import { ComposerContextBar } from '../composer-context/ComposerContextBar'
 import { useImeEnterGuard } from '../chat/imeEnterGuard'
+import { createComposerFileTrigger } from '../chat/composerFileTrigger'
+import { useTriggerMenuGeometry } from '../chat/useTriggerMenuGeometry'
 import { useLearningStore } from './useLearningStore'
 import { LearningQuestionDock } from './LearningQuestionDock'
 import {
@@ -44,8 +46,16 @@ export function LearningComposer({
   const sendCommand = useLearningStore(state => state.sendCommand)
   const cancelExecution = useAgentStore(state => state.cancelExecution)
   const inputHandleRef = useRef<ChatComposerInputHandle>(null)
+  const composerBoxRef = useRef<HTMLDivElement>(null)
   const composerFocusVersion = useWorkspaceStore(state => state.composerFocusVersion)
+  const currentProjectPath = useWorkspaceStore(state => state.currentProjectPath)
   const imeEnterGuard = useImeEnterGuard()
+  const fileTrigger = useMemo(
+    () => createComposerFileTrigger(() => currentProjectPath),
+    [currentProjectPath]
+  )
+  const composerTriggers = useMemo(() => [fileTrigger], [fileTrigger])
+  useTriggerMenuGeometry(composerBoxRef)
   useEffect(() => {
     inputHandleRef.current?.focus()
   }, [sessionId, composerFocusVersion])
@@ -87,6 +97,7 @@ export function LearningComposer({
   return (
     <div className="chat-composer-stack w-full">
       <div
+        ref={composerBoxRef}
         className="chat-composer-box w-full flex flex-col p-3"
         onCompositionEnd={imeEnterGuard.handleCompositionEnd}
         onKeyUp={imeEnterGuard.handleKeyUp}
@@ -100,6 +111,7 @@ export function LearningComposer({
           isDisabled={disabled}
           onChange={value => setDraft(sessionId, null, value)}
           onKeyDown={handleKeyDown}
+          triggers={[fileTrigger]}
           hasHistory={false}
           pasteAsToken={false}
           maxRows={14}

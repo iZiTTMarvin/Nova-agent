@@ -30,6 +30,9 @@ import {
 } from '../learningCopy'
 import { OutlineList } from './OutlineList'
 import { OutlineTopicDetail } from './OutlineTopicDetail'
+import { LearningProfilePanel } from './LearningProfilePanel'
+import { listReviewTopics } from './reviewTopics'
+import { RecentChanges } from '../RecentChanges'
 import '../LearningSurface.css'
 
 function BuildStageIndicator({ stage }: { stage: LearningBuildStage }): React.ReactElement {
@@ -89,11 +92,13 @@ export function LearningOutlinePane({ sessionId }: { sessionId: string }): React
   // 学习 store 还绑在别的会话上时不读投影，避免切换间隙串数据
   const projection = useLearningStore(state => (state.sessionId === sessionId ? state.projection : null))
   const [detailNodeId, setDetailNodeId] = useState<string | null>(null)
+  const [showProfile, setShowProfile] = useState(false)
+  const [recentChangesOpen, setRecentChangesOpen] = useState(false)
 
   // build 接纳即返回；状态变化经 learning:surface-changed 下发，这里再主动拉一次让反馈即时
-  const requestBuild = useCallback(() => {
+  const requestBuild = useCallback((nodeId?: string) => {
     void window.api
-      .invoke('learning:build', { sessionId })
+      .invoke('learning:build', { sessionId, ...(nodeId ? { nodeId } : {}) })
       .catch(() => {})
       .finally(() => {
         if (useLearningStore.getState().sessionId === sessionId) void useLearningStore.getState().refresh(sessionId)
@@ -117,15 +122,17 @@ export function LearningOutlinePane({ sessionId }: { sessionId: string }): React
     )
   }
 
+  if (showProfile) {
+    return <LearningProfilePanel sessionId={sessionId} projection={projection} onBack={() => setShowProfile(false)} />
+  }
+
   const build = projection.build
   const hasOutline = projection.tree.nodes.length > 0
   const detailNode = detailNodeId
     ? projection.tree.nodes.find(node => node.nodeId === detailNodeId) ?? null
     : null
 
-  if (detailNode) {
-    return <OutlineTopicDetail sessionId={sessionId} node={detailNode} onBack={() => setDetailNodeId(null)} />
-  }
+  const reviewTopics = listReviewTopics(projection.tree, projection.nodeProgress)
 
   const statusStrip =
     build.status === 'queued' ? (
@@ -146,20 +153,38 @@ export function LearningOutlinePane({ sessionId }: { sessionId: string }): React
         {build.autoResume ? (
           <Button label={LEARNING_OUTLINE_CANCEL} variant="ghost" size="sm" onClick={cancelBuild} />
         ) : (
-          <Button label={LEARNING_OUTLINE_RESUME} variant="secondary" size="sm" onClick={requestBuild} />
+          <Button label={LEARNING_OUTLINE_RESUME} variant="secondary" size="sm" onClick={() => requestBuild(build.nodeId)} />
         )}
       </div>
     ) : null
+
+  if (detailNode) {
+    return (
+      <div className="learning-outline">
+        {build.status === 'failed' && (
+          <BuildFailureBanner reason={build.reason} detail={build.detail} onRetry={() => requestBuild(build.nodeId)} />
+        )}
+        {statusStrip}
+        <OutlineTopicDetail
+          sessionId={sessionId}
+          node={detailNode}
+          onBack={() => setDetailNodeId(null)}
+          onUpdate={() => requestBuild(detailNode.nodeId)}
+          updatePending={build.status === 'queued' || build.status === 'running' || build.status === 'paused'}
+        />
+      </div>
+    )
+  }
 
   if (!hasOutline) {
     return (
       <div className="learning-outline">
         {build.status === 'failed' ? (
-          <BuildFailureBanner reason={build.reason} detail={build.detail} onRetry={requestBuild} />
+          <BuildFailureBanner reason={build.reason} detail={build.detail} onRetry={() => requestBuild(build.nodeId)} />
         ) : statusStrip ?? (
           <div className="learning-outline__empty">
             <p className="learning-outline__empty-title">{LEARNING_OUTLINE_EMPTY_TITLE}</p>
-            <Button label={LEARNING_OUTLINE_GENERATE} variant="primary" size="md" onClick={requestBuild} />
+            <Button label={LEARNING_OUTLINE_GENERATE} variant="primary" size="md" onClick={() => requestBuild()} />
             <p className="learning-outline__empty-hint">{LEARNING_OUTLINE_GENERATE_HINT}</p>
           </div>
         )}
@@ -173,22 +198,61 @@ export function LearningOutlinePane({ sessionId }: { sessionId: string }): React
         <DropdownMenu
           button={{ label: LEARNING_OUTLINE_MENU_LABEL, tooltip: LEARNING_OUTLINE_MENU_LABEL, isIconOnly: true, variant: 'ghost', size: 'sm', icon: <MoreIcon size={14} /> }}
           menuWidth={180}
-          items={[{
-            label: LEARNING_OUTLINE_REGENERATE,
-            onClick: requestBuild,
-            // 生成进行中再次触发只会重复排队，等当前任务结束或取消
-            isDisabled: build.status === 'queued' || build.status === 'running' || build.status === 'paused'
-          }]}
+          items={[
+            {
+              label: LEARNING_OUTLINE_REGENERATE,
+              onClick: () => requestBuild(),
+              // 生成进行中再次触发只会重复排队，等当前任务结束或取消
+              isDisabled: build.status === 'queued' || build.status === 'running' || build.status === 'paused'
+            },
+            { label: '我的学习档案', onClick: () => setShowProfile(true) }
+          ]}
         />
       </div>
+      <details
+        className="learning-outline__changes"
+        onToggle={event => setRecentChangesOpen(event.currentTarget.open)}
+      >
+        <summary>最近的改动</summary>
+        {recentChangesOpen && (
+          <RecentChanges
+            sessionId={sessionId}
+            disabled={build.status === 'queued' || build.status === 'running' || build.status === 'paused'}
+          />
+        )}
+      </details>
       {build.status === 'failed' && (
-        <BuildFailureBanner reason={build.reason} detail={build.detail} onRetry={requestBuild} />
+        <BuildFailureBanner reason={build.reason} detail={build.detail} onRetry={() => requestBuild(build.nodeId)} />
       )}
       {statusStrip}
+      {reviewTopics.length > 0 && (
+        <section className="learning-outline__review" aria-label="待巩固">
+          <h3>待巩固 <span>{reviewTopics.length}</span></h3>
+          <ul>
+            {reviewTopics.map(({ node, reason }) => (
+              <li key={node.nodeId}>
+                <Button
+                  label={`巩固 ${node.title}`}
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setDetailNodeId(node.nodeId)}
+                >
+                  <span>
+                    <span>{node.title}</span>
+                    <small>{reason}</small>
+                  </span>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <OutlineList
         tree={projection.tree}
         nodeProgress={projection.nodeProgress}
         selectedNodeId={projection.selectedNodeId}
+        suggestedNodeId={projection.project.suggestedNodeId}
+        missingPrerequisiteNodeIds={projection.project.missingPrerequisiteNodeIds}
         onOpenDetail={setDetailNodeId}
       />
     </div>

@@ -8,6 +8,7 @@ import type { LearningBuildStage } from '../../../../src/shared/learning/surface
 
 interface Attempt {
   readonly workspaceRoot: string
+  readonly nodeId?: string
   readonly signal: AbortSignal
   readonly onStage: (stage: LearningBuildStage) => void
   resolve(result: LearningBuildAttemptResult): void
@@ -24,8 +25,8 @@ function setup(options: { busy?: boolean } = {}) {
     isForegroundBusy: () => busy,
     subscribeForeground: listener => { foreground.add(listener); return () => foreground.delete(listener) },
     subscribeWorkspaceChanges: listener => { workspace.add(listener); return () => workspace.delete(listener) },
-    runBuild: (workspaceRoot, _model, signal, onStage) => new Promise(resolve => {
-      attempts.push({ workspaceRoot, signal, onStage, resolve })
+    runBuild: (workspaceRoot, _model, signal, onStage, nodeId) => new Promise(resolve => {
+      attempts.push({ workspaceRoot, nodeId, signal, onStage, resolve })
     }),
     onChanged: () => undefined
   })
@@ -37,6 +38,23 @@ function setup(options: { busy?: boolean } = {}) {
 }
 
 describe('大纲生成调度', () => {
+  it('单主题更新暂停后继续、失败后重试都保留原目标，取消后清除目标', async () => {
+    const { scheduler, attempts, setBusy, settle } = setup()
+    scheduler.request('/a', model, 'topic-one')
+    setBusy(true)
+    expect(scheduler.getState('/a')).toMatchObject({ status: 'paused', nodeId: 'topic-one' })
+    setBusy(false)
+    expect(attempts[1]?.nodeId).toBe('topic-one')
+    attempts[1]!.resolve({ ok: false, code: 'provider_error', reason: 'unavailable' })
+    await settle()
+    expect(scheduler.getState('/a')).toMatchObject({ status: 'failed', nodeId: 'topic-one' })
+    scheduler.request('/a', model, scheduler.getState('/a').nodeId)
+    expect(attempts[2]?.nodeId).toBe('topic-one')
+    scheduler.cancel('/a')
+    expect(scheduler.getState('/a')).toEqual({ status: 'idle' })
+    scheduler.dispose()
+  })
+
   it('没有模型直接失败，不开始尝试', () => {
     const { scheduler, attempts } = setup()
     scheduler.request('/a', null)

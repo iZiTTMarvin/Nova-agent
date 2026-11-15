@@ -6,8 +6,9 @@ import { parseKnowledgeClaims } from '../../../shared/learning/knowledgeClaim'
 import type { LearningNavDimensionId } from '../../../shared/learning/navigation'
 import { LEARNING_NAV_DIMENSIONS } from '../../../shared/learning/navigation'
 import type { KnowledgeEdgeKind } from '../../../shared/learning/knowledgeProjection'
+import { normalizeLearningConcepts } from '../../../shared/learning/concepts'
 
-export const COMPILE_OUTPUT_SCHEMA_VERSION = 1
+export const COMPILE_OUTPUT_SCHEMA_VERSION = 2
 
 export interface CompileOutputNode {
   readonly nodeId: string
@@ -16,6 +17,7 @@ export interface CompileOutputNode {
   readonly learningGoal: string
   readonly navDimension: LearningNavDimensionId | null
   readonly parentNodeId: string | null
+  readonly concepts: readonly string[]
   readonly claims: ReturnType<typeof parseKnowledgeClaims>
   readonly prerequisiteNodeIds: readonly string[]
   readonly relatedNodeIds: readonly string[]
@@ -82,6 +84,7 @@ export function parseCompileOutputText(text: string): CompileOutput {
   const nodes: CompileOutputNode[] = row.nodes.map((item, index) => {
     if (!item || typeof item !== 'object') throw new Error(`nodes[${index}] 无效`)
     const n = item as Record<string, unknown>
+    if (n.concepts !== undefined && !Array.isArray(n.concepts)) throw new Error(`nodes[${index}].concepts 必须是数组`)
     const nav = n.navDimension
     const navDimension =
       typeof nav === 'string' && (LEARNING_NAV_DIMENSIONS as readonly string[]).includes(nav)
@@ -94,6 +97,7 @@ export function parseCompileOutputText(text: string): CompileOutput {
       learningGoal: typeof n.learningGoal === 'string' ? n.learningGoal : '',
       navDimension,
       parentNodeId: readOptionalId(n.parentNodeId),
+      concepts: normalizeLearningConcepts((n.concepts as unknown[] | undefined) ?? []),
       claims: parseKnowledgeClaims(n.claims ?? []),
       prerequisiteNodeIds: readIdList(n.prerequisiteNodeIds ?? [], 'prerequisiteNodeIds'),
       relatedNodeIds: readIdList(n.relatedNodeIds ?? [], 'relatedNodeIds'),
@@ -108,6 +112,7 @@ export function buildCompileRepairUserMessage(errorMessage: string): string {
   return [
     `上次输出未通过 schema 校验：${errorMessage}。`,
     'claims 字段契约：source_fact 需 { kind, text, sourceIds }（sourceIds 非空）；inference 需 { kind, text, sourceIds, uncertainty }（sourceIds 与 uncertainty 非空）；general_explanation 需 { kind, text }；unverified 需 { kind, question, missingEvidence }。',
+    'concepts 必须是最多 3 个受控通用概念的数组；未知概念会被丢弃。',
     `请直接返回修正后的合法 JSON 对象，不要包裹代码块围栏，schemaVersion=${COMPILE_OUTPUT_SCHEMA_VERSION}。`
   ].join('')
 }

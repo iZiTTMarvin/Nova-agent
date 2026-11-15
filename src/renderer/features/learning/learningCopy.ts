@@ -56,8 +56,8 @@ export const LEARNING_VIZ_BUSY_NOTICE = '等这次回答结束后再点'
 export const LEARNING_VIZ_FAILED_NOTICE = '没发出去，稍后再试'
 
 /** 有大纲时第一条建议改为直接选主题。 */
-export function learningTopicSuggestion(topicTitle: string): string {
-  return `从「${topicTitle}」开始`
+export function learningTopicSuggestion(topicTitle: string, continueLearning = false): string {
+  return continueLearning ? `接着上次的「${topicTitle}」继续` : `从「${topicTitle}」开始`
 }
 
 export function learningTopicDivider(topicTitle: string): string {

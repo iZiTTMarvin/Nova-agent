@@ -14,6 +14,8 @@ import {
   listGitBranches,
   switchGitBranch,
   createGitBranchAndSwitch,
+  listRecentGitChanges,
+  loadGitLearningChange,
   parsePorcelainV2Status,
   classifyGitBranchMutationFailure
 } from '../../../../src/main/services/gitService'
@@ -170,6 +172,38 @@ describe('gitService（真实临时仓库）', () => {
     expect(summary.headRefType).toBe('branch')
     expect(summary.dirtyFileCount).toBe(0)
   })
+
+  it('学习来源读取最近提交与真实补丁，非法提交号不会执行任意参数', async () => {
+    expect(await listRecentGitChanges(repo)).toEqual([])
+    initRepo(repo)
+    mkdirSync(join(repo, 'src'), { recursive: true })
+    writeFileSync(join(repo, 'src/db.ts'), 'export const save = () => true\n')
+    commitAll(repo, '初始保存行为')
+    writeFileSync(join(repo, 'src/db.ts'), 'export const save = async () => { await Promise.resolve(); return true }\n')
+    writeFileSync(join(repo, 'src/api.ts'), 'export { save } from "./db"\n')
+    commitAll(repo, '重构保存入口\n\n先写数据库，再返回结果')
+
+    const changes = await listRecentGitChanges(repo)
+    expect(changes[0]).toEqual(expect.objectContaining({ title: '重构保存入口', fileCount: 2 }))
+    const source = changes[0]?.source
+    if (source?.source !== 'git_commit') throw new Error('缺少 Git 来源')
+    const loaded = await loadGitLearningChange(repo, source.sha)
+    expect(loaded.ok).toBe(true)
+    if (loaded.ok) {
+      expect(loaded.context.reason).toContain('先写数据库')
+      expect(loaded.context.files).toEqual(['src/api.ts', 'src/db.ts'])
+      expect(loaded.context.diffText).toContain('export const save = async')
+      expect(loaded.context.hasBeforeSnapshots).toBe(true)
+    }
+    const fromSubdirectory = await loadGitLearningChange(join(repo, 'src'), source.sha)
+    expect(fromSubdirectory.ok).toBe(true)
+    if (fromSubdirectory.ok) {
+      expect(fromSubdirectory.context.files).toEqual(['api.ts', 'db.ts'])
+      expect(fromSubdirectory.context.diffText).toContain('export const save = async')
+    }
+    expect((await loadGitLearningChange(repo, '--help')).ok).toBe(false)
+    expect((await loadGitLearningChange(repo, 'abcdef0')).ok).toBe(false)
+  }, 20_000)
 
   it('未提交计数：未跟踪 + 修改 + 暂存按路径去重', async () => {
     initRepo(repo)

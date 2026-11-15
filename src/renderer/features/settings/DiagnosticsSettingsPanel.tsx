@@ -3,8 +3,10 @@
  *
  * 导出脱敏后的日志与系统信息 zip，供排查与反馈问题使用。
  */
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
+import { readInlineUiUsage } from '../inline-ui/inlineUiDiagnostics'
+import type { LearningUsageDiagnostics } from '../../../shared/learning/usage'
 import {
   SettingsCard,
   SettingsCardRow,
@@ -16,6 +18,19 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
   const [exporting, setExporting] = useState(false)
   const [resultText, setResultText] = useState<string | null>(null)
   const [isError, setIsError] = useState(false)
+  const [inlineUiUsage] = useState(() => readInlineUiUsage())
+  const usageRows = Object.entries(inlineUiUsage)
+    .filter(([, usage]) => usage.shown > 0 || usage.failed > 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+  const [learningUsage, setLearningUsage] = useState<LearningUsageDiagnostics | null>(null)
+
+  useEffect(() => {
+    let active = true
+    void window.api.invoke('learning:usage-diagnostics').then(result => {
+      if (active) setLearningUsage(result)
+    }).catch(() => undefined)
+    return () => { active = false }
+  }, [])
 
   const handleExport = async () => {
     setExporting(true)
@@ -70,6 +85,37 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
               >
                 {resultText}
               </div>
+            )}
+          </SettingsCard>
+          <SettingsCard
+            title="学习小组件使用"
+            description="仅保存在本机，只包含组件类型与次数，不包含脚本或对话内容。"
+          >
+            {learningUsage && (
+              <>
+                <SettingsCardRow
+                  label="跨会话再次选择主题"
+                  description="用于判断是否值得沉淀讲义；不记录主题内容。"
+                  control={<span>{learningUsage.crossSessionRepeatSelections}</span>}
+                />
+                <SettingsCardRow
+                  label="上下文压缩后再次选择主题"
+                  description="只在同会话已完成该主题时计数。"
+                  control={<span>{learningUsage.postCompactionRepeatSelections}</span>}
+                />
+              </>
+            )}
+            {usageRows.length === 0 ? (
+              <p className="settings-status">还没有小组件使用记录。</p>
+            ) : (
+              <table aria-label="学习小组件本机使用记录">
+                <thead><tr><th>组件类型</th><th>出现次数</th><th>解析失败</th></tr></thead>
+                <tbody>
+                  {usageRows.map(([type, usage]) => (
+                    <tr key={type}><td>{type}</td><td>{usage.shown}</td><td>{usage.failed}</td></tr>
+                  ))}
+                </tbody>
+              </table>
             )}
           </SettingsCard>
         </SettingsPage>

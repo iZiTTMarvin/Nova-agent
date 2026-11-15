@@ -51,6 +51,7 @@ export class LearningProgress {
     sessionId: string
     nodeId?: string
     page: number
+    includeOutline?: boolean
   }): Promise<unknown> {
     return this.repo.getLearningContext(input)
   }
@@ -67,8 +68,29 @@ export class LearningProgress {
     return this.repo.getPendingOutbox(sessionId, commandId)
   }
 
-  markOutboxDelivered(commandId: string) {
-    return this.repo.markOutboxDelivered(commandId)
+  completeDelivery(input: {
+    commandId: string
+    outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted'
+    snapshotHash?: string
+  }) {
+    return this.repo.completeDelivery(input)
+  }
+
+  invalidateSnapshot(sessionId: string) {
+    return this.repo.invalidateSnapshot(sessionId)
+  }
+
+  getTopicRepeat(workspaceRoot: string, sessionId: string, nodeId: string, commandId: string) {
+    return this.repo.getTopicRepeat(workspaceRoot, sessionId, nodeId, commandId)
+  }
+
+  getSnapshot(workspaceRoot: string, sessionId: string) {
+    return this.repo.getSnapshot(workspaceRoot, sessionId)
+  }
+
+  async clearProjectRecords(workspaceRoot: string): Promise<number> {
+    const result = await this.repo.clearProject(workspaceRoot)
+    return result.clearGeneration
   }
 }
 

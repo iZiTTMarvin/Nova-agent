@@ -303,6 +303,51 @@ function coverOlderWithLatestSuccess(
   }
 }
 
+/** 按实际主题、页码与大纲形态归组，避免瘦身结果覆盖信息更全的旧结果。 */
+function learningContextSnapshotKey(e: ToolResultEntry): string | null {
+  if (e.toolName !== 'learning_context' || !e.success) return null
+  let raw: unknown
+  try {
+    raw = JSON.parse(e.contentText)
+  } catch {
+    return null
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const result = raw as Record<string, unknown>
+  if (result.status !== 'ok' && result.status !== 'empty') return null
+  if (result.nodeId !== null && typeof result.nodeId !== 'string') return null
+  if (!Array.isArray(result.outlineNodes)) return null
+
+  let page = 0
+  if (result.material !== null) {
+    if (!result.material || typeof result.material !== 'object' || Array.isArray(result.material)) return null
+    const bodyPage = (result.material as Record<string, unknown>).bodyPage
+    if (!Number.isSafeInteger(bodyPage) || (bodyPage as number) < 0) return null
+    page = bodyPage as number
+  } else if (e.argRecord?.page !== undefined) {
+    const argPage = e.argRecord.page
+    if (!Number.isSafeInteger(argPage) || (argPage as number) < 0) return null
+    page = argPage as number
+  }
+  const includesOutline = result.outlineNodes.length > 0
+  return JSON.stringify([result.nodeId, page, includesOutline])
+}
+
+function applyLearningContextSnapshot(
+  entries: ToolResultEntry[],
+  plan: Map<string, SupersessionReason>
+): void {
+  const groups = new Map<string, ToolResultEntry[]>()
+  for (const e of entries) {
+    const key = learningContextSnapshotKey(e)
+    if (!key) continue
+    const group = groups.get(key) ?? []
+    group.push(e)
+    groups.set(key, group)
+  }
+  coverOlderWithLatestSuccess(groups, plan, 'idempotent_snapshot')
+}
+
 /**
  * 扫描消息序列，判定哪些 tool 结果已被更新结果覆盖。
  * 仅识别明确、安全的覆盖模式；任何不确定一律不计入。
@@ -316,5 +361,6 @@ export function planToolResultSupersession(
   applyReadRangeCovered(entries, plan)
   applyIdempotentSnapshot(entries, plan)
   applyBrowserObserveSnapshot(entries, plan)
+  applyLearningContextSnapshot(entries, plan)
   return plan
 }

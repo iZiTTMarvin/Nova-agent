@@ -24,8 +24,7 @@ import { TerminalErrorNotice } from './TerminalErrorNotice'
 import { useChatStore } from '../../stores/useChatStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useCopyFeedback } from '../../hooks/useCopyFeedback'
-import { RegenerateIcon, EditIcon, CopyIcon, CheckIcon, BookIcon } from '../../components/Icons'
-import { extractChangedFilePaths } from '../../../shared/learning/devChangeFiles'
+import { RegenerateIcon, EditIcon, CopyIcon, CheckIcon } from '../../components/Icons'
 import {
   extractTerminalErrorNotice,
   isTerminalErrorNoticeText,
@@ -72,8 +71,6 @@ export interface MessageItemProps {
   turnProcessOpen?: boolean
   onTurnProcessOpenChange?: (messageId: string, open: boolean) => void
   pendingPlanReview?: PendingPlanReview | null
-  /** 开发回复确实改过代码时提供「学懂这次改动」入口；缺省表示当前会话不提供 */
-  onLearnChange?: (messageId: string) => void
 }
 
 type ThinkingParseSource = Pick<ExtendedMessage, 'id'> & {
@@ -210,8 +207,7 @@ function MessageItemInner({
   onRenderPoolTick,
   turnProcessOpen,
   onTurnProcessOpenChange,
-  pendingPlanReview,
-  onLearnChange
+  pendingPlanReview
 }: MessageItemProps) {
   // 流式期间的活跃尾部文本/思考由 liveTurn 单独订阅并叠加为 effective 消息，
   // 使该行可独立重渲染而不牵动 ChatPanel 的 messages 订阅。
@@ -464,17 +460,6 @@ function MessageItemInner({
             }
           />
           {copyButton}
-          {onLearnChange && !msg.isError && !msg.interrupted && extractChangedFilePaths(msg.blocks).length > 0 && (
-            <IconButton
-              label="学懂这次改动"
-              icon={<BookIcon size={13} />}
-              variant="ghost"
-              size="sm"
-              onClick={() => onLearnChange(msg.id)}
-              isDisabled={historyLocked}
-              tooltip={historyLockReason ?? '学懂这次改动'}
-            />
-          )}
         </>
       )}
       {isUser && onEditResend && userImageBlocks.length === 0 && (
@@ -666,8 +651,7 @@ export function areEqual(prev: MessageItemProps, next: MessageItemProps): boolea
     prev.onRenderPoolTick === next.onRenderPoolTick &&
     prev.turnProcessOpen === next.turnProcessOpen &&
     prev.onTurnProcessOpenChange === next.onTurnProcessOpenChange &&
-    prev.pendingPlanReview === next.pendingPlanReview &&
-    prev.onLearnChange === next.onLearnChange
+    prev.pendingPlanReview === next.pendingPlanReview
   )
 }
 

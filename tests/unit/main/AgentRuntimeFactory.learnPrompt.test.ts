@@ -201,15 +201,15 @@ describe('AgentRuntimeFactory learn prompt assembly', () => {
     expect(system).toContain('=== Available Tools ===')
   })
 
-  it('learn 会话本轮用户输入尾部等于 preset 每轮指令', async () => {
+  it('learn 会话新轮次不重复追加固定指令', async () => {
     const body = await runOnce('learn', false)
     const userText = lastUserText(body)
-    const instruction = projectLearningPreset.renderTurnInstruction()
-    // 首轮消息带 [Session context] 前缀；用户原文之后紧跟换行分隔的指令，
-    // 即尾部恰好等于 preset 指令且只出现一次
-    expect(userText.endsWith(`学习这个项目\n\n${instruction}`)).toBe(true)
-    expect(userText).not.toContain('像同事当面讲')
-    expect(userText).not.toContain('提问只问因果')
+    expect(projectLearningPreset.renderTurnInstruction()).toBe('')
+    expect(userText.endsWith('学习这个项目')).toBe(true)
+    expect(userText).not.toContain('[当前模式: learn')
+    expect(userText).not.toContain('下一步推荐')
+    expect(systemContent(body)).toContain('【下一步推荐】')
+    expect(systemContent(body)).toContain('只读源码与大纲')
   })
 
   it('default 会话在同一技能目录下仍带 Skills 层', async () => {

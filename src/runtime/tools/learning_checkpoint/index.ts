@@ -34,7 +34,7 @@ export function createLearningCheckpointTool(
         checkpointId: { type: 'string', description: 'Stable checkpoint id for idempotent retries.' },
         nodeId: {
           type: 'string',
-          description: '关联的大纲节点 ID（可选；对应 learning_context.outlineNodes 中的 nodeId）'
+          description: '关联的大纲节点 ID（可选；当前主题取 learning_context.material.nodeId）'
         },
         rubric: {
           type: 'object',

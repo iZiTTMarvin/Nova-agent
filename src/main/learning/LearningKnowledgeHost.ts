@@ -29,7 +29,7 @@ function getScheduler(): LearningBuildScheduler {
       }
     },
     subscribeWorkspaceChanges: listener => getWorkspaceService().subscribeWorkspaceRootChanges(listener),
-    runBuild: async (workspaceRoot, model, signal, onStage) => {
+    runBuild: async (workspaceRoot, model, signal, onStage, nodeId) => {
       try {
         await ensureLearningDatabaseReady()
       } catch (error) {
@@ -38,7 +38,7 @@ function getScheduler(): LearningBuildScheduler {
       const knowledge = getLearningKnowledgeOrNull()
       const reader = getLearningKnowledgeReaderOrNull()
       if (!knowledge || !reader) return { ok: false, code: 'storage_unavailable', reason: '学习数据库未就绪' }
-      return new SkeletonKnowledgeBuild().run({ workspaceRoot, modelClient: model, knowledge, reader, signal, onProgress: onStage })
+      return new SkeletonKnowledgeBuild().run({ workspaceRoot, nodeId, modelClient: model, knowledge, reader, signal, onProgress: onStage })
     },
     onChanged: workspaceRoot => changedListener?.(workspaceRoot)
   })
@@ -50,8 +50,8 @@ export function getLearningBuildState(workspaceRoot: string): LearningBuildState
 }
 
 /** 接纳即返回；进度与结果只经学习投影下发。 */
-export function requestLearningBuild(workspaceRoot: string, model: ModelClient | null): void {
-  getScheduler().request(workspaceRoot, model)
+export function requestLearningBuild(workspaceRoot: string, model: ModelClient | null, nodeId?: string): void {
+  getScheduler().request(workspaceRoot, model, nodeId)
 }
 
 export function cancelLearningBuild(workspaceRoot: string): void {

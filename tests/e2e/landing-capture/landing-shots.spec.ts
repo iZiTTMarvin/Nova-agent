@@ -81,7 +81,7 @@ function outlineNode(nodeId: string, title: string, navDimension: string, summar
 
 /** 大纲编译输出：主题围绕故事里刚做出来的番茄钟。 */
 const OUTLINE_OUTPUT = JSON.stringify({
-  schemaVersion: 1,
+  schemaVersion: 2,
   nodes: [
     outlineNode('t-purpose', '这个页面解决什么问题', 'project_purpose', '25 分钟专注计时与今日计数。', '说清页面目标'),
     outlineNode('t-boot', '打开页面时发生了什么', 'startup_runtime', '读回存档、渲染初始时间。', '说清启动顺序'),
@@ -267,9 +267,13 @@ test('宣传页截图：一句话做出来，再切到学习搞懂它', async ({
   expect((await nova.getWorkspace()).currentSessionId).toBe(devId)
   const lastReply = nova.page.getByRole('article', { name: 'Message from assistant' }).last()
   await lastReply.hover()
-  const learnEntry = lastReply.getByRole('button', { name: '学懂这次改动' })
+  await expect(lastReply.getByRole('button', { name: '学懂这次改动' })).toHaveCount(0)
+  await shot(nova, 'dev-07-no-learn-entry', true)
+
+  await nova.page.getByRole('button', { name: '学习' }).first().click()
+  const learnEntry = nova.page.getByRole('region', { name: '最近的改动' })
+    .getByRole('button', { name: /帮我做一个番茄钟页面/ })
   await expect(learnEntry).toBeVisible()
-  await shot(nova, 'dev-07-learn-entry', true)
 
   const flowFence = [
     '```openui',

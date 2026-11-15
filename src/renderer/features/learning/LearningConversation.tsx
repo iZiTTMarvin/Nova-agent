@@ -52,14 +52,10 @@ function messageText(message: ExtendedMessage): string {
   return parts.join('\n')
 }
 
-/** 分隔线标题：展示文本形如「开始学习「X」」，取引号内主题名并与树中节点核对；取不到用消息文本。 */
-function topicDividerLabel(text: string, projection: LearningSurfaceProjection | null): string {
-  const trimmed = text.trim()
-  const match = /^开始学习「(.+)」$/u.exec(trimmed)
-  const title = match?.[1]?.trim()
-  if (!title) return trimmed
-  const canonical = projection?.tree.nodes.find(node => node.title === title)?.title ?? title
-  return learningTopicDivider(canonical)
+/** 分隔线只按结构化主题编号查标题；节点被新版大纲移除时明确降级。 */
+function topicDividerLabel(nodeId: string, projection: LearningSurfaceProjection | null): string {
+  const title = projection?.tree.nodes.find(node => node.nodeId === nodeId)?.title ?? '已不在当前大纲的主题'
+  return learningTopicDivider(title)
 }
 
 function CopyMessageButton({ message }: { message: ExtendedMessage }): React.ReactElement {
@@ -160,9 +156,9 @@ export function LearningConversation({
   actionsDisabled,
   onSendMessage
 }: LearningConversationProps): React.ReactElement {
-  const topicStartIds = useMemo(
-    () => new Set(projection?.topicStartMessageIds ?? []),
-    [projection?.topicStartMessageIds]
+  const topicStarts = useMemo(
+    () => new Map((projection?.topicStarts ?? []).map(start => [start.messageId, start.nodeId])),
+    [projection?.topicStarts]
   )
   const questions = projection?.questions
   const lastAssistantId = useMemo(() => {
@@ -214,10 +210,11 @@ export function LearningConversation({
         if (message.role === 'user') {
           const text = messageText(message)
           if (!text.trim()) return null
-          if (topicStartIds.has(message.id)) {
+          const topicNodeId = topicStarts.get(message.id)
+          if (topicNodeId) {
             return (
               <div key={message.id} className="learning-topic-divider">
-                <span className="learning-topic-divider__label">{topicDividerLabel(text, projection)}</span>
+                <span className="learning-topic-divider__label">{topicDividerLabel(topicNodeId, projection)}</span>
               </div>
             )
           }

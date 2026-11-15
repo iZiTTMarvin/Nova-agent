@@ -16,6 +16,32 @@
   font-size: 12px;
 }
 
+.inline-ui--failed {
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.inline-ui__failure-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.inline-ui__failure-source {
+  margin-top: 8px;
+}
+
+.inline-ui__failure-source pre {
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- 流式占位 ---------- */
 .inline-ui--pending {
   display: flex;

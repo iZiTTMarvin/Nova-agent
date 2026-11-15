@@ -1,23 +1,28 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, rmSync } from 'fs'
-import { join } from 'path'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import {
   initSessionStoreHost,
   resetSessionStoreHostForTests
 } from '../../../../src/main/services/SessionStoreHost'
 import { verifyDevLinkReference } from '../../../../src/main/learning/LearningSurfaceHost'
+import { listNovaLearningChanges } from '../../../../src/main/learning/LearningChangeHost'
 import { resolveLearningDelivery } from '../../../../src/main/learning/LearningDelivery'
+import { getFilesDir, getForwardDir, writeManifest } from '../../../../src/runtime/checkpoints/manifest'
 
 vi.mock('electron', () => ({
   app: { getPath: () => mkdtempSync(join(tmpdir(), 'nova-devlink-app-')) }
 }))
 
-describe('开发 → 学习改动来源', () => {
+describe('学习侧 Nova 改动来源', () => {
   let sessionsRoot: string
+  let workspaceRoot: string
 
   beforeEach(() => {
     sessionsRoot = mkdtempSync(join(tmpdir(), 'nova-devlink-sess-'))
+    workspaceRoot = join(sessionsRoot, 'workspace')
+    mkdirSync(workspaceRoot, { recursive: true })
     resetSessionStoreHostForTests()
     initSessionStoreHost(sessionsRoot)
   })
@@ -27,75 +32,121 @@ describe('开发 → 学习改动来源', () => {
     rmSync(sessionsRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
   })
 
-  function createDevSession(withChanges: boolean): { sessionId: string; messageId: string } {
+  function createDevSession(withChanges: boolean, backupPruned = false): { sessionId: string; messageId: string } {
     const store = initSessionStoreHost(sessionsRoot)
-    const session = store.create('/proj', 'default')
+    const session = store.create(workspaceRoot, 'default')
     store.updateTitle(session.id, '保存流程重构', 'manual')
-    const messageId = 'msg-assistant-1'
-    const toolBlocks = withChanges
-      ? [
-          { type: 'tool' as const, toolCallId: 't1', toolName: 'edit', arguments: { filePath: 'src/db.ts', edits: [] }, status: 'success' as const },
-          { type: 'tool' as const, toolCallId: 't2', toolName: 'write', arguments: { path: 'src/api.ts', content: 'x' }, status: 'success' as const },
-          { type: 'tool' as const, toolCallId: 't3', toolName: 'edit', arguments: { filePath: 'src/db.ts', edits: [] }, status: 'success' as const },
-          { type: 'tool' as const, toolCallId: 't4', toolName: 'write', arguments: { path: 'src/failed.ts', content: 'x' }, status: 'error' as const },
-          { type: 'tool' as const, toolCallId: 't5', toolName: 'read', arguments: { path: 'src/read.ts' }, status: 'success' as const }
-        ]
-      : []
     store.appendMessage(session.id, {
-      id: messageId,
-      parentId: null,
-      role: 'assistant',
-      content: '已经把保存入口改成先写库再返回。',
-      blocks: [...toolBlocks, { type: 'text', content: '已经把保存入口改成先写库再返回。' }],
+      id: 'msg-user-1', parentId: null, role: 'user', content: '改一下保存入口',
       messageSchemaVersion: 1
     })
+    const messageId = 'msg-assistant-1'
+    store.appendMessage(session.id, {
+      id: messageId,
+      parentId: 'msg-user-1',
+      role: 'assistant',
+      content: '已经把保存入口改成先写库再返回。',
+      blocks: [
+        { type: 'tool', toolCallId: 'fake', toolName: 'write', arguments: { path: 'src/not-authoritative.ts' }, status: 'error' },
+        { type: 'text', content: '已经把保存入口改成先写库再返回。' }
+      ],
+      messageSchemaVersion: 1
+    })
+    if (withChanges) {
+      writeManifest(join(sessionsRoot, 'sessions'), {
+        sessionId: session.id,
+        messageId,
+        workspaceRoot,
+        createdFiles: ['src/api.ts'],
+        modifiedFiles: ['src/db.ts'],
+        deletedFiles: [],
+        status: 'active',
+        createdAt: 1_700_000_000_000,
+        ...(backupPruned ? { backupPruned: true, forwardPruned: true } : {})
+      })
+      if (!backupPruned) {
+        const before = join(getFilesDir(join(sessionsRoot, 'sessions'), session.id, messageId), 'src/db.ts')
+        const afterDb = join(getForwardDir(join(sessionsRoot, 'sessions'), session.id, messageId), 'src/db.ts')
+        const afterApi = join(getForwardDir(join(sessionsRoot, 'sessions'), session.id, messageId), 'src/api.ts')
+        for (const path of [before, afterDb, afterApi]) mkdirSync(dirname(path), { recursive: true })
+        writeFileSync(before, 'return save()\n')
+        writeFileSync(afterDb, 'await save()\nreturn\n')
+        writeFileSync(afterApi, 'export const saved = true\n')
+      }
+    }
     return { sessionId: session.id, messageId }
   }
 
-  it('改动文件只从成功的写入/编辑记录推导并去重', () => {
+  it('文件只来自检查点清单，原因、回复摘录和前后差异来自持久化记录', () => {
     const { sessionId, messageId } = createDevSession(true)
-    const verified = verifyDevLinkReference('/proj', sessionId, messageId)
+    const verified = verifyDevLinkReference(workspaceRoot, sessionId, messageId)
     expect(verified.ok).toBe(true)
     if (verified.ok) {
-      expect(verified.files).toEqual(['src/db.ts', 'src/api.ts'])
-      expect(verified.sessionTitle).toBe('保存流程重构')
-      expect(verified.excerpt).toContain('先写库再返回')
+      expect(verified.context.files).toEqual(['src/api.ts', 'src/db.ts'])
+      expect(verified.context.title).toBe('改一下保存入口')
+      expect(verified.context.reason).toBe('改一下保存入口')
+      expect(verified.context.assistantExcerpt).toContain('先写库再返回')
+      expect(verified.context.files).not.toContain('src/not-authoritative.ts')
+      expect(verified.context.diffText).toContain('-return save()')
+      expect(verified.context.diffText).toContain('+await save()')
+      expect(verified.context.hasBeforeSnapshots).toBe(true)
     }
+    expect(listNovaLearningChanges(workspaceRoot)).toEqual([
+      expect.objectContaining({
+        source: { source: 'nova_turn', devSessionId: sessionId, devMessageId: messageId },
+        title: '改一下保存入口', fileCount: 2, hasCompleteDiff: true
+      })
+    ])
+  })
+
+  it('备份已清理时保留改动记录，并明确差异不完整', () => {
+    const { sessionId, messageId } = createDevSession(true, true)
+    const verified = verifyDevLinkReference(workspaceRoot, sessionId, messageId)
+    expect(verified.ok).toBe(true)
+    if (verified.ok) {
+      expect(verified.context.diffText).toBe('')
+      expect(verified.context.hasBeforeSnapshots).toBe(false)
+      expect(verified.context.omittedFileCount).toBe(2)
+    }
+    expect(listNovaLearningChanges(workspaceRoot)[0]?.hasCompleteDiff).toBe(false)
   })
 
   it('没改过代码、会话不存在、跨项目、非开发会话、消息不存在都被拒绝', () => {
     const plain = createDevSession(false)
-    expect(verifyDevLinkReference('/proj', plain.sessionId, plain.messageId).ok).toBe(false)
+    expect(verifyDevLinkReference(workspaceRoot, plain.sessionId, plain.messageId).ok).toBe(false)
     const { sessionId, messageId } = createDevSession(true)
-    expect(verifyDevLinkReference('/proj', 'missing', messageId).ok).toBe(false)
-    expect(verifyDevLinkReference('/other', sessionId, messageId).ok).toBe(false)
-    expect(verifyDevLinkReference('/proj', sessionId, 'missing-message').ok).toBe(false)
+    expect(verifyDevLinkReference(workspaceRoot, 'missing', messageId).ok).toBe(false)
+    expect(verifyDevLinkReference(join(sessionsRoot, 'other'), sessionId, messageId).ok).toBe(false)
+    expect(verifyDevLinkReference(workspaceRoot, sessionId, 'missing-message').ok).toBe(false)
 
     const store = initSessionStoreHost(sessionsRoot)
-    const learn = store.create('/proj', 'learn')
+    const learn = store.create(workspaceRoot, 'learn')
     store.appendMessage(learn.id, {
-      id: 'learn-msg',
-      parentId: null,
-      role: 'assistant',
-      content: '讲解',
-      blocks: [{ type: 'text', content: '讲解' }],
-      messageSchemaVersion: 1
+      id: 'learn-msg', parentId: null, role: 'assistant', content: '讲解',
+      blocks: [{ type: 'text', content: '讲解' }], messageSchemaVersion: 1
     })
-    expect(verifyDevLinkReference('/proj', learn.id, 'learn-msg').ok).toBe(false)
+    expect(verifyDevLinkReference(workspaceRoot, learn.id, 'learn-msg').ok).toBe(false)
   })
 
-  it('用户看到的是一句短话，指令、摘录和内部标识只进模型输入', async () => {
+  it('用户看到短话，原始请求与差异只进模型输入', async () => {
     const { sessionId, messageId } = createDevSession(true)
     const text = await resolveLearningDelivery(
-      JSON.stringify({ kind: 'deliver_command', action: { type: 'explain_change', devSessionId: sessionId, devMessageId: messageId } }),
+      JSON.stringify({ kind: 'deliver_command', action: {
+        type: 'explain_change', source: 'nova_turn', devSessionId: sessionId, devMessageId: messageId
+      } }),
       {
         loadTopicTitle: async () => null,
-        loadDevChange: (s, m) => verifyDevLinkReference('/proj', s, m)
+        loadChange: async source => source.source === 'nova_turn'
+          ? verifyDevLinkReference(workspaceRoot, source.devSessionId, source.devMessageId)
+          : { ok: false, message: 'unused' },
+        loadSnapshot: async () => null
       }
     )
-    expect(text.displayText).toBe('帮我搞懂「保存流程重构」里的这次改动')
+    expect(text.displayText).toBe('帮我搞懂「改一下保存入口」里的这次改动')
     expect(text.modelInput).toContain('src/db.ts')
     expect(text.modelInput).toContain('先写库再返回')
+    expect(text.modelInput).toContain('原来是什么行为')
+    expect(text.modelInput).toContain('+await save()')
     for (const leaked of [sessionId, messageId]) {
       expect(text.displayText).not.toContain(leaked)
       expect(text.modelInput).not.toContain(leaked)

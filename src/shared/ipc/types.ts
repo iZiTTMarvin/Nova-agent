@@ -103,6 +103,9 @@ import type {
   LearningNodeMaterialResult
 } from '../learning/surface'
 import type { LearningCommandReceipt } from '../learning/command'
+import type { LearningChangeSummary } from '../learning/changes'
+import type { LearningUsageDiagnostics } from '../learning/usage'
+import type { LearningProfile, LearningProfileUpdate } from '../learning/profile'
 import type {
   ActionOutcome,
   BrowserActIpcParams,
@@ -188,12 +191,27 @@ export interface IpcCommands {
     params: { sessionId: string }
     result: LearningSurfaceProjection
   }
+  'learning:list-changes': {
+    params: { sessionId: string }
+    result: LearningChangeSummary[]
+  }
+  'learning:usage-diagnostics': {
+    params: void
+    result: LearningUsageDiagnostics
+  }
   'learning:get-node-material': {
     params: { sessionId: string; nodeId: string }
     result: LearningNodeMaterialResult
   }
-  'learning:build': { params: { sessionId: string }; result: void }
+  'learning:build': { params: { sessionId: string; nodeId?: string }; result: void }
   'learning:cancel-build': { params: { sessionId: string }; result: void }
+  'learning:update-profile': {
+    params: { sessionId: string; update: LearningProfileUpdate }
+    result: LearningProfile
+  }
+  'learning:clear-profile': { params: { sessionId: string }; result: LearningProfile }
+  'learning:dismiss-profile-onboarding': { params: { sessionId: string }; result: void }
+  'learning:clear-project-progress': { params: { sessionId: string }; result: void }
   'learning:get-source': {
     params: { sessionId: string; nodeId: string; receiptId: string }
     result: import('../learning/surface').LearningSourceResult

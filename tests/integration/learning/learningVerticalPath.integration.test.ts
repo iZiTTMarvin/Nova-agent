@@ -82,7 +82,8 @@ describe('learning vertical path integration', () => {
     }
     const applied = await applyLearningCommand(harness.progress, workspace, command, {
       loadTopicTitle: async nodeId => (await harness.reader.getNodeMaterial(workspace, nodeId))?.title ?? null,
-      loadDevChange: () => ({ ok: false, message: 'unused' })
+      loadChange: async () => ({ ok: false, message: 'unused' }),
+      loadSnapshot: () => harness.progress.getSnapshot(workspace, 'sess-v')
     })
     expect(applied.receipt.ok).toBe(true)
     expect(applied.delivery).not.toBeNull()
@@ -116,8 +117,25 @@ describe('learning vertical path integration', () => {
     expect(ctx.success).toBe(true)
     const payload = JSON.parse(ctx.output) as {
       material: { sources: { receiptId: string }[] } | null
+      outlineNodes: readonly { nodeId: string }[]
     }
     expect(payload.material?.sources[0]?.receiptId).toBe('rcpt-1')
+    expect(payload.outlineNodes).toEqual([])
+
+    const withOutline = await contextTool.execute(
+      { page: 0, includeOutline: true },
+      {
+        workingDir: workspace,
+        readState: createReadState(),
+        sessionId: 'sess-v',
+        runId: 'run-v',
+        mode: 'learn'
+      }
+    )
+    expect(withOutline.success).toBe(true)
+    expect((JSON.parse(withOutline.output) as typeof payload).outlineNodes).toEqual([
+      { nodeId: 'node-save', title: '保存路径', state: 'explained' }
+    ])
     await harness.close()
   })
 

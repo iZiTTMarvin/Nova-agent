@@ -12,21 +12,33 @@ import {
   LEARNING_GET_SOURCE,
   LEARNING_GET_NODE_MATERIAL,
   LEARNING_GET_SURFACE,
-  LEARNING_SURFACE_CHANGED
+  LEARNING_LIST_CHANGES,
+  LEARNING_USAGE_DIAGNOSTICS,
+  LEARNING_SURFACE_CHANGED,
+  LEARNING_UPDATE_PROFILE,
+  LEARNING_CLEAR_PROFILE,
+  LEARNING_DISMISS_PROFILE_ONBOARDING,
+  LEARNING_CLEAR_PROJECT
 } from '../../shared/ipc/channels'
 import type { ModelClient } from '../../runtime/model/ModelClient'
 import { ImageStore } from '../../runtime/storage/ImageStore'
 import { getSessionStore } from '../services/SessionStoreHost'
 import { resolveSessionModelConfig } from '../services/sessionModelConfig'
 import { createModelClient } from '../services/createModelClient'
+import { readLearningUsageDiagnostics } from '../learning/LearningUsageDiagnostics'
 import {
   loadLearningNodeMaterial,
   loadLearningSource,
+  listLearningChanges,
   startLearningBuild,
   stopLearningBuild,
   loadLearningSurface,
   setLearningSurfaceBroadcaster,
-  submitLearningSurfaceCommand
+  submitLearningSurfaceCommand,
+  updateLearningProfile,
+  clearLearningProfile,
+  dismissLearningProfileOnboarding,
+  clearLearningProjectProgress
 } from '../learning/LearningSurfaceHost'
 
 export function registerLearningHandler(
@@ -40,11 +52,11 @@ export function registerLearningHandler(
     window.webContents.send(LEARNING_SURFACE_CHANGED, { sessionId, workspaceRoot })
   })
 
-  handle(LEARNING_BUILD, async (_event, params: { sessionId: string }) => {
+  handle(LEARNING_BUILD, async (_event, params: { sessionId: string; nodeId?: string }) => {
     const session = getSessionStore().loadMetadata(params.sessionId)
     const sessionConfig = session ? resolveSessionModelConfig(session) : null
     const model = sessionConfig ? createModelClient(sessionConfig) : getModelClient()
-    return startLearningBuild(params.sessionId, model)
+    return startLearningBuild(params.sessionId, model, params.nodeId)
   })
   handle(LEARNING_CANCEL_BUILD, async (_event, params: { sessionId: string }) => stopLearningBuild(params.sessionId))
   handle(LEARNING_GET_SOURCE, async (_event, params: { sessionId: string; nodeId: string; receiptId: string }) =>
@@ -53,6 +65,12 @@ export function registerLearningHandler(
   handle(LEARNING_GET_SURFACE, async (_event, params: { sessionId: string }) => {
     return loadLearningSurface(params.sessionId)
   })
+
+  handle(LEARNING_LIST_CHANGES, async (_event, params: { sessionId: string }) => {
+    return listLearningChanges(params.sessionId)
+  })
+
+  handle(LEARNING_USAGE_DIAGNOSTICS, async () => readLearningUsageDiagnostics())
 
   handle(LEARNING_GET_NODE_MATERIAL, async (_event, params: { sessionId: string; nodeId: string }) => {
     return loadLearningNodeMaterial(params.sessionId, params.nodeId)
@@ -64,4 +82,12 @@ export function registerLearningHandler(
       { getMainWindow, getModelClient, getImageStore }
     )
   })
+  handle(LEARNING_UPDATE_PROFILE, async (_event, params: { sessionId: string; update: unknown }) =>
+    updateLearningProfile(params.sessionId, params.update))
+  handle(LEARNING_CLEAR_PROFILE, async (_event, params: { sessionId: string }) =>
+    clearLearningProfile(params.sessionId))
+  handle(LEARNING_DISMISS_PROFILE_ONBOARDING, async (_event, params: { sessionId: string }) =>
+    dismissLearningProfileOnboarding(params.sessionId))
+  handle(LEARNING_CLEAR_PROJECT, async (_event, params: { sessionId: string }) =>
+    clearLearningProjectProgress(params.sessionId))
 }

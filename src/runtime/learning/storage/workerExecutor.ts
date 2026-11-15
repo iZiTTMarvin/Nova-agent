@@ -3,7 +3,19 @@ import type BetterSqlite3 from 'better-sqlite3'
 import type { LearningCommand, LearningCommandReceipt } from '../../../shared/learning/command'
 import { parseLearningAssessSubmission } from '../../../shared/learning/rubric'
 import type { KnowledgeEdgeKind } from '../../../shared/learning/knowledgeProjection'
+import {
+  DEFAULT_LEARNING_PROFILE,
+  type LearningProfile
+} from '../../../shared/learning/profile'
+import type {
+  LearningNodeProgressView,
+  LearningProjectProgressView
+} from '../../../shared/learning/surface'
 import { nodeSummaryFromBody, parsePublishedNodeBody, type PublishedNodeBody } from '../knowledge/nodeBody'
+import {
+  buildLearningSnapshot,
+  deriveLearningProjectProgress
+} from '../progress/deriveLearningProgress'
 import {
   deriveProjectId,
   normalizeWorkspaceForProject,
@@ -445,6 +457,9 @@ function applyCommandMutation(
       JSON.stringify({ assessmentId: assessment.observation_id, reason: action.reason }),
       now
     )
+    db.prepare(
+      'DELETE FROM learner_concept_mastery WHERE project_id = ? AND source_assessment_id = ?'
+    ).run(projectId, assessment.observation_id)
     db.prepare(`UPDATE checkpoints SET state = 'superseded', updated_at = ?
       WHERE session_id = ? AND checkpoint_id <> ? AND state IN ('awaiting_answer', 'answer_pending')`
     ).run(now, command.sessionId, assessment.checkpoint_id)
@@ -512,6 +527,7 @@ function executeClearPersonal(
   ).run(nextGen, now, projectId)
 
   db.prepare(`DELETE FROM outbox WHERE session_id = ?`).run(sessionId)
+  db.prepare(`DELETE FROM learning_turn_results WHERE session_id = ?`).run(sessionId)
   db.prepare(`DELETE FROM learning_commands WHERE session_id = ?`).run(sessionId)
   db.prepare(`DELETE FROM learning_observations WHERE session_id = ?`).run(sessionId)
   db.prepare(`DELETE FROM attempts WHERE session_id = ?`).run(sessionId)
@@ -522,6 +538,35 @@ function executeClearPersonal(
       session_id, project_id, cursor_version, clear_generation, updated_at
     ) VALUES (?, ?, 0, ?, ?)`
   ).run(sessionId, projectId, nextGen, now)
+  return { clearGeneration: nextGen }
+}
+
+function executeClearProject(
+  db: BetterSqlite3.Database,
+  workspaceRoot: string
+): { clearGeneration: number } {
+  const now = Date.now()
+  const { projectId } = ensureProject(db, workspaceRoot, now)
+  const project = db.prepare(`SELECT clear_generation FROM projects WHERE project_id = ?`).get(projectId) as { clear_generation: number }
+  const sessionIds = (db.prepare(`SELECT session_id FROM learning_cursors WHERE project_id = ?`).all(projectId) as { session_id: string }[])
+    .map(row => row.session_id)
+  const nextGen = project.clear_generation + 1
+  db.prepare(`UPDATE projects SET clear_generation = ?, updated_at = ? WHERE project_id = ?`).run(nextGen, now, projectId)
+  db.prepare(`DELETE FROM outbox WHERE project_id = ?`).run(projectId)
+  db.prepare(`DELETE FROM learning_turn_results WHERE project_id = ?`).run(projectId)
+  db.prepare(`DELETE FROM learning_stale_candidates WHERE project_id = ?`).run(projectId)
+  db.prepare(`DELETE FROM learning_source_changes WHERE project_id = ?`).run(projectId)
+  db.prepare(`DELETE FROM learner_concept_mastery WHERE project_id = ?`).run(projectId)
+  db.prepare(`DELETE FROM learning_observations WHERE project_id = ?`).run(projectId)
+  db.prepare(`DELETE FROM attempts WHERE project_id = ?`).run(projectId)
+  db.prepare(`DELETE FROM checkpoints WHERE project_id = ?`).run(projectId)
+  db.prepare(`DELETE FROM learning_commands WHERE project_id = ?`).run(projectId)
+  db.prepare(`DELETE FROM learning_cursors WHERE project_id = ?`).run(projectId)
+  const insert = db.prepare(
+    `INSERT INTO learning_cursors (session_id, project_id, cursor_version, clear_generation, updated_at)
+     VALUES (?, ?, 0, ?, ?)`
+  )
+  for (const sessionId of sessionIds) insert.run(sessionId, projectId, nextGen, now)
   return { clearGeneration: nextGen }
 }
 
@@ -623,6 +668,12 @@ function executePublishVersion(
     db.prepare(
       `UPDATE projects SET current_knowledge_revision = ?, updated_at = ? WHERE project_id = ?`
     ).run(op.knowledgeRevision, now, projectId)
+    const clearCandidate = db.prepare(`DELETE FROM learning_stale_candidates WHERE project_id = ? AND node_id = ?`)
+    for (const node of op.nodes) clearCandidate.run(projectId, node.nodeId)
+    db.prepare(`DELETE FROM learning_stale_candidates WHERE project_id = ? AND node_id NOT IN (
+      SELECT node_id FROM version_members WHERE project_id = ? AND knowledge_revision = ?
+    )`).run(projectId, projectId, op.knowledgeRevision)
+    db.prepare(`DELETE FROM learning_source_changes WHERE project_id = ?`).run(projectId)
   })
 
   // 约束冲突是输入问题而非存储不可用，单独标记供上层区分
@@ -654,6 +705,85 @@ export class KnowledgeConstraintError extends Error {
   constructor(message: string) {
     super(message)
   }
+}
+
+function executeRecordSourceChanges(
+  db: BetterSqlite3.Database,
+  op: Extract<LearningDbWorkerOp, { op: 'record_source_changes' }>
+): { candidateCount: number } {
+  const now = Date.now()
+  const { projectId } = ensureProject(db, op.workspaceRoot, now)
+  let candidateCount = 0
+  const record = db.transaction(() => {
+    const insertChange = db.prepare(
+      `INSERT INTO learning_source_changes (project_id, dev_message_id, file_path, created_at)
+       VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`
+    )
+    const findNodes = db.prepare(
+      `SELECT DISTINCT vm.node_id
+       FROM version_members vm
+       INNER JOIN projects p ON p.project_id = vm.project_id
+        AND p.current_knowledge_revision = vm.knowledge_revision
+       INNER JOIN node_sources ns ON ns.project_id = vm.project_id
+        AND ns.node_id = vm.node_id AND ns.node_revision = vm.node_revision
+       INNER JOIN source_receipts sr ON sr.receipt_id = ns.receipt_id
+       WHERE vm.project_id = ? AND sr.file_path = ?`
+    )
+    const insertCandidate = db.prepare(
+      `INSERT INTO learning_stale_candidates (
+        project_id, node_id, dev_message_id, file_path, created_at
+      ) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`
+    )
+    for (const rawPath of op.filePaths) {
+      const filePath = rawPath.replace(/\\/g, '/')
+      insertChange.run(projectId, op.devMessageId, filePath, now)
+      const nodes = findNodes.all(projectId, filePath) as { node_id: string }[]
+      for (const node of nodes) {
+        const result = insertCandidate.run(projectId, node.node_id, op.devMessageId, filePath, now)
+        candidateCount += result.changes
+      }
+    }
+  })
+  record()
+  return { candidateCount }
+}
+
+function executeGetSourceChecks(db: BetterSqlite3.Database, workspaceRoot: string) {
+  const now = Date.now()
+  const { projectId } = ensureProject(db, workspaceRoot, now)
+  const rows = db.prepare(
+    `SELECT vm.node_id, sr.receipt_id, sr.file_path, sr.start_line, sr.end_line, sr.snippet_hash,
+      EXISTS (
+        SELECT 1 FROM learning_stale_candidates sc
+        WHERE sc.project_id = vm.project_id AND sc.node_id = vm.node_id AND sc.file_path = sr.file_path
+      ) AS has_candidate
+     FROM version_members vm
+     INNER JOIN projects p ON p.project_id = vm.project_id
+      AND p.current_knowledge_revision = vm.knowledge_revision
+     INNER JOIN node_sources ns ON ns.project_id = vm.project_id
+      AND ns.node_id = vm.node_id AND ns.node_revision = vm.node_revision
+     INNER JOIN source_receipts sr ON sr.receipt_id = ns.receipt_id
+     WHERE vm.project_id = ?
+     ORDER BY vm.node_id, sr.receipt_id
+     LIMIT 500`
+  ).all(projectId) as {
+    node_id: string
+    receipt_id: string
+    file_path: string
+    start_line: number
+    end_line: number
+    snippet_hash: string
+    has_candidate: number
+  }[]
+  return rows.map(row => ({
+    nodeId: row.node_id,
+    receiptId: row.receipt_id,
+    filePath: row.file_path,
+    startLine: row.start_line,
+    endLine: row.end_line,
+    snippetHash: row.snippet_hash,
+    hasChangeCandidate: row.has_candidate === 1
+  }))
 }
 
 function executeGetCurrentRevision(
@@ -781,11 +911,19 @@ function executeGetNodeMaterial(
     snippet_hash: string
   }[]
 
+  let materialStatus: import('../../../shared/learning/knowledgeProjection').KnowledgeNodeMaterialStatus = 'unverified'
+  try {
+    materialStatus = parsePublishedNodeBody(member.body_json).materialStatus
+  } catch {
+    // Renderer 会继续显示材料损坏提示，状态只作保守回退。
+  }
+
   return {
     nodeId,
     nodeRevision: member.node_revision,
     title: member.title,
     bodyJson: member.body_json,
+    materialStatus,
     sources: sourceRows.map(row => ({
       receiptId: row.receipt_id,
       filePath: row.file_path,
@@ -793,6 +931,50 @@ function executeGetNodeMaterial(
       endLine: row.end_line,
       snippetHash: row.snippet_hash
     }))
+  }
+}
+
+function recordConceptAssessment(
+  db: BetterSqlite3.Database,
+  projectId: string,
+  checkpoint: Record<string, unknown>,
+  verdict: string,
+  assessmentId: string,
+  helpCount: number,
+  now: number
+): void {
+  if (verdict !== 'understanding_observed' && verdict !== 'needs_clarification') return
+  const nodeId = checkpoint.node_id
+  if (typeof nodeId !== 'string' || !nodeId) return
+  const member = db.prepare(
+    `SELECT nv.body_json FROM version_members vm
+     INNER JOIN projects p ON p.project_id = vm.project_id
+      AND p.current_knowledge_revision = vm.knowledge_revision
+     INNER JOIN node_versions nv ON nv.project_id = vm.project_id
+      AND nv.node_id = vm.node_id AND nv.node_revision = vm.node_revision
+     WHERE vm.project_id = ? AND vm.node_id = ?`
+  ).get(projectId, nodeId) as { body_json: string } | undefined
+  if (!member) return
+  let concepts: readonly string[]
+  try {
+    concepts = parsePublishedNodeBody(member.body_json).concepts
+  } catch {
+    return
+  }
+  const upsert = db.prepare(
+    `INSERT INTO learner_concept_mastery (
+      project_id, concept, state, source_assessment_id, updated_at
+    ) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(project_id, concept) DO UPDATE SET
+      state = excluded.state,
+      source_assessment_id = excluded.source_assessment_id,
+      updated_at = excluded.updated_at`
+  )
+  const remove = db.prepare('DELETE FROM learner_concept_mastery WHERE project_id = ? AND concept = ?')
+  for (const concept of concepts) {
+    // 提示后答对只算讲过；若此前理解过，也不能让旧记录继续对外宣称已理解。
+    if (verdict === 'understanding_observed' && helpCount > 0) remove.run(projectId, concept)
+    else upsert.run(projectId, concept, verdict, assessmentId, now)
   }
 }
 
@@ -867,6 +1049,7 @@ function executeSubmitAssessment(
     JSON.stringify(payload),
     now
   )
+  recordConceptAssessment(db, projectId, checkpoint, submission.verdict, assessmentId, helpCount, now)
   db.prepare(
     `UPDATE checkpoints SET state = 'answered', updated_at = ? WHERE checkpoint_id = ?`
   ).run(now, submission.checkpointId)
@@ -884,10 +1067,14 @@ function executeGetLearningContext(
   const cursor = executeGetCursor(db, op.workspaceRoot, op.sessionId)
   const nodeId = op.nodeId ?? cursor.selectedNodeId
   const material = nodeId ? executeGetNodeMaterial(db, op.workspaceRoot, nodeId) : null
-  const outlineNodes = executeGetTreeProjection(db, op.workspaceRoot).nodes.map(node => ({
+  const learning = readProjectLearningState(db, op.workspaceRoot, cursor.selectedNodeId)
+  const states = new Map(learning.nodeProgress.map(item => [item.nodeId, item.state]))
+  const allOutlineNodes = learning.tree.nodes.map(node => ({
     nodeId: node.nodeId,
-    title: node.title
+    title: node.title,
+    state: states.get(node.nodeId) ?? 'none'
   }))
+  const outlineNodes = op.includeOutline === true ? allOutlineNodes : []
   const checkpoint = executeGetCheckpoint(db, op.sessionId)
   const attempt = checkpoint ? db.prepare(
     `SELECT attempt_id AS attemptId, answer_excerpt AS answer, source_message_ref AS messageId
@@ -901,7 +1088,7 @@ function executeGetLearningContext(
   ).get(op.sessionId, assessment.assessmentId) as { reason: string } | undefined : undefined
   const page = Math.max(0, op.page)
   return {
-    status: material || checkpoint || outlineNodes.length > 0 ? 'ok' : 'empty',
+    status: material || checkpoint || allOutlineNodes.length > 0 ? 'ok' : 'empty',
     cursorVersion: cursor.cursorVersion,
     clearGeneration: cursor.clearGeneration,
     nodeId,
@@ -987,21 +1174,12 @@ function latestAssessmentForSession(
   }
 }
 
-function executeGetSurface(
+const PROGRESS_RANK = { explained: 0, understanding_observed: 1, needs_clarification: 2, pending_review: 3 }
+
+function readProjectNodeProgress(
   db: BetterSqlite3.Database,
-  op: Extract<LearningDbWorkerOp, { op: 'get_surface' }>
-) {
-  const cursor = executeGetCursor(db, op.workspaceRoot, op.sessionId)
-  const current = db
-    .prepare(`SELECT current_checkpoint_id FROM learning_cursors WHERE session_id = ?`)
-    .get(op.sessionId) as { current_checkpoint_id: string | null } | undefined
-  const questions = executeListSessionQuestions(db, op.sessionId)
-  const topicStartMessageIds = (db.prepare(
-    `SELECT user_message_id FROM outbox
-     WHERE session_id = ? AND json_extract(payload_json, '$.kind') = 'deliver_command'
-       AND json_extract(payload_json, '$.action.type') = 'select_node'
-     ORDER BY created_at ASC, rowid ASC`
-  ).all(op.sessionId) as { user_message_id: string }[]).map(row => row.user_message_id)
+  projectId: string
+): LearningNodeProgressView[] {
   const evidence = db.prepare(`
     WITH ranked AS (
       SELECT o.*, ROW_NUMBER() OVER (PARTITION BY o.checkpoint_id ORDER BY o.created_at DESC, o.rowid DESC) AS position
@@ -1017,23 +1195,144 @@ function executeGetSurface(
           AND COALESCE(json_extract(o.payload_json, '$.derivedHelpEventCount'), 0) > 0
         THEN 'explained'
         ELSE COALESCE(json_extract(o.payload_json, '$.verdict'), 'explained')
-      END AS state,
-      COUNT(*) AS count
+      END AS state
     FROM checkpoints c LEFT JOIN ranked o ON o.checkpoint_id = c.checkpoint_id AND o.position = 1
-    WHERE c.project_id = ? GROUP BY 1, 2
-  `).all(deriveProjectId(op.workspaceRoot), deriveProjectId(op.workspaceRoot)) as {
-    node_id: string | null; state: string; count: number
-  }[]
-  const nodeStates = new Map<string, import('../../../shared/learning/surface').LearningNodeProgressView['state']>()
-  const rank = { explained: 0, understanding_observed: 1, needs_clarification: 2, pending_review: 3 }
-  for (const row of evidence) {
-    if (!row.node_id) continue
+    WHERE c.project_id = ?
+  `).all(projectId, projectId) as { node_id: string | null; state: string }[]
+  const completed = db.prepare(
+    `SELECT node_id FROM learning_turn_results
+     WHERE project_id = ? AND action_type = 'select_node' AND run_status = 'completed' AND node_id IS NOT NULL`
+  ).all(projectId) as { node_id: string }[]
+  const states = new Map<string, LearningNodeProgressView['state']>()
+  for (const row of [...evidence.map(item => ({ nodeId: item.node_id, state: item.state })), ...completed.map(item => ({ nodeId: item.node_id, state: 'explained' }))]) {
+    if (!row.nodeId) continue
     const state = row.state === 'understanding_observed' || row.state === 'needs_clarification' || row.state === 'pending_review'
       ? row.state : 'explained'
-    const previous = nodeStates.get(row.node_id)
-    if (!previous || rank[state] > rank[previous]) nodeStates.set(row.node_id, state)
+    const previous = states.get(row.nodeId)
+    if (!previous || PROGRESS_RANK[state] > PROGRESS_RANK[previous]) states.set(row.nodeId, state)
   }
-  const nodeProgress = [...nodeStates].map(([nodeId, state]) => ({ nodeId, state }))
+  return [...states].map(([nodeId, state]) => ({ nodeId, state }))
+}
+
+function executeGetProfile(db: BetterSqlite3.Database): LearningProfile {
+  const row = db.prepare(
+    `SELECT background, goal, depth, onboarding_seen FROM learner_profile WHERE profile_id = 1`
+  ).get() as { background: string | null; goal: string | null; depth: LearningProfile['depth']; onboarding_seen: number } | undefined
+  return row ? {
+    background: row.background,
+    goal: row.goal,
+    depth: row.depth,
+    onboardingSeen: row.onboarding_seen === 1
+  } : DEFAULT_LEARNING_PROFILE
+}
+
+function executeUpdateProfile(
+  db: BetterSqlite3.Database,
+  op: Extract<LearningDbWorkerOp, { op: 'update_profile' }>
+): LearningProfile {
+  const current = executeGetProfile(db)
+  const next: LearningProfile = {
+    background: op.update.background === undefined ? current.background : op.update.background,
+    goal: op.update.goal === undefined ? current.goal : op.update.goal,
+    depth: op.update.depth ?? current.depth,
+    onboardingSeen: current.onboardingSeen
+  }
+  db.prepare(
+    `INSERT INTO learner_profile (profile_id, background, goal, depth, onboarding_seen, updated_at)
+     VALUES (1, ?, ?, ?, ?, ?)
+     ON CONFLICT(profile_id) DO UPDATE SET
+       background = excluded.background, goal = excluded.goal, depth = excluded.depth,
+       onboarding_seen = excluded.onboarding_seen, updated_at = excluded.updated_at`
+  ).run(next.background, next.goal, next.depth, next.onboardingSeen ? 1 : 0, Date.now())
+  return next
+}
+
+function executeDismissOnboarding(db: BetterSqlite3.Database): void {
+  const current = executeGetProfile(db)
+  db.prepare(
+    `INSERT INTO learner_profile (profile_id, background, goal, depth, onboarding_seen, updated_at)
+     VALUES (1, ?, ?, ?, 1, ?)
+     ON CONFLICT(profile_id) DO UPDATE SET onboarding_seen = 1, updated_at = excluded.updated_at`
+  ).run(current.background, current.goal, current.depth, Date.now())
+}
+
+function executeClearProfile(db: BetterSqlite3.Database): LearningProfile {
+  const current = executeGetProfile(db)
+  db.prepare(`DELETE FROM learner_concept_mastery`).run()
+  db.prepare(
+    `INSERT INTO learner_profile (profile_id, background, goal, depth, onboarding_seen, updated_at)
+     VALUES (1, NULL, NULL, 'default', ?, ?)
+     ON CONFLICT(profile_id) DO UPDATE SET
+       background = NULL, goal = NULL, depth = 'default', updated_at = excluded.updated_at`
+  ).run(current.onboardingSeen ? 1 : 0, Date.now())
+  return { ...DEFAULT_LEARNING_PROFILE, onboardingSeen: current.onboardingSeen }
+}
+
+function readProjectLearningState(
+  db: BetterSqlite3.Database,
+  workspaceRoot: string,
+  selectedNodeId: string | null
+): {
+  tree: ReturnType<typeof executeGetTreeProjection>
+  nodeProgress: LearningNodeProgressView[]
+  project: LearningProjectProgressView
+} {
+  const tree = executeGetTreeProjection(db, workspaceRoot)
+  const nodeProgress = readProjectNodeProgress(db, deriveProjectId(workspaceRoot))
+  const misconceptionRows = db.prepare(`
+    WITH ranked AS (
+      SELECT o.*, o.rowid AS observation_rowid,
+        ROW_NUMBER() OVER (PARTITION BY o.checkpoint_id ORDER BY o.created_at DESC, o.rowid DESC) AS position
+      FROM learning_observations o WHERE o.project_id = ? AND o.kind = 'assessment'
+    )
+    SELECT c.node_id, json_extract(r.payload_json, '$.summary') AS summary, r.created_at
+    FROM checkpoints c JOIN ranked r ON r.checkpoint_id = c.checkpoint_id AND r.position = 1
+    WHERE c.project_id = ? AND c.node_id IS NOT NULL
+      AND json_extract(r.payload_json, '$.verdict') = 'needs_clarification'
+      AND NOT EXISTS (SELECT 1 FROM learning_observations d
+        WHERE d.session_id = r.session_id AND d.kind = 'dispute'
+          AND json_extract(d.payload_json, '$.assessmentId') = r.observation_id)
+    ORDER BY r.created_at DESC, r.observation_rowid DESC
+  `).all(deriveProjectId(workspaceRoot), deriveProjectId(workspaceRoot)) as {
+    node_id: string; summary: string | null; created_at: number
+  }[]
+  const seen = new Set<string>()
+  const misconceptions = misconceptionRows.flatMap(row => {
+    if (seen.has(row.node_id)) return []
+    seen.add(row.node_id)
+    return [{ nodeId: row.node_id, summary: row.summary?.trim() || '这一步还需要再讲清楚' }]
+  })
+  return {
+    tree,
+    nodeProgress,
+    project: deriveLearningProjectProgress({
+      nodes: tree.nodes,
+      edges: tree.edges,
+      selectedNodeId,
+      nodeProgress,
+      misconceptions
+    })
+  }
+}
+
+function executeGetSurface(
+  db: BetterSqlite3.Database,
+  op: Extract<LearningDbWorkerOp, { op: 'get_surface' }>
+) {
+  const cursor = executeGetCursor(db, op.workspaceRoot, op.sessionId)
+  const current = db
+    .prepare(`SELECT current_checkpoint_id FROM learning_cursors WHERE session_id = ?`)
+    .get(op.sessionId) as { current_checkpoint_id: string | null } | undefined
+  const questions = executeListSessionQuestions(db, op.sessionId)
+  const topicStarts = (db.prepare(
+    `SELECT user_message_id, json_extract(payload_json, '$.action.nodeId') AS node_id FROM outbox
+     WHERE session_id = ? AND json_extract(payload_json, '$.kind') = 'deliver_command'
+       AND json_extract(payload_json, '$.action.type') = 'select_node'
+     ORDER BY created_at ASC, rowid ASC`
+  ).all(op.sessionId) as { user_message_id: string; node_id: string }[]).flatMap(row =>
+    typeof row.node_id === 'string' && row.node_id ? [{ messageId: row.user_message_id, nodeId: row.node_id }] : []
+  )
+  const learning = readProjectLearningState(db, op.workspaceRoot, cursor.selectedNodeId)
 
   return {
     cursorVersion: cursor.cursorVersion,
@@ -1041,8 +1340,10 @@ function executeGetSurface(
     selectedNodeId: cursor.selectedNodeId,
     currentCheckpointId: current?.current_checkpoint_id ?? null,
     questions,
-    topicStartMessageIds,
-    nodeProgress
+    topicStarts,
+    nodeProgress: learning.nodeProgress,
+    project: learning.project,
+    profile: executeGetProfile(db)
   }
 }
 
@@ -1125,8 +1426,124 @@ function executeGetPendingOutbox(
   return row ?? null
 }
 
-function executeMarkOutboxDelivered(db: BetterSqlite3.Database, commandId: string): void {
-  db.prepare(`UPDATE outbox SET status = 'delivered' WHERE command_id = ?`).run(commandId)
+function readCrossProjectConcepts(
+  db: BetterSqlite3.Database,
+  workspaceRoot: string,
+  selectedNodeId: string | null
+): string[] {
+  if (!selectedNodeId) return []
+  const now = Date.now()
+  const { projectId } = ensureProject(db, workspaceRoot, now)
+  const member = db.prepare(
+    `SELECT nv.body_json FROM version_members vm
+     INNER JOIN projects p ON p.project_id = vm.project_id
+      AND p.current_knowledge_revision = vm.knowledge_revision
+     INNER JOIN node_versions nv ON nv.project_id = vm.project_id
+      AND nv.node_id = vm.node_id AND nv.node_revision = vm.node_revision
+     WHERE vm.project_id = ? AND vm.node_id = ?`
+  ).get(projectId, selectedNodeId) as { body_json: string } | undefined
+  if (!member) return []
+  let concepts: readonly string[]
+  try {
+    concepts = parsePublishedNodeBody(member.body_json).concepts
+  } catch {
+    return []
+  }
+  if (concepts.length === 0) return []
+  const placeholders = concepts.map(() => '?').join(',')
+  const rows = db.prepare(
+    `SELECT DISTINCT concept FROM learner_concept_mastery
+     WHERE project_id <> ? AND state = 'understanding_observed' AND concept IN (${placeholders})`
+  ).all(projectId, ...concepts) as { concept: string }[]
+  const understood = new Set(rows.map(row => row.concept))
+  return concepts.filter(concept => understood.has(concept))
+}
+
+function executeGetSnapshot(
+  db: BetterSqlite3.Database,
+  op: Extract<LearningDbWorkerOp, { op: 'get_snapshot' }>
+) {
+  const cursor = executeGetCursor(db, op.workspaceRoot, op.sessionId)
+  const row = db.prepare(`SELECT last_snapshot_hash FROM learning_cursors WHERE session_id = ?`)
+    .get(op.sessionId) as { last_snapshot_hash: string | null }
+  const learning = readProjectLearningState(db, op.workspaceRoot, cursor.selectedNodeId)
+  return buildLearningSnapshot({
+    profile: executeGetProfile(db),
+    cursorVersion: cursor.cursorVersion,
+    lastDeliveredHash: row.last_snapshot_hash,
+    nodes: learning.tree.nodes,
+    selectedNodeId: cursor.selectedNodeId,
+    nodeProgress: learning.nodeProgress,
+    project: learning.project,
+    crossProjectConcepts: readCrossProjectConcepts(db, op.workspaceRoot, cursor.selectedNodeId)
+  })
+}
+
+function executeGetTopicRepeat(
+  db: BetterSqlite3.Database,
+  op: Extract<LearningDbWorkerOp, { op: 'get_topic_repeat' }>
+): { completedInCurrentSession: boolean; completedInOtherSession: boolean; hasTerminalSelectionResult: boolean } {
+  const { projectId } = ensureProject(db, op.workspaceRoot, Date.now())
+  const rows = db.prepare(
+    `SELECT DISTINCT session_id FROM learning_turn_results
+     WHERE project_id = ? AND node_id = ? AND action_type = 'select_node' AND run_status = 'completed'`
+  ).all(projectId, op.nodeId) as { session_id: string }[]
+  return {
+    completedInCurrentSession: rows.some(row => row.session_id === op.sessionId),
+    completedInOtherSession: rows.some(row => row.session_id !== op.sessionId),
+    hasTerminalSelectionResult: db.prepare(
+      'SELECT 1 FROM learning_turn_results WHERE command_id = ? LIMIT 1'
+    ).get(op.commandId) !== undefined
+  }
+}
+
+function executeCompleteDelivery(
+  db: BetterSqlite3.Database,
+  op: Extract<LearningDbWorkerOp, { op: 'complete_delivery' }>
+): { delivered: boolean } {
+  const outbox = db.prepare(
+    `SELECT session_id, project_id, payload_json FROM outbox WHERE command_id = ?`
+  ).get(op.commandId) as { session_id: string; project_id: string; payload_json: string } | undefined
+  if (!outbox) throw new Error('学习交付意图不存在')
+  const payload = JSON.parse(outbox.payload_json) as {
+    kind?: unknown
+    action?: { type?: unknown; nodeId?: unknown }
+  }
+  const actionType = payload.kind === 'deliver_answer'
+    ? 'answer'
+    : payload.kind === 'deliver_command' && typeof payload.action?.type === 'string'
+      ? payload.action.type
+      : null
+  if (!actionType) throw new Error('学习交付意图无效')
+  const nodeId = actionType === 'select_node' && typeof payload.action?.nodeId === 'string'
+    ? payload.action.nodeId
+    : null
+  db.prepare(
+    `INSERT INTO learning_turn_results (
+      command_id, session_id, project_id, action_type, node_id, run_status, snapshot_hash, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(command_id) DO UPDATE SET
+      run_status = excluded.run_status,
+      snapshot_hash = COALESCE(excluded.snapshot_hash, learning_turn_results.snapshot_hash),
+      created_at = excluded.created_at
+    WHERE learning_turn_results.run_status <> 'completed'`
+  ).run(
+    op.commandId,
+    outbox.session_id,
+    outbox.project_id,
+    actionType,
+    nodeId,
+    op.outcome,
+    op.snapshotHash ?? null,
+    Date.now()
+  )
+  if (op.outcome !== 'completed') return { delivered: false }
+  db.prepare(`UPDATE outbox SET status = 'delivered' WHERE command_id = ?`).run(op.commandId)
+  if (op.snapshotHash) {
+    db.prepare(`UPDATE learning_cursors SET last_snapshot_hash = ?, updated_at = ? WHERE session_id = ?`)
+      .run(op.snapshotHash, Date.now(), outbox.session_id)
+  }
+  return { delivered: true }
 }
 
 export function executeLearningDbWorkerOp(
@@ -1144,6 +1561,9 @@ export function executeLearningDbWorkerOp(
   }
   if (op.domain === 'progress' && op.op === 'clear_personal') {
     return { ok: true, result: executeClearPersonal(db, op.workspaceRoot, op.sessionId) }
+  }
+  if (op.domain === 'progress' && op.op === 'clear_project') {
+    return { ok: true, result: executeClearProject(db, op.workspaceRoot) }
   }
   if (op.domain === 'progress' && op.op === 'submit_assessment') {
     try {
@@ -1167,12 +1587,41 @@ export function executeLearningDbWorkerOp(
   if (op.domain === 'progress' && op.op === 'get_pending_outbox') {
     return { ok: true, result: executeGetPendingOutbox(db, op.sessionId, op.commandId) }
   }
-  if (op.domain === 'progress' && op.op === 'mark_outbox_delivered') {
-    executeMarkOutboxDelivered(db, op.commandId)
-    return { ok: true, result: { delivered: true } }
+  if (op.domain === 'progress' && op.op === 'invalidate_snapshot') {
+    db.prepare('UPDATE learning_cursors SET last_snapshot_hash = NULL, updated_at = ? WHERE session_id = ?')
+      .run(Date.now(), op.sessionId)
+    return { ok: true, result: { invalidated: true } }
+  }
+  if (op.domain === 'progress' && op.op === 'get_topic_repeat') {
+    return { ok: true, result: executeGetTopicRepeat(db, op) }
+  }
+  if (op.domain === 'progress' && op.op === 'complete_delivery') {
+    return { ok: true, result: executeCompleteDelivery(db, op) }
+  }
+  if (op.domain === 'progress' && op.op === 'get_snapshot') {
+    return { ok: true, result: executeGetSnapshot(db, op) }
+  }
+  if (op.domain === 'profile' && op.op === 'get_profile') {
+    return { ok: true, result: executeGetProfile(db) }
+  }
+  if (op.domain === 'profile' && op.op === 'update_profile') {
+    return { ok: true, result: executeUpdateProfile(db, op) }
+  }
+  if (op.domain === 'profile' && op.op === 'dismiss_onboarding') {
+    executeDismissOnboarding(db)
+    return { ok: true, result: { dismissed: true } }
+  }
+  if (op.domain === 'profile' && op.op === 'clear_profile') {
+    return { ok: true, result: executeClearProfile(db) }
   }
   if (op.domain === 'knowledge' && op.op === 'publish_version') {
     return { ok: true, result: executePublishVersion(db, op) }
+  }
+  if (op.domain === 'knowledge' && op.op === 'record_source_changes') {
+    return { ok: true, result: executeRecordSourceChanges(db, op) }
+  }
+  if (op.domain === 'knowledge' && op.op === 'get_source_checks') {
+    return { ok: true, result: executeGetSourceChecks(db, op.workspaceRoot) }
   }
   if (op.domain === 'knowledge' && op.op === 'get_current_revision') {
     return { ok: true, result: executeGetCurrentRevision(db, op.workspaceRoot) }

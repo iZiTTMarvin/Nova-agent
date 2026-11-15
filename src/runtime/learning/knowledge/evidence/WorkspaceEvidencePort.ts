@@ -17,7 +17,7 @@ import {
   isPathWithinRoot,
   toWorkspaceRelativePath
 } from '../../../permissions/pathAccess'
-import { isPathSkipped, loadIgnoreMatcher } from '../../../workspace'
+import { isPathSkipped, loadIgnoreMatcher, type IgnoreMatcher } from '../../../workspace'
 import type { EvidenceFragment, EvidencePackage } from './evidenceTypes'
 import { LEARNING_EVIDENCE_STRATEGY_VERSION } from './evidenceTypes'
 import {
@@ -125,6 +125,7 @@ export class WorkspaceEvidencePort {
   async collectSkeletonEvidence(params: {
     workspaceRoot: string
     focusRelativePaths?: readonly string[]
+    restrictToFocus?: boolean
     signal?: AbortSignal
   }): Promise<EvidencePackage> {
     const normalizedRoot = normalizeWorkspaceForProject(params.workspaceRoot)
@@ -145,7 +146,9 @@ export class WorkspaceEvidencePort {
       }
     }
 
-    const files = await listReadableFiles(normalizedRoot, params.signal)
+    const discovered = await listReadableFiles(normalizedRoot, params.signal)
+    const requested = new Set(params.focusRelativePaths?.map(path => path.replace(/\\/g, '/')))
+    const files = params.restrictToFocus ? discovered.filter(path => requested.has(path)) : discovered
     const known = new Set(files)
 
     // 引用次数：只扫描代码文件开头，统计「被项目内其他文件引用」的次数
@@ -265,10 +268,12 @@ export async function verifyFragmentAgainstDisk(
 
 export async function readKnowledgeSource(
   workspaceRoot: string,
-  source: import('../../../../shared/learning/knowledgeProjection').KnowledgeNodeSourceView
+  source: import('../../../../shared/learning/knowledgeProjection').KnowledgeNodeSourceView,
+  ignoreMatcher?: IgnoreMatcher
 ): Promise<import('../../../../shared/learning/surface').LearningSourceResult> {
   try {
-    if (isSensitiveRelativePath(source.filePath) || (await loadIgnoreMatcher(workspaceRoot))(source.filePath, false)) {
+    const ignored = ignoreMatcher ?? await loadIgnoreMatcher(workspaceRoot)
+    if (isSensitiveRelativePath(source.filePath) || ignored(source.filePath, false)) {
       return { ok: false, reason: 'denied', message: '这个文件不允许读取' }
     }
     const slice = await readSourceSlice(workspaceRoot, source.filePath, source.startLine, source.endLine)

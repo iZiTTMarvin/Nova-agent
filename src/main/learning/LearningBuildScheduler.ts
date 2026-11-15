@@ -26,7 +26,8 @@ export interface LearningBuildSchedulerDeps {
     workspaceRoot: string,
     model: ModelClient,
     signal: AbortSignal,
-    onStage: (stage: LearningBuildStage) => void
+    onStage: (stage: LearningBuildStage) => void,
+    nodeId?: string
   ) => Promise<LearningBuildAttemptResult>
   readonly onChanged: (workspaceRoot: string) => void
 }
@@ -38,6 +39,7 @@ const PROVIDER_DETAIL_MAX_CHARS = 80
 interface BuildJob {
   readonly workspaceRoot: string
   readonly model: ModelClient
+  readonly nodeId?: string
   resumeCount: number
   attempt: { readonly generation: number; readonly controller: AbortController } | null
 }
@@ -65,9 +67,9 @@ export class LearningBuildScheduler {
   }
 
   /** 用户请求生成或「继续」；已在排队/运行/自动续接中的同项目需求不重复开启。 */
-  request(workspaceRoot: string, model: ModelClient | null): void {
+  request(workspaceRoot: string, model: ModelClient | null, nodeId?: string): void {
     if (!model) {
-      this.setState(workspaceRoot, { status: 'failed', reason: 'no_model' })
+      this.setState(workspaceRoot, { status: 'failed', reason: 'no_model' }, nodeId)
       return
     }
     const job = this.job
@@ -82,7 +84,7 @@ export class LearningBuildScheduler {
       this.admit(job)
       return
     }
-    const created: BuildJob = { workspaceRoot, model, resumeCount: 0, attempt: null }
+    const created: BuildJob = { workspaceRoot, model, nodeId, resumeCount: 0, attempt: null }
     this.job = created
     this.admit(created)
   }
@@ -114,17 +116,17 @@ export class LearningBuildScheduler {
     void this.deps
       .runBuild(job.workspaceRoot, job.model, controller.signal, stage => {
         if (isCurrent()) this.setState(job.workspaceRoot, { status: 'running', stage })
-      })
+      }, job.nodeId)
       .then(
         result => {
           if (!isCurrent()) return
           this.job = null
-          this.setState(job.workspaceRoot, result.ok ? { status: 'idle' } : failedState(result.code, result.reason))
+          this.setState(job.workspaceRoot, result.ok ? { status: 'idle' } : failedState(result.code, result.reason), result.ok ? undefined : job.nodeId)
         },
         error => {
           if (!isCurrent()) return
           this.job = null
-          this.setState(job.workspaceRoot, failedState('storage_unavailable', error instanceof Error ? error.message : String(error)))
+          this.setState(job.workspaceRoot, failedState('storage_unavailable', error instanceof Error ? error.message : String(error)), job.nodeId)
         }
       )
   }
@@ -161,8 +163,8 @@ export class LearningBuildScheduler {
     this.setState(job.workspaceRoot, { status: next })
   }
 
-  private setState(workspaceRoot: string, state: LearningBuildState): void {
-    this.states.set(workspaceRoot, state)
+  private setState(workspaceRoot: string, state: LearningBuildState, nodeId = this.job?.workspaceRoot === workspaceRoot ? this.job.nodeId : undefined): void {
+    this.states.set(workspaceRoot, nodeId ? { ...state, nodeId } : state)
     this.deps.onChanged(workspaceRoot)
   }
 }

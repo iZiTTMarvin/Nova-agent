@@ -2,11 +2,24 @@ import type { LearningDbWorkerClient } from '../storage/LearningDbWorkerClient'
 import type { LearningDbWorkerOp } from '../storage/workerCommand'
 import type {
   KnowledgeNodeMaterialView,
-  KnowledgeTreeProjectionView
+  KnowledgeTreeProjectionView,
+  LearningSourceCheck
 } from '../../../shared/learning/knowledgeProjection'
 
 export class ProjectKnowledgeReader {
   constructor(private readonly client: LearningDbWorkerClient) {}
+
+  recordSourceChanges(input: {
+    workspaceRoot: string
+    devMessageId: string
+    filePaths: readonly string[]
+  }): Promise<{ candidateCount: number }> {
+    return this.client.invoke({ domain: 'knowledge', op: 'record_source_changes', ...input })
+  }
+
+  getSourceChecks(workspaceRoot: string): Promise<LearningSourceCheck[]> {
+    return this.client.invoke({ domain: 'knowledge', op: 'get_source_checks', workspaceRoot })
+  }
 
   getCurrentKnowledgeRevision(workspaceRoot: string): Promise<string | null> {
     const command: LearningDbWorkerOp = {

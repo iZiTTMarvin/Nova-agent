@@ -25,8 +25,10 @@ function createProjection(overrides: Partial<LearningSurfaceProjection> = {}): L
     selectedNodeId: null,
     currentCheckpointId: null,
     questions: [],
-    topicStartMessageIds: [],
+    topicStarts: [],
     nodeProgress: [],
+    project: { suggestedNodeId: null, missingPrerequisiteNodeIds: [], misconceptions: [] },
+    profile: { background: null, goal: null, depth: 'default', onboardingSeen: true },
     build: { status: 'idle' },
     tree: { knowledgeRevision: null, nodes: [], edges: [] },
     ...overrides

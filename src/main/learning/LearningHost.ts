@@ -11,6 +11,7 @@ export interface LearningHostTurnDelivery {
   readonly commandId: string
   readonly displayText: string
   readonly modelInput: string
+  readonly snapshotHash: string | null
 }
 
 export async function applyLearningCommand(
@@ -30,12 +31,13 @@ export async function applyLearningCommand(
   if (!outbox) {
     return { receipt, delivery: null }
   }
-  const text = await resolveLearningDelivery(outbox.payload_json, ports)
+  const text = await resolveLearningDelivery(outbox.payload_json, ports, outbox.command_id)
   return { receipt, delivery: {
     userMessageId: outbox.user_message_id,
     commandId: outbox.command_id,
     displayText: text.displayText,
-    modelInput: text.modelInput
+    modelInput: text.modelInput,
+    snapshotHash: text.snapshotHash
   } }
 }
 
@@ -69,6 +71,17 @@ export async function submitLearningCommandTurn(
   }
 }
 
-export async function markLearningDeliveryComplete(progress: LearningProgress, commandId: string): Promise<void> {
-  await progress.markOutboxDelivered(commandId)
+export async function settleLearningDelivery(
+  progress: LearningProgress,
+  input: {
+    commandId: string
+    outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted'
+    snapshotHash: string | null
+  }
+): Promise<void> {
+  await progress.completeDelivery({
+    commandId: input.commandId,
+    outcome: input.outcome,
+    ...(input.snapshotHash ? { snapshotHash: input.snapshotHash } : {})
+  })
 }

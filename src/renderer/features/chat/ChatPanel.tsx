@@ -82,8 +82,6 @@ import './composerShell.css'
 import './ChatPanel.css'
 const SubagentSessionHeader = lazy(() => import('../subagents/SubagentSessionHeader').then(m => ({ default: m.SubagentSessionHeader })))
 import { retainDevComposerDrafts, useDevComposerDraft, useDevComposerAttachments } from './devComposerDraft'
-import { useLearningStore } from '../learning/useLearningStore'
-import { switchToLearningSurface } from '../learning/learningSurfaceSwitch'
 
 /** ChatPanel — 主聊天控制面板 */
 
@@ -657,19 +655,6 @@ export const ChatPanel: React.FC = () => {
     setInputVal(nextValue)
   }
 
-  // 「学懂这次改动」：绑定到确实改过代码的那条回复；改动文件由主进程从该消息推导
-  const handleLearnChange = useCallback(async (messageId: string) => {
-    const devSessionId = useWorkspaceStore.getState().currentSessionId
-    if (!devSessionId) return
-    await switchToLearningSurface()
-    const learnSessionId = useWorkspaceStore.getState().currentSessionId
-    if (!learnSessionId || learnSessionId === devSessionId) return
-    await useLearningStore.getState().sendCommand({
-      sessionId: learnSessionId,
-      action: { type: 'explain_change', devSessionId, devMessageId: messageId }
-    })
-  }, [])
-
   /** 非阻塞内联提示：在输入框上方展示并在 3.2s 后自动消退 */
   const showToast = useCallback((message: string, tone: ComposerNotice['tone'] = 'warning') => {
     if (composerNoticeTimerRef.current !== null) {
@@ -1046,7 +1031,6 @@ export const ChatPanel: React.FC = () => {
           isPausedForUserInput={isPausedForUserInput}
           pausedMessageId={pausedMessageId}
           pendingPlanReview={pendingPlanReview}
-          onLearnChange={handleLearnChange}
         />
 
         {interruptionNotice && (
