@@ -121,13 +121,20 @@ const agentLoopsByRunId = new Map<string, AgentLoop>()
  *
  * turn 结束后 AgentLoop 不立即销毁：它会启动 idle 压缩计时器（266s），在用户空闲期间
  * 自动压缩对话历史以维持缓存前缀稳定。该托管表让 loop 在「执行期索引」之外继续存活，
- * 直到 idle 压缩窗口结束（下一 turn 装配 / 会话取消 / 会话删除）才真正释放。
+ * 直到空闲压缩结算，或被下一 turn / 会话取消 / 会话删除提前终止。
  *
  * 每个会话同时最多托管一个 idle loop：新 turn 装配时旧 loop 立即 dispose（接替语义），
  * 与旧「全局单例靠下一 turn 覆盖」的行为一致，但精确到会话维度。
  */
 const idleLoopsBySession = new Map<string, AgentLoop>()
 let terminalHooksRegistered = false
+
+/** 旧实例的异步结算不能删除或销毁已经接替它的新实例。 */
+function retireIdleLoopIfMatch(sessionId: string, targetLoop: AgentLoop): void {
+  if (idleLoopsBySession.get(sessionId) !== targetLoop) return
+  idleLoopsBySession.delete(sessionId)
+  targetLoop.dispose()
+}
 
 /**
  * 把一个会话的 idle 期 loop 销毁（若存在）。
@@ -137,9 +144,7 @@ let terminalHooksRegistered = false
  */
 export function disposeIdleLoopForSession(sessionId: string): void {
   const loop = idleLoopsBySession.get(sessionId)
-  if (!loop) return
-  idleLoopsBySession.delete(sessionId)
-  loop.dispose()
+  if (loop) retireIdleLoopIfMatch(sessionId, loop)
 }
 
 export function getAgentLoopForRun(runId: string): AgentLoop | undefined {
@@ -422,6 +427,7 @@ export async function sendAgentMessage(
     pendingAskQuestions,
     runCoordinator,
     promptCacheKey,
+    onIdleSettled: () => retireIdleLoopIfMatch(params.sessionId, loopForRun),
     getSpawnSubagentPort: () => spawnSubagentPort,
     getCodeContextQueryPort: () => getCodeContextQueryPort(projectPath)
   })
@@ -799,8 +805,11 @@ export async function sendAgentMessage(
       }
     })
   } finally {
-    // 主 loop 进入 idle 托管：turn 结束后保留存活以驱动空闲压缩计时器
-    idleLoopsBySession.set(params.sessionId, loopForRun)
+    if (loopForRun.hasPendingIdleCompaction()) {
+      idleLoopsBySession.set(params.sessionId, loopForRun)
+    } else {
+      loopForRun.dispose()
+    }
     // 同会话排队消息：当前 turn 终态后，取出队首发起新 turn（递归，FIFO）
     const dequeued = drainSteeringQueue(params.sessionId, deps)
     // 真实用户排队输入优先：steering queue 出队后才检查空闲接力。
@@ -902,9 +911,7 @@ function handleEntryLock(params: SendAgentMessageParams): boolean {
  */
 function retireIdleLoopForSession(sessionId: string): void {
   const loop = idleLoopsBySession.get(sessionId)
-  if (!loop) return
-  idleLoopsBySession.delete(sessionId)
-  loop.dispose()
+  if (loop) retireIdleLoopIfMatch(sessionId, loop)
 }
 
 /**

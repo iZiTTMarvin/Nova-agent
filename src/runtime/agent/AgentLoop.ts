@@ -93,7 +93,7 @@ export class AgentLoop {
   /** 生产路径上下文硬预算（按 contextWindow 配置） */
   private contextBudgetManager: ContextBudgetManager
 
-  /** 活跃轮次压缩与压缩簿记的唯一 owner */
+  /** 压缩策略、空闲生命周期与压缩簿记的唯一 owner */
   private readonly compactionService: CompactionService
 
   /** 缓存诊断跟踪器：检测 system prompt / 工具定义变化导致的缓存失效 */
@@ -263,6 +263,7 @@ export class AgentLoop {
       toolExecution: config?.toolExecution ?? 'parallel',
       maxParallelToolCalls: Math.max(1, config?.maxParallelToolCalls ?? 4),
       onCompaction: config?.onCompaction,
+      onIdleSettled: config?.onIdleSettled,
       onToolResultCommitted: config?.onToolResultCommitted,
       receiveRuntimeInputs: config?.receiveRuntimeInputs,
       skillsTokenEstimate: config?.skillsTokenEstimate,
@@ -290,6 +291,7 @@ export class AgentLoop {
       cacheDiagnostics: this.cacheDiagnostics,
       contextWindow: this.config.contextWindow ?? 200_000,
       onCompaction: this.config.onCompaction,
+      onIdleSettled: this.config.onIdleSettled,
       getSystemPrompt: entryCount => this.buildFrozenSystemPrompt(entryCount),
       canWrite: () => !this.cancelled && (this.assertExecutionCurrent?.() ?? true),
       measureRequest: (messages, tools, options) => this.modelPool.measureRequest(messages, tools, {
@@ -751,6 +753,10 @@ export class AgentLoop {
   /** 获取当前状态 */
   getState(): AgentState {
     return this.state
+  }
+
+  hasPendingIdleCompaction(): boolean {
+    return this.compactionService.hasPendingIdleWork()
   }
 
   /** 获取事件总线实例 */

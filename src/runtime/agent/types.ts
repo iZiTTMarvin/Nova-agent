@@ -187,6 +187,8 @@ export interface AgentLoopConfig {
     compactedContext: import('../model/types').ChatMessage[],
     meta: CompactionMeta
   ) => void
+  /** 空闲计时、摘要与重调度均结束；宿主可据此释放本轮实例。 */
+  onIdleSettled?: () => void
   onToolResultCommitted?: (
     content: import('../model/types').ChatMessage['content']
   ) => void

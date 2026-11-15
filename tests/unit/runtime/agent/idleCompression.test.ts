@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { handoffJson } from '../../../../src/test-support/builders/compactionLedger'
 import { ModelClientPool } from '../../../../src/runtime/model/ModelClientPool'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -23,6 +26,8 @@ import { createReadState } from '../../../../src/runtime/tools/editTool'
 import { defaultContextBudgetManager } from '../../../../src/runtime/agent/ContextBudgetManager'
 import { CacheDiagnostics } from '../../../../src/runtime/model/cacheDiagnostics'
 import { PermissionManager } from '../../../../src/runtime/permissions/PermissionManager'
+import { SessionStore } from '../../../../src/runtime/sessions/SessionStore'
+import { resetSessionIndexHostForTests } from '../../../../src/runtime/sessions/SessionIndexHost'
 
 function restoreMeasuredHistory(loop: AgentLoop, client: ModelClient & { config: ModelClientConfig }): void {
   const pool = new ModelClientPool({ primary: client, primaryConfig: client.config })
@@ -145,12 +150,16 @@ describe('IdleCompressionTimer', () => {
     const onElapsed = vi.fn()
     const timer = new IdleCompressionTimer(onElapsed)
 
+    expect(timer.isScheduled()).toBe(false)
     timer.start()
+    expect(timer.isScheduled()).toBe(true)
     vi.advanceTimersByTime(IdleCompressionTimer.IDLE_DELAY_MS - 1)
     expect(onElapsed).not.toHaveBeenCalled()
+    expect(timer.isScheduled()).toBe(true)
 
     vi.advanceTimersByTime(1)
     expect(onElapsed).toHaveBeenCalledTimes(1)
+    expect(timer.isScheduled()).toBe(false)
   })
 
   it('delay 内 cancel 后不触发回调', async () => {
@@ -185,7 +194,10 @@ function createIdleService(
     messages?: ChatMessage[]
     idlePolicy?: 'anthropic-short-ttl' | 'provider-managed' | 'unknown'
     onCompaction?: () => void
+    onIdleSettled?: () => void
     canWrite?: () => boolean
+    sessionStore?: SessionStore
+    sessionId?: string
   }
 ) {
   const messages = options?.messages ?? [
@@ -201,7 +213,9 @@ function createIdleService(
   const context = createAgentContext({
     readState: createReadState(),
     messages,
-    systemPrompt
+    systemPrompt,
+    sessionStore: options?.sessionStore ?? null,
+    sessionId: options?.sessionId ?? null
   })
   const service = new CompactionService({
     context,
@@ -210,6 +224,7 @@ function createIdleService(
     cacheDiagnostics: new CacheDiagnostics(),
     contextWindow: 100,
     onCompaction: options?.onCompaction,
+    onIdleSettled: options?.onIdleSettled,
     canWrite: options?.canWrite,
     getIdleCacheProfile: () => ({
       idlePolicy: options?.idlePolicy ?? 'anthropic-short-ttl'
@@ -228,28 +243,86 @@ describe('CompactionService idle ownership', () => {
     vi.useRealTimers()
   })
 
-  it('完成 turn 的写入资格过期后，idle 使用自身 generation 提交', async () => {
+  it('完成 turn 的写入资格过期后，idle 使用自身 generation 提交并结算', async () => {
     const client = new MockModelClient().addHandoffPair({ events: [{ type: 'text_delta', delta: '继续任务' }, { type: 'message_end', finishReason: 'stop' }] })
-    const { service, context } = createIdleService(client, { canWrite: () => false })
+    const onIdleSettled = vi.fn()
+    const { service, context } = createIdleService(client, { canWrite: () => false, onIdleSettled })
     expect(service.scheduleIdle()).toBe(true)
+    expect(service.hasPendingIdleWork()).toBe(true)
     await vi.advanceTimersByTimeAsync(IdleCompressionTimer.IDLE_DELAY_MS)
     expect(context.compactionState?.revision).toBe(1)
+    expect(onIdleSettled).toHaveBeenCalledTimes(1)
+    expect(service.hasPendingIdleWork()).toBe(false)
     service.dispose()
+  })
+
+  it('idle 先完成真实持久化，再通知压缩与宿主结算', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'nova-idle-compaction-'))
+    let service: CompactionService | null = null
+    try {
+      const store = new SessionStore(root)
+      const session = store.create(root)
+      const messages: ChatMessage[] = [{ role: 'system', content: 'system prompt' }]
+      for (let index = 0; index < 30; index++) {
+        const role = index % 2 === 0 ? 'user' as const : 'assistant' as const
+        const id = `idle-${index}`
+        const content = `history-${index}-${'x'.repeat(80)}`
+        store.appendMessage(session.id, { id, role, content, timestamp: index })
+        messages.push({ role, content, origin: { messageId: id, step: 0 } })
+      }
+      const timeline: string[] = []
+      const commitCompaction = store.commitCompaction.bind(store)
+      vi.spyOn(store, 'commitCompaction').mockImplementation((...args) => {
+        const persisted = commitCompaction(...args)
+        timeline.push(persisted ? 'persisted' : 'rejected')
+        return persisted
+      })
+      const client = new MockModelClient().addHandoffPair({ events: [
+        { type: 'text_delta', delta: '空闲压缩摘要' },
+        { type: 'message_end', finishReason: 'stop' }
+      ] })
+      service = createIdleService(client, {
+        messages,
+        sessionStore: store,
+        sessionId: session.id,
+        onCompaction: () => {
+          timeline.push(store.loadContextSnapshot(session.id) ? 'compacted-after-persist' : 'compacted-before-persist')
+        },
+        onIdleSettled: () => {
+          timeline.push(store.loadContextSnapshot(session.id) ? 'settled-after-persist' : 'settled-before-persist')
+        }
+      }).service
+
+      service.scheduleIdle()
+      await vi.advanceTimersByTimeAsync(IdleCompressionTimer.IDLE_DELAY_MS)
+      await flush()
+
+      expect(timeline).toEqual(['persisted', 'compacted-after-persist', 'settled-after-persist'])
+      expect(store.loadContextSnapshot(session.id)?.entries[0]?.trigger).toBe('idle')
+      expect(service.hasPendingIdleWork()).toBe(false)
+    } finally {
+      service?.dispose()
+      resetSessionIndexHostForTests()
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it.each([
     ['短上下文', [{ role: 'system', content: 's' }] as ChatMessage[], 'anthropic-short-ttl' as const],
     ['provider-managed', undefined, 'provider-managed' as const],
     ['unknown provider', undefined, 'unknown' as const]
-  ])('%s 不进入摘要模型', async (_name, messages, idlePolicy) => {
+  ])('%s 不进入摘要模型，到期后仍结算', async (_name, messages, idlePolicy) => {
     const client = new MockModelClient()
-    const { service } = createIdleService(client, { messages, idlePolicy })
+    const onIdleSettled = vi.fn()
+    const { service } = createIdleService(client, { messages, idlePolicy, onIdleSettled })
 
     service.scheduleIdle()
     await vi.advanceTimersByTimeAsync(IdleCompressionTimer.IDLE_DELAY_MS)
     await flush()
 
     expect(client.getCalls()).toHaveLength(0)
+    expect(onIdleSettled).toHaveBeenCalledTimes(1)
+    expect(service.hasPendingIdleWork()).toBe(false)
   })
 
   it('reset 与 dispose 都会取消尚未开始的摘要', async () => {
@@ -291,7 +364,8 @@ describe('CompactionService idle ownership', () => {
         yield { type: 'cancelled' }
       }
     }
-    const { service, context } = createIdleService(client)
+    const onIdleSettled = vi.fn()
+    const { service, context } = createIdleService(client, { onIdleSettled })
     const original = context.messages
 
     service.scheduleIdle()
@@ -302,6 +376,8 @@ describe('CompactionService idle ownership', () => {
     await flush()
 
     expect(context.messages).toBe(original)
+    expect(onIdleSettled).toHaveBeenCalledTimes(1)
+    expect(service.hasPendingIdleWork()).toBe(false)
   })
 
   it('摘要异常后可再次调度并成功压缩', async () => {
@@ -318,13 +394,18 @@ describe('CompactionService idle ownership', () => {
         yield { type: 'message_end', finishReason: 'stop' }
       }
     }
+    const onIdleSettled = vi.fn()
     const { service, context } = createIdleService(client, {
-      onCompaction: resolveCompacted
+      onCompaction: resolveCompacted,
+      onIdleSettled
     })
 
     service.scheduleIdle()
     await vi.advanceTimersByTimeAsync(IdleCompressionTimer.IDLE_DELAY_MS)
     await flush()
+    expect(onIdleSettled).toHaveBeenCalledTimes(1)
+    expect(service.hasPendingIdleWork()).toBe(false)
+
     service.scheduleIdle()
     await vi.advanceTimersByTimeAsync(IdleCompressionTimer.IDLE_DELAY_MS)
     await compacted
@@ -332,6 +413,8 @@ describe('CompactionService idle ownership', () => {
     expect(callCount).toBe(4)
     expect(String(context.messages[0]?.content)).toContain('system prompt')
     expect(context.compactionLevel).toBe(1)
+    expect(onIdleSettled).toHaveBeenCalledTimes(2)
+    expect(service.hasPendingIdleWork()).toBe(false)
   })
 
   it('旧摘要忽略 abort 时不会吞掉后续 idle 调度', async () => {
@@ -362,21 +445,27 @@ describe('CompactionService idle ownership', () => {
         yield { type: 'message_end', finishReason: 'stop' }
       }
     }
+    const onIdleSettled = vi.fn()
     const { service, context } = createIdleService(client, {
-      onCompaction: resolveCompacted
+      onCompaction: resolveCompacted,
+      onIdleSettled
     })
 
     service.scheduleIdle()
     await vi.advanceTimersByTimeAsync(IdleCompressionTimer.IDLE_DELAY_MS)
     await firstStarted
+    expect(service.hasPendingIdleWork()).toBe(true)
 
     service.cancelIdle()
     service.scheduleIdle()
     await vi.advanceTimersByTimeAsync(IdleCompressionTimer.IDLE_DELAY_MS)
     expect(callCount).toBe(2)
+    expect(onIdleSettled).not.toHaveBeenCalled()
 
     releaseFirst()
     await flush()
+    expect(onIdleSettled).not.toHaveBeenCalled()
+    expect(service.hasPendingIdleWork()).toBe(true)
     await vi.advanceTimersByTimeAsync(IdleCompressionTimer.IDLE_DELAY_MS)
     await compacted
 
@@ -387,6 +476,8 @@ describe('CompactionService idle ownership', () => {
     expect(context.messages.some(message =>
       String(message.content).includes('stale summary')
     )).toBe(false)
+    expect(onIdleSettled).toHaveBeenCalledTimes(1)
+    expect(service.hasPendingIdleWork()).toBe(false)
   })
 
   it('manual 等待正在退出的 idle 完成后才签发新摘要，避免并发写回', async () => {
@@ -435,6 +526,7 @@ describe('CompactionService idle ownership', () => {
       resolveStarted = resolve
     })
     const onCompaction = vi.fn()
+    const onIdleSettled = vi.fn()
     const client: Pick<ModelClient, 'chat'> = {
       async *chat() {
         resolveStarted()
@@ -443,7 +535,7 @@ describe('CompactionService idle ownership', () => {
         yield { type: 'message_end', finishReason: 'stop' }
       }
     }
-    const { service, context } = createIdleService(client, { onCompaction })
+    const { service, context } = createIdleService(client, { onCompaction, onIdleSettled })
     const original = context.messages
 
     service.scheduleIdle()
@@ -455,6 +547,8 @@ describe('CompactionService idle ownership', () => {
 
     expect(context.messages).toBe(original)
     expect(onCompaction).not.toHaveBeenCalled()
+    expect(onIdleSettled).not.toHaveBeenCalled()
+    expect(service.hasPendingIdleWork()).toBe(false)
   })
 })
 
@@ -606,7 +700,8 @@ describe('AgentLoop 空闲压缩集成', () => {
         { type: 'message_end', finishReason: 'stop' }
       ]
     })
-    const { loop } = createLoop(client, { contextWindow: 10_000 })
+    const onIdleSettled = vi.fn()
+    const { loop } = createLoop(client, { contextWindow: 10_000, onIdleSettled })
     loop.injectHistory(Array.from({ length: 30 }, (_, index): ChatMessage => ({
       role: index % 2 === 0 ? 'user' : 'assistant',
       content: `history-${index}-${'x'.repeat(700)}`
@@ -614,10 +709,13 @@ describe('AgentLoop 空闲压缩集成', () => {
 
     restoreMeasuredHistory(loop, client)
     await loop.sendMessage('hello', agentRoute())
+    expect(loop.hasPendingIdleCompaction()).toBe(true)
     await vi.advanceTimersByTimeAsync(IdleCompressionTimer.IDLE_DELAY_MS)
     await flush()
 
     expect(client.getCalls()).toHaveLength(1)
+    expect(onIdleSettled).toHaveBeenCalledTimes(1)
+    expect(loop.hasPendingIdleCompaction()).toBe(false)
   })
 
   it('真实竞态：晚到 idle 摘要不覆盖第二轮且不误杀 active controller', async () => {

@@ -181,6 +181,8 @@ export interface PrepareAgentRuntimeInput {
   runCoordinator: RunCoordinator
   /** 由 TurnService 预先 ensure 的 cache routing key；factory 不写 session */
   promptCacheKey?: string
+  /** 空闲压缩完全结算后，由 TurnService 回收仍受托管的本轮实例。 */
+  onIdleSettled?: () => void
   /** task 工具执行时读取；装配完成后由 TurnService 绑定本 turn 的执行服务。 */
   getSpawnSubagentPort?: () => SpawnSubagentPort | undefined
   /** 只读索引查询端由 Main Host 按 workspace 提供；缺席时工具返回可恢复状态。 */
@@ -202,6 +204,7 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
     pendingAskQuestions,
     runCoordinator,
     promptCacheKey,
+    onIdleSettled,
     getSpawnSubagentPort,
     getCodeContextQueryPort
   } = input
@@ -456,6 +459,7 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
     maxToolRounds: novaSettings.maxToolRounds,
     toolDialectOverride: persistedConfig?.toolDialect,
     promptCacheKey,
+    onIdleSettled,
     reasoningEffort: session.reasoningEffortOverride,
     permissionMode: session.permissionMode,
     permissionManager,

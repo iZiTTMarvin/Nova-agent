@@ -12,6 +12,10 @@ export class IdleCompressionTimer {
 
   constructor(private readonly onElapsed: () => void) {}
 
+  isScheduled(): boolean {
+    return this.timerHandle !== null
+  }
+
   /** 重新开始计时；同一实例始终只保留一个 timeout。 */
   start(): void {
     this.cancel()

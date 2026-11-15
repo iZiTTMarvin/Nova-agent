@@ -75,6 +75,8 @@ export interface CompactionServiceOptions {
   canWrite?: () => boolean
   getSystemPrompt?: (entryCount: number) => string
   onCompaction?: (context: ChatMessage[], meta: CompactionMeta) => void
+  /** 当前空闲周期不再持有计时器、摘要请求或重调度时触发。 */
+  onIdleSettled?: () => void
   getIdleCacheProfile: () => Pick<CacheProfile, 'idlePolicy'> | null
   /**
    * 空闲压缩的摘要投影：独立缓存投影（取舍见 SummaryProjection 契约——
@@ -147,6 +149,7 @@ export class CompactionService {
     return this.hasProviderMeasurement ? this.measureRequest([]).contextWindow : this.fallbackContextWindow
   }
   private readonly onCompaction?: (context: ChatMessage[], meta: CompactionMeta) => void
+  private readonly onIdleSettled?: () => void
   private readonly getIdleCacheProfile: CompactionServiceOptions['getIdleCacheProfile']
   private readonly idleProjection: SummaryProjection
   private readonly promptCacheKey: string | undefined
@@ -174,6 +177,7 @@ export class CompactionService {
     this.cacheDiagnostics = options.cacheDiagnostics
     this.getSystemPrompt = options.getSystemPrompt
     this.onCompaction = options.onCompaction
+    this.onIdleSettled = options.onIdleSettled
     this.getIdleCacheProfile = options.getIdleCacheProfile
     this.idleProjection = options.idleProjection
     this.promptCacheKey = options.promptCacheKey
@@ -416,11 +420,24 @@ export class CompactionService {
     }
   }
 
+  hasPendingIdleWork(): boolean {
+    return !this.disposed && (
+      this.idleTimer.isScheduled()
+      || this.idleCompactionInProgress
+      || this.idleReschedulePending
+    )
+  }
+
   scheduleIdle(): boolean {
     if (this.disposed) return false
     this.idleReschedulePending = false
     this.idleTimer.start()
     return true
+  }
+
+  private settleIdleIfDrained(): void {
+    if (this.disposed || this.hasPendingIdleWork()) return
+    this.onIdleSettled?.()
   }
 
   cancelIdle(): void {
@@ -549,6 +566,7 @@ export class CompactionService {
       disposed: this.disposed,
       profile: this.getIdleCacheProfile()
     })) {
+      this.settleIdleIfDrained()
       return
     }
 
@@ -579,6 +597,7 @@ export class CompactionService {
         // 旧请求退出后重新等待完整空闲窗口，避免后台摘要刚结束就立即再次消耗模型。
         this.idleTimer.start()
       }
+      this.settleIdleIfDrained()
     }
   }
 

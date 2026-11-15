@@ -62,6 +62,7 @@ const stubAgentLoop = vi.hoisted(() => ({
   setExecutionFence: vi.fn(),
   cancel: vi.fn(),
   dispose: vi.fn(),
+  hasPendingIdleCompaction: vi.fn(() => true),
   getHookManager: vi.fn(() => ({ trigger: vi.fn() })),
   sendMessage: vi.fn(async (_content: any, route: any, options: any) => {
     sentRoutes.push(route)
