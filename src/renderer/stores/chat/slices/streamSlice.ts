@@ -253,11 +253,9 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
       if (existingBlockIdx !== -1) {
         const existing = blocks[existingBlockIdx]
         if (existing.type === 'tool') {
-          const { argumentsRaw: raw, ...restBlock } = existing as RendererToolBlock
+          const { argumentsRaw: _raw, ...restBlock } = existing as RendererToolBlock
           blocks[existingBlockIdx] = {
             ...restBlock,
-            // 可视化参数里的 html 会被摘要化；收齐的原文留给预览帧画完最后一段，回合结束时随流式字段一起清理
-            ...(toolName === 'present_visualization' && raw !== undefined ? { argumentsRaw: raw } : {}),
             type: 'tool',
             toolCallId,
             toolName,

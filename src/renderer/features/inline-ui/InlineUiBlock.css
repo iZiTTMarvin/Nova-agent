@@ -1002,6 +1002,723 @@ button.inline-ui__flow-node:not(:disabled):hover { border-color: var(--iu-accent
 .inline-ui__control { min-width: 0; }
 .inline-ui__control--field { max-width: 320px; }
 
+/* ---------- Cold Zinc Token 增强、富文本、新组件与放大弹窗 ---------- */
+
+.inline-ui {
+  --inline-ui-series-1: light-dark(#2563eb, #60a5fa);
+  --inline-ui-series-2: light-dark(#059669, #34d399);
+  --inline-ui-series-3: light-dark(#d97706, #fbbf24);
+  --inline-ui-series-4: light-dark(#7c3aed, #a78bfa);
+  --inline-ui-series-5: light-dark(#0891b2, #22d3ee);
+  --inline-ui-series-6: light-dark(#dc2626, #f87171);
+  position: relative;
+}
+
+.inline-ui__toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: -4px;
+}
+
+.inline-ui__expand-btn {
+  opacity: 0.72;
+  transition: opacity 150ms ease;
+}
+
+.inline-ui:hover .inline-ui__expand-btn,
+.inline-ui__expand-btn:focus-visible {
+  opacity: 1;
+}
+
+/* 卡片语义变体与嵌套去框化 */
+.inline-ui__card {
+  border-radius: var(--radius-lg);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-whisper);
+}
+
+.inline-ui__card--muted {
+  background: var(--surface-muted);
+  box-shadow: none;
+}
+
+.inline-ui__card--flat {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding: 6px 2px;
+}
+
+.inline-ui__card .inline-ui__card,
+.inline-ui__card .inline-ui__stat {
+  box-shadow: none;
+  background: light-dark(rgba(0, 0, 0, 0.025), rgba(255, 255, 255, 0.035));
+}
+
+/* 指标尺寸与数字/单位层级 */
+.inline-ui__stat-value {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.inline-ui__stat-num {
+  font-weight: 700;
+}
+
+.inline-ui__stat-unit {
+  font-size: 0.56em;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.inline-ui__stat--lg .inline-ui__stat-value {
+  font-size: 26px;
+}
+
+.inline-ui__stat--hero .inline-ui__stat-value {
+  font-size: 32px;
+}
+
+/* 行内富文本代码片 */
+.inline-ui__inline-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.08));
+  border: 1px solid var(--border-subtle);
+}
+
+/* 表格增强：右对齐数字、排序表头、富单元格 */
+.inline-ui__table th.inline-ui__cell--num,
+.inline-ui__table td.inline-ui__cell--num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.inline-ui__th-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  width: 100%;
+  justify-content: inherit;
+}
+
+.inline-ui__cell--num .inline-ui__th-btn {
+  justify-content: flex-end;
+}
+
+.inline-ui__th-btn:hover {
+  color: var(--text-primary);
+}
+
+.inline-ui__th-btn:disabled {
+  cursor: default;
+  opacity: 0.7;
+  color: var(--text-secondary);
+}
+
+.inline-ui__sort-ind {
+  font-size: 11px;
+  color: var(--accent-primary);
+}
+
+.inline-ui__table-highlight td {
+  background: light-dark(rgba(59, 130, 246, 0.08), rgba(228, 228, 231, 0.08));
+}
+
+.inline-ui__table-empty {
+  text-align: center;
+  padding: 18px 12px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.inline-ui__cell-spark {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inline-ui__cell-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 96px;
+}
+
+.inline-ui__cell-bar-track {
+  flex: 1 1 52px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.inline-ui__cell-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--inline-ui-series-1);
+}
+
+.inline-ui__cell-bar-text {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.inline-ui__cell-delta-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inline-ui__cell-delta {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.inline-ui__cell-delta--up {
+  color: var(--accent-running);
+  background: var(--surface-success);
+}
+
+.inline-ui__cell-delta--down {
+  color: var(--accent-error);
+  background: var(--surface-danger);
+}
+
+.inline-ui__cell-delta--flat {
+  color: var(--text-secondary);
+  background: var(--surface-muted);
+}
+
+/* 图表与函数绘图 */
+.inline-ui__chart,
+.inline-ui__plot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inline-ui__chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.inline-ui__chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inline-ui__chart-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: 0 0 auto;
+}
+
+.inline-ui__plot-expr {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.inline-ui__chart-canvas {
+  position: relative;
+  width: 100%;
+}
+
+.inline-ui__chart-svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.inline-ui__chart-grid {
+  stroke: var(--border-subtle);
+  stroke-width: 1;
+}
+
+.inline-ui__chart-axis {
+  stroke: var(--border-strong);
+  stroke-width: 1.25;
+}
+
+.inline-ui__chart-tick,
+.inline-ui__chart-label {
+  fill: var(--text-muted);
+  font-size: 11px;
+  font-family: var(--font-sans);
+}
+
+.inline-ui__chart-hoverband {
+  fill: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.05));
+}
+
+.inline-ui__chart-crosshair {
+  stroke: var(--text-muted);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.inline-ui__chart-tooltip {
+  position: absolute;
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 3;
+  min-width: 132px;
+  max-width: 240px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-card);
+  font-size: 12px;
+}
+
+.inline-ui__chart-tooltip-title {
+  font-weight: 600;
+  margin-bottom: 3px;
+  color: var(--text-primary);
+}
+
+.inline-ui__chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.inline-ui__chart-tooltip-name {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inline-ui__chart-tooltip-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.inline-ui__chart-empty {
+  padding: 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-muted);
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.inline-ui__pie-svg {
+  width: 160px;
+  height: 160px;
+  flex: 0 0 auto;
+}
+
+.inline-ui__pie-center-val {
+  fill: var(--text-primary);
+  font-size: 18px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+}
+
+.inline-ui__pie-center-sub {
+  fill: var(--text-muted);
+  font-size: 11px;
+}
+
+.inline-ui__pie-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.inline-ui__pie-row {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.inline-ui__pie-row--active {
+  background: var(--surface-hover);
+}
+
+.inline-ui__pie-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.inline-ui__pie-pct,
+.inline-ui__pie-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+/* Diagram 节点关系图 */
+.inline-ui__diagram {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.inline-ui__diagram-canvas {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+}
+
+.inline-ui__diagram-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-width: 320px;
+}
+
+.inline-ui__diagram-dotgrid {
+  fill: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.09));
+}
+
+.inline-ui__diagram-zone {
+  fill: light-dark(rgba(0, 0, 0, 0.018), rgba(255, 255, 255, 0.025));
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+}
+
+.inline-ui__diagram-zone-label {
+  fill: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.inline-ui__diagram-edge {
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+  transition: stroke 160ms ease, stroke-width 160ms ease;
+}
+
+.inline-ui__diagram-edge--dashed {
+  stroke-dasharray: 5 4;
+}
+
+.inline-ui__diagram-edge--active {
+  stroke: var(--accent-primary);
+  stroke-width: 2.1;
+}
+
+.inline-ui__diagram-arrowhead {
+  fill: var(--text-muted);
+}
+
+.inline-ui__diagram-arrowhead--active {
+  fill: var(--accent-primary);
+}
+
+.inline-ui__diagram-edge-bg {
+  fill: var(--surface-card);
+  stroke: var(--border-subtle);
+  stroke-width: 1;
+}
+
+.inline-ui__diagram-edge-label {
+  fill: var(--text-secondary);
+  font-size: 11px;
+}
+
+.inline-ui__diagram-node--interactive {
+  cursor: pointer;
+}
+
+.inline-ui__diagram-box {
+  fill: var(--surface-card);
+  stroke: var(--border-strong);
+  stroke-width: 1.25;
+  transition: stroke 160ms ease, fill 160ms ease;
+}
+
+.inline-ui__diagram-node--primary .inline-ui__diagram-box {
+  stroke: var(--inline-ui-series-1);
+  fill: light-dark(rgba(37, 99, 235, 0.05), rgba(96, 165, 250, 0.09));
+}
+
+.inline-ui__diagram-node--muted .inline-ui__diagram-box {
+  fill: var(--surface-muted);
+}
+
+.inline-ui__diagram-node--interactive:hover .inline-ui__diagram-box,
+.inline-ui__diagram-node--selected .inline-ui__diagram-box {
+  stroke: var(--accent-primary);
+  stroke-width: 2;
+}
+
+.inline-ui__diagram-tag {
+  fill: var(--text-muted);
+  font-size: 10px;
+  font-family: var(--font-mono);
+}
+
+.inline-ui__diagram-label {
+  fill: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.inline-ui__diagram-sub {
+  fill: var(--text-secondary);
+  font-size: 11px;
+}
+
+.inline-ui__diagram-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+}
+
+.inline-ui__diagram-inspector-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.inline-ui__diagram-inspector-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inline-ui__diagram-file {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.inline-ui__diagram-inspector-detail {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+/* Compare 方案/图像对照 */
+.inline-ui__compare,
+.inline-ui__compare-media {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.inline-ui__compare-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.inline-ui__compare-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.inline-ui__compare-toggle {
+  padding: 3px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.inline-ui__compare-toggle:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.inline-ui__compare-toggle:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.inline-ui__compare-grid,
+.inline-ui__compare-sidegrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.inline-ui__compare-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-whisper);
+}
+
+.inline-ui__compare-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inline-ui__compare-card-title {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.inline-ui__compare-card-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.inline-ui__compare-stage {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-muted);
+}
+
+.inline-ui__compare-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 360px;
+  object-fit: contain;
+}
+
+.inline-ui__compare-img--overlay {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+}
+
+.inline-ui__compare-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent-primary);
+  pointer-events: none;
+}
+
+.inline-ui__compare-pill {
+  position: absolute;
+  top: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--surface-status-glass);
+  border: 1px solid var(--border-status-glass);
+  color: var(--text-primary);
+  pointer-events: none;
+}
+
+.inline-ui__compare-pill--left { left: 8px; }
+.inline-ui__compare-pill--right { right: 8px; }
+
+.inline-ui__compare-range {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: ew-resize;
+  margin: 0;
+}
+
+.inline-ui__compare-range:disabled {
+  cursor: default;
+  pointer-events: none;
+}
+
+.inline-ui__compare-figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.inline-ui__compare-tag {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.inline-ui__compare-caption,
+.inline-ui__compare-captions {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* 放大弹窗画布 */
+.inline-ui__modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.inline-ui__modal-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.inline-ui__modal-body {
+  padding: 16px;
+  overflow: auto;
+  max-height: calc(88vh - 54px);
+}
+
 /* ---------- 入场动画（每个组件只播一次） ---------- */
 .inline-ui--animate .inline-ui__item {
   animation: inline-ui-enter 300ms cubic-bezier(0.2, 0.7, 0.3, 1) both;

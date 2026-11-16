@@ -6,6 +6,8 @@
  * 环引用、未定义引用、超出预算一律得到 null，渲染层显示为「—」或不渲染。
  * 动作（@Set/@Reset/@AskNova）只在 Button 第二参数位生成描述，点击时才另行求值。
  */
+import { compileSafeMath, evaluateSafeMath } from './inlineUiSafeMath'
+
 export type InlineUiPrimitive = number | string | boolean
 export type InlineUiVars = Readonly<Record<string, InlineUiPrimitive>>
 
@@ -16,8 +18,8 @@ export const MAX_INLINE_UI_CODE_CHARS = 24_000
 export const INLINE_UI_COMPONENTS = [
   'Col', 'Row', 'Grid', 'Card', 'Tabs', 'Collapsible',
   'Text', 'Callout', 'Badge', 'List', 'KV', 'Code', 'Divider',
-  'Stat', 'Progress', 'Table', 'Bars', 'Chart',
-  'Flow', 'Architecture', 'Steps', 'Walkthrough', 'Flashcard',
+  'Stat', 'Progress', 'Table', 'Bars', 'Chart', 'Plot',
+  'Flow', 'Architecture', 'Diagram', 'Steps', 'Walkthrough', 'Flashcard', 'Compare',
   'Slider', 'Choice', 'Select', 'Switch', 'Input', 'Button'
 ] as const
 export const INLINE_UI_FUNCTIONS = [
@@ -104,10 +106,69 @@ export interface InlineUiWalkPhase {
   readonly steps: InlineUiWalkStep[]
 }
 
+export interface InlineUiTableCell {
+  readonly text: string
+  readonly badge?: string
+  readonly tone?: InlineUiTone
+  readonly delta?: string
+  readonly deltaSign?: 1 | -1 | 0
+  readonly bar?: number
+  readonly max?: number
+  readonly spark?: readonly number[]
+}
+
+export type InlineUiDiagramTier = 'primary' | 'secondary' | 'muted'
+
+export interface InlineUiDiagramNode {
+  readonly id: string
+  readonly label: string
+  readonly sub: string | null
+  readonly tag: string | null
+  readonly tier: InlineUiDiagramTier
+  readonly detail: string | null
+  readonly meta: string | null
+  readonly file: string | null
+  readonly ask: string | null
+}
+
+export interface InlineUiDiagramEdge {
+  readonly from: string
+  readonly to: string
+  readonly label: string | null
+  readonly style: 'solid' | 'dashed'
+}
+
+export interface InlineUiDiagramZone {
+  readonly label: string
+  readonly nodeIds: readonly string[]
+}
+
+export interface InlineUiPlotSeries {
+  readonly name: string
+  readonly expr: string
+  readonly area: boolean
+  readonly points: readonly (readonly [number, number | null])[]
+  readonly breaks?: readonly number[]
+}
+
+export interface InlineUiCompareMediaSide {
+  readonly src: string
+  readonly label: string | null
+  readonly caption: string | null
+}
+
+export interface InlineUiComparePlanSide {
+  readonly title: string
+  readonly summary: string | null
+  readonly badge: string | null
+  readonly tone: InlineUiTone
+  readonly items: readonly { label: string | null; value: string }[]
+}
+
 export type InlineUiNode =
   | { type: 'col' | 'row'; children: InlineUiNode[] }
   | { type: 'grid'; children: InlineUiNode[]; columns: number }
-  | { type: 'card'; children: InlineUiNode[]; title: string | null }
+  | { type: 'card'; children: InlineUiNode[]; title: string | null; tone?: 'default' | 'muted' | 'flat' }
   | { type: 'collapsible'; children: InlineUiNode[]; title: string; defaultOpen: boolean }
   | { type: 'tabs'; tabs: { label: string; children: InlineUiNode[] }[]; binding: InlineUiBinding | null; active: number | null }
   | { type: 'text'; text: string; style: 'title' | 'body' | 'muted' | 'strong' }
@@ -117,18 +178,44 @@ export type InlineUiNode =
   | { type: 'kv'; items: { label: string; value: string }[] }
   | { type: 'badge'; text: string; tone: InlineUiTone }
   | { type: 'divider' }
-  | { type: 'stat'; label: string; value: string; tone: InlineUiTone; hint: string | null }
+  | { type: 'stat'; label: string; value: string; tone: InlineUiTone; hint: string | null; size?: 'default' | 'lg' | 'hero' }
   | { type: 'progress'; label: string | null; value: number | null; max: number; display: string; tone: InlineUiTone }
-  | { type: 'table'; headers: string[]; rows: string[][]; highlight: number | null }
+  | {
+      type: 'table'
+      headers: string[]
+      rows: string[][]
+      highlight: number | null
+      richCells?: (InlineUiTableCell | null)[][]
+      sortable?: boolean
+      filteredEmpty?: boolean
+    }
   | { type: 'bars'; items: { label: string; value: number | null; display: string }[]; unit: string | null }
-  | { type: 'chart'; kind: 'bar' | 'line' | 'area'; labels: string[]; series: { name: string; values: (number | null)[] }[]; unit: string | null }
+  | { type: 'chart'; kind: 'bar' | 'hbar' | 'line' | 'area'; labels: string[]; series: { name: string; values: (number | null)[] }[]; unit: string | null; stacked?: boolean }
   | { type: 'pie'; items: { label: string; value: number; display: string }[]; donut: boolean; unit: string | null }
+  | {
+      type: 'plot'
+      xMin: number
+      xMax: number
+      yMin: number
+      yMax: number
+      series: InlineUiPlotSeries[]
+      unit: string | null
+    }
   | { type: 'architecture'; layers: InlineUiArchitectureLayer[]; current: { variable: string; value: number | null } | null }
+  | {
+      type: 'diagram'
+      nodes: InlineUiDiagramNode[]
+      edges: InlineUiDiagramEdge[]
+      zones: InlineUiDiagramZone[]
+      selected: { variable: string; kind: 'number' | 'string'; index: number | null } | null
+    }
   | { type: 'flow'; items: InlineUiFlowItem[]; current: { variable: string; value: number | null } | null; direction: 'row' | 'col' }
   | { type: 'steps'; steps: InlineUiFlowItem[]; current: { variable: string; value: number | null } | null }
   /** current 是跨阶段的全局步骤下标 */
   | { type: 'walkthrough'; phases: InlineUiWalkPhase[]; current: { variable: string; value: number | null } | null }
   | { type: 'flashcard'; front: string; back: string }
+  | { type: 'compare'; title: string | null; left: InlineUiComparePlanSide; right: InlineUiComparePlanSide }
+  | { type: 'compare-media'; title: string | null; before: InlineUiCompareMediaSide; after: InlineUiCompareMediaSide }
   | { type: 'slider'; variable: string; label: string | null; min: number | null; max: number | null; step: number; unit: string | null; value: number | null; valid: boolean }
   | { type: 'choice' | 'select'; variable: string; options: string[]; label: string | null; value: string | null }
   | { type: 'switch'; variable: string; label: string; value: boolean | null }
@@ -162,6 +249,11 @@ const MAX_WALK_PHASE_STEPS = 8
 const MAX_WALK_DATA_ROWS = 8
 const MAX_ARCHITECTURE_LAYERS = 5
 const MAX_ARCHITECTURE_LAYER_NODES = 5
+const MAX_DIAGRAM_NODES = 24
+const MAX_DIAGRAM_EDGES = 36
+const MAX_DIAGRAM_ZONES = 6
+const PLOT_SAMPLES = 160
+const MAX_PLOT_SERIES = 4
 const ASK_LABEL_CHARS = 40
 const ASK_PROMPT_CHARS = 500
 
@@ -793,7 +885,10 @@ function flowItems(v: unknown): InlineUiFlowItem[] | null {
   if (!Array.isArray(v)) return null
   return v.slice(0, MAX_LIST_ITEMS).map(item => {
     if (isRecord(item)) {
-      return { title: text(item.title ?? item.label ?? null), detail: optionalText(item.detail ?? null) }
+      return {
+        title: text(item.title ?? item.label ?? null),
+        detail: optionalText(item.detail ?? item.description ?? item.desc ?? item.text ?? null)
+      }
     }
     return { title: text(item), detail: null }
   })
@@ -813,9 +908,9 @@ function walkStep(item: unknown): InlineUiWalkStep | null {
   if (!isRecord(item)) return null
   const data = item.data === undefined || item.data === null ? null : kvItems(item.data)
   return {
-    title: text(item.title ?? null),
+    title: text(item.title ?? item.label ?? null),
     meta: optionalPlain(item.meta),
-    detail: optionalPlain(item.detail),
+    detail: optionalPlain(item.detail ?? item.description ?? item.desc ?? item.text),
     data: data && data.length > 0 ? data.slice(0, MAX_WALK_DATA_ROWS) : null,
     code: typeof item.code === 'string' && item.code !== '' ? truncTo(item.code, MAX_CODE_CHARS) : null,
     file: optionalPlain(item.file, 120),
@@ -908,9 +1003,415 @@ function buttonActions(arg: Expr | undefined, program: InlineUiProgram): InlineU
   return actions
 }
 
-function evalComponent(rawName: string, args: Expr[], ctx: EvalCtx): InlineUiNode | null {
-  if (!COMPONENT_SET.has(rawName)) return null
-  const name = rawName as ComponentName
+const NOVA_IMAGE_SESSION_RE = /^[A-Za-z0-9_-]{1,128}$/
+const NOVA_IMAGE_FILE_RE = /^\/[a-f0-9]{16,64}\.(?:png|jpe?g|gif|webp)$/i
+
+function safeNovaImageSrc(value: unknown): string | null {
+  if (
+    typeof value !== 'string' ||
+    value.length > 260 ||
+    value.includes('..') ||
+    value.includes('/.') ||
+    value.includes('\\') ||
+    value.includes('%') ||
+    value.includes('?') ||
+    value.includes('#') ||
+    value.includes('@')
+  ) {
+    return null
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    return null
+  }
+  if (
+    parsed.protocol !== 'nova-image:' ||
+    !NOVA_IMAGE_SESSION_RE.test(parsed.hostname) ||
+    !NOVA_IMAGE_FILE_RE.test(parsed.pathname) ||
+    parsed.username ||
+    parsed.password ||
+    parsed.port ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    return null
+  }
+  return value
+}
+
+function parseTableCell(raw: unknown): { plain: string; rich: InlineUiTableCell | null } {
+  if (!isRecord(raw)) return { plain: text(raw), rich: null }
+  const spark = Array.isArray(raw.spark)
+    ? raw.spark.slice(0, 24).map(numberOrNull).filter((n): n is number => n !== null)
+    : undefined
+  const bar = numberOrNull(raw.bar)
+  const max = numberOrNull(raw.max)
+  const badge = optionalPlain(raw.badge, 40) ?? undefined
+  const tone = raw.tone !== undefined ? enumOr(raw.tone, TONES, 'neutral') : undefined
+  const deltaRaw = raw.delta
+  let delta: string | undefined
+  let deltaSign: 1 | -1 | 0 | undefined
+  if (typeof deltaRaw === 'number' && Number.isFinite(deltaRaw)) {
+    delta = `${deltaRaw > 0 ? '+' : ''}${formatNumber(deltaRaw)}`
+    deltaSign = deltaRaw > 0 ? 1 : deltaRaw < 0 ? -1 : 0
+  } else if (typeof deltaRaw === 'string' && deltaRaw.trim()) {
+    delta = truncTo(deltaRaw.trim(), 40)
+    deltaSign = delta.startsWith('+') ? 1 : delta.startsWith('-') ? -1 : 0
+  }
+  const baseText =
+    raw.text !== undefined
+      ? text(raw.text)
+      : raw.value !== undefined
+        ? text(raw.value)
+        : raw.label !== undefined
+          ? text(raw.label)
+          : badge ?? delta ?? (bar !== null ? formatNumber(bar) : '—')
+  const rich: InlineUiTableCell = {
+    text: baseText,
+    ...(badge !== undefined ? { badge } : {}),
+    ...(tone !== undefined ? { tone } : {}),
+    ...(delta !== undefined ? { delta, deltaSign } : {}),
+    ...(bar !== null ? { bar, max: max !== null && max > 0 ? max : 100 } : {}),
+    ...(spark && spark.length >= 2 ? { spark } : {})
+  }
+  const hasRich = Boolean(rich.badge || rich.delta || rich.bar !== undefined || rich.spark)
+  return { plain: baseText, rich: hasRich ? rich : null }
+}
+
+function evalDiagramComponent(args: Expr[], ctx: EvalCtx): InlineUiNode | null {
+  const evalArgLocal = (i: number): unknown => evalArg(args, i, ctx)
+  const firstArg = evalArgLocal(0)
+  const objectForm = isRecord(firstArg) && Array.isArray(firstArg.nodes)
+  const rawNodes = objectForm ? firstArg.nodes : firstArg
+  const rawEdges = objectForm ? firstArg.edges : evalArgLocal(1)
+  if (!Array.isArray(rawNodes)) return null
+  const seenIds = new Set<string>()
+  const nodes: InlineUiDiagramNode[] = []
+  for (const item of rawNodes) {
+    if (nodes.length >= MAX_DIAGRAM_NODES) break
+    if (typeof item === 'string') {
+      const id = truncTo(item, 64)
+      if (!id || seenIds.has(id)) continue
+      seenIds.add(id)
+      nodes.push({ id, label: id, sub: null, tag: null, tier: 'secondary', detail: null, meta: null, file: null, ask: null })
+      continue
+    }
+    if (!isRecord(item)) continue
+    const labelRaw = item.label ?? item.title ?? item.id ?? null
+    const id = optionalPlain(item.id ?? labelRaw, 64)
+    if (!id || seenIds.has(id)) continue
+    seenIds.add(id)
+    nodes.push({
+      id,
+      label: trunc(text(labelRaw ?? id)),
+      sub: optionalPlain(item.sub ?? item.subtitle, 120),
+      tag: optionalPlain(item.tag ?? item.badge, 32),
+      tier: enumOr(item.tier, ['primary', 'secondary', 'muted'] as const, 'secondary'),
+      detail: optionalPlain(item.detail ?? item.description ?? item.desc ?? item.text),
+      meta: optionalPlain(item.meta, 120),
+      file: optionalPlain(item.file, 120),
+      ask: optionalPlain(item.ask, ASK_PROMPT_CHARS)
+    })
+  }
+  if (nodes.length === 0) return null
+
+  const edges: InlineUiDiagramEdge[] = []
+  if (Array.isArray(rawEdges)) {
+    for (const item of rawEdges) {
+      if (edges.length >= MAX_DIAGRAM_EDGES) break
+      if (!isRecord(item)) continue
+      const from = optionalPlain(item.from ?? item.source, 64)
+      const to = optionalPlain(item.to ?? item.target, 64)
+      if (!from || !to || !seenIds.has(from) || !seenIds.has(to)) continue
+      edges.push({
+        from,
+        to,
+        label: optionalPlain(item.label ?? item.text, 64),
+        style: enumOr(item.style, ['solid', 'dashed'] as const, 'solid')
+      })
+    }
+  }
+
+  let selected: { variable: string; kind: 'number' | 'string'; index: number | null } | null = null
+  const selectedExpr = objectForm ? args[1] : args[2]
+  if (selectedExpr?.kind === 'var') {
+    const numVar = boundVariable(selectedExpr, ctx.program, 'number')
+    const strVar = numVar === null ? boundVariable(selectedExpr, ctx.program, 'string') : null
+    if (numVar !== null) {
+      const val = ctx.vars[numVar]
+      const index = typeof val === 'number' && Number.isInteger(val) && val >= 0 && val < nodes.length ? val : 0
+      selected = { variable: numVar, kind: 'number', index }
+    } else if (strVar !== null) {
+      const val = ctx.vars[strVar]
+      const found = typeof val === 'string' ? nodes.findIndex(n => n.id === val || n.label === val) : -1
+      selected = { variable: strVar, kind: 'string', index: found >= 0 ? found : 0 }
+    }
+  }
+
+  const rawZones = objectForm
+    ? firstArg.zones
+    : evalArgLocal(selectedExpr?.kind === 'var' ? 3 : 2)
+  const zones: InlineUiDiagramZone[] = []
+  if (Array.isArray(rawZones)) {
+    for (const item of rawZones) {
+      if (zones.length >= MAX_DIAGRAM_ZONES) break
+      const rawZoneIds = isRecord(item) ? (item.nodeIds ?? item.nodes) : null
+      if (!isRecord(item) || !Array.isArray(rawZoneIds)) continue
+      const nodeIds = rawZoneIds
+        .map(id => optionalPlain(id, 64))
+        .filter((id): id is string => id !== null && seenIds.has(id))
+      if (nodeIds.length === 0) continue
+      zones.push({ label: text(item.label ?? item.title ?? null), nodeIds })
+    }
+  }
+
+  return brand({ type: 'diagram', nodes, edges, zones, selected })
+}
+
+function evalPlotComponent(args: Expr[], ctx: EvalCtx): InlineUiNode | null {
+  const evalArgLocal = (i: number): unknown => evalArg(args, i, ctx)
+  const rawSeries = evalArgLocal(0)
+  const specs: { name: string; expr: string; area: boolean }[] = []
+  if (typeof rawSeries === 'string') {
+    specs.push({ name: rawSeries, expr: rawSeries, area: false })
+  } else if (isRecord(rawSeries) && typeof rawSeries.expr === 'string') {
+    specs.push({
+      name: text(rawSeries.name ?? rawSeries.label ?? rawSeries.expr),
+      expr: rawSeries.expr,
+      area: rawSeries.area === true
+    })
+  } else if (Array.isArray(rawSeries)) {
+    for (const item of rawSeries.slice(0, MAX_PLOT_SERIES)) {
+      if (typeof item === 'string') specs.push({ name: item, expr: item, area: false })
+      else if (isRecord(item) && typeof item.expr === 'string') {
+        specs.push({
+          name: text(item.name ?? item.label ?? item.expr),
+          expr: item.expr,
+          area: item.area === true
+        })
+      }
+    }
+  }
+  if (specs.length === 0) return null
+
+  const rawRange = evalArgLocal(1)
+  let xMin = -5
+  let xMax = 5
+  if (Array.isArray(rawRange) && rawRange.length >= 2) {
+    const a = numberOrNull(rawRange[0])
+    const b = numberOrNull(rawRange[1])
+    if (a !== null && b !== null && a < b) {
+      xMin = a
+      xMax = b
+    }
+  }
+
+  const third = args.length > 2 ? evalArgLocal(2) : null
+  let lockedRange: readonly [number, number] | null = null
+  let unit: string | null = optionalText(args.length > 3 ? evalArgLocal(3) : null)
+  if (Array.isArray(third) && third.length >= 2) {
+    const a = numberOrNull(third[0])
+    const b = numberOrNull(third[1])
+    if (a !== null && b !== null && a < b) lockedRange = [a, b]
+  } else if (third !== null && third !== undefined) {
+    unit = optionalText(third)
+  }
+
+  const compiled = specs.flatMap(spec => {
+    const ast = compileSafeMath(spec.expr)
+    return ast ? [{ ...spec, ast }] : []
+  })
+  if (compiled.length === 0) return null
+
+  const xs = Array.from({ length: PLOT_SAMPLES + 1 }, (_, i) => xMin + ((xMax - xMin) * i) / PLOT_SAMPLES)
+  const baseVars = initialInlineUiVars(ctx.program)
+  const initYs: number[] = []
+  let initMin = Infinity
+  let initMax = -Infinity
+  let curMin = Infinity
+  let curMax = -Infinity
+
+  const sampled = compiled.map(item => {
+    const points = xs.map(x => {
+      if (!lockedRange) {
+        const iy = evaluateSafeMath(item.ast, x, baseVars)
+        if (iy !== null) {
+          initYs.push(iy)
+          if (iy < initMin) initMin = iy
+          if (iy > initMax) initMax = iy
+        }
+      }
+      const cy = evaluateSafeMath(item.ast, x, ctx.vars)
+      if (cy !== null) {
+        if (cy < curMin) curMin = cy
+        if (cy > curMax) curMax = cy
+      }
+      return [x, cy] as const
+    })
+    return { item, points }
+  })
+
+  let yMin: number
+  let yMax: number
+  if (lockedRange) {
+    ;[yMin, yMax] = lockedRange
+  } else {
+    if (!Number.isFinite(initMin) || !Number.isFinite(initMax)) {
+      initMin = Number.isFinite(curMin) ? curMin : -1
+      initMax = Number.isFinite(curMax) ? curMax : 1
+    } else if (initYs.length >= 20) {
+      const sorted = [...initYs].sort((a, b) => a - b)
+      const p05 = sorted[Math.floor(sorted.length * 0.05)]
+      const p95 = sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)]
+      const pSpan = p95 - p05
+      if (pSpan > 1e-9 && initMax - initMin > pSpan * 3.5) {
+        initMin = Math.max(initMin, p05 - pSpan * 0.5)
+        initMax = Math.min(initMax, p95 + pSpan * 0.5)
+      }
+    }
+    const span = initMax - initMin
+    const pad = span < 1e-6 ? 2 : span * 0.25
+    yMin = initMin - pad
+    yMax = initMax + pad
+  }
+  if (yMax <= yMin) {
+    yMin -= 1
+    yMax += 1
+  }
+
+  const spanY = Math.max(1e-9, yMax - yMin)
+  const series: InlineUiPlotSeries[] = sampled.map(({ item, points }) => {
+    const breaks: number[] = []
+    for (let i = 0; i < points.length - 1; i += 1) {
+      const [x0, y0] = points[i]
+      const [x1, y1] = points[i + 1]
+      if (y0 === null || y1 === null) continue
+      const xm = (x0 + x1) * 0.5
+      const ym = evaluateSafeMath(item.ast, xm, ctx.vars)
+      if (ym === null) {
+        breaks.push(i)
+        continue
+      }
+      const dy = Math.abs(y1 - y0)
+      const oppSign = (y0 < 0 && y1 > 0) || (y0 > 0 && y1 < 0)
+      if (dy > spanY * 0.2 || oppSign) {
+        const yq1 = evaluateSafeMath(item.ast, x0 + (x1 - x0) * 0.25, ctx.vars)
+        const yq3 = evaluateSafeMath(item.ast, x0 + (x1 - x0) * 0.75, ctx.vars)
+        const lo = Math.min(y0, y1)
+        const hi = Math.max(y0, y1)
+        const tol = Math.max(1e-6, dy * 0.05)
+        const diverges =
+          yq1 === null ||
+          yq3 === null ||
+          ym < lo - tol ||
+          ym > hi + tol ||
+          yq1 < lo - tol ||
+          yq1 > hi + tol ||
+          yq3 < lo - tol ||
+          yq3 > hi + tol
+        const stepJump = dy > spanY * 0.35 && Math.max(Math.abs(ym - y0), Math.abs(y1 - ym)) > dy * 0.92
+        if ((diverges && (dy > spanY * 0.2 || (oppSign && dy > spanY * 0.05))) || stepJump) {
+          breaks.push(i)
+        }
+      }
+    }
+    return {
+      name: trunc(item.name),
+      expr: truncTo(item.expr, 120),
+      area: item.area,
+      points,
+      ...(breaks.length > 0 ? { breaks } : {})
+    }
+  })
+
+  return brand({ type: 'plot', xMin, xMax, yMin, yMax, series, unit })
+}
+
+function evalCompareComponent(args: Expr[], ctx: EvalCtx): InlineUiNode | null {
+  const evalArgLocal = (i: number): unknown => evalArg(args, i, ctx)
+  const left = evalArgLocal(0)
+  const right = evalArgLocal(1)
+  if (!isRecord(left) || !isRecord(right)) return null
+  const title = optionalText(args.length > 2 ? evalArgLocal(2) : null)
+
+  if ('src' in left || 'src' in right) {
+    const beforeSrc = safeNovaImageSrc(left.src)
+    const afterSrc = safeNovaImageSrc(right.src)
+    if (!beforeSrc || !afterSrc) return null
+    return brand({
+      type: 'compare-media',
+      title,
+      before: {
+        src: beforeSrc,
+        label: optionalPlain(left.label ?? left.title, 80),
+        caption: optionalPlain(left.caption ?? left.detail, 200)
+      },
+      after: {
+        src: afterSrc,
+        label: optionalPlain(right.label ?? right.title, 80),
+        caption: optionalPlain(right.caption ?? right.detail, 200)
+      }
+    })
+  }
+
+  const parseSide = (side: Record<string, unknown>, fallbackTitle: string): InlineUiComparePlanSide => {
+    const rawItems = side.items ?? side.points ?? side.list ?? null
+    const items: { label: string | null; value: string }[] = []
+    if (Array.isArray(rawItems)) {
+      for (const item of rawItems.slice(0, MAX_LIST_ITEMS)) {
+        if (isRecord(item)) {
+          items.push({ label: optionalPlain(item.label ?? item.key, 80), value: text(item.value ?? item.text ?? null) })
+        } else {
+          items.push({ label: null, value: text(item) })
+        }
+      }
+    } else if (isRecord(rawItems)) {
+      for (const key of Object.keys(rawItems).slice(0, MAX_LIST_ITEMS)) {
+        items.push({ label: truncTo(key, 80), value: text(rawItems[key]) })
+      }
+    }
+    return {
+      title: text(side.title ?? side.label ?? fallbackTitle),
+      summary: optionalPlain(side.summary ?? side.detail ?? side.description),
+      badge: optionalPlain(side.badge ?? side.tag, 40),
+      tone: enumOr(side.tone, TONES, 'neutral'),
+      items
+    }
+  }
+
+  return brand({
+    type: 'compare',
+    title,
+    left: parseSide(left, '方案 A'),
+    right: parseSide(right, '方案 B')
+  })
+}
+
+/** 常见生成别名静默归一化（不进入正式组件列表，避免提示词说明膨胀） */
+const COMPONENT_ALIASES: Readonly<Record<string, { name: ComponentName; injectArgs?: Expr[] }>> = {
+  BarChart: { name: 'Chart', injectArgs: [{ kind: 'lit', value: 'bar' }] },
+  HBarChart: { name: 'Chart', injectArgs: [{ kind: 'lit', value: 'hbar' }] },
+  LineChart: { name: 'Chart', injectArgs: [{ kind: 'lit', value: 'line' }] },
+  AreaChart: { name: 'Chart', injectArgs: [{ kind: 'lit', value: 'area' }] },
+  PieChart: { name: 'Chart', injectArgs: [{ kind: 'lit', value: 'pie' }] },
+  DonutChart: { name: 'Chart', injectArgs: [{ kind: 'lit', value: 'donut' }] },
+  KeyValue: { name: 'KV' },
+  Metric: { name: 'Stat' },
+  KPI: { name: 'Stat' },
+  Alert: { name: 'Callout' },
+  Note: { name: 'Callout' },
+  Graph: { name: 'Diagram' },
+  Stack: { name: 'Col' }
+}
+
+function evalComponent(rawName: string, rawArgs: Expr[], ctx: EvalCtx): InlineUiNode | null {
+  const alias = Object.hasOwn(COMPONENT_ALIASES, rawName) ? COMPONENT_ALIASES[rawName] : null
+  const resolvedName = alias ? alias.name : rawName
+  if (!COMPONENT_SET.has(resolvedName)) return null
+  const name = resolvedName as ComponentName
+  const args = alias?.injectArgs ? [...alias.injectArgs, ...rawArgs] : rawArgs
   const { program, vars } = ctx
   const arg = (i: number): unknown => evalArg(args, i, ctx)
   switch (name) {
@@ -922,7 +1423,13 @@ function evalComponent(rawName: string, args: Expr[], ctx: EvalCtx): InlineUiNod
     }
     case 'Card': {
       const title = args.length > 1 ? arg(1) : null
-      return brand({ type: 'card', children: nodeChildren(arg(0)), title: optionalText(title) })
+      const tone = enumOr(args.length > 2 ? arg(2) : null, ['default', 'muted', 'flat'] as const, 'default')
+      return brand({
+        type: 'card',
+        children: nodeChildren(arg(0)),
+        title: optionalText(title),
+        ...(tone !== 'default' ? { tone } : {})
+      })
     }
     case 'Collapsible':
       return brand({ type: 'collapsible', title: text(arg(0)), children: nodeChildren(arg(1)), defaultOpen: arg(2) === true })
@@ -930,8 +1437,8 @@ function evalComponent(rawName: string, args: Expr[], ctx: EvalCtx): InlineUiNod
       const list = arg(0)
       if (!Array.isArray(list)) return null
       const tabs = list.slice(0, MAX_TABS).filter(isRecord).map(tab => ({
-        label: text(tab.label ?? null),
-        children: nodeChildren(tab.content ?? null)
+        label: text(tab.label ?? tab.title ?? null),
+        children: nodeChildren(tab.content ?? tab.body ?? tab.children ?? null)
       }))
       if (tabs.length === 0) return null
       const numberVar = boundVariable(args[1], program, 'number')
@@ -975,14 +1482,17 @@ function evalComponent(rawName: string, args: Expr[], ctx: EvalCtx): InlineUiNod
       return brand({ type: 'badge', text: text(arg(0)), tone: enumOr(arg(1), TONES, 'neutral') })
     case 'Divider':
       return brand({ type: 'divider' })
-    case 'Stat':
+    case 'Stat': {
+      const size = enumOr(args.length > 4 ? arg(4) : null, ['default', 'lg', 'hero'] as const, 'default')
       return brand({
         type: 'stat',
         label: text(arg(0)),
         value: text(arg(1)),
         tone: enumOr(arg(2), TONES, 'neutral'),
-        hint: optionalText(arg(3))
+        hint: optionalText(arg(3)),
+        ...(size !== 'default' ? { size } : {})
       })
+    }
     case 'Progress': {
       const value = numberOrNull(arg(1))
       const maxArg = numberOrNull(arg(2))
@@ -998,18 +1508,48 @@ function evalComponent(rawName: string, args: Expr[], ctx: EvalCtx): InlineUiNod
     }
     case 'Table': {
       const headers = arg(0)
-      const rows = arg(1)
-      if (!Array.isArray(headers) || !Array.isArray(rows)) return null
+      const rawRows = arg(1)
+      if (!Array.isArray(headers) || !Array.isArray(rawRows)) return null
       const head = headers.slice(0, MAX_TABLE_COLS).map(text)
-      const body = rows.slice(0, MAX_TABLE_ROWS).map(row =>
-        Array.isArray(row) ? row.slice(0, MAX_TABLE_COLS).map(text) : []
+      const optArg = args.length > 2 ? arg(2) : null
+      const opts = isRecord(optArg) ? optArg : null
+      const rawHighlight = opts ? numberOrNull(opts.highlight) : numberOrNull(optArg)
+      const filterText = opts && typeof opts.filter === 'string' ? opts.filter.trim().toLowerCase() : ''
+      const sortable = opts && opts.sortable === false ? false : true
+
+      const slicedRows = rawRows.slice(0, MAX_TABLE_ROWS)
+      const parsedRows = slicedRows.map(row =>
+        Array.isArray(row) ? row.slice(0, MAX_TABLE_COLS).map(parseTableCell) : []
       )
-      const highlight = numberOrNull(arg(2))
+      const indexed = parsedRows.map((cells, origIndex) => ({
+        origIndex,
+        plain: cells.map(c => c.plain),
+        rich: cells.map(c => c.rich)
+      }))
+      const visible = filterText
+        ? indexed.filter(entry =>
+            entry.plain.some(cell => cell.toLowerCase().includes(filterText)) ||
+            entry.rich.some(cell =>
+              (cell?.badge && cell.badge.toLowerCase().includes(filterText)) ||
+              (cell?.delta && cell.delta.toLowerCase().includes(filterText))
+            )
+          )
+        : indexed
+
+      const highlightIndex =
+        rawHighlight !== null && Number.isInteger(rawHighlight)
+          ? visible.findIndex(entry => entry.origIndex === rawHighlight)
+          : -1
+      const hasRich = visible.some(entry => entry.rich.some(cell => cell !== null))
+
       return brand({
         type: 'table',
         headers: head,
-        rows: body,
-        highlight: highlight !== null && Number.isInteger(highlight) && highlight >= 0 && highlight < body.length ? highlight : null
+        rows: visible.map(entry => entry.plain),
+        highlight: highlightIndex >= 0 ? highlightIndex : null,
+        ...(hasRich ? { richCells: visible.map(entry => entry.rich) } : {}),
+        ...(sortable === false ? { sortable: false } : {}),
+        ...(filterText && parsedRows.length > 0 && visible.length === 0 ? { filteredEmpty: true } : {})
       })
     }
     case 'Bars': {
@@ -1043,15 +1583,29 @@ function evalComponent(rawName: string, args: Expr[], ctx: EvalCtx): InlineUiNod
         })
         return items.length === 0 ? null : brand({ type: 'pie', items, donut: kind === 'donut', unit })
       }
-      if (kind !== 'bar' && kind !== 'line' && kind !== 'area') return null
+      if (kind !== 'bar' && kind !== 'hbar' && kind !== 'line' && kind !== 'area') return null
       const data = chartSeries(arg(1))
-      return data === null ? null : brand({ type: 'chart', kind, labels: data.labels, series: data.series, unit })
+      if (data === null) return null
+      const options = args.length > 3 ? arg(3) : null
+      const stacked = isRecord(options) && options.stacked === true
+      return brand({
+        type: 'chart',
+        kind,
+        labels: data.labels,
+        series: data.series,
+        unit,
+        ...(stacked ? { stacked: true } : {})
+      })
     }
+    case 'Plot':
+      return evalPlotComponent(args, ctx)
     case 'Architecture': {
       const layers = architectureLayers(arg(0))
       if (layers === null || layers.length === 0) return null
       return brand({ type: 'architecture', layers, current: currentStep(args[1], ctx) })
     }
+    case 'Diagram':
+      return evalDiagramComponent(args, ctx)
     case 'Flow': {
       const items = flowItems(arg(0))
       if (items === null) return null
@@ -1067,6 +1621,8 @@ function evalComponent(rawName: string, args: Expr[], ctx: EvalCtx): InlineUiNod
     }
     case 'Flashcard':
       return brand({ type: 'flashcard', front: text(arg(0)), back: text(arg(1)) })
+    case 'Compare':
+      return evalCompareComponent(args, ctx)
     case 'Slider': {
       const variable = boundVariable(args[0], program, 'number')
       const minN = numberOrNull(arg(2))

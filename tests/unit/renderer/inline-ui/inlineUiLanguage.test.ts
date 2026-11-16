@@ -193,4 +193,123 @@ describe('inlineUiLanguage', () => {
     const bad = render('$v = 1\nroot = Slider($v, "量", 16, 1)') as { valid: boolean }
     expect(bad.valid).toBe(false)
   })
+
+  it('Diagram 支持数组与对象两种语法、过滤悬空边并绑定 $node（数字或字符串）', () => {
+    const objCode = [
+      '$n = "store"',
+      'root = Diagram({nodes: [{id: "ui", label: "界面"}, {id: "store", label: "存储", ask: "怎么落盘"}], edges: [{from: "ui", to: "store", label: "invoke"}, {from: "ui", to: "missing"}], zones: [{label: "核心", nodeIds: ["store"]}]}, $n)'
+    ].join('\n')
+    const objNode = render(objCode) as Extract<InlineUiNode, { type: 'diagram' }>
+    expect(objNode).toMatchObject({
+      type: 'diagram',
+      edges: [{ from: 'ui', to: 'store', label: 'invoke', style: 'solid' }],
+      zones: [{ label: '核心', nodeIds: ['store'] }],
+      selected: { variable: 'n', kind: 'string', index: 1 }
+    })
+
+    const arrCode = [
+      '$idx = 1',
+      'root = Diagram([{id: "a", label: "A"}, {id: "b", label: "B"}], [{from: "a", to: "b", style: "dashed"}], $idx, [{label: "层", nodes: ["a"]}])'
+    ].join('\n')
+    const arrNode = render(arrCode) as Extract<InlineUiNode, { type: 'diagram' }>
+    expect(arrNode).toMatchObject({
+      type: 'diagram',
+      edges: [{ from: 'a', to: 'b', style: 'dashed' }],
+      zones: [{ label: '层', nodeIds: ['a'] }],
+      selected: { variable: 'idx', kind: 'number', index: 1 }
+    })
+  })
+
+  it('Plot 使用安全数学解析、在断域/除零点产出 null，且随滑块调参保持初始 Y 轴锁定', () => {
+    const code = [
+      '$k = 1',
+      'root = Plot([{name: "wave", expr: "$k * sin(x) + sqrt(x)", area: true}], [-1, 4])'
+    ].join('\n')
+    const program = parseInlineUi(code)!
+    expect(program).not.toBeNull()
+    const initial = renderInlineUi(program, initialInlineUiVars(program)) as Extract<InlineUiNode, { type: 'plot' }>
+    expect(initial.type).toBe('plot')
+    // x < 0 处 sqrt(x) 非法，产出 null 不整条失败；x >= 0 处有限
+    expect(initial.series[0].points.some(([, y]) => y === null)).toBe(true)
+    expect(initial.series[0].points.some(([x, y]) => x > 1 && y !== null)).toBe(true)
+
+    const updated = renderInlineUi(program, { k: 3 }) as Extract<InlineUiNode, { type: 'plot' }>
+    expect(updated.yMin).toBe(initial.yMin)
+    expect(updated.yMax).toBe(initial.yMax)
+    expect(updated.series[0].area).toBe(true)
+  })
+
+  it('Plot 在采样点之间的奇点处标记 breaks 并限制离群极值撑爆自动 Y 轴', () => {
+    const pole = render('root = Plot("1/(x-0.01)", [-1, 1])') as Extract<InlineUiNode, { type: 'plot' }>
+    expect(pole.type).toBe('plot')
+    expect(pole.series[0].points).toHaveLength(161)
+    expect(pole.yMax - pole.yMin).toBeLessThan(100)
+    const breaks = pole.series[0].breaks ?? []
+    expect(breaks.length).toBeGreaterThan(0)
+    expect(
+      breaks.some(idx => {
+        const x0 = pole.series[0].points[idx]?.[0]
+        const x1 = pole.series[0].points[idx + 1]?.[0]
+        return x0 !== undefined && x1 !== undefined && x0 <= 0.01 && x1 >= 0.01
+      })
+    ).toBe(true)
+  })
+
+  it('Compare 支持方案卡对比，图像模式仅放行安全 nova-image:// 地址', () => {
+    const plan = render(
+      'root = Compare({title: "方案 A", badge: "推荐", tone: "success", summary: "单写入源", items: [{label: "复杂度", value: "低"}]}, {title: "方案 B", tone: "warning", items: [{label: "复杂度", value: "高"}]}, "对比")'
+    ) as Extract<InlineUiNode, { type: 'compare' }>
+    expect(plan).toMatchObject({
+      type: 'compare',
+      title: '对比',
+      left: { title: '方案 A', badge: '推荐', tone: 'success' },
+      right: { title: '方案 B', tone: 'warning' }
+    })
+
+    const mediaOk = render(
+      'root = Compare({src: "nova-image://sess-1/0123456789abcdef.png", label: "前"}, {src: "nova-image://sess-1/fedcba9876543210.png", label: "后"})'
+    ) as Extract<InlineUiNode, { type: 'compare-media' }>
+    expect(mediaOk.type).toBe('compare-media')
+    expect(mediaOk.before.src).toBe('nova-image://sess-1/0123456789abcdef.png')
+
+    for (const badSrc of [
+      'https://example.com/0123456789abcdef.png',
+      'data:image/png;base64,AAAA',
+      'file:///tmp/0123456789abcdef.png',
+      'nova-image://sess-1/../0123456789abcdef.png',
+      'nova-image://sess-1/nonhex.png'
+    ]) {
+      expect(
+        render(`root = Compare({src: "${badSrc}"}, {src: "nova-image://sess-1/fedcba9876543210.png"})`)
+      ).toBeNull()
+    }
+  })
+
+  it('别名组件、Chart hbar/stacked、Card tone、Stat size 与 Table 过滤和富单元格', () => {
+    const code = [
+      '$q = "cache"',
+      'root = Stack([Metric("命中率", "98%", "success", "近 1 小时", "hero"), Card([Table(["组件", "趋势", "变化", "占比"], rows, {filter: $q, sortable: true})], "明暗对比", "muted"), BarChart({labels: ["Q1", "Q2"], series: [{name: "读", values: [10, 20]}, {name: "写", values: [5, 8]}]}, "ms", {stacked: true})])',
+      'rows = [["Cache Store", {text: "", spark: [1, 3, 2]}, {delta: "+12%"}, {text: "80%", bar: 80, max: 100}], ["DB Engine", {badge: "慢", tone: "danger"}, {delta: "-3%"}, {text: "20%", bar: 20, max: 100}]]'
+    ].join('\n')
+    const tree = render(code) as {
+      type: string
+      children: [
+        Extract<InlineUiNode, { type: 'stat' }>,
+        Extract<InlineUiNode, { type: 'card' }>,
+        Extract<InlineUiNode, { type: 'chart' }>
+      ]
+    }
+    expect(tree.type).toBe('col')
+    expect(tree.children[0]).toMatchObject({ type: 'stat', size: 'hero', tone: 'success' })
+    expect(tree.children[1]).toMatchObject({ type: 'card', tone: 'muted' })
+    const table = tree.children[1].children[0] as Extract<InlineUiNode, { type: 'table' }>
+    expect(table.rows).toHaveLength(1)
+    expect(table.rows[0][0]).toBe('Cache Store')
+    expect(table.richCells?.[0][1]).toMatchObject({ spark: [1, 3, 2] })
+    expect(table.richCells?.[0][2]).toMatchObject({ delta: '+12%', deltaSign: 1 })
+    expect(table.richCells?.[0][3]).toMatchObject({ bar: 80, max: 100 })
+    const hbar = render('root = HBarChart([{label: "A", value: 12}], "ms", {stacked: true})') as Extract<InlineUiNode, { type: 'chart' }>
+    expect(hbar).toMatchObject({ type: 'chart', kind: 'hbar', stacked: true })
+    expect(tree.children[2]).toMatchObject({ type: 'chart', kind: 'bar', stacked: true })
+  })
 })

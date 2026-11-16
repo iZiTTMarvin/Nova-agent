@@ -62,6 +62,7 @@ describe('compaction', () => {
       expect(prompt).toContain('完整 JSON')
       expect(prompt).toContain('不得虚构')
       expect(prompt).toContain('不要调用任何工具')
+      expect(prompt).toContain('openui')
     })
   })
 

@@ -7,7 +7,6 @@ export const LEARN_VISIBLE_TOOL_NAMES: readonly string[] = [
   'code_context',
   'archive_read',
   'history_read',
-  'present_visualization',
   'learning_context',
   'learning_checkpoint',
   'learning_assess'

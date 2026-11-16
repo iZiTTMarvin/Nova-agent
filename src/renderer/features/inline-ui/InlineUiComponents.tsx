@@ -5,39 +5,43 @@
  * 不接收 URL、原始样式或颜色字符串。内联样式只有应用算出的数字（宽度百分比、
  * 列数、入场错峰序号）和应用主题的系列色。
  */
-import React, { createContext, useContext, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import React, { useContext, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { Slider } from '@astryxdesign/core/Slider'
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { Button } from '@astryxdesign/core/Button'
 import { Switch } from '@astryxdesign/core/Switch'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Selector } from '@astryxdesign/core/Selector'
-import { walkAskLabel, type InlineUiAsk, type InlineUiNode, type InlineUiPrimitive, type InlineUiWalkStep } from './inlineUiLanguage'
-import { useVisualizationTheme } from '../visualization/visualizationTheme'
+import { walkAskLabel, type InlineUiAsk, type InlineUiNode, type InlineUiWalkStep } from './inlineUiLanguage'
+import { HandlersContext, PathContext, useHandlers, useSharedViewState, type InlineUiHandlers } from './inlineUiViewState'
+import { BarsView, ChartView, PieView } from './inlineUiCharts'
+import { PlotView } from './inlineUiPlot'
+import { DiagramView } from './inlineUiDiagram'
+import { TableView } from './inlineUiTable'
+import { CompareView } from './inlineUiCompare'
+import { renderRichText } from './inlineUiRichText'
 
-type NodeOf<T extends InlineUiNode['type']> = Extract<InlineUiNode, { type: T }>
-
-export interface InlineUiHandlers {
-  readonly interactive: boolean
-  readonly onSetVar: (variable: string, value: InlineUiPrimitive) => void
-  readonly onButton: (node: NodeOf<'button'>) => void
-  /** 组件自带的追问入口（如 Walkthrough 的「深入讲讲这一步」） */
-  readonly onAsk: (ask: InlineUiAsk) => void
+export function splitStatDisplay(value: string): { num: string; unit: string } | null {
+  const numMatch = /^\s*[-+]?(?:\$|€|¥|£)?\d(?:[\d,]*\d)?(?:\.\d+)?/.exec(value)
+  if (!numMatch) return null
+  const num = numMatch[0]
+  const unit = value.slice(num.length)
+  const trimmed = unit.trim()
+  if (trimmed.length === 0 || trimmed.length > 16) return null
+  if (!/^(?:[%°]|[A-Za-z\u00B5\u03BC\u03A9\u4e00-\u9fff]|\/[A-Za-z\u4e00-\u9fff])/.test(trimmed)) {
+    return null
+  }
+  return { num, unit }
 }
 
-const HandlersContext = createContext<InlineUiHandlers>({
-  interactive: false,
-  onSetVar: () => {},
-  onButton: () => {},
-  onAsk: () => {}
-})
-
-const useHandlers = (): InlineUiHandlers => useContext(HandlersContext)
+type NodeOf<T extends InlineUiNode['type']> = Extract<InlineUiNode, { type: T }>
 
 export function InlineUiTree({ node, handlers }: { node: InlineUiNode; handlers: InlineUiHandlers }): React.ReactElement {
   return (
     <HandlersContext.Provider value={handlers}>
-      <NodeView node={node} index={0} />
+      <PathContext.Provider value="0">
+        <NodeView node={node} index={0} />
+      </PathContext.Provider>
     </HandlersContext.Provider>
   )
 }
@@ -46,11 +50,21 @@ export function InlineUiTree({ node, handlers }: { node: InlineUiNode; handlers:
 const stagger = (index: number): CSSProperties => ({ '--iu-i': Math.min(index, 8) } as CSSProperties)
 
 function ChildList({ nodes }: { nodes: InlineUiNode[] }): React.ReactElement {
-  return <>{nodes.map((child, i) => <NodeView key={i} node={child} index={i} />)}</>
+  const parentPath = useContext(PathContext)
+  return (
+    <>
+      {nodes.map((child, i) => (
+        <PathContext.Provider key={i} value={`${parentPath}.${i}`}>
+          <NodeView node={child} index={i} />
+        </PathContext.Provider>
+      ))}
+    </>
+  )
 }
 
 function NodeView({ node, index }: { node: InlineUiNode; index: number }): React.ReactNode {
-  const { interactive, onSetVar, onButton } = useHandlers()
+  const handlers = useHandlers()
+  const { interactive, onSetVar, onButton } = handlers
   const style = stagger(index)
   switch (node.type) {
     case 'col':
@@ -62,24 +76,26 @@ function NodeView({ node, index }: { node: InlineUiNode; index: number }): React
           <ChildList nodes={node.children} />
         </div>
       )
-    case 'card':
+    case 'card': {
+      const toneCls = node.tone && node.tone !== 'default' ? ` inline-ui__card--${node.tone}` : ''
       return (
-        <section className="inline-ui__card inline-ui__item" style={style}>
-          {node.title !== null && <div className="inline-ui__card-title">{node.title}</div>}
+        <section className={`inline-ui__card${toneCls} inline-ui__item`} style={style}>
+          {node.title !== null && <div className="inline-ui__card-title">{renderRichText(node.title)}</div>}
           <ChildList nodes={node.children} />
         </section>
       )
+    }
     case 'collapsible':
       return <CollapsibleView node={node} style={style} />
     case 'tabs':
       return <TabsView node={node} style={style} />
     case 'text':
-      return <div className={`inline-ui__text inline-ui__text--${node.style} inline-ui__item`} style={style}>{node.text}</div>
+      return <div className={`inline-ui__text inline-ui__text--${node.style} inline-ui__item`} style={style}>{renderRichText(node.text)}</div>
     case 'callout':
       return (
         <div className={`inline-ui__callout inline-ui__tone--${node.tone} inline-ui__item`} role="note" style={style}>
-          {node.title !== null && <div className="inline-ui__callout-title">{node.title}</div>}
-          <div className="inline-ui__callout-body">{node.text}</div>
+          {node.title !== null && <div className="inline-ui__callout-title">{renderRichText(node.title)}</div>}
+          <div className="inline-ui__callout-body">{renderRichText(node.text)}</div>
         </div>
       )
     case 'code':
@@ -90,7 +106,7 @@ function NodeView({ node, index }: { node: InlineUiNode; index: number }): React
         </div>
       )
     case 'list': {
-      const items = node.items.map((item, i) => <li key={i}>{item}</li>)
+      const items = node.items.map((item, i) => <li key={i}>{renderRichText(item)}</li>)
       return node.ordered
         ? <ol className="inline-ui__list inline-ui__item" style={style}>{items}</ol>
         : <ul className="inline-ui__list inline-ui__item" style={style}>{items}</ul>
@@ -101,7 +117,7 @@ function NodeView({ node, index }: { node: InlineUiNode; index: number }): React
           {node.items.map((item, i) => (
             <div key={i} className="inline-ui__kv-row">
               <dt>{item.label}</dt>
-              <dd>{item.value}</dd>
+              <dd>{renderRichText(item.value)}</dd>
             </div>
           ))}
         </dl>
@@ -110,14 +126,26 @@ function NodeView({ node, index }: { node: InlineUiNode; index: number }): React
       return <span className={`inline-ui__badge inline-ui__tone--${node.tone} inline-ui__item`} style={style}>{node.text}</span>
     case 'divider':
       return <hr className="inline-ui__divider inline-ui__item" style={style} />
-    case 'stat':
+    case 'stat': {
+      const split = splitStatDisplay(node.value)
+      const sizeCls = node.size && node.size !== 'default' ? ` inline-ui__stat--${node.size}` : ''
       return (
-        <div className={`inline-ui__stat inline-ui__stat--${node.tone} inline-ui__item`} style={style}>
+        <div className={`inline-ui__stat inline-ui__stat--${node.tone}${sizeCls} inline-ui__item`} style={style}>
           <div className="inline-ui__stat-label">{node.label}</div>
-          <div className="inline-ui__stat-value">{node.value}</div>
-          {node.hint !== null && <div className="inline-ui__stat-hint">{node.hint}</div>}
+          <div className="inline-ui__stat-value">
+            {split ? (
+              <>
+                <span className="inline-ui__stat-num">{split.num}</span>
+                <span className="inline-ui__stat-unit">{split.unit}</span>
+              </>
+            ) : (
+              <span className="inline-ui__stat-num">{node.value}</span>
+            )}
+          </div>
+          {node.hint !== null && <div className="inline-ui__stat-hint">{renderRichText(node.hint)}</div>}
         </div>
       )
+    }
     case 'progress': {
       const ratio = node.value === null ? 0 : Math.min(1, Math.max(0, node.value / node.max))
       return (
@@ -140,30 +168,19 @@ function NodeView({ node, index }: { node: InlineUiNode; index: number }): React
       )
     }
     case 'table':
-      return (
-        <div className="inline-ui__table-wrap inline-ui__item" style={style}>
-          <table className="inline-ui__table">
-            <thead>
-              <tr>{node.headers.map((header, i) => <th key={i}>{header}</th>)}</tr>
-            </thead>
-            <tbody>
-              {node.rows.map((row, r) => (
-                <tr key={r} className={node.highlight === r ? 'inline-ui__table-row--highlight' : undefined}>
-                  {row.map((cell, c) => <td key={c}>{cell}</td>)}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )
+      return <TableView node={node} style={style} />
     case 'bars':
       return <BarsView node={node} style={style} />
     case 'chart':
       return <ChartView node={node} style={style} />
     case 'pie':
       return <PieView node={node} style={style} />
+    case 'plot':
+      return <PlotView node={node} style={style} />
     case 'architecture':
       return <ArchitectureView node={node} style={style} />
+    case 'diagram':
+      return <DiagramView node={node} handlers={handlers} style={style} />
     case 'flow':
       return <FlowView node={node} style={style} />
     case 'steps':
@@ -172,6 +189,9 @@ function NodeView({ node, index }: { node: InlineUiNode; index: number }): React
       return <WalkthroughView node={node} style={style} />
     case 'flashcard':
       return <FlashcardView node={node} style={style} />
+    case 'compare':
+    case 'compare-media':
+      return <CompareView node={node} style={style} />
     case 'slider': {
       const disabled = !interactive || !node.valid
       return (
@@ -274,16 +294,24 @@ function NodeView({ node, index }: { node: InlineUiNode; index: number }): React
 /* ---------- 讲解类组件 ---------- */
 
 function CollapsibleView({ node, style }: { node: NodeOf<'collapsible'>; style: CSSProperties }): React.ReactElement {
-  const [open, setOpen] = useState(node.defaultOpen)
+  const { interactive } = useHandlers()
+  const [open, setOpen] = useSharedViewState<boolean>(
+    'open',
+    node.defaultOpen,
+    (v): v is boolean => typeof v === 'boolean'
+  )
   const panelId = useId()
   return (
     <div className={`inline-ui__collapsible inline-ui__item${open ? ' is-open' : ''}`} style={style}>
       <button
         type="button"
         className="inline-ui__collapsible-head"
+        disabled={!interactive}
         aria-expanded={open}
         aria-controls={panelId}
-        onClick={() => setOpen(value => !value)}
+        onClick={() => {
+          if (interactive) setOpen(value => !value)
+        }}
       >
         <span className="inline-ui__chevron" aria-hidden="true" />
         <span>{node.title}</span>
@@ -299,12 +327,16 @@ function CollapsibleView({ node, style }: { node: NodeOf<'collapsible'>; style: 
 
 function TabsView({ node, style }: { node: NodeOf<'tabs'>; style: CSSProperties }): React.ReactElement {
   const { interactive, onSetVar } = useHandlers()
-  const [localActive, setLocalActive] = useState(0)
+  const parentPath = useContext(PathContext)
+  const [localActive, setLocalActive] = useSharedViewState<number>(
+    'tab',
+    0,
+    (v): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
+  )
   const baseId = useId()
   const bound = node.binding !== null
   const active = Math.min(node.tabs.length - 1, bound ? (node.active ?? 0) : localActive)
-  // 绑定变量的标签页要等回答完成才可切换；未绑定的只是本地视图，随时可切
-  const switchable = !bound || interactive
+  const switchable = interactive
   const select = (index: number): void => {
     if (!switchable || index === active) return
     const binding = node.binding
@@ -312,6 +344,7 @@ function TabsView({ node, style }: { node: NodeOf<'tabs'>; style: CSSProperties 
     else onSetVar(binding.variable, binding.kind === 'number' ? index : node.tabs[index].label)
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (!switchable) return
     const delta = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
     if (delta === 0) return
     event.preventDefault()
@@ -332,7 +365,7 @@ function TabsView({ node, style }: { node: NodeOf<'tabs'>; style: CSSProperties 
             aria-selected={i === active}
             aria-controls={`${baseId}-panel`}
             tabIndex={i === active ? 0 : -1}
-            disabled={!switchable && i !== active}
+            disabled={!switchable}
             className={`inline-ui__tab${i === active ? ' is-active' : ''}`}
             onClick={() => select(i)}
           >
@@ -347,22 +380,32 @@ function TabsView({ node, style }: { node: NodeOf<'tabs'>; style: CSSProperties 
         aria-labelledby={`${baseId}-tab-${active}`}
         className="inline-ui__tabpanel"
       >
-        <ChildList nodes={node.tabs[active]?.children ?? []} />
+        <PathContext.Provider value={`${parentPath}.t${active}`}>
+          <ChildList nodes={node.tabs[active]?.children ?? []} />
+        </PathContext.Provider>
       </div>
     </div>
   )
 }
 
 function FlashcardView({ node, style }: { node: NodeOf<'flashcard'>; style: CSSProperties }): React.ReactElement {
-  const [flipped, setFlipped] = useState(false)
+  const { interactive } = useHandlers()
+  const [flipped, setFlipped] = useSharedViewState<boolean>(
+    'flip',
+    false,
+    (v): v is boolean => typeof v === 'boolean'
+  )
   return (
     <button
       type="button"
       className={`inline-ui__flashcard inline-ui__item${flipped ? ' is-flipped' : ''}`}
       style={style}
+      disabled={!interactive}
       aria-pressed={flipped}
       aria-label={flipped ? `答案：${node.back}` : `${node.front}（点击翻面）`}
-      onClick={() => setFlipped(value => !value)}
+      onClick={() => {
+        if (interactive) setFlipped(value => !value)
+      }}
     >
       <span className="inline-ui__flashcard-inner">
         <span className="inline-ui__flashcard-face inline-ui__flashcard-front" aria-hidden={flipped}>
@@ -379,7 +422,11 @@ function FlashcardView({ node, style }: { node: NodeOf<'flashcard'>; style: CSSP
 
 function ArchitectureView({ node, style }: { node: NodeOf<'architecture'>; style: CSSProperties }): React.ReactElement {
   const { interactive, onSetVar, onAsk } = useHandlers()
-  const [localModule, setLocalModule] = useState(0)
+  const [localModule, setLocalModule] = useSharedViewState<number>(
+    'mod',
+    0,
+    (v): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
+  )
   const flat = node.layers.flatMap(layer => layer.nodes)
   const total = flat.length
   const requested = !interactive ? total - 1 : node.current !== null ? (node.current.value ?? 0) : localModule
@@ -540,7 +587,11 @@ function StepsView({ node, style }: { node: NodeOf<'steps'>; style: CSSPropertie
  */
 function WalkthroughView({ node, style }: { node: NodeOf<'walkthrough'>; style: CSSProperties }): React.ReactElement {
   const { interactive, onSetVar, onAsk } = useHandlers()
-  const [localStep, setLocalStep] = useState(0)
+  const [localStep, setLocalStep] = useSharedViewState<number>(
+    'step',
+    0,
+    (v): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
+  )
   const flat = node.phases.flatMap((phase, p) => phase.steps.map(step => ({ step, phase: p })))
   const total = flat.length
   const requested = !interactive ? total - 1 : node.current !== null ? (node.current.value ?? 0) : localStep
@@ -641,7 +692,11 @@ function WalkDetail({ step, interactive, onAsk, askLabel = '深入讲讲这一�
   onAsk: (ask: InlineUiAsk) => void
   askLabel?: string
 }): React.ReactElement {
-  const [sourceOpen, setSourceOpen] = useState(false)
+  const [sourceOpen, setSourceOpen] = useSharedViewState<boolean>(
+    'src',
+    false,
+    (v): v is boolean => typeof v === 'boolean'
+  )
   const sourceId = useId()
   const ask = step.ask
   return (
@@ -649,13 +704,13 @@ function WalkDetail({ step, interactive, onAsk, askLabel = '深入讲讲这一�
     <div className="inline-ui__walk-detail" aria-live={interactive ? 'polite' : undefined}>
       <div className="inline-ui__walk-detail-title">{step.title}</div>
       {step.meta !== null && <div className="inline-ui__walk-detail-meta">{step.meta}</div>}
-      {step.detail !== null && <p className="inline-ui__walk-detail-text">{step.detail}</p>}
+      {step.detail !== null && <p className="inline-ui__walk-detail-text">{renderRichText(step.detail)}</p>}
       {step.data !== null && (
         <dl className="inline-ui__kv inline-ui__walk-data">
           {step.data.map((row, i) => (
             <div key={i} className="inline-ui__kv-row">
               <dt>{row.label}</dt>
-              <dd>{row.value}</dd>
+              <dd>{renderRichText(row.value)}</dd>
             </div>
           ))}
         </dl>
@@ -665,9 +720,12 @@ function WalkDetail({ step, interactive, onAsk, askLabel = '深入讲讲这一�
           <button
             type="button"
             className="inline-ui__walk-source-head"
+            disabled={!interactive}
             aria-expanded={sourceOpen}
             aria-controls={sourceId}
-            onClick={() => setSourceOpen(value => !value)}
+            onClick={() => {
+              if (interactive) setSourceOpen(value => !value)
+            }}
           >
             <span className="inline-ui__chevron" aria-hidden="true" />
             <span>{step.file ?? '查看源码'}</span>
@@ -688,217 +746,5 @@ function WalkDetail({ step, interactive, onAsk, askLabel = '深入讲讲这一�
         </span>
       )}
     </div>
-  )
-}
-
-/* ---------- 图表 ---------- */
-
-function usePalette(): string[] {
-  const theme = useVisualizationTheme()
-  return [
-    theme.tokens['series-1'], theme.tokens['series-2'], theme.tokens['series-3'],
-    theme.tokens['series-4'], theme.tokens['series-5'], theme.tokens['series-6']
-  ]
-}
-
-function BarsView({ node, style }: { node: NodeOf<'bars'>; style: CSSProperties }): React.ReactElement {
-  const palette = usePalette()
-  const max = node.items.reduce((acc, item) => Math.max(acc, item.value ?? 0), 0)
-  return (
-    <div className="inline-ui__bars inline-ui__item" style={style}>
-      {node.items.map((item, i) => {
-        const ratio = max > 0 && item.value !== null ? item.value / max : 0
-        const width = Math.min(100, Math.max(0, ratio * 100))
-        return (
-          <div key={i} className="inline-ui__bars-row" style={stagger(i)}>
-            <span className="inline-ui__bars-label">{item.label}</span>
-            <span className="inline-ui__bars-track">
-              <span
-                className="inline-ui__bars-fill"
-                style={{ width: `${width}%`, background: palette[i % palette.length] }}
-              />
-            </span>
-            <span className="inline-ui__bars-value">{item.display}</span>
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
-const CHART_W = 600
-const CHART_H = 220
-const PAD = { top: 14, right: 12, bottom: 30, left: 48 }
-
-/** 取 1/2/5×10^n 的整齐刻度，最多 5 条 */
-function niceScale(min: number, max: number): { lo: number; hi: number; ticks: number[] } {
-  if (min === max) { max = min + 1 }
-  const span = max - min
-  const raw = span / 4
-  const magnitude = 10 ** Math.floor(Math.log10(raw))
-  const step = [1, 2, 5, 10].map(m => m * magnitude).find(s => span / s <= 4) ?? 10 * magnitude
-  const lo = Math.floor(min / step) * step
-  const hi = Math.ceil(max / step) * step
-  const ticks: number[] = []
-  for (let v = lo; v <= hi + step / 2; v += step) ticks.push(Number(v.toFixed(10)))
-  return { lo, hi, ticks }
-}
-
-const compactNumber = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 })
-const fullNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
-
-function ChartView({ node, style }: { node: NodeOf<'chart'>; style: CSSProperties }): React.ReactElement {
-  const palette = usePalette()
-  const values = node.series.flatMap(s => s.values.filter((v): v is number => v !== null))
-  const { lo, hi, ticks } = niceScale(Math.min(0, ...values), Math.max(0, ...values))
-  const plotW = CHART_W - PAD.left - PAD.right
-  const plotH = CHART_H - PAD.top - PAD.bottom
-  const band = plotW / Math.max(1, node.labels.length)
-  const y = (v: number): number => PAD.top + plotH - ((v - lo) / (hi - lo)) * plotH
-  const x = (i: number): number => PAD.left + band * (i + 0.5)
-  const baseline = y(Math.max(lo, 0))
-  const labelEvery = Math.max(1, Math.ceil(node.labels.length / 10))
-  const unit = node.unit ?? ''
-  const showLegend = node.series.length > 1 || node.series.some(s => s.name !== '' && s.name !== '—')
-  const singleBarLabels = node.kind === 'bar' && node.series.length === 1 && node.labels.length <= 10
-  return (
-    <figure className={`inline-ui__chart inline-ui__chart--${node.kind} inline-ui__item`} style={style}>
-      <svg viewBox={`0 0 ${CHART_W} ${CHART_H}`} role="img" aria-label={node.series.map(s => s.name).join('、') || '图表'}>
-        {ticks.map(tick => (
-          <g key={tick} className="inline-ui__chart-grid">
-            <line x1={PAD.left} x2={CHART_W - PAD.right} y1={y(tick)} y2={y(tick)} />
-            <text x={PAD.left - 6} y={y(tick)} dy="0.32em" textAnchor="end">{compactNumber.format(tick)}</text>
-          </g>
-        ))}
-        {node.labels.map((label, i) => (
-          i % labelEvery === 0 && (
-            <text key={i} className="inline-ui__chart-xlabel" x={x(i)} y={CHART_H - PAD.bottom + 16} textAnchor="middle">
-              {label.length > 8 ? `${label.slice(0, 7)}…` : label}
-            </text>
-          )
-        ))}
-        {node.kind === 'bar' && node.series.map((series, s) => {
-          const inner = (band * 0.68) / node.series.length
-          return series.values.map((v, i) => {
-            if (v === null) return null
-            const top = Math.min(y(v), baseline)
-            const height = Math.max(1, Math.abs(y(v) - baseline))
-            const bx = PAD.left + band * i + band * 0.16 + inner * s
-            return (
-              <g key={`${s}-${i}`}>
-                <rect
-                  className="inline-ui__chart-bar"
-                  x={bx} y={top} width={Math.max(2, inner - 2)} height={height} rx={3}
-                  fill={palette[s % palette.length]}
-                  style={stagger(i)}
-                >
-                  <title>{`${node.labels[i]}${series.name && series.name !== '—' ? `（${series.name}）` : ''}：${fullNumber.format(v)}${unit}`}</title>
-                </rect>
-                {singleBarLabels && (
-                  <text className="inline-ui__chart-value" x={bx + inner / 2 - 1} y={top - 5} textAnchor="middle">
-                    {`${compactNumber.format(v)}${unit}`}
-                  </text>
-                )}
-              </g>
-            )
-          })
-        })}
-        {node.kind !== 'bar' && node.series.map((series, s) => {
-          const points = series.values.map((v, i) => (v === null ? null : [x(i), y(v)] as const))
-          const segments: string[] = []
-          let open = false
-          for (const point of points) {
-            if (point === null) { open = false; continue }
-            segments.push(`${open ? 'L' : 'M'}${point[0].toFixed(1)},${point[1].toFixed(1)}`)
-            open = true
-          }
-          const valid = points.filter((p): p is readonly [number, number] => p !== null)
-          const color = palette[s % palette.length]
-          const area = node.kind === 'area' && valid.length > 1
-            ? `M${valid[0][0].toFixed(1)},${baseline.toFixed(1)} ${valid.map(p => `L${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ')} L${valid[valid.length - 1][0].toFixed(1)},${baseline.toFixed(1)} Z`
-            : null
-          return (
-            <g key={s}>
-              {area !== null && <path className="inline-ui__chart-area" d={area} fill={color} />}
-              <path className="inline-ui__chart-line" d={segments.join(' ')} stroke={color} pathLength={1} />
-              {series.values.map((v, i) => v === null ? null : (
-                <circle key={i} className="inline-ui__chart-point" cx={x(i)} cy={y(v)} r={3.5} fill={color} style={stagger(i)}>
-                  <title>{`${node.labels[i]}${series.name && series.name !== '—' ? `（${series.name}）` : ''}：${fullNumber.format(v)}${unit}`}</title>
-                </circle>
-              ))}
-            </g>
-          )
-        })}
-      </svg>
-      {showLegend && (
-        <figcaption className="inline-ui__legend">
-          {node.series.map((series, s) => (
-            <span key={s} className="inline-ui__legend-item">
-              <span className="inline-ui__legend-dot" style={{ background: palette[s % palette.length] }} />
-              {series.name}
-            </span>
-          ))}
-        </figcaption>
-      )}
-    </figure>
-  )
-}
-
-function arcPath(cx: number, cy: number, r: number, inner: number, start: number, end: number): string {
-  const point = (radius: number, angle: number): string =>
-    `${(cx + radius * Math.sin(angle)).toFixed(2)},${(cy - radius * Math.cos(angle)).toFixed(2)}`
-  const large = end - start > Math.PI ? 1 : 0
-  if (inner <= 0) return `M${cx},${cy} L${point(r, start)} A${r},${r} 0 ${large} 1 ${point(r, end)} Z`
-  return `M${point(r, start)} A${r},${r} 0 ${large} 1 ${point(r, end)} L${point(inner, end)} A${inner},${inner} 0 ${large} 0 ${point(inner, start)} Z`
-}
-
-function PieView({ node, style }: { node: NodeOf<'pie'>; style: CSSProperties }): React.ReactElement {
-  const palette = usePalette()
-  const total = node.items.reduce((acc, item) => acc + item.value, 0)
-  const r = 80
-  const inner = node.donut ? 50 : 0
-  let angle = 0
-  const percent = (v: number): string => (total > 0 ? `${fullNumber.format((v / total) * 100)}%` : '—')
-  return (
-    <figure className="inline-ui__pie inline-ui__item" style={style}>
-      <svg viewBox="0 0 200 200" role="img" aria-label="占比图">
-        {total > 0 && node.items.map((item, i) => {
-          const sweep = (item.value / total) * Math.PI * 2
-          const start = angle
-          angle += sweep
-          const color = palette[i % palette.length]
-          const label = `${item.label}：${item.display}（${percent(item.value)}）`
-          // 单项占满一圈时弧线起止点重合，改画整圆
-          if (sweep >= Math.PI * 2 - 1e-6) {
-            return (
-              <g key={i} className="inline-ui__pie-slice" style={stagger(i)}>
-                <circle cx={100} cy={100} r={r} fill={color}><title>{label}</title></circle>
-                {inner > 0 && <circle cx={100} cy={100} r={inner} className="inline-ui__pie-hole" />}
-              </g>
-            )
-          }
-          if (sweep <= 0) return null
-          return (
-            <path key={i} className="inline-ui__pie-slice" d={arcPath(100, 100, r, inner, start, start + sweep)} fill={color} style={stagger(i)}>
-              <title>{label}</title>
-            </path>
-          )
-        })}
-        {node.donut && (
-          <text className="inline-ui__pie-total" x={100} y={100} dy="0.35em" textAnchor="middle">
-            {`${compactNumber.format(total)}${node.unit ?? ''}`}
-          </text>
-        )}
-      </svg>
-      <figcaption className="inline-ui__legend inline-ui__legend--stacked">
-        {node.items.map((item, i) => (
-          <span key={i} className="inline-ui__legend-item">
-            <span className="inline-ui__legend-dot" style={{ background: palette[i % palette.length] }} />
-            <span className="inline-ui__legend-label">{item.label}</span>
-            <span className="inline-ui__legend-value">{`${item.display}（${percent(item.value)}）`}</span>
-          </span>
-        ))}
-      </figcaption>
-    </figure>
   )
 }

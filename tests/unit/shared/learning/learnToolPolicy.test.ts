@@ -9,7 +9,7 @@ describe('learn 工具门禁', () => {
     expect(isToolVisibleInMode('learn', 'read')).toBe(true)
     expect(isToolVisibleInMode('learn', 'archive_read')).toBe(true)
     expect(isToolVisibleInMode('learn', 'history_read')).toBe(true)
-    expect(isToolVisibleInMode('learn', 'present_visualization')).toBe(true)
+    expect(isToolVisibleInMode('learn', 'present_visualization')).toBe(false)
     expect(isToolVisibleInMode('learn', 'learning_checkpoint')).toBe(true)
     expect(isToolVisibleInMode('learn', 'bash')).toBe(false)
     expect(isToolVisibleInMode('learn', 'switch_mode')).toBe(false)
@@ -21,7 +21,7 @@ describe('learn 工具门禁', () => {
     expect(policy('task').allowed).toBe(false)
     expect(policy('archive_read')).toMatchObject({ allowed: true })
     expect(policy('history_read')).toMatchObject({ allowed: true })
-    expect(policy('present_visualization').allowed).toBe(true)
+    expect(policy('present_visualization').allowed).toBe(false)
     expect(policy('learning_checkpoint').allowed).toBe(true)
   })
 

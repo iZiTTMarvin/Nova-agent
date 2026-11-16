@@ -152,28 +152,29 @@ describe('buildTurnRenderModel', () => {
     expect(displays(model)).toEqual(['process', 'process', 'process', 'persistent'])
   })
 
-  it('可视化是回合产物：生成中与展示后都外露，失败的调用退回过程轨迹', () => {
+  it('产物工具是回合产物：成功带证据时外露，运行中或失败的调用退回过程轨迹', () => {
+    const sampleEvidence = [{ kind: 'artifact' as const, artifactId: 'a1', description: '证据', bytes: 4 }]
     const blocks: RendererMessageBlock[] = [
       { type: 'text', content: '先看结构' },
-      toolBlock('v1', 'present_visualization', { title: '架构' }),
-      { ...toolBlock('v2', 'present_visualization', { title: '被拒' }), status: 'error' },
-      { ...toolBlock('v3', 'present_visualization', { title: '生成中' }), status: 'running' }
+      { ...toolBlock('v1', 'present_evidence'), evidence: sampleEvidence },
+      { ...toolBlock('v2', 'present_evidence'), status: 'error' },
+      { ...toolBlock('v3', 'present_evidence'), status: 'running' }
     ]
     const model = buildTurnRenderModel({ blocks, toolCalls: [], mode: 'default', phase: 'completed' })
     expect(model.timeline.map(s => [s.kind === 'tool' ? s.block.toolCallId : s.kind, s.display])).toEqual([
       ['block', 'process'],
       ['v1', 'persistent'],
-      ['v2', 'process'],
-      ['v3', 'persistent']
+      ['activity', 'process']
     ])
-    // 可视化本身就是结论，不再补“无结论”占位
+    // 产物展示本身就是结论，不再补“无结论”占位
     expect(model.missingAnswer).toBe(false)
   })
 
-  it('可视化后的文字仍是答案，可视化卡片不进入折叠区', () => {
+  it('产物后的文字仍是答案，产物卡片不进入折叠区', () => {
+    const sampleEvidence = [{ kind: 'artifact' as const, artifactId: 'a1', description: '证据', bytes: 4 }]
     const blocks: RendererMessageBlock[] = [
       toolBlock('1', 'read', { path: 'a.ts' }),
-      toolBlock('v1', 'present_visualization', { title: '架构' }),
+      { ...toolBlock('v1', 'present_evidence'), evidence: sampleEvidence },
       { type: 'text', content: '图中红色是热点' }
     ]
     const model = buildTurnRenderModel({ blocks, toolCalls: [], mode: 'default', phase: 'completed' })
@@ -395,19 +396,25 @@ describe('buildTurnRenderModel 增量缓存', () => {
     expect(incremental.timeline).toEqual(full.timeline)
   })
 
-  it('可视化生成失败后归入过程：增量结果与全量一致', () => {
+  it('产物工具由运行中变为成功带证据后外露：增量结果与全量一致', () => {
+    const sampleEvidence = [{ kind: 'artifact' as const, artifactId: 'a1', description: '证据', bytes: 4 }]
     const blocks1: RendererMessageBlock[] = [
       { type: 'thinking', content: '思考' },
-      { ...toolBlock('v1', 'present_visualization'), status: 'running' }
+      { ...toolBlock('v1', 'present_evidence'), status: 'running' }
     ]
     const cache = freshCache()
-    expect(displays(build(blocks1, cache))).toEqual(['process', 'persistent'])
+    expect(displays(build(blocks1, cache))).toEqual(['process'])
 
-    const blocks2: RendererMessageBlock[] = [blocks1[0], { ...toolBlock('v1', 'present_visualization'), status: 'error' }]
+    const blocks2: RendererMessageBlock[] = [
+      blocks1[0],
+      { ...toolBlock('v1', 'present_evidence'), status: 'success', evidence: sampleEvidence }
+    ]
     const incremental = build(blocks2, cache)
     expect(incremental.timeline).toEqual(build(blocks2).timeline)
-    // 失败的可视化退回普通轨迹行，与前面的思考收进同一活动组
-    expect(incremental.timeline.map(s => [s.kind, s.display])).toEqual([['activity', 'process']])
+    expect(incremental.timeline.map(s => [s.kind, s.display])).toEqual([
+      ['block', 'process'],
+      ['tool', 'persistent']
+    ])
   })
 
   it('新增 save_plan 使前缀计划卡隐藏：增量必须与全量一致（不残留旧段）', () => {

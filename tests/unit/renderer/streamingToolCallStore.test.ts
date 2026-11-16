@@ -111,20 +111,21 @@ describe('流式工具调用 store 行为', () => {
     }
   })
 
-  it('可视化的最终事件保留收齐的参数原文供预览交接，迟到片段不再追加', () => {
+  it('tool_call 完整参数事件到来后清空 argumentsRaw，迟到片段不再追加', () => {
     const msgId = 'msg_viz_handoff'
-    const raw = '{"title":"图","draft":"## 完整\\n\\n正文"}'
+    const raw = '{"path":"src/app.ts"}'
     useChatStore.getState().handleMessageStart(msgId)
-    useChatStore.getState().handleToolCallStart(msgId, 'tc_viz', 'present_visualization')
-    useChatStore.getState().applyStreamDeltas([{ kind: 'toolCall', messageId: msgId, toolCallId: 'tc_viz', delta: raw }])
-    useChatStore.getState().handleToolCall(msgId, 'tc_viz', 'present_visualization', { title: '图', draft: '## 完整\n\n正文' })
+    useChatStore.getState().handleToolCallStart(msgId, 'tc_handoff', 'read')
+    useChatStore.getState().applyStreamDeltas([{ kind: 'toolCall', messageId: msgId, toolCallId: 'tc_handoff', delta: raw }])
+    useChatStore.getState().handleToolCall(msgId, 'tc_handoff', 'read', { path: 'src/app.ts' })
 
     const block = () => useChatStore.getState().messages[0].blocks![0]
-    expect(block()).toMatchObject({ type: 'tool', status: 'running', argumentsRaw: raw })
-    expect(useChatStore.getState().streamingToolArgs['tc_viz']).toBeUndefined()
+    expect(block()).toMatchObject({ type: 'tool', status: 'running', arguments: { path: 'src/app.ts' } })
+    expect(block().argumentsRaw).toBeUndefined()
+    expect(useChatStore.getState().streamingToolArgs['tc_handoff']).toBeUndefined()
 
-    useChatStore.getState().applyStreamDeltas([{ kind: 'toolCall', messageId: msgId, toolCallId: 'tc_viz', delta: '迟到' }])
-    expect(block()).toMatchObject({ argumentsRaw: raw })
+    useChatStore.getState().applyStreamDeltas([{ kind: 'toolCall', messageId: msgId, toolCallId: 'tc_handoff', delta: '迟到' }])
+    expect(block().argumentsRaw).toBeUndefined()
   })
 
   it('start 时 toolName 为空字符串，delta 后 tool_call 覆盖完整 toolName', () => {    const msgId = 'msg_empty_name'

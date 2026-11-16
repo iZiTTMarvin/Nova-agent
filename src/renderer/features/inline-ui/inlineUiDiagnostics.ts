@@ -7,6 +7,7 @@ const countedFailures = new Set<string>()
 const INLINE_UI_USAGE_TYPES = new Set([
   ...INLINE_UI_COMPONENTS.map(name => name.toLowerCase()),
   'pie',
+  'compare-media',
   'unknown'
 ])
 

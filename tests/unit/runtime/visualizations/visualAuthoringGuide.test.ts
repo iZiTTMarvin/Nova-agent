@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  PRESENT_VISUALIZATION_DESCRIPTION,
-  renderLearnVisualGuide
-} from '../../../../src/runtime/visualizations/visualAuthoringGuide'
-import { compileVisualizationDraft } from '../../../../src/shared/visualization/draft'
+import { renderLearnVisualGuide } from '../../../../src/runtime/visualizations/visualAuthoringGuide'
 import { getLearnCoachRoleMaterial } from '../../../../src/runtime/learning/teaching/coachRoleMaterial'
 import {
   INLINE_UI_ACTIONS,
@@ -49,39 +45,24 @@ describe('visualAuthoringGuide', () => {
     }
   })
 
-  it('概念示例不默认嵌入源码，实现字段仍按需保留', () => {
+  it('概念示例不默认嵌入源码，实现字段仍按需保留，且已收口为精简 openui 指南', () => {
     const guide = renderLearnVisualGuide()
     for (const example of openUiBlocks(guide)) {
       expect(example).not.toContain('code:')
       expect(example).not.toContain('file:')
     }
     expect(guide).toContain('code and file only for implementation/source requests')
+    expect(guide).not.toContain('present_visualization')
+    expect(guide).not.toContain('~~~draft')
+    expect(guide.length).toBeLessThan(6000)
   })
 
-  it('整页示例通过 shared 编译器，说明不再教学原始 HTML', () => {
-    const guide = renderLearnVisualGuide()
-    const examples = [...guide.matchAll(/~~~draft\n([\s\S]*?)\n~~~/g)].map(match => match[1])
-    expect(examples.length).toBeGreaterThan(0)
-    for (const draft of examples) {
-      const result = compileVisualizationDraft(draft, { mode: 'final' })
-      expect(result.status, JSON.stringify(result)).toBe('ok')
-      if (result.status === 'ok') {
-        expect(result.html).toContain('viz-draft-flow')
-        expect(result.html).toContain('viz-draft-ask')
-      }
-    }
-    const fullVisual = section(guide, '## Full visual', '\u0000')
-    expect(fullVisual).toContain('not HTML')
-    expect(fullVisual).not.toContain('<style>')
-    expect(fullVisual).not.toContain('.viz-split')
-  })
-
-  it('工具说明指向学习系统提示里真实存在的段落', () => {
+  it('学习系统提示包含可视化讲解与可视化写法段落，不再提及旧工具', () => {
     const material = getLearnCoachRoleMaterial()
     for (const heading of ['可视化讲解', '可视化写法']) {
-      expect(PRESENT_VISUALIZATION_DESCRIPTION).toContain(heading)
       expect(material).toContain(`【${heading}】`)
     }
     expect(material).toContain(renderLearnVisualGuide())
+    expect(material).not.toContain('present_visualization')
   })
 })

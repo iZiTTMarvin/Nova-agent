@@ -84,7 +84,6 @@ import { resolveSessionAgentBinding } from './sessionAgentBinding/resolveSession
 import { assertLearningModuleAvailable } from './learningModuleGate'
 import { noteLearningCompaction } from '../../learning/LearningUsageDiagnostics'
 import { getLearningProgressOrNull } from '../../learning/LearningDbHost'
-import { getVisualizationStoreFor } from '../../services/VisualizationStoreHost'
 import { loadDiagnosticState, saveDiagnosticState } from './diagnosticPersistence'
 import { isReadablePlanInWorkspace } from '../../../runtime/plans'
 import {
@@ -275,8 +274,6 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
     codeIndexEnabled: session.codeIndexEnabled === true,
     getCodeContextQueryPort: getCodeContextQueryPort ?? (() => null),
     getBrowserPort: () => getBrowserSessionHost(),
-    getVisualizationStore: () => getVisualizationStoreFor(sessionsDir),
-    visualizationEnabled: session.mode === 'learn',
     evidence: {
       getImageStore,
       getReferences: context => context.sessionId

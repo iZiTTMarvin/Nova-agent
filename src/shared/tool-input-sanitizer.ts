@@ -124,6 +124,7 @@ export function sanitizeToolInput(
   if (!input || typeof input !== 'object') return input
   if (outcome === 'success' && toolName !== 'present_visualization') return input
 
+  // 兼容历史 messages.jsonl 中的旧 present_visualization 工具记录；待会话存储大版本迁移清理后删除
   if (toolName === 'present_visualization') {
     const draft = input.draft
     if (outcome === 'success' && typeof draft === 'string') {

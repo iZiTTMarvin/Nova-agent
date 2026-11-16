@@ -4,8 +4,7 @@
  */
 import { protocol } from 'electron'
 import { NOVA_IMAGE_SCHEME_PRIVILEGES } from './novaImageProtocol'
-import { NOVA_VIZ_SCHEME_PRIVILEGES } from './novaVizProtocol'
 
 export function registerPrivilegedSchemes(): void {
-  protocol.registerSchemesAsPrivileged([NOVA_IMAGE_SCHEME_PRIVILEGES, NOVA_VIZ_SCHEME_PRIVILEGES])
+  protocol.registerSchemesAsPrivileged([NOVA_IMAGE_SCHEME_PRIVILEGES])
 }

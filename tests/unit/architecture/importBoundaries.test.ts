@@ -374,6 +374,37 @@ describe('import boundary allowlist reconciliation', () => {
 })
 
 describe('import boundary production gate', () => {
+  it('内联组件的运行时依赖不形成循环', () => {
+    const repoRoot = findRepoRoot(path.resolve(import.meta.dirname, '../../..'))
+    const directory = 'src/renderer/features/inline-ui'
+    const files = fs.readdirSync(path.join(repoRoot, directory))
+      .filter(file => /\.tsx?$/.test(file))
+      .map(file => `${directory}/${file}`)
+    const fileSet = new Set(files)
+    const exists = createFsExists(repoRoot)
+    const dependencies = new Map(files.map(file => {
+      const source = fs.readFileSync(path.join(repoRoot, file), 'utf8')
+      const imports = extractModuleSpecifiers(source, file, true).specifiers
+      const targets = imports.flatMap(entry => {
+        const resolved = resolveModuleSpecifier(file, entry.specifier, exists)
+        return resolved.kind === 'resolved' && fileSet.has(resolved.path) ? [resolved.path] : []
+      })
+      return [file, targets] as const
+    }))
+    const visited = new Set<string>()
+    const active: string[] = []
+    const visit = (file: string): void => {
+      if (active.includes(file)) throw new Error([...active, file].join(' -> '))
+      if (visited.has(file)) return
+      active.push(file)
+      for (const target of dependencies.get(file) ?? []) visit(target)
+      active.pop()
+      visited.add(file)
+    }
+
+    expect(() => files.forEach(visit)).not.toThrow()
+  })
+
   it('shared/subagents 实际源码不依赖 runtime、main、preload 或 renderer', () => {
     const repoRoot = findRepoRoot(path.resolve(import.meta.dirname, '../../..'))
     const scan = scanSourceTree(repoRoot)

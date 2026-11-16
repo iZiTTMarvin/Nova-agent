@@ -37,6 +37,7 @@ export function projectAssistantContent(content: ChatMessage['content']): ChatMe
     block.type === 'text' ? { ...block, text: stripLeakedToolMarkup(block.text) } : block)
 }
 
+/** 兼容历史 messages.jsonl 中的旧 present_visualization 工具参数摘要；待会话存储大版本迁移清理后删除。 */
 export function serializeToolArguments(args: Record<string, unknown>, toolName?: string): string {
   return JSON.stringify(toolName === 'present_visualization' && isContentSummary(args.draft)
     ? { ...args, draft: JSON.stringify(args.draft) }

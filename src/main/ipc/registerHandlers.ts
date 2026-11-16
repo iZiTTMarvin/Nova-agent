@@ -21,7 +21,6 @@ import { registerBrowserHandler } from './browserHandler'
 import { initBrowserSessionHost, getBrowserSessionHost } from '../browser'
 import { registerEvidenceHandler } from './evidenceHandler'
 import { registerImageHandler } from './imageHandler'
-import { registerVisualizationHandler } from './visualizationHandler'
 import { registerRunHandler } from './runHandler'
 import { registerCodeIndexHandler } from './codeIndexHandler'
 import { registerSubagentProjectionHandler } from './subagentProjectionHandler'
@@ -49,7 +48,6 @@ import {
   isMemoryExtractEnabled
 } from '../services/MemoryExtractHost'
 import { getSessionStore } from '../services/SessionStoreHost'
-import { getVisualizationStoreFor } from '../services/VisualizationStoreHost'
 import { alignSkillsToWorkspace } from '../services/SkillServiceHost'
 import { recoverInterruptedTurnDraftsOnStartup } from '../../runtime/sessions/turnDraftRecovery'
 import { settleSubagentToolCall } from '../../runtime/subagents/toolSettlement'
@@ -221,7 +219,6 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
   const imageStore = new ImageStore(join(app.getPath('userData'), 'sessions'))
   registerImageHandler(() => imageStore)
   registerEvidenceHandler()
-  registerVisualizationHandler(() => getVisualizationStoreFor(getSessionStore().getSessionsDir()))
 
   return imageStore
 }

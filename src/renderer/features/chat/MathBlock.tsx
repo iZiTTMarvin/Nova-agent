@@ -98,6 +98,8 @@ const MathSpan = React.memo(function MathSpan({ source, display }: MathSpanProps
     : <span className="math-inline" dangerouslySetInnerHTML={{ __html: html }} />
 })
 
+export const InlineMathSpan = MathSpan
+
 /** 行内代码通路：`$...$` 形态渲染公式，其余透传 Astryx 默认行内代码 */
 export function MathInlineCode({ children }: { children: string }): React.ReactElement {
   const source = unwrapInlineMathCode(children)

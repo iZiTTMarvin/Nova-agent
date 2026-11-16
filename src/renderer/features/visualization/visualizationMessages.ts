@@ -1,5 +1,5 @@
 /**
- * 可视化回传给模型的用户消息。去向由宿主表面通过 VisualizationMessageContext 决定；
+ * 可视化/交互组件回传给模型的用户消息。去向由宿主表面通过 VisualizationMessageContext 决定；
  * 这里的 submitVisualizationMessage 是开发对话的默认实现：运行中排队，空闲时直接发送。
  */
 import { useChatStore } from '../../stores/useChatStore'
@@ -29,23 +29,7 @@ function readableEventPayload(data: unknown): string | null {
   return subject ? `${subject}：${question}` : question
 }
 
-export function isValidVisualizationEvent(name: string, data: unknown): boolean {
-  if (name !== 'ask' && name !== 'remark') return true
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return false
-  const record = data as Record<string, unknown>
-  if (name === 'ask') {
-    return typeof record.label === 'string' && Boolean(record.label.trim()) && record.label.length <= 240 &&
-      typeof record.prompt === 'string' && Boolean(record.prompt.trim()) && record.prompt.length <= 1000
-  }
-  return typeof record.blockId === 'string' && /^[A-Za-z][\w-]{0,63}$/.test(record.blockId) &&
-    typeof record.text === 'string' && Boolean(record.text.trim()) && record.text.length <= 1000
-}
-
 export function formatVisualizationEventMessage(title: string, name: string, data: unknown): string {
-  if (name === 'remark' && isValidVisualizationEvent(name, data)) {
-    const remark = data as { blockId: string; text: string }
-    return `【可视化】${title}：补充资料\n${remark.text.trim()}`
-  }
   const header = `【可视化】${title}：${name}`
   if (data === null || data === undefined) return header
   return `${header}\n${readableEventPayload(data) ?? JSON.stringify(data)}`

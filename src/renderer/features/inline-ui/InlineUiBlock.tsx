@@ -8,6 +8,9 @@
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ErrorBoundary } from '../../components/ErrorBoundary'
 import { Button } from '@astryxdesign/core/Button'
+import { Dialog } from '@astryxdesign/core/Dialog'
+import { IconButton } from '@astryxdesign/core/IconButton'
+import { CloseIcon, ExpandIcon } from '../../components/Icons'
 import { useVisualizationMessageSubmitter } from '../visualization/VisualizationMessageContext'
 import { formatVisualizationEventMessage, formatVisualizationRepairMessage } from '../visualization/visualizationMessages'
 import {
@@ -24,7 +27,8 @@ import {
 import { clearInlineUiState, inlineUiStateKey, readInlineUiState, writeInlineUiState } from './inlineUiState'
 import { recordInterfaceState } from '../../lib/interfaceStateOutbox'
 import { summarizeInlineUiChanges } from './inlineUiChangeSummary'
-import { InlineUiTree, type InlineUiHandlers } from './InlineUiComponents'
+import { InlineUiTree } from './InlineUiComponents'
+import type { InlineUiHandlers } from './inlineUiViewState'
 import { recordInlineUiFailure, recordInlineUiShown } from './inlineUiDiagnostics'
 import type { InlineUiScopeValue } from './InlineUiScope'
 import { LEARNING_MAX_TEXT_LENGTH } from '../../../shared/learning/limits'
@@ -126,6 +130,28 @@ const InlineUiFailure: React.FC<{ code: string }> = ({ code }) => {
   )
 }
 
+const EXPANDABLE_NODE_TYPES = new Set<string>([
+  'diagram',
+  'architecture',
+  'walkthrough',
+  'flow',
+  'chart',
+  'pie',
+  'plot',
+  'table',
+  'compare',
+  'compare-media',
+  'tabs'
+])
+
+function isExpandableTree(node: InlineUiNode): boolean {
+  if (EXPANDABLE_NODE_TYPES.has(node.type)) return true
+  if ('children' in node && Array.isArray(node.children)) {
+    return node.children.some(isExpandableTree)
+  }
+  return false
+}
+
 /** 求值异常也进入同一个修复出口；流式中的半截脚本仍只显示占位。 */
 export const InlineUiBlock: React.FC<InlineUiBlockProps> = props => (
   <ErrorBoundary
@@ -137,6 +163,8 @@ export const InlineUiBlock: React.FC<InlineUiBlockProps> = props => (
 )
 
 const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interactive }) => {
+  const [expanded, setExpanded] = useState(false)
+  const [viewState, setViewState] = useState<Readonly<Record<string, unknown>>>({})
   const program = useMemo(() => parseInlineUi(code), [code])
   const stateKey = inlineUiStateKey(scope.blockKey, code)
   const [local, setLocal] = useState<{ key: string; vars: InlineUiVars } | null>(null)
@@ -226,8 +254,15 @@ const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interac
     },
     onAsk: (request: InlineUiAsk) => {
       if (interactive) ask(request)
+    },
+    readViewState: key => (interactive ? viewState[key] : undefined),
+    writeViewState: (key, value) => {
+      if (!interactive) return
+      setViewState(prev => (Object.is(prev[key], value) ? prev : { ...prev, [key]: value }))
     }
   }
+
+  const expandable = interactive && isExpandableTree(tree)
 
   return (
     <div className={`inline-ui${animate ? ' inline-ui--animate' : ''}`} data-interactive={interactive ? 'true' : 'false'}>
@@ -236,7 +271,49 @@ const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interac
           {notice}
         </div>
       )}
+      {expandable && (
+        <div className="inline-ui__toolbar">
+          <IconButton
+            label="放大查看"
+            icon={<ExpandIcon size={14} />}
+            variant="ghost"
+            size="sm"
+            className="inline-ui__expand-btn"
+            onClick={() => setExpanded(true)}
+          />
+        </div>
+      )}
       <InlineUiTree node={tree} handlers={handlers} />
+      {expandable && expanded && (
+        <Dialog
+          isOpen
+          onOpenChange={open => {
+            if (!open) setExpanded(false)
+          }}
+          purpose="info"
+          padding={0}
+          width="min(960px, 92vw)"
+          maxHeight="88vh"
+          className="glass-dialog inline-ui__modal"
+          aria-label="放大查看交互组件"
+        >
+          <header className="inline-ui__modal-header">
+            <span className="inline-ui__modal-title">交互画布</span>
+            <IconButton
+              label="关闭"
+              icon={<CloseIcon size={16} />}
+              variant="ghost"
+              size="sm"
+              onClick={() => setExpanded(false)}
+            />
+          </header>
+          <div className="inline-ui__modal-body">
+            <div className="inline-ui inline-ui--modal-content" data-interactive={interactive ? 'true' : 'false'}>
+              <InlineUiTree node={tree} handlers={handlers} />
+            </div>
+          </div>
+        </Dialog>
+      )}
     </div>
   )
 }

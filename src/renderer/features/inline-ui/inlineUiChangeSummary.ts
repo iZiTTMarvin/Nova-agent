@@ -19,6 +19,7 @@ const FALLBACK_TITLE = '交互组件'
 
 function findTitle(node: InlineUiNode): string | null {
   if (node.type === 'card' && node.title) return node.title
+  if ((node.type === 'compare' || node.type === 'compare-media') && node.title) return node.title
   if (node.type === 'collapsible') return node.title
   if (node.type === 'text' && node.style === 'title') return node.text
   for (const child of inlineUiChildren(node)) {
@@ -77,6 +78,21 @@ function collectControls(node: InlineUiNode, out: Map<string, ControlLabel>): vo
         const steps = node.phases.flatMap(phase => phase.steps)
         put(node.current.variable, '当前步骤', value =>
           typeof value === 'number' && steps[value] ? `第 ${value + 1} 步：${steps[value].title}` : inlineUiText(value))
+      }
+      break
+    case 'diagram':
+      if (node.selected) {
+        const selected = node.selected
+        put(selected.variable, '当前节点', value => {
+          if (selected.kind === 'number' && typeof value === 'number' && node.nodes[value]) {
+            return node.nodes[value].label
+          }
+          if (typeof value === 'string') {
+            const match = node.nodes.find(item => item.id === value || item.label === value)
+            if (match) return match.label
+          }
+          return inlineUiText(value)
+        })
       }
       break
     default:

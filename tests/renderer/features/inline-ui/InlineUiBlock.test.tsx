@@ -3,6 +3,7 @@ import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, renderDom, waitFor, type DomRenderResult } from '../../../unit/renderer/renderDom'
 import { InlineUiBlock } from '../../../../src/renderer/features/inline-ui/InlineUiBlock'
+import { splitStatDisplay } from '../../../../src/renderer/features/inline-ui/InlineUiComponents'
 import { readInlineUiUsage, recordInlineUiShown } from '../../../../src/renderer/features/inline-ui/inlineUiDiagnostics'
 import type { InlineUiNode } from '../../../../src/renderer/features/inline-ui/inlineUiLanguage'
 import { InlineUiScope, type InlineUiScopeValue } from '../../../../src/renderer/features/inline-ui/InlineUiScope'
@@ -261,5 +262,243 @@ describe('InlineUiBlock', () => {
     expect(view.container.querySelector('.md-code-block')).not.toBeNull()
     expect(view.container.querySelector('.md-code-block__lang')?.textContent).toBe('openui')
     expect(view.container.querySelector('.inline-ui')).toBeNull()
+  })
+
+  it('Diagram 渲染节点连线与分区，点击切换详情并发起追问', async () => {
+    const sent: string[] = []
+    const code = [
+      '$node = 0',
+      'root = Diagram({nodes: [{id: "ui", tag: "UI", label: "界面", detail: "发起点击"}, {id: "store", tag: "IO", label: "存储", detail: "写入 `SessionStore`", ask: "如何保证幂等？"}], edges: [{from: "ui", to: "store", label: "invoke"}], zones: [{label: "后端", nodeIds: ["store"]}]}, $node)'
+    ].join('\n')
+    view = renderDom(wrap('s7:diag:0', code, true, async text => {
+      sent.push(text)
+      return { status: 'sent' }
+    }))
+    expect(view.container.querySelectorAll('.inline-ui__diagram-node')).toHaveLength(2)
+    expect(view.container.querySelector('.inline-ui__diagram-edge-label')?.textContent).toBe('invoke')
+    expect(view.container.querySelector('.inline-ui__diagram-inspector')?.textContent).toContain('发起点击')
+
+    const storeNode = view.container.querySelector('[role="button"][aria-label="存储"]')!
+    expect(storeNode).toBeTruthy()
+    act(() => { storeNode.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(view.container.querySelector('.inline-ui__diagram-inspector')?.textContent).toContain('SessionStore')
+
+    clickButton(view.container, '深入讲讲这个节点')
+    await waitFor(() => sent.length === 1)
+    expect(sent[0]).toContain('如何保证幂等？')
+  })
+
+  it('Table 数值列右对齐、三态列排序并渲染富单元格与行内富文本', () => {
+    const code = [
+      'root = Col([Text("启用 **Cache** 与 `LRU` 并满足 $O(1)$ 查询"), Table(["模块", "耗时ms", "变化", "趋势", "负载"], rows)])',
+      'rows = [["DB", "120 ms", {delta: "+20%", tone: "danger"}, {spark: [1, 3, 5]}, {text: "80%", bar: 80, max: 100}], ["Cache", "8 ms", {delta: "-90%"}, {spark: [5, 2, 1]}, {text: "20%", bar: 20, max: 100}]]'
+    ].join('\n')
+    view = renderDom(wrap('s7:tbl:0', code))
+    expect(view.container.querySelector('strong')?.textContent).toBe('Cache')
+    expect(view.container.querySelector('.inline-ui__inline-code')?.textContent).toBe('LRU')
+    expect(view.container.querySelector('.math-inline')).not.toBeNull()
+    expect(view.container.querySelectorAll('.inline-ui__cell--num').length).toBeGreaterThanOrEqual(2)
+    expect(view.container.querySelector('.inline-ui__cell-spark svg polyline')).not.toBeNull()
+    expect(view.container.querySelector('.inline-ui__cell-bar-fill')).not.toBeNull()
+    expect(view.container.querySelector('.inline-ui__cell-delta--up')).not.toBeNull()
+
+    const bodyFirstCell = () => view!.container.querySelector('tbody tr td')?.textContent
+    expect(bodyFirstCell()).toBe('DB')
+    const latencyBtn = Array.from(view.container.querySelectorAll('.inline-ui__th-btn')).find(b => b.textContent?.includes('耗时ms'))!
+    act(() => { latencyBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(bodyFirstCell()).toBe('Cache')
+    act(() => { latencyBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(bodyFirstCell()).toBe('DB')
+    act(() => { latencyBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(bodyFirstCell()).toBe('DB')
+  })
+
+  it('Compare 支持 nova-image:// 滑块对比与并排切换', () => {
+    const code = 'root = Compare({src: "nova-image://s1/0123456789abcdef.png", label: "优化前"}, {src: "nova-image://s1/fedcba9876543210.png", label: "优化后"}, "布局调整")'
+    view = renderDom(wrap('s7:cmp:0', code))
+    const range = view.container.querySelector('input[type="range"][aria-label="前后对比滑块"]') as HTMLInputElement | null
+    expect(range).not.toBeNull()
+    const imgs = view.container.querySelectorAll('.inline-ui__compare-img')
+    expect(imgs).toHaveLength(2)
+    clickButton(view.container, '并排对比')
+    expect(view.container.querySelector('.inline-ui__compare-sidegrid')).not.toBeNull()
+  })
+
+const installDialogDomStubs = (): void => {
+  Object.defineProperty(window, 'scrollTo', { configurable: true, value: vi.fn() })
+  const escapeCss = (value: string): string => value.replace(/[^a-zA-Z0-9_-]/g, '\\$&')
+  if (typeof CSS === 'undefined') {
+    Object.defineProperty(globalThis, 'CSS', { configurable: true, value: { escape: escapeCss } })
+  } else if (typeof CSS.escape !== 'function') {
+    Object.defineProperty(CSS, 'escape', { configurable: true, value: escapeCss })
+  }
+  if (typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal !== 'function') {
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      configurable: true,
+      value(this: HTMLDialogElement) { this.open = true }
+    })
+    Object.defineProperty(HTMLDialogElement.prototype, 'close', {
+      configurable: true,
+      value(this: HTMLDialogElement) { this.open = false }
+    })
+  }
+}
+
+  it('点击放大查看打开弹窗后操作变量，关闭弹窗仍与内联视图保持同步', () => {
+    installDialogDomStubs()
+    const code = [
+      '$node = 0',
+      'root = Diagram([{id: "a", label: "节点A", detail: "详情A"}, {id: "b", label: "节点B", detail: "详情B"}], [{from: "a", to: "b"}], $node)'
+    ].join('\n')
+    view = renderDom(wrap('s7:modal:0', code))
+    const expandBtn = view.container.querySelector('button[aria-label="放大查看"]') as HTMLButtonElement | null
+    expect(expandBtn).not.toBeNull()
+    act(() => { expandBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    const dialog = view.container.querySelector('dialog')
+    expect(dialog).not.toBeNull()
+
+    const modalNodeB = dialog!.querySelector('[role="button"][aria-label="节点B"]')!
+    expect(modalNodeB).toBeTruthy()
+    act(() => { modalNodeB.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(dialog!.querySelector('.inline-ui__diagram-inspector')?.textContent).toContain('详情B')
+
+    const closeBtn = dialog!.querySelector('button[aria-label="关闭"]') as HTMLButtonElement
+    act(() => { closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(view.container.querySelector('dialog')).toBeNull()
+    expect(view.container.querySelector('.inline-ui__diagram-inspector')?.textContent).toContain('详情B')
+  })
+
+  it('环形图悬停后数据项减少不会越界崩溃', () => {
+    const code = [
+      '$showB = true',
+      'root = Col([Switch($showB, "包含B"), Chart("donut", $showB ? [{label: "甲", value: 60}, {label: "乙", value: 40}] : [{label: "甲", value: 60}])])'
+    ].join('\n')
+    view = renderDom(wrap('s7:donut:0', code))
+    const rows = view.container.querySelectorAll('.inline-ui__pie-row')
+    expect(rows).toHaveLength(2)
+    act(() => { rows[1].dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+    expect(view.container.querySelector('.inline-ui__pie-center-sub')?.textContent).toBe('乙')
+
+    const toggle = view.container.querySelector('[role="switch"]') as HTMLElement
+    expect(toggle).toBeTruthy()
+    act(() => { toggle.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(view.container.querySelector('.inline-ui--failed')).toBeNull()
+    expect(view.container.querySelectorAll('.inline-ui__pie-row')).toHaveLength(1)
+  })
+
+  it('多系列面积图支持 stacked 累加轮廓，不再与非堆叠路径完全相同', () => {
+    const stackedCode = 'root = Chart("area", {labels: ["P1", "P2", "P3"], series: [{name: "A", values: [20, 20, 20]}, {name: "B", values: [30, 30, 30]}]}, null, {stacked: true})'
+    const overlapCode = 'root = Chart("area", {labels: ["P1", "P2", "P3"], series: [{name: "A", values: [20, 20, 20]}, {name: "B", values: [30, 30, 30]}]}, null, {stacked: false})'
+    view = renderDom(wrap('s7:area-stacked:0', stackedCode))
+    const stackedPaths = Array.from(view.container.querySelectorAll('.inline-ui__chart-svg path')).map(el => el.getAttribute('d'))
+    view.unmount()
+
+    view = renderDom(wrap('s7:area-overlap:0', overlapCode))
+    const overlapPaths = Array.from(view.container.querySelectorAll('.inline-ui__chart-svg path')).map(el => el.getAttribute('d'))
+    expect(stackedPaths.length).toBeGreaterThanOrEqual(4)
+    expect(stackedPaths).not.toEqual(overlapPaths)
+  })
+
+  it('Plot("1/(x-0.01)", [-1, 1]) 在奇点两侧断开，不拉出单一连续伪线', () => {
+    view = renderDom(wrap('s7:plot-pole:0', 'root = Plot("1/(x-0.01)", [-1, 1])'))
+    const strokes = view.container.querySelectorAll('.inline-ui__plot svg path[fill="none"]')
+    expect(strokes.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('未绑定变量的 Tabs、Diagram、Table 排序与 Compare 切换在弹窗与内联之间共享状态', () => {
+    installDialogDomStubs()
+    const code = [
+      'diag = Diagram({nodes: [{id: "a", label: "甲", detail: "详情甲"}, {id: "b", label: "乙", detail: "详情乙"}], edges: [{from: "a", to: "b"}]})',
+      'tbl = Table(["名", "耗时"], [["慢节点", "90 ms"], ["快节点", "10 ms"]])',
+      'cmp = Compare({src: "nova-image://s1/0123456789abcdef.png", label: "前"}, {src: "nova-image://s1/fedcba9876543210.png", label: "后"})',
+      'root = Tabs([{label: "图表页", content: Col([diag, tbl])}, {label: "图像页", content: cmp}])'
+    ].join('\n')
+    view = renderDom(wrap('s7:shared-modal:0', code))
+    const expandBtn = view.container.querySelector('button[aria-label="放大查看"]') as HTMLButtonElement
+    act(() => { expandBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    const dialog = view.container.querySelector('dialog')!
+    expect(dialog).not.toBeNull()
+
+    const modalNodeB = dialog.querySelector('[role="button"][aria-label="乙"]')!
+    act(() => { modalNodeB.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    const modalSort = Array.from(dialog.querySelectorAll('.inline-ui__th-btn')).find(b => b.textContent?.includes('耗时'))!
+    act(() => { modalSort.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+
+    const modalTab2 = Array.from(dialog.querySelectorAll('[role="tab"]')).find(t => t.textContent?.includes('图像页'))!
+    act(() => { modalTab2.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    clickButton(dialog, '并排对比')
+
+    const closeBtn = dialog.querySelector('button[aria-label="关闭"]') as HTMLButtonElement
+    act(() => { closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+
+    const inlineTab2 = Array.from(view.container.querySelectorAll('[role="tab"]')).find(t => t.textContent?.includes('图像页'))!
+    expect(inlineTab2.getAttribute('aria-selected')).toBe('true')
+    expect(view.container.querySelector('.inline-ui__compare-sidegrid')).not.toBeNull()
+
+    const inlineTab1 = Array.from(view.container.querySelectorAll('[role="tab"]')).find(t => t.textContent?.includes('图表页'))!
+    act(() => { inlineTab1.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(view.container.querySelector('.inline-ui__diagram-inspector')?.textContent).toContain('详情乙')
+    expect(view.container.querySelector('tbody tr td')?.textContent).toBe('快节点')
+  })
+
+  it('Stat 仅拆分真实单位，纯数字、小数、日期与比值不被误拆', () => {
+    for (const raw of ['123', '0.5', '-1,920', '2026-11-16', '1/4', '']) {
+      expect(splitStatDisplay(raw)).toBeNull()
+    }
+    expect(splitStatDisplay('480 msg/s')).toEqual({ num: '480', unit: ' msg/s' })
+    expect(splitStatDisplay('98%')).toEqual({ num: '98', unit: '%' })
+    expect(splitStatDisplay('3x')).toEqual({ num: '3', unit: 'x' })
+    expect(splitStatDisplay('4 台')).toEqual({ num: '4', unit: ' 台' })
+
+    view = renderDom(wrap('s7:stat-split:0', 'root = Row([Stat("纯数", "123"), Stat("小数", "0.5"), Stat("带宽", "480 msg/s")])'))
+    const stats = view.container.querySelectorAll('.inline-ui__stat')
+    expect(stats[0].querySelector('.inline-ui__stat-unit')).toBeNull()
+    expect(stats[0].querySelector('.inline-ui__stat-num')?.textContent).toBe('123')
+    expect(stats[1].querySelector('.inline-ui__stat-unit')).toBeNull()
+    expect(stats[1].querySelector('.inline-ui__stat-num')?.textContent).toBe('0.5')
+    expect(stats[2].querySelector('.inline-ui__stat-num')?.textContent).toBe('480')
+    expect(stats[2].querySelector('.inline-ui__stat-unit')?.textContent).toBe(' msg/s')
+  })
+
+  it('流式禁用态下 Compare、Table 排序、未绑定 Tabs、Collapsible 与 Flashcard 均不可操作', () => {
+    const code = [
+      'cmp = Compare({src: "nova-image://s1/0123456789abcdef.png", label: "前"}, {src: "nova-image://s1/fedcba9876543210.png", label: "后"})',
+      'tbl = Table(["项", "值"], [["B", "2"], ["A", "1"]])',
+      'tabs = Tabs([{label: "一", content: Collapsible("折叠", [Flashcard("正面", "背面")], true)}, {label: "二", content: Text("次页")}])',
+      'root = Col([cmp, tbl, tabs])'
+    ].join('\n')
+    view = renderDom(wrap('s7:stream-disabled:0', code, false))
+
+    const range = view.container.querySelector('input[type="range"][aria-label="前后对比滑块"]') as HTMLInputElement
+    const cmpToggle = view.container.querySelector('.inline-ui__compare-toggle') as HTMLButtonElement
+    const sortBtn = Array.from(view.container.querySelectorAll('.inline-ui__th-btn')).find(b => b.textContent?.includes('值')) as HTMLButtonElement
+    const tabBtns = Array.from(view.container.querySelectorAll('[role="tab"]')) as HTMLButtonElement[]
+    const colHead = view.container.querySelector('.inline-ui__collapsible-head') as HTMLButtonElement
+    const flash = view.container.querySelector('.inline-ui__flashcard') as HTMLButtonElement
+
+    for (const el of [range, cmpToggle, sortBtn, ...tabBtns, colHead, flash]) {
+      expect(el).not.toBeNull()
+      expect(el.disabled).toBe(true)
+    }
+
+    act(() => {
+      cmpToggle.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      sortBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      tabBtns[1].dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      colHead.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      flash.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(view.container.querySelector('.inline-ui__compare-sidegrid')).toBeNull()
+    expect(view.container.querySelector('tbody tr td')?.textContent).toBe('B')
+    expect(tabBtns[0].getAttribute('aria-selected')).toBe('true')
+    expect(view.container.querySelector('.inline-ui__collapsible-body')).not.toBeNull()
+    expect(flash.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('Bars 与 Pie 带单位时只显示一次单位，不重复拼接', () => {
+    const code = 'root = Col([Bars([{label: "延迟", value: 38}], "ms"), Chart("pie", [{label: "缓存", value: 38}], "ms")])'
+    view = renderDom(wrap('s7:unit-once:0', code))
+    expect(view.container.querySelector('.inline-ui__bars-value')?.textContent).toBe('38ms')
+    expect(view.container.querySelector('.inline-ui__pie-val')?.textContent).toBe('38ms')
   })
 })

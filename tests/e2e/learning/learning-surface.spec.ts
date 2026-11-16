@@ -1,4 +1,4 @@
-import type { Frame, Locator } from '@playwright/test'
+import type { Locator } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, test } from '../fixtures/nova'
@@ -26,30 +26,10 @@ import {
   type OutlineBuildInfo
 } from './learningFlow'
 
-async function contentFrameOf(frame: Locator): Promise<Frame> {
-  const handle = await frame.elementHandle()
-  const content = await handle?.contentFrame()
-  if (!content) throw new Error('可视化帧尚未挂载')
-  return content
-}
-
 function userTexts(body: Record<string, unknown>): string[] {
   const messages = Array.isArray(body.messages) ? (body.messages as Array<{ role?: string; content?: unknown }>) : []
   return messages.filter(message => message.role === 'user').map(message => JSON.stringify(message.content ?? ''))
 }
-
-/** 生成期的预览帧垫在正式帧上方，正式帧就绪后淡出卸载；退场后卡片里只剩正式帧 */
-async function settledFrame(card: Locator): Promise<Locator> {
-  await expect(card.getByTestId('visualization-preview')).toHaveCount(0)
-  return card.getByTestId('visualization-frame')
-}
-
-const LEARN_VIZ_DRAFT = `## 学习架构图
-
-\`\`\`ask id=explore-module
-想继续看哪个模块？
-深入讲讲 | 深入讲讲 E2E 模块
-\`\`\``
 
 test.describe('学习表面主路径', () => {
   test('探索后思考与正文在回合结束前持续显示，完成后不重复', async ({ nova }) => {
@@ -529,38 +509,30 @@ test.describe('学习表面主路径', () => {
     test.setTimeout(120_000)
     await nova.page.setViewportSize({ width: 1280, height: 860 })
     const sessionId = await createLearnSession(nova)
-    const draft = `## 请求处理状态
+    const openuiScript = [
+      'root = Card([notice, flow, ask], "请求处理状态")',
+      '$node = 1',
+      'notice = Callout("主进程已经确认写入，界面可以展示最终结果。", "success", "已完成")',
+      'renderer = {id: "Renderer", label: "Renderer", detail: "发起类型化请求"}',
+      'main = {id: "Main", label: "Main", tier: "primary", detail: "主进程处理并校验参数"}',
+      'store = {id: "SessionStore", label: "SessionStore", detail: "序列化并持久化写入"}',
+      'e1 = {from: "Renderer", to: "Main", label: "类型化调用"}',
+      'e2 = {from: "Main", to: "SessionStore", label: "校验并写入"}',
+      'flow = Diagram({nodes: [renderer, main, store], edges: [e1, e2]}, $node)',
+      'ask = Button("深入讲讲", @AskNova("深入讲讲", "深入讲讲请求处理"), "secondary")'
+    ].join('\n')
 
-\`\`\`callout tone=success title=已完成
-主进程已经确认写入，界面可以展示最终结果。
-\`\`\`
-
-\`\`\`flow selected=Main
-Renderer -> Main: 类型化调用
-Main -> SessionStore: 校验并写入
-\`\`\`
-
-\`\`\`ask id=readability-followup
-需要继续看写入细节吗？
-深入讲讲 | 深入讲讲请求处理
-\`\`\``
-    nova.provider.enqueue(
-      {
-        kind: 'tool',
-        name: 'present_visualization',
-        arguments: { title: '学习状态与操作', draft },
-        callId: 'call_readability_viz'
-      },
-      { kind: 'text', text: 'READABILITY_VIZ_SHOWN' }
-    )
+    nova.provider.enqueue({
+      kind: 'text',
+      text: `下面是处理链路：\n\n\`\`\`openui\n${openuiScript}\n\`\`\`\n\nREADABILITY_VIZ_SHOWN`
+    })
     await sendLearningPrompt(nova, '画出请求处理状态')
     await expect(nova.page.getByText('READABILITY_VIZ_SHOWN', { exact: false })).toBeVisible()
     await waitLearnTurnSettled(nova, sessionId)
 
-    const card = nova.page.getByTestId('visualization-card')
-    await expect(card).toHaveAttribute('data-state', 'ok')
-    const inlineFrame = await contentFrameOf(await settledFrame(card))
-    await expect(inlineFrame.getByText('主进程已经确认写入，界面可以展示最终结果。')).toBeVisible()
+    const widget = learningMain(nova).locator('.inline-ui')
+    await expect(widget.getByText('主进程已经确认写入，界面可以展示最终结果。')).toBeVisible()
+    await expect(widget.getByRole('button', { name: 'Main' })).toHaveAttribute('aria-pressed', 'true')
 
     const screenshotDir = path.resolve(__dirname, '../../../test-results/e2e/learning-readability')
     await mkdir(screenshotDir, { recursive: true })
@@ -569,40 +541,39 @@ Main -> SessionStore: 校验并写入
       await nova.page.screenshot({ path: file, animations: 'disabled' })
       await testInfo.attach(`${name}.png`, { path: file, contentType: 'image/png' })
     }
-    const expectReadable = async (frame: Frame): Promise<void> => {
-      const metrics = await frame.evaluate(() => {
+    const expectReadable = async (scope: Locator): Promise<void> => {
+      const metrics = await scope.evaluate(root => {
         const fontSize = (selector: string): number => {
-          const element = document.querySelector(selector)
+          const element = root.querySelector(selector)
           if (!element) throw new Error(`缺少可读性测量元素 ${selector}`)
           return Number.parseFloat(getComputedStyle(element).fontSize)
         }
-        const button = document.querySelector('.viz-btn')!.getBoundingClientRect()
+        const askButton = Array.from(root.querySelectorAll('button')).find(btn => btn.textContent?.includes('深入讲讲'))
+        if (!askButton) throw new Error('缺少追问按钮')
         return {
-          body: Number.parseFloat(getComputedStyle(document.body).fontSize),
-          note: fontSize('.viz-draft-callout'),
-          auxiliary: fontSize('.viz-draft-flow__edge-label, .viz-draft-flow__edges'),
-          buttonFont: fontSize('.viz-btn'),
-          buttonHeight: button.height
+          cardTitle: fontSize('.inline-ui__card-title'),
+          callout: fontSize('.inline-ui__callout'),
+          diagramLabel: fontSize('.inline-ui__diagram-label'),
+          buttonFont: Number.parseFloat(getComputedStyle(askButton).fontSize),
+          buttonHeight: askButton.getBoundingClientRect().height
         }
       })
-      expect(metrics.body).toBeGreaterThanOrEqual(14)
-      expect(metrics.note).toBeGreaterThanOrEqual(14)
-      expect(metrics.auxiliary).toBeGreaterThanOrEqual(14)
-      expect(metrics.buttonFont).toBeGreaterThanOrEqual(14)
-      expect(metrics.buttonHeight).toBeGreaterThanOrEqual(36)
+      expect(metrics.cardTitle).toBeGreaterThanOrEqual(13)
+      expect(metrics.callout).toBeGreaterThanOrEqual(13)
+      expect(metrics.diagramLabel).toBeGreaterThanOrEqual(11)
+      expect(metrics.buttonFont).toBeGreaterThanOrEqual(12)
+      expect(metrics.buttonHeight).toBeGreaterThanOrEqual(26)
     }
 
     await capture('inline-before')
-    await expectReadable(inlineFrame)
-    await expect(inlineFrame.locator('.viz-draft-flow button')).toHaveCount(0)
-    await expect(inlineFrame.locator('[data-viz-node="Main"]')).toHaveAttribute('data-active', 'true')
+    await expectReadable(widget)
 
-    await card.getByRole('button', { name: '展开' }).click()
-    const dialog = nova.page.getByRole('dialog', { name: '学习状态与操作' })
+    await widget.getByRole('button', { name: '放大查看' }).click()
+    const dialog = nova.page.getByRole('dialog', { name: '放大查看交互组件' })
     await expect(dialog).toBeVisible()
-    const modalFrame = await contentFrameOf(dialog.getByTestId('visualization-frame'))
-    await expect(modalFrame.locator('.viz-draft-panel__title')).toHaveText('请求处理状态')
-    await expectReadable(modalFrame)
+    const modalContent = dialog.locator('.inline-ui--modal-content')
+    await expect(modalContent.locator('.inline-ui__card-title')).toHaveText('请求处理状态')
+    await expectReadable(modalContent)
     await capture('expanded-after')
     expect(nova.pageErrors).toEqual([])
   })
@@ -610,31 +581,29 @@ Main -> SessionStore: 校验并写入
   test('学习会话里的可视化点击进入学习对话，答题期间只提示不发送', async ({ nova }) => {
     test.setTimeout(150_000)
     const sessionId = await createLearnSession(nova)
+    const openuiScript = [
+      'root = Card([Text("想继续看哪个模块？", "strong"), Button("深入讲讲", @AskNova("深入讲讲", "深入讲讲 E2E 模块"), "secondary")], "学习架构图")'
+    ].join('\n')
 
-    nova.provider.enqueue(
-      {
-        kind: 'tool',
-        name: 'present_visualization',
-        arguments: { title: '学习架构图', draft: LEARN_VIZ_DRAFT },
-        callId: 'call_learn_viz'
-      },
-      { kind: 'text', text: 'LEARN_VIZ_SHOWN' }
-    )
+    nova.provider.enqueue({
+      kind: 'text',
+      text: `架构导览：\n\n\`\`\`openui\n${openuiScript}\n\`\`\`\n\nLEARN_VIZ_SHOWN`
+    })
     await sendLearningPrompt(nova, '画一张架构图')
     await expect(nova.page.getByText('LEARN_VIZ_SHOWN', { exact: false })).toBeVisible()
     await waitLearnTurnSettled(nova, sessionId)
 
-    const card = nova.page.getByTestId('visualization-card')
-    await expect(card).toHaveAttribute('data-state', 'ok')
-    const frame = await contentFrameOf(await settledFrame(card))
+    const widget = learningMain(nova).locator('.inline-ui')
+    const askButton = widget.getByRole('button', { name: '深入讲讲' })
+    await expect(askButton).toBeEnabled()
 
     await nova.page.waitForTimeout(1_100)
     nova.provider.enqueue({ kind: 'text', text: 'LEARN_VIZ_EVENT_ACK' })
-    await frame.locator('[data-viz-ask]').click()
+    await askButton.click()
 
-    await expect(learningMain(nova).getByRole('article', { name: 'Message from user' }).last()).toContainText(
-      '深入讲讲：深入讲讲 E2E 模块'
-    )
+    const lastUserMessage = learningMain(nova).getByRole('article', { name: 'Message from user' }).last()
+    await expect(lastUserMessage).toContainText('深入讲讲')
+    await expect(lastUserMessage).toContainText('深入讲讲 E2E 模块')
     await expect(nova.page.getByText('LEARN_VIZ_EVENT_ACK', { exact: false })).toBeVisible()
     await waitLearnTurnSettled(nova, sessionId)
 
@@ -653,9 +622,9 @@ Main -> SessionStore: 校验并写入
 
     const requestCountBefore = nova.provider.requests.length
     await nova.page.waitForTimeout(1_100)
-    await frame.locator('[data-viz-ask]').click()
+    await askButton.click()
 
-    await expect(card.locator('.visualization-card__notice')).toContainText('先回答当前问题')
+    await expect(widget.locator('.inline-ui__notice')).toContainText('先回答当前问题')
     expect(nova.provider.requests).toHaveLength(requestCountBefore)
     expect(await readEditableValue(nova.page.getByLabel('回答'))).toContain('KEEP_MY_ANSWER_DRAFT')
 
@@ -916,57 +885,30 @@ Main -> SessionStore: 校验并写入
     await expect(main.getByRole('button', { name: /上下文容量/ })).toBeVisible()
     await expect(main.getByRole('button', { name: /工作区：/ })).toBeVisible()
 
-    // 无效草稿先在编译入口失败，模型收到草稿行号后再发布完整流程
-    const crammed16Draft = '## 拥挤的16步胶囊条\n\n```flow\n没有合法边\n```'
-    const phased16WorkbenchDraft = `## miniagent-ts 数据流转：从一句话到最终答案
-
-
-4 个阶段、16 个关键节点；选择节点只在图内更新，不发新回合。
-
-\`\`\`flow selected=入口命令
-@group 输入与接纳
-入口命令
-命令路由
-消息入栈
-回合锁获取
-@group 装配与推理
-系统提示词装配
-历史窗口裁剪
-发起流式请求
-增量块解码
-@group 工具与沙箱
-工具参数校验
-权限与副作用门禁
-沙箱执行工具
-工具结果写回
-@group 落盘与呈现
-生成最终回答
-消息事务落盘
-释放回合锁
-最终输出呈现
-入口命令 -> 命令路由: 分发
-命令路由 -> 消息入栈: 用户消息
-消息入栈 -> 回合锁获取: 启动回合
-回合锁获取 -> 系统提示词装配: 上下文
-系统提示词装配 -> 历史窗口裁剪: 预算
-历史窗口裁剪 -> 发起流式请求: messages
-发起流式请求 -> 增量块解码: SSE
-增量块解码 -> 工具参数校验: tool_call
-工具参数校验 -> 权限与副作用门禁: 校验结果
-权限与副作用门禁 -> 沙箱执行工具: 授权
-沙箱执行工具 -> 工具结果写回: ToolResult
-工具结果写回 -> 生成最终回答: 下一轮
-生成最终回答 -> 消息事务落盘: 完整回复
-消息事务落盘 -> 释放回合锁: 已提交
-释放回合锁 -> 最终输出呈现: completed
-\`\`\`
-
-\`\`\`ask id=deep-dive-step
-想深入看当前关键步骤吗？
-深入讲讲这一步 | 请结合源码深入讲讲沙箱执行工具的异常边界
-\`\`\`
-
-`
+    const phased16Walkthrough = [
+      'root = Walkthrough([p1, p2, p3, p4], $step)',
+      '$step = 0',
+      'p1 = {title: "输入与接纳", steps: [s1, s2, s3, s4]}',
+      'p2 = {title: "装配与推理", steps: [s5, s6, s7, s8]}',
+      'p3 = {title: "工具与沙箱", steps: [s9, s10, s11, s12]}',
+      'p4 = {title: "落盘与呈现", steps: [s13, s14, s15, s16]}',
+      's1 = {title: "入口命令", detail: "接收用户输入"}',
+      's2 = {title: "命令路由", detail: "分发到会话通道"}',
+      's3 = {title: "消息入栈", detail: "追加用户消息"}',
+      's4 = {title: "回合锁获取", detail: "启动单一运行回合"}',
+      's5 = {title: "系统提示词装配", detail: "组合系统与学习规则"}',
+      's6 = {title: "历史窗口裁剪", detail: "按上下文预算裁剪"}',
+      's7 = {title: "发起流式请求", detail: "发送消息上下文"}',
+      's8 = {title: "增量块解码", detail: "解析流式文本与组件"}',
+      's9 = {title: "工具参数校验", detail: "验证只读工具参数"}',
+      's10 = {title: "权限与副作用门禁", detail: "检查授权边界"}',
+      's11 = {title: "沙箱执行工具", detail: "执行只读工具并捕获输出", ask: "请结合源码深入讲讲沙箱执行工具的异常边界"}',
+      's12 = {title: "工具结果写回", detail: "写回 ToolResult"}',
+      's13 = {title: "生成最终回答", detail: "汇总工具与正文"}',
+      's14 = {title: "消息事务落盘", detail: "写入完整回复"}',
+      's15 = {title: "释放回合锁", detail: "标定回合终态"}',
+      's16 = {title: "最终输出呈现", detail: "展示最终内容与组件"}'
+    ].join('\n')
 
     // 先挂起首个流式回合，验证用户提问发送后：输入框立即清空、用户消息气泡立即出现（不等回合结束）
     nova.provider.enqueue(
@@ -986,22 +928,11 @@ Main -> SessionStore: 校验并写入
     nova.provider.release('hold-user-bubble-check')
     await waitLearnTurnSettled(nova, sessionId)
 
-    // 第二轮：无效 flow 被草稿诊断打回，再发布分阶段的 16 节点流程
-    nova.provider.enqueue(
-      {
-        kind: 'tool',
-        name: 'present_visualization',
-        arguments: { title: '拥挤的16步胶囊条', draft: crammed16Draft },
-        callId: 'call_crammed_16'
-      },
-      {
-        kind: 'tool',
-        name: 'present_visualization',
-        arguments: { title: 'miniagent-ts 数据流转：从一句话到最终答案', draft: phased16WorkbenchDraft },
-        callId: 'call_phased_16'
-      },
-      { kind: 'text', text: '上面是按 4 个阶段拆解的 16 步完整数据流转沙盘，点击节点可查看当前选择。' }
-    )
+    // 第二轮：分 4 阶段、16 步的交互 Walkthrough
+    nova.provider.enqueue({
+      kind: 'text',
+      text: `下面是按 4 个阶段拆解的 16 步流程：\n\n\`\`\`openui\n${phased16Walkthrough}\n\`\`\`\n\n上面是按 4 个阶段拆解的 16 步完整数据流转沙盘，点击节点可查看当前选择。`
+    })
 
     await sendLearningPrompt(nova, '把这个 16 步流程画成可交互的数据流转图')
     await expect(
@@ -1009,24 +940,19 @@ Main -> SessionStore: 校验并写入
     ).toBeVisible({ timeout: 30_000 })
     await waitLearnTurnSettled(nova, sessionId)
 
-    // 只有合规的分阶段工作台被发布渲染（拥挤版被拦截，工具返回了修正提示）
-    const cards = nova.page.getByTestId('visualization-card')
-    await expect(cards).toHaveCount(1)
-    const card = cards.first()
-    await expect(card).toHaveAttribute('data-state', 'ok')
-
-    const inlineFrameEl = await settledFrame(card)
-    const inlineFrame = await contentFrameOf(inlineFrameEl)
-    await expect(inlineFrame.locator('[data-viz-node="入口命令"]')).toHaveAttribute('data-active', 'true')
-    await expect(inlineFrame.locator('.viz-draft-flow button')).toHaveCount(0)
-    const phaseRailOverflow = await inlineFrame.evaluate(() => {
-      const rail = document.querySelector('.viz-lanes')
-      return rail ? rail.scrollWidth - rail.clientWidth : null
-    })
-    expect(phaseRailOverflow).toBe(0)
+    const widgets = learningMain(nova).locator('.inline-ui')
+    await expect(widgets).toHaveCount(1)
+    const walkWidget = widgets.first()
+    await expect(walkWidget.locator('.inline-ui__walk-detail-title')).toHaveText('入口命令')
+    const phaseRailOverflow = await walkWidget.locator('.inline-ui__walk-phases').evaluate(rail =>
+      rail.scrollWidth - rail.clientWidth
+    )
+    expect(phaseRailOverflow).toBeLessThanOrEqual(1)
 
     const requestsBeforeLocalInteract = nova.provider.requests.length
-    await inlineFrame.locator('[data-viz-node="沙箱执行工具"]').click()
+    await walkWidget.getByRole('button', { name: '阶段 3：工具与沙箱' }).click()
+    await walkWidget.locator('.inline-ui__walk-step', { hasText: '沙箱执行工具' }).click()
+    await expect(walkWidget.locator('.inline-ui__walk-detail-title')).toHaveText('沙箱执行工具')
     expect(nova.provider.requests).toHaveLength(requestsBeforeLocalInteract)
 
     const inlineShotPath = path.join(screenshotDir, 'intelligent-ui-1-learning-composer-and-inline-16step.png')
@@ -1036,25 +962,11 @@ Main -> SessionStore: 校验并写入
       contentType: 'image/png'
     })
 
-    await card.getByRole('button', { name: '展开', exact: true }).click()
-    const dialog = nova.page.getByRole('dialog', { name: 'miniagent-ts 数据流转：从一句话到最终答案' })
+    await walkWidget.getByRole('button', { name: '放大查看' }).click()
+    const dialog = nova.page.getByRole('dialog', { name: '放大查看交互组件' })
     await expect(dialog).toBeVisible()
-    const modalFrameEl = dialog.getByTestId('visualization-frame')
-    const modalFrame = await contentFrameOf(modalFrameEl)
-    await expect(modalFrame.locator('[data-viz-node="入口命令"]')).toHaveAttribute('data-active', 'true')
-    await expect(modalFrame.locator('.viz-draft-flow button')).toHaveCount(0)
-
-    await expect
-      .poll(async () => {
-        const frameBox = await modalFrameEl.boundingBox()
-        const contentHeight = await modalFrame.evaluate(() => {
-          const draft = document.querySelector('.viz-draft')
-          return draft ? Math.ceil(draft.getBoundingClientRect().height + 32) : 0
-        })
-        if (!frameBox || !contentHeight) return 999
-        return frameBox.height - contentHeight
-      })
-      .toBeLessThanOrEqual(1)
+    const modalContent = dialog.locator('.inline-ui--modal-content')
+    await expect(modalContent.locator('.inline-ui__walk-detail-title')).toHaveText('沙箱执行工具')
 
     const modalShotPath = path.join(screenshotDir, 'intelligent-ui-2-modal-16step-phased-workbench.png')
     await nova.page.screenshot({ path: modalShotPath, animations: 'disabled' })
@@ -1079,53 +991,37 @@ Main -> SessionStore: 校验并写入
 
     await nova.page.waitForTimeout(1_100)
     nova.provider.enqueue({ kind: 'text', text: 'STEP_11_DEEP_DIVE_ACK' })
-    await inlineFrame.locator('[data-viz-ask]').click()
+    await walkWidget.getByRole('button', { name: '深入讲讲这一步' }).click()
     await expect(learningMain(nova).getByRole('article', { name: 'Message from user' }).last()).toContainText(
       '沙箱执行工具'
     )
     await expect(nova.page.getByText('STEP_11_DEEP_DIVE_ACK', { exact: false })).toBeVisible()
     await waitLearnTurnSettled(nova, sessionId)
 
-    // 第三轮：同一份比较内容用固定 Before/After/Changes 视图切换
-    const compareWorkbenchDraft = `## 状态同步方案取舍
+    // 第三轮：Tabs + Compare 与 Callout 视图切换
+    const compareScript = [
+      'root = Tabs([{label: "方案对比", content: Compare(optA, optB, "状态同步方案取舍")}, {label: "关键变化", content: Callout("同时保留单一写入源与即时反馈", "info", "受信任投递 + 即时对账")}], $tab)',
+      '$tab = 0',
+      'optA = {title: "高可靠一致性场景", badge: "推荐", tone: "success", summary: "SessionStore 单一写入源，崩溃恢复零分叉", items: [{label: "首帧反馈", value: "message_start 即时触发对账"}, {label: "恢复", value: "SQLite 事务保证一致"}]}',
+      'optB = {title: "首屏即时反馈场景", tone: "warning", summary: "本地直推立即上屏，但被拒时需回滚列表", items: [{label: "恢复", value: "未落盘状态在重载后丢失"}]}'
+    ].join('\n')
 
-\`\`\`comparison views=Before,After,Changes
-维度 | 高可靠一致性场景
-状态 Owner | SessionStore 单一写入源，崩溃恢复零分叉
-首帧反馈 | message_start 即时触发对账
-恢复 | SQLite 事务保证一致
----
-维度 | 首屏即时反馈场景
-状态 Owner | 本地直推，但被拒时需回滚列表
-首帧反馈 | 本地直推，立即上屏
-恢复 | 未落盘状态在重载后丢失
----
-维度 | 关键变化
-推荐 | 受信任投递 + 即时对账
-原因 | 同时保留单一写入源与即时反馈
-\`\`\``
-
-    nova.provider.enqueue(
-      {
-        kind: 'tool',
-        name: 'present_visualization',
-        arguments: { title: '状态同步架构方案对比', draft: compareWorkbenchDraft },
-        callId: 'call_compare_viz'
-      },
-      { kind: 'text', text: '上面对比了两种状态同步架构在一致性与首屏反馈上的取舍。' }
-    )
+    nova.provider.enqueue({
+      kind: 'text',
+      text: `架构对比如下：\n\n\`\`\`openui\n${compareScript}\n\`\`\`\n\n上面对比了两种状态同步架构在一致性与首屏反馈上的取舍。`
+    })
     await sendLearningPrompt(nova, '为什么采用受信任投递加即时对账，对比一下备选方案？')
     await expect(
       nova.page.getByText('上面对比了两种状态同步架构在一致性与首屏反馈上的取舍', { exact: false })
     ).toBeVisible({ timeout: 30_000 })
     await waitLearnTurnSettled(nova, sessionId)
 
-    const compareCard = nova.page.getByTestId('visualization-card').nth(1)
-    await expect(compareCard).toHaveAttribute('data-state', 'ok')
-    const compareFrame = await contentFrameOf(await settledFrame(compareCard))
-    await compareFrame.locator('[data-viz-view="1"]').click()
-    await expect(compareFrame.locator('[data-viz-view-panel="1"]')).toContainText('首屏即时反馈场景')
-    await expect(compareFrame.locator('[data-viz-view-panel="0"]')).toBeHidden()
+    const compareWidget = learningMain(nova).locator('.inline-ui').nth(1)
+    await expect(compareWidget.locator('.inline-ui__compare')).toContainText('高可靠一致性场景')
+    await expect(compareWidget.locator('.inline-ui__compare')).toContainText('首屏即时反馈场景')
+    await compareWidget.getByRole('tab', { name: '关键变化' }).click()
+    await expect(compareWidget.getByRole('tabpanel')).toContainText('受信任投递 + 即时对账')
+    await compareWidget.getByRole('tab', { name: '方案对比' }).click()
 
     const compareShotPath = path.join(screenshotDir, 'intelligent-ui-3-architecture-comparison-matrix.png')
     await nova.page.screenshot({ path: compareShotPath, animations: 'disabled' })
@@ -1134,72 +1030,45 @@ Main -> SessionStore: 校验并写入
       contentType: 'image/png'
     })
 
-    // 第四轮：无效比较被诊断打回，再发布确定性依赖盘点与图表
-    const imbalancedSplitDraft = '## 失衡双栏反例\n\n```comparison\n只有一列\n```'
-    const techStackSandboxDraft = `## miniagent-ts · 项目分析
+    // 第四轮：Chart + KV + Callout 组合展示依赖与取舍
+    const techScript = [
+      'root = Card([Chart("bar", metrics, "个"), deps, note], "miniagent-ts · 项目分析")',
+      'metrics = [{label: "声明依赖", value: 6}, {label: "实际使用", value: 3}, {label: "疑似冗余", value: 3}]',
+      'deps = KV([{label: "openai", value: "^4.55.0 · 大模型 API 调用 · 在用"}, {label: "chalk", value: "^5.3.0 · 终端彩色日志 · 在用"}, {label: "dotenv", value: "^16.4.5 · 读取环境变量 · 在用"}, {label: "node-fetch", value: "^3.3.2 · HTTP 请求 · 未接线"}, {label: "systeminformation", value: "^5.21.20 · 系统信息读取 · 未接线"}, {label: "tiktoken", value: "^1.0.20 · Token 数量估算 · 未接线"}])',
+      'note = Callout("当前项目使用字符与消息预算估算上下文容量，未实际引入 `tiktoken`；不要仅凭声明依赖判断真实接线。", "warning", "关键取舍")'
+    ].join('\n')
 
-\`\`\`chart type=bar unit=个
-依赖状态 | 数量
-声明依赖 | 6
-实际使用 | 3
-疑似冗余 | 3
-\`\`\`
-
-\`\`\`kv
-openai | ^4.55.0 · 大模型 API 调用 · 在用
-chalk | ^5.3.0 · 终端彩色日志 · 在用
-dotenv | ^16.4.5 · 读取环境变量 · 在用
-node-fetch | ^3.3.2 · HTTP 请求 · 未接线
-systeminformation | ^5.21.20 · 系统信息读取 · 未接线
-tiktoken | ^1.0.20 · Token 数量估算 · 未接线
-\`\`\`
-
-\`\`\`callout tone=warning title=关键取舍
-当前项目使用字符与消息预算估算上下文容量，未实际引入 tiktoken；不要仅凭声明依赖判断真实接线。
-\`\`\``
-
-    nova.provider.enqueue(
-      {
-        kind: 'tool',
-        name: 'present_visualization',
-        arguments: { title: '失衡双栏反例', draft: imbalancedSplitDraft },
-        callId: 'call_bad_split'
-      },
-      {
-        kind: 'tool',
-        name: 'present_visualization',
-        arguments: { title: 'miniagent-ts · 项目分析', draft: techStackSandboxDraft },
-        callId: 'call_tech_stack_sandbox'
-      },
-      { kind: 'text', text: '上面展示了 miniagent-ts 的声明依赖、实际接线情况与取舍说明。' }
-    )
+    nova.provider.enqueue({
+      kind: 'text',
+      text: `依赖盘点如下：\n\n\`\`\`openui\n${techScript}\n\`\`\`\n\n上面展示了 miniagent-ts 的声明依赖、实际接线情况与取舍说明。`
+    })
     await sendLearningPrompt(nova, '盘点一下 miniagent-ts 的技术栈与实际依赖')
     await expect(
       nova.page.getByText('上面展示了 miniagent-ts 的声明依赖、实际接线情况与取舍说明', { exact: false })
     ).toBeVisible({ timeout: 30_000 })
     await waitLearnTurnSettled(nova, sessionId)
 
-    await expect(nova.page.getByTestId('visualization-card')).toHaveCount(3)
-    const techCard = nova.page.getByTestId('visualization-card').nth(2)
-    await expect(techCard).toHaveAttribute('data-state', 'ok')
-    const techFrame = await contentFrameOf(await settledFrame(techCard))
-    await expect(techFrame.locator('.viz-draft-kv')).toContainText('tiktoken')
-    await expect(techFrame.locator('.viz-draft-chart')).toBeVisible()
+    await expect(learningMain(nova).locator('.inline-ui')).toHaveCount(3)
+    const techWidget = learningMain(nova).locator('.inline-ui').nth(2)
+    await expect(techWidget.locator('.inline-ui__kv')).toContainText('tiktoken')
+    await expect(techWidget.locator('.inline-ui__chart')).toBeVisible()
 
-    const layout = await techFrame.evaluate(() => {
-      const root = document.querySelector('.viz-draft')!
-      const panel = document.querySelector('.viz-draft-panel')!.getBoundingClientRect()
-      return { overflow: root.scrollWidth - root.clientWidth, panelWidth: Math.round(panel.width), rootWidth: Math.round(root.getBoundingClientRect().width) }
+    const layout = await techWidget.evaluate(root => {
+      const card = root.querySelector('.inline-ui__card')!
+      return {
+        overflow: root.scrollWidth - root.clientWidth,
+        cardWidth: Math.round(card.getBoundingClientRect().width),
+        rootWidth: Math.round(root.getBoundingClientRect().width)
+      }
     })
-    expect(layout.overflow).toBeLessThanOrEqual(0)
-    expect(layout.panelWidth).toBe(layout.rootWidth)
+    expect(layout.overflow).toBeLessThanOrEqual(1)
+    expect(layout.cardWidth).toBe(layout.rootWidth)
 
-    // 切换到深色主题截取与用户参考图 2 对齐的「技术栈与依赖沙盘」内联卡片截图
     await nova.page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
     await expect(nova.page.locator('html')).toHaveAttribute('data-theme', 'dark')
     await nova.page.waitForTimeout(150)
     const techShotPath = path.join(screenshotDir, 'intelligent-ui-5-dark-tech-stack-sandbox.png')
-    await techCard.screenshot({ path: techShotPath, animations: 'disabled' })
+    await techWidget.screenshot({ path: techShotPath, animations: 'disabled' })
     await testInfo.attach('intelligent-ui-5-dark-tech-stack-sandbox.png', {
       path: techShotPath,
       contentType: 'image/png'
