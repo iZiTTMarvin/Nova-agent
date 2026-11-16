@@ -1391,21 +1391,26 @@ button.inline-ui__flow-node:not(:disabled):hover { border-color: var(--iu-accent
 
 .inline-ui__diagram-canvas {
   width: 100%;
-  overflow-x: auto;
+  max-height: 380px;
+  overflow: auto;
+  padding: 6px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-subtle);
-  background: var(--surface-card);
+  background-color: var(--surface-card);
+  background-image: radial-gradient(circle, light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.085)) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+.inline-ui--modal-content .inline-ui__diagram-canvas {
+  max-height: none;
 }
 
 .inline-ui__diagram-svg {
   display: block;
-  width: 100%;
+  width: auto;
+  max-width: 100%;
   height: auto;
-  min-width: 320px;
-}
-
-.inline-ui__diagram-dotgrid {
-  fill: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.09));
+  margin: 0 auto;
 }
 
 .inline-ui__diagram-zone {
@@ -1417,7 +1422,7 @@ button.inline-ui__flow-node:not(:disabled):hover { border-color: var(--iu-accent
 
 .inline-ui__diagram-zone-label {
   fill: var(--text-muted);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
 }
 
@@ -1452,7 +1457,7 @@ button.inline-ui__flow-node:not(:disabled):hover { border-color: var(--iu-accent
 
 .inline-ui__diagram-edge-label {
   fill: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
 }
 
 .inline-ui__diagram-node--interactive {
@@ -1483,19 +1488,19 @@ button.inline-ui__flow-node:not(:disabled):hover { border-color: var(--iu-accent
 
 .inline-ui__diagram-tag {
   fill: var(--text-muted);
-  font-size: 10px;
+  font-size: 9.5px;
   font-family: var(--font-mono);
 }
 
 .inline-ui__diagram-label {
   fill: var(--text-primary);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
 }
 
 .inline-ui__diagram-sub {
   fill: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
 }
 
 .inline-ui__diagram-inspector {

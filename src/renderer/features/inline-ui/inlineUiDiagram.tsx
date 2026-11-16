@@ -18,6 +18,8 @@ interface PlacedNode {
   w: number
   h: number
   lines: string[]
+  snakeRow?: number
+  snakeCol?: number
 }
 
 interface RoutedEdge {
@@ -113,11 +115,12 @@ function pointOnPolylineMid(pts: readonly [number, number][]): [number, number] 
 
 function computeDiagramLayout(
   rawNodes: readonly InlineUiDiagramNode[],
-  rawEdges: readonly InlineUiDiagramEdge[]
+  rawEdges: readonly InlineUiDiagramEdge[],
+  hasZones: boolean
 ): {
   width: number
   height: number
-  orientation: 'row' | 'col'
+  orientation: 'row' | 'snake' | 'col'
   placed: PlacedNode[]
   nodeById: Map<string, PlacedNode>
   routedEdges: RoutedEdge[]
@@ -227,36 +230,101 @@ function computeDiagramLayout(
     }
   }
 
-  const maxPerRank = buckets.reduce((m, b) => Math.max(m, b.length), 1)
-  const orientation: 'row' | 'col' = buckets.length <= 4 && rawNodes.length <= 10 ? 'row' : 'col'
+  const flatRanks = buckets.filter(b => b.length > 0)
+  const maxPerRank = flatRanks.reduce((m, b) => Math.max(m, b.length), 1)
+  const orientation: 'row' | 'snake' | 'col' =
+    maxPerRank === 1 && flatRanks.length >= 5
+      ? 'snake'
+      : flatRanks.length <= 4 && rawNodes.length <= 10
+        ? 'row'
+        : 'col'
 
-  // 按标签与副标题尺寸计算紧凑节点框
+  // 按桌面 1:1 像素计算紧凑节点盒尺寸
+  const maxBoxW = orientation === 'snake' ? 156 : 176
   const boxes = rawNodes.map(node => {
-    const labelW = estimateTextWidth(node.label, 7.2, 13)
-    const tagW = node.tag ? estimateTextWidth(node.tag, 6.2, 11) + 14 : 0
-    const subLines = node.sub ? wrapLine(node.sub, 20) : []
-    const subW = subLines.reduce((m, line) => Math.max(m, estimateTextWidth(line, 6.2, 11)), 0)
-    const w = Math.max(116, Math.min(196, Math.ceil(Math.max(labelW, tagW, subW) + 28)))
-    const h = 24 + (node.tag ? 18 : 0) + 18 + subLines.length * 14
+    const labelW = estimateTextWidth(node.label, 6.8, 12.6)
+    const tagW = node.tag ? estimateTextWidth(node.tag, 5.8, 10.2) + 10 : 0
+    const subLines = node.sub ? wrapLine(node.sub, orientation === 'snake' ? 18 : 20) : []
+    const subW = subLines.reduce((m, line) => Math.max(m, estimateTextWidth(line, 5.8, 10.6)), 0)
+    const w = Math.max(108, Math.min(maxBoxW, Math.ceil(Math.max(labelW, tagW, subW) + 20)))
+    const contentH = (node.tag ? 13 : 0) + 16 + subLines.length * 13
+    const h = Math.max(34, contentH + 12)
     return { w, h, lines: subLines }
   })
 
-  const padX = 28
-  const padY = 28
-  const rankGap = orientation === 'row' ? 68 : 54
-  const itemGap = orientation === 'row' ? 24 : 26
+  const hasEdgeLabels = validEdges.some(e => Boolean(e.label))
+  const hasBackOrSkipInSnake = orientation === 'snake' && (backEdgeSet.size > 0 || validEdges.length >= flatRanks.length)
+  const padX = hasZones ? 22 : 16
+  const padY = hasZones ? 26 : hasBackOrSkipInSnake ? 24 : 16
+  const rankGap = orientation === 'row' ? (hasEdgeLabels ? 56 : 38) : (hasEdgeLabels ? 44 : 30)
+  const itemGap = orientation === 'row' ? 16 : 18
 
   const placed: PlacedNode[] = []
   const nodeById = new Map<string, PlacedNode>()
+  let snakeNumRows = 0
+  let snakeMaxCol = 0
 
-  if (orientation === 'row') {
-    const rankWidths = buckets.map(b => b.reduce((m, idx) => Math.max(m, boxes[idx].w), 116))
-    const rankHeights = buckets.map(b =>
+  if (orientation === 'snake') {
+    const colsPerRow = flatRanks.length <= 6 ? 3 : 4
+    snakeNumRows = Math.ceil(flatRanks.length / colsPerRow)
+    snakeMaxCol = Math.min(colsPerRow - 1, flatRanks.length - 1)
+    const colGap = hasEdgeLabels ? 48 : 32
+    const rowGap = hasEdgeLabels ? 42 : 34
+    const colWidths = Array.from({ length: colsPerRow }, () => 108)
+    const rowHeights = Array.from({ length: snakeNumRows }, () => 34)
+
+    flatRanks.forEach((bucket, r) => {
+      const idx = bucket[0]
+      const sr = Math.floor(r / colsPerRow)
+      const pos = r % colsPerRow
+      const sc = sr % 2 === 0 ? pos : colsPerRow - 1 - pos
+      colWidths[sc] = Math.max(colWidths[sc], boxes[idx].w)
+      rowHeights[sr] = Math.max(rowHeights[sr], boxes[idx].h)
+    })
+
+    const colX: number[] = []
+    let cx = padX
+    for (let c = 0; c < colsPerRow; c += 1) {
+      colX.push(cx)
+      cx += colWidths[c] + colGap
+    }
+    const rowY: number[] = []
+    let ry = padY
+    for (let r = 0; r < snakeNumRows; r += 1) {
+      rowY.push(ry)
+      ry += rowHeights[r] + rowGap
+    }
+
+    flatRanks.forEach((bucket, r) => {
+      const idx = bucket[0]
+      const box = boxes[idx]
+      const sr = Math.floor(r / colsPerRow)
+      const pos = r % colsPerRow
+      const sc = sr % 2 === 0 ? pos : colsPerRow - 1 - pos
+      const pn: PlacedNode = {
+        node: rawNodes[idx],
+        index: idx,
+        rank: r,
+        order: 0,
+        x: colX[sc] + (colWidths[sc] - box.w) / 2,
+        y: rowY[sr] + (rowHeights[sr] - box.h) / 2,
+        w: box.w,
+        h: box.h,
+        lines: box.lines,
+        snakeRow: sr,
+        snakeCol: sc
+      }
+      placed.push(pn)
+      nodeById.set(pn.node.id, pn)
+    })
+  } else if (orientation === 'row') {
+    const rankWidths = flatRanks.map(b => b.reduce((m, idx) => Math.max(m, boxes[idx].w), 108))
+    const rankHeights = flatRanks.map(b =>
       b.reduce((sum, idx) => sum + boxes[idx].h, 0) + Math.max(0, b.length - 1) * itemGap
     )
-    const maxSpanY = Math.max(...rankHeights, 80)
+    const maxSpanY = Math.max(...rankHeights, 34)
     let cursorX = padX
-    buckets.forEach((bucket, r) => {
+    flatRanks.forEach((bucket, r) => {
       const colW = rankWidths[r]
       const colH = rankHeights[r]
       let cursorY = padY + Math.max(0, (maxSpanY - colH) / 2)
@@ -280,13 +348,13 @@ function computeDiagramLayout(
       cursorX += colW + rankGap
     })
   } else {
-    const rankHeights = buckets.map(b => b.reduce((m, idx) => Math.max(m, boxes[idx].h), 52))
-    const rankWidths = buckets.map(b =>
+    const rankHeights = flatRanks.map(b => b.reduce((m, idx) => Math.max(m, boxes[idx].h), 34))
+    const rankWidths = flatRanks.map(b =>
       b.reduce((sum, idx) => sum + boxes[idx].w, 0) + Math.max(0, b.length - 1) * itemGap
     )
-    const maxSpanX = Math.max(...rankWidths, 180)
+    const maxSpanX = Math.max(...rankWidths, 108)
     let cursorY = padY
-    buckets.forEach((bucket, r) => {
+    flatRanks.forEach((bucket, r) => {
       const rowH = rankHeights[r]
       const rowW = rankWidths[r]
       let cursorX = padX + Math.max(0, (maxSpanX - rowW) / 2)
@@ -329,10 +397,11 @@ function computeDiagramLayout(
     return 0.28 + (pos / (group.length - 1)) * 0.44
   }
 
-  let backLane = 0
-  const maxContentRight = placed.reduce((m, p) => Math.max(m, p.x + p.w), 240)
+  let backBottomCount = 0
+  let backRightCount = 0
+  const maxContentRight = placed.reduce((m, p) => Math.max(m, p.x + p.w), 0)
   const minContentTop = placed.reduce((m, p) => Math.min(m, p.y), padY)
-  const maxContentBottom = placed.reduce((m, p) => Math.max(m, p.y + p.h), 140)
+  const maxContentBottom = placed.reduce((m, p) => Math.max(m, p.y + p.h), 0)
 
   const routedEdges: RoutedEdge[] = validEdges.map((edge, idx) => {
     const src = nodeById.get(edge.from)!
@@ -342,10 +411,71 @@ function computeDiagramLayout(
     const inRatio = portRatio(inPortGroups.get(edge.to) ?? [idx], idx)
 
     let pts: [number, number][]
-    if (isBack) {
-      const laneOffset = 18 + backLane * 14
-      backLane += 1
+    if (orientation === 'snake') {
+      const sr0 = src.snakeRow ?? 0
+      const sc0 = src.snakeCol ?? 0
+      const sr1 = dst.snakeRow ?? 0
+      const sc1 = dst.snakeCol ?? 0
+
+      if (!isBack && sr0 === sr1 && Math.abs(sc1 - sc0) === 1) {
+        const ltr = sc1 > sc0
+        const sx = ltr ? src.x + src.w : src.x
+        const dx = ltr ? dst.x : dst.x + dst.w
+        const sy = src.y + src.h * outRatio
+        const dy = dst.y + dst.h * inRatio
+        const mx = (sx + dx) * 0.5
+        pts = Math.abs(sy - dy) < 2 ? [[sx, sy], [dx, dy]] : [[sx, sy], [mx, sy], [mx, dy], [dx, dy]]
+      } else if (!isBack && sr1 === sr0 + 1 && sc0 === sc1) {
+        const sx = src.x + src.w * outRatio
+        const sy = src.y + src.h
+        const dx = dst.x + dst.w * inRatio
+        const dy = dst.y
+        const my = (sy + dy) * 0.5
+        pts = Math.abs(sx - dx) < 2 ? [[sx, sy], [dx, dy]] : [[sx, sy], [sx, my], [dx, my], [dx, dy]]
+      } else if (sr0 === sr1) {
+        if (sr0 === 0) {
+          const topY = Math.max(8, minContentTop - 12)
+          const sx = src.x + src.w * outRatio
+          const dx = dst.x + dst.w * inRatio
+          pts = [[sx, src.y], [sx, topY], [dx, topY], [dx, dst.y]]
+        } else {
+          const routeY = maxContentBottom + 14 + backBottomCount * 14
+          backBottomCount += 1
+          const sx = src.x + src.w * outRatio
+          const dx = dst.x + dst.w * inRatio
+          pts = [[sx, src.y + src.h], [sx, routeY], [dx, routeY], [dx, dst.y + dst.h]]
+        }
+      } else {
+        const routeY = maxContentBottom + 14 + backBottomCount * 14
+        backBottomCount += 1
+        const sx = src.x + src.w * outRatio
+        const sy = src.y + src.h
+        if (sr1 === snakeNumRows - 1) {
+          const dx = dst.x + dst.w * inRatio
+          pts = [[sx, sy], [sx, routeY], [dx, routeY], [dx, dst.y + dst.h]]
+        } else if (sc1 === snakeMaxCol) {
+          const routeX = maxContentRight + 16 + backRightCount * 14
+          backRightCount += 1
+          const dy = dst.y + dst.h * inRatio
+          pts = [[sx, sy], [sx, routeY], [routeX, routeY], [routeX, dy], [dst.x + dst.w, dy]]
+        } else if (sr1 === 0) {
+          const routeX = maxContentRight + 16 + backRightCount * 14
+          backRightCount += 1
+          const topY = Math.max(8, minContentTop - 12)
+          const dx = dst.x + dst.w * inRatio
+          pts = [[sx, sy], [sx, routeY], [routeX, routeY], [routeX, topY], [dx, topY], [dx, dst.y]]
+        } else {
+          const routeX = maxContentRight + 16 + backRightCount * 14
+          backRightCount += 1
+          const gutterY = dst.y - 16
+          const dx = dst.x + dst.w * inRatio
+          pts = [[sx, sy], [sx, routeY], [routeX, routeY], [routeX, gutterY], [dx, gutterY], [dx, dst.y]]
+        }
+      }
+    } else if (isBack) {
       if (orientation === 'row') {
+        const laneOffset = 16 + backBottomCount * 14
+        backBottomCount += 1
         const sx = src.x + src.w * outRatio
         const sy = src.y + src.h
         const dx = dst.x + dst.w * inRatio
@@ -353,6 +483,8 @@ function computeDiagramLayout(
         const routeY = maxContentBottom + laneOffset
         pts = [[sx, sy], [sx, routeY], [dx, routeY], [dx, dy]]
       } else {
+        const laneOffset = 16 + backRightCount * 14
+        backRightCount += 1
         const sx = src.x + src.w
         const sy = src.y + src.h * outRatio
         const dx = dst.x + dst.w
@@ -367,7 +499,7 @@ function computeDiagramLayout(
         const sy = src.y + src.h * outRatio
         const dx = dst.x + dst.w
         const dy = dst.y + dst.h * inRatio
-        const mx = Math.max(sx, dx) + 22
+        const mx = Math.max(sx, dx) + 20
         pts = [[sx, sy], [mx, sy], [mx, dy], [dx, dy]]
       } else {
         const sx = src.x + src.w
@@ -378,8 +510,8 @@ function computeDiagramLayout(
           pts = [[sx, sy], [dx, dy]]
         } else if (dst.rank > src.rank + 1) {
           const skipY = Math.max(minContentTop - 16, 10)
-          const mx1 = sx + 20
-          const mx2 = dx - 20
+          const mx1 = sx + 18
+          const mx2 = dx - 18
           pts = [[sx, sy], [mx1, sy], [mx1, skipY], [mx2, skipY], [mx2, dy], [dx, dy]]
         } else {
           const mx = sx + (dx - sx) * 0.5
@@ -393,7 +525,7 @@ function computeDiagramLayout(
         const sy = src.y + src.h
         const dx = dst.x + dst.w * inRatio
         const dy = dst.y + dst.h
-        const my = Math.max(sy, dy) + 18
+        const my = Math.max(sy, dy) + 16
         pts = [[sx, sy], [sx, my], [dx, my], [dx, dy]]
       } else {
         const sx = src.x + src.w * outRatio
@@ -414,10 +546,10 @@ function computeDiagramLayout(
     }
   })
 
-  const extraBackBottom = orientation === 'row' && backLane > 0 ? backLane * 14 + 24 : 0
-  const extraBackRight = orientation === 'col' && backLane > 0 ? backLane * 14 + 24 : 0
-  const width = Math.max(280, maxContentRight + padX + extraBackRight)
-  const height = Math.max(120, maxContentBottom + padY + extraBackBottom)
+  const extraBackBottom = backBottomCount > 0 ? backBottomCount * 14 + (hasEdgeLabels ? 16 : 10) : 0
+  const extraBackRight = backRightCount > 0 ? backRightCount * 14 + (hasEdgeLabels ? 36 : 12) : 0
+  const width = Math.ceil(Math.max(180, maxContentRight + padX + extraBackRight))
+  const height = Math.ceil(Math.max(68, maxContentBottom + padY + extraBackBottom))
 
   return { width, height, orientation, placed, nodeById, routedEdges }
 }
@@ -435,8 +567,8 @@ export const DiagramView: React.FC<{
   )
 
   const layout = useMemo(
-    () => computeDiagramLayout(node.nodes, node.edges),
-    [node.nodes, node.edges]
+    () => computeDiagramLayout(node.nodes, node.edges, node.zones.length > 0),
+    [node.nodes, node.edges, node.zones.length]
   )
 
   if (node.nodes.length === 0) {
@@ -464,37 +596,41 @@ export const DiagramView: React.FC<{
     }
   }
 
+  const minSvgStyle: React.CSSProperties | undefined =
+    layout.width > 420
+      ? { minWidth: Math.min(layout.width, Math.max(360, Math.round(layout.width * 0.8))) }
+      : undefined
+
   return (
     <div className="inline-ui__diagram inline-ui__item" style={style}>
       <div className="inline-ui__diagram-canvas">
         <svg
+          width={layout.width}
+          height={layout.height}
           viewBox={`0 0 ${layout.width} ${layout.height}`}
+          style={minSvgStyle}
           className="inline-ui__diagram-svg"
           role="img"
           aria-label="组件结构图"
         >
           <defs>
-            <pattern id={`diag-dots-${uid}`} width="18" height="18" patternUnits="userSpaceOnUse">
-              <circle cx="2" cy="2" r="1" className="inline-ui__diagram-dotgrid" />
-            </pattern>
-            <marker id={`diag-arrow-${uid}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <marker id={`diag-arrow-${uid}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
               <path d="M 1 2 L 8 5 L 1 8 z" className="inline-ui__diagram-arrowhead" />
             </marker>
-            <marker id={`diag-arrow-active-${uid}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <marker id={`diag-arrow-active-${uid}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
               <path d="M 1 2 L 8 5 L 1 8 z" className="inline-ui__diagram-arrowhead--active" />
             </marker>
           </defs>
-          <rect x={0} y={0} width={layout.width} height={layout.height} rx={10} fill={`url(#diag-dots-${uid})`} />
 
           {node.zones.map((zone, zi) => {
             const members = zone.nodeIds
               .map(id => layout.nodeById.get(id))
               .filter((p): p is PlacedNode => Boolean(p))
             if (members.length === 0) return null
-            const minX = Math.min(...members.map(m => m.x)) - 12
-            const minY = Math.min(...members.map(m => m.y)) - 22
-            const maxX = Math.max(...members.map(m => m.x + m.w)) + 12
-            const maxY = Math.max(...members.map(m => m.y + m.h)) + 12
+            const minX = Math.min(...members.map(m => m.x)) - 10
+            const minY = Math.min(...members.map(m => m.y)) - 20
+            const maxX = Math.max(...members.map(m => m.x + m.w)) + 10
+            const maxY = Math.max(...members.map(m => m.y + m.h)) + 10
             return (
               <g key={`zone-${zi}`}>
                 <rect
@@ -502,10 +638,10 @@ export const DiagramView: React.FC<{
                   y={minY}
                   width={maxX - minX}
                   height={maxY - minY}
-                  rx={12}
+                  rx={10}
                   className="inline-ui__diagram-zone"
                 />
-                <text x={minX + 10} y={minY + 14} className="inline-ui__diagram-zone-label">
+                <text x={minX + 9} y={minY + 13} className="inline-ui__diagram-zone-label">
                   {zone.label}
                 </text>
               </g>
@@ -523,7 +659,7 @@ export const DiagramView: React.FC<{
             ]
               .filter(Boolean)
               .join(' ')
-            const labelW = re.edge.label ? Math.max(24, estimateTextWidth(re.edge.label, 6.2, 10.5) + 12) : 0
+            const labelW = re.edge.label ? Math.max(24, estimateTextWidth(re.edge.label, 6, 10.5) + 10) : 0
             return (
               <g key={`edge-${re.index}`}>
                 <path
@@ -536,13 +672,13 @@ export const DiagramView: React.FC<{
                   <g transform={`translate(${re.labelPos[0]}, ${re.labelPos[1]})`}>
                     <rect
                       x={-labelW / 2}
-                      y={-10}
+                      y={-8}
                       width={labelW}
-                      height={18}
+                      height={16}
                       rx={4}
                       className="inline-ui__diagram-edge-bg"
                     />
-                    <text x={0} y={3} textAnchor="middle" className="inline-ui__diagram-edge-label">
+                    <text x={0} y={3.5} textAnchor="middle" className="inline-ui__diagram-edge-label">
                       {re.edge.label}
                     </text>
                   </g>
@@ -563,9 +699,12 @@ export const DiagramView: React.FC<{
               .filter(Boolean)
               .join(' ')
             const centerX = pn.x + pn.w / 2
-            const tagY = pn.y + 18
-            const labelY = pn.node.tag ? pn.y + 38 : pn.y + 24
-            const subStartY = labelY + 16
+            const hasTagOrSub = Boolean(pn.node.tag) || pn.lines.length > 0
+            const contentH = (pn.node.tag ? 13 : 0) + 16 + pn.lines.length * 13
+            const topY = pn.y + (pn.h - contentH) / 2
+            const tagY = topY + 9.5
+            const labelY = hasTagOrSub ? topY + (pn.node.tag ? 13 : 0) + 12.5 : pn.y + pn.h / 2 + 4.5
+            const subStartY = labelY + 13.5
             return (
               <g
                 key={pn.node.id}
@@ -586,7 +725,7 @@ export const DiagramView: React.FC<{
                     : undefined
                 }
               >
-                <rect x={pn.x} y={pn.y} width={pn.w} height={pn.h} rx={10} className="inline-ui__diagram-box" />
+                <rect x={pn.x} y={pn.y} width={pn.w} height={pn.h} rx={8} className="inline-ui__diagram-box" />
                 {pn.node.tag && (
                   <text x={centerX} y={tagY} textAnchor="middle" className="inline-ui__diagram-tag">
                     {pn.node.tag}
@@ -599,7 +738,7 @@ export const DiagramView: React.FC<{
                   <text
                     key={li}
                     x={centerX}
-                    y={subStartY + li * 14}
+                    y={subStartY + li * 13}
                     textAnchor="middle"
                     className="inline-ui__diagram-sub"
                   >

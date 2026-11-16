@@ -501,4 +501,46 @@ const installDialogDomStubs = (): void => {
     expect(view.container.querySelector('.inline-ui__bars-value')?.textContent).toBe('38ms')
     expect(view.container.querySelector('.inline-ui__pie-val')?.textContent).toBe('38ms')
   })
+
+  it('Diagram 对 8 步长链路采用紧凑蛇形折行并声明 1:1 固有宽高，不拉伸窄图', () => {
+    const snakeCode = [
+      'nodes = [{id: "n0", tag: "入口", label: "用户输入", sub: "CLI 读一行"}, {id: "n1", tag: "装配", label: "系统提示词"}, {id: "n2", label: "历史裁剪"}, {id: "n3", label: "请求模型"}, {id: "n4", label: "解析返回"}, {id: "n5", label: "执行工具"}, {id: "n6", label: "写回结果"}, {id: "n7", tag: "终态", label: "最终输出"}]',
+      'edges = [{from: "n0", to: "n1", label: "装配"}, {from: "n1", to: "n2"}, {from: "n2", to: "n3"}, {from: "n3", to: "n4"}, {from: "n4", to: "n5"}, {from: "n5", to: "n6"}, {from: "n6", to: "n7"}, {from: "n6", to: "n3", label: "循环"}]',
+      'root = Diagram({nodes: nodes, edges: edges})'
+    ].join('\n')
+    view = renderDom(wrap('s7:diag-snake:0', snakeCode))
+    const svg = view.container.querySelector('.inline-ui__diagram-svg') as SVGSVGElement
+    expect(svg).not.toBeNull()
+    const w = Number(svg.getAttribute('width'))
+    const h = Number(svg.getAttribute('height'))
+    expect(w).toBeGreaterThan(400)
+    expect(w).toBeLessThanOrEqual(760)
+    expect(h).toBeLessThanOrEqual(280)
+
+    const rects = Array.from(svg.querySelectorAll('rect.inline-ui__diagram-box')).map(el => ({
+      x: Number(el.getAttribute('x')),
+      y: Number(el.getAttribute('y')),
+      w: Number(el.getAttribute('width')),
+      h: Number(el.getAttribute('height'))
+    }))
+    expect(rects).toHaveLength(8)
+    const distinctRows = new Set(rects.map(r => Math.round(r.y + r.h / 2)))
+    expect(distinctRows.size).toBe(2)
+    for (let i = 0; i < rects.length; i += 1) {
+      for (let j = i + 1; j < rects.length; j += 1) {
+        const a = rects[i]
+        const b = rects[j]
+        const overlaps = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+        expect(overlaps).toBe(false)
+      }
+    }
+    view.unmount()
+
+    const compactCode = 'root = Diagram({nodes: [{id: "a", label: "步骤一"}, {id: "b", label: "步骤二"}], edges: [{from: "a", to: "b"}]})'
+    view = renderDom(wrap('s7:diag-compact:0', compactCode))
+    const compactSvg = view.container.querySelector('.inline-ui__diagram-svg') as SVGSVGElement
+    const compactW = Number(compactSvg.getAttribute('width'))
+    expect(compactW).toBeGreaterThan(0)
+    expect(compactW).toBeLessThan(400)
+  })
 })

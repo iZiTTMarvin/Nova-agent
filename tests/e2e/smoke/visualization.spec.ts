@@ -149,6 +149,42 @@ test('openui 支持 Diagram 架构图、可排序数值表与水平柱状图，�
   await nova.page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'))
   await expect(nova.page.locator('html')).toHaveAttribute('data-theme', 'light')
 
+  // 验证 8 步长链路蛇形折行与 1:1 比例封顶（不被窄 viewBox 拉伸成大字报）
+  await nova.page.setViewportSize({ width: 1280, height: 860 })
+  const snakeScript = [
+    'nodes = [{id: "n0", tag: "入口", label: "用户输入", sub: "CLI 读一行"}, {id: "n1", tag: "装配", label: "系统提示词"}, {id: "n2", label: "历史裁剪"}, {id: "n3", label: "请求模型"}, {id: "n4", label: "解析返回"}, {id: "n5", label: "执行工具"}, {id: "n6", label: "写回结果"}, {id: "n7", tag: "终态", label: "最终输出"}]',
+    'edges = [{from: "n0", to: "n1", label: "装配"}, {from: "n1", to: "n2"}, {from: "n2", to: "n3"}, {from: "n3", to: "n4"}, {from: "n4", to: "n5"}, {from: "n5", to: "n6"}, {from: "n6", to: "n7"}, {from: "n6", to: "n3", label: "循环"}]',
+    'root = Diagram({nodes: nodes, edges: edges})'
+  ].join('\n')
+  nova.provider.enqueue({ kind: 'text', text: `执行循环：\n\n\`\`\`openui\n${snakeScript}\n\`\`\`\n\nNOVA_E2E_SNAKE_DIAGRAM` })
+  await learn.send('画出 8 步调用循环')
+  await expect(nova.page.getByText('NOVA_E2E_SNAKE_DIAGRAM', { exact: false })).toBeVisible()
+  await learn.settle()
+
+  const snakeCanvas = flow.locator('.inline-ui__diagram-canvas').nth(1)
+  const snakeMetrics = await snakeCanvas.evaluate(canvas => {
+    const svg = canvas.querySelector('svg.inline-ui__diagram-svg') as SVGSVGElement
+    const vbWidth = Number(svg.getAttribute('viewBox')?.split(/\s+/)[2] ?? '0')
+    const svgRect = svg.getBoundingClientRect()
+    const boxRects = Array.from(svg.querySelectorAll('rect.inline-ui__diagram-box')).map(el => el.getBoundingClientRect())
+    const rowBuckets = new Set(boxRects.map(r => Math.round((r.top + r.bottom) / 2)))
+    return {
+      canvasHeight: canvas.getBoundingClientRect().height,
+      scale: vbWidth > 0 ? svgRect.width / vbWidth : 0,
+      maxBoxW: Math.max(...boxRects.map(r => r.width)),
+      maxBoxH: Math.max(...boxRects.map(r => r.height)),
+      boxCount: boxRects.length,
+      rowCount: rowBuckets.size
+    }
+  })
+  expect(snakeMetrics.boxCount).toBe(8)
+  expect(snakeMetrics.rowCount).toBe(2)
+  expect(snakeMetrics.canvasHeight).toBeLessThanOrEqual(380)
+  expect(snakeMetrics.scale).toBeGreaterThan(0.75)
+  expect(snakeMetrics.scale).toBeLessThanOrEqual(1.02)
+  expect(snakeMetrics.maxBoxW).toBeLessThanOrEqual(185)
+  expect(snakeMetrics.maxBoxH).toBeLessThanOrEqual(70)
+
   expect(nova.pageErrors).toEqual([])
 })
 
