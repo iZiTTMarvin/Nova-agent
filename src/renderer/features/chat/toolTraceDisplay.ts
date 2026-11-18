@@ -534,6 +534,33 @@ export function getReadPreviewLocation(
   return { startLine, endLine: startLine + lineCount - 1 }
 }
 
+export interface EditDiffSummary {
+  additions: number
+  deletions: number
+  firstChangedLine: number | null
+}
+
+export function getEditDiffSummary(toolName: string, result?: string): EditDiffSummary | null {
+  if (toolName !== 'edit' || !result || result.includes('[...truncated,')) return null
+  const patch = result.match(/(?:^|\n)--- patch ---\n([\s\S]*?)(?=\n--- snippet ---|$)/)?.[1]
+  const diff = patch ?? result
+  const firstHunk = diff.search(/^@@ /m)
+  const lines = (firstHunk < 0 ? diff : diff.slice(firstHunk)).split('\n')
+  let additions = 0
+  let deletions = 0
+  for (const line of lines) {
+    if (line.startsWith('+')) additions++
+    else if (line.startsWith('-')) deletions++
+  }
+  if (additions === 0 && deletions === 0) return null
+  const firstChangedLineText = result.match(/首个变更行:\s*(\d+)/)?.[1]
+  return {
+    additions,
+    deletions,
+    firstChangedLine: firstChangedLineText ? Number(firstChangedLineText) : null
+  }
+}
+
 export interface ToolGroupHeaderInfo {
   kind: ToolGroupKind
   title: string
@@ -681,6 +708,32 @@ export function getToolGroupTraceParts(
 export interface ActivityHeadlineEntry {
   toolName?: string
   arguments?: Record<string, unknown>
+  status?: 'running' | 'success' | 'error'
+}
+
+export interface RunningActivityHeadline {
+  action: string
+  target: string
+}
+
+export function getRunningActivityHeadline(
+  entries: ReadonlyArray<ActivityHeadlineEntry>,
+  workspaceRoot?: string | null
+): RunningActivityHeadline | null {
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index]
+    if (!entry.toolName || entry.status !== 'running') continue
+    const args = entry.arguments ?? {}
+    const isFileTool = entry.toolName === 'read' || entry.toolName === 'write' || entry.toolName === 'edit'
+    const filePath = isFileTool ? (args.path as string) || (args.filePath as string) || '' : ''
+    return {
+      action: `正在${getToolTraceActionChinese(entry.toolName)}`,
+      target: filePath
+        ? compactPathForTrace(filePath, workspaceRoot)
+        : getToolTraceTarget(entry.toolName, args, workspaceRoot)
+    }
+  }
+  return null
 }
 
 interface ActivityCategory {
@@ -693,22 +746,22 @@ interface ActivityCategory {
 function getActivityCategory(toolName: string): ActivityCategory {
   switch (toolName) {
     case 'bash':
-      return { key: 'bash', countsFiles: false, format: n => `运行 ${n} 条命令` }
+      return { key: 'bash', countsFiles: false, format: n => `执行了 ${n} 次工具调用` }
     case 'read':
-      return { key: 'read', countsFiles: true, format: n => `读取 ${n} 个文件` }
+      return { key: 'read', countsFiles: true, format: n => `读取了 ${n} 个文件` }
     case 'write':
-      return { key: 'write', countsFiles: true, format: n => `写入 ${n} 个文件` }
+      return { key: 'write', countsFiles: true, format: n => `写入了 ${n} 个文件` }
     case 'edit':
-      return { key: 'edit', countsFiles: true, format: n => `编辑 ${n} 个文件` }
+      return { key: 'edit', countsFiles: true, format: n => `编辑了 ${n} 个文件` }
     case 'ls':
-      return { key: 'ls', countsFiles: false, format: n => `查看 ${n} 个目录` }
+      return { key: 'ls', countsFiles: false, format: n => `查看了 ${n} 个目录` }
     case 'grep':
     case 'find':
-      return { key: 'search', countsFiles: false, format: n => `搜索 ${n} 次` }
+      return { key: 'search', countsFiles: false, format: n => `查找了 ${n} 次文件` }
     case 'web_search':
-      return { key: 'web_search', countsFiles: false, format: n => `搜索网页 ${n} 次` }
+      return { key: 'web_search', countsFiles: false, format: n => `搜索了 ${n} 次网页` }
     case 'web_fetch':
-      return { key: 'web_fetch', countsFiles: false, format: n => `读取 ${n} 个网页` }
+      return { key: 'web_fetch', countsFiles: false, format: n => `读取了 ${n} 个网页` }
     default: {
       const action = getToolTraceActionChinese(toolName)
       return { key: toolName, countsFiles: false, format: n => `${action} ${n} 次` }

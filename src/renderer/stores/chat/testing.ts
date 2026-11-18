@@ -1,7 +1,7 @@
 import { invalidateDiffGeneration, invalidateHydrationEpoch } from './internal'
 import type { ChatStoreApi } from './internal'
 import {
-  initialBranchState,
+  resetBranchForkOnSessionSwitch,
   initialDiffState,
   initialLiveTurnState,
   initialMessageState,
@@ -25,7 +25,7 @@ export function resetChatStoreStateForTests(store: ChatStoreApi): void {
     ...initialMessageState(),
     ...initialLiveTurnState(),
     ...initialWorkspaceSyncState(),
-    ...initialBranchState(),
+    ...resetBranchForkOnSessionSwitch(),
     ...initialTurnLifecycleState(),
     ...initialSendState(),
     ...initialStreamState(),

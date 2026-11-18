@@ -6,7 +6,6 @@
 import type { StateCreator } from 'zustand'
 import type { Session } from '../../../shared/session/types'
 import type { DiffEntry, DiffReviewStatus } from '../../../shared/diff/types'
-import type { Tier1BranchContext } from '../../../shared/workspace/types'
 import type { HookEvent } from '../../../shared/agent/types'
 import type { RendererRecoveryState, AgentToolProcessHandle } from '../../../shared/ipc/types'
 import type { ImageAttachment } from '../../lib/image-attachments'
@@ -132,7 +131,7 @@ export interface RecoverySliceState {
 
 /** turnLifecycleSlice 拥有的轮次运行态与终态 handler。 */
 export interface TurnLifecycleSliceState {
-  /** 权威终态到达时封存展示并推进队列，不等待历史水合才更新 busy。 */
+  /** 权威终态到达时释放发送锁并封存展示。 */
   handleRunTerminal: (snapshot: import('../../../shared/run/types').RunSnapshot) => Promise<void>
   /** 非终态快照确认发送已被接受：收拢运行字段的唯一写入入口，外部 store 不得直写。 */
   handleRunActive: (snapshot: import('../../../shared/run/types').RunSnapshot) => void
@@ -178,71 +177,30 @@ export interface SessionSliceState {
   createNewSession: (workspaceRoot?: string) => Promise<void>
 }
 
-/** sendSlice 拥有的发送状态与 steering 队列。 */
+/** sendSlice 拥有的发送请求状态。 */
 export interface SendSliceState {
   /** 发送请求已发出、尚未收到首个流式事件（防连点） */
   sendInFlight: boolean
   /** 当前发送 IPC 的身份；快照接管 busy 后仍用于拒绝迟到回执。 */
   sendRequestId: string | null
-  /**
-   * Steering Queue 等待派发的用户消息。
-   * Agent 运行期间用户仍可输入，输入的消息会进入此队列，
-   * 正常结束后自动发送；暂停后保留，等待显式继续。
-   */
-  pendingUserMessages: Array<{ text: string; images: ImageAttachment[] }>
-
   /** 发送用户消息（含图片）。返回 false 表示被守卫拦截未发出。 */
   sendMessage: (
     content: string,
     images?: ImageAttachment[],
     options?: {
       onAccepted?: () => void
-      /** 主进程本地拒绝 slash 时恢复草稿（仅普通发送；分叉延续发送不碰 composer 草稿） */
+      /** 主进程在接纳前拒绝时恢复草稿 */
       onRejected?: (text: string) => void
-      rollbackSnapshot?: { messages: ExtendedMessage[]; messageIndexById: Record<string, number> }
     }
   ) => Promise<boolean>
-  /**
-   * Steering Queue — 用户在 Agent 运行期间入队消息
-   * 正常结束或用户显式继续时派发。
-   */
-  enqueuePendingMessage: (text: string, images: ImageAttachment[]) => void
-  sendNextPendingMessage: () => Promise<void>
-  /** 取消某条挂起消息的排队（按索引） */
-  removePendingMessage: (index: number) => void
-  /** 清空全部挂起消息 */
-  clearPendingMessages: () => void
 }
 
 /** branchSlice 拥有的会话树分叉状态与分支操作。 */
 export interface BranchSliceState {
-  /**
-   * 编辑/重新生成分叉后，待本轮流式结束再 bump messagesRevision，
-   * 以便 load-session 下发 branch 元信息（翻页器可见）。
-   */
-  pendingBranchMetaReload: boolean
-  /** prepare 与 send-message 之间的短窗口：禁止 switchBranch */
   branchForkInProgress: boolean
-  /** Tier 1 切分支后的提示与 diff 灰显上下文（来自 WorkspaceState） */
-  tier1BranchContext: Tier1BranchContext | null
-  /**
-   * Tier 1/2 未重放消息的 diff 灰显标记（安全禁用 diff 卡裁决）。
-   * 与可关闭的 tier1BranchContext 解耦：横幅关闭不解除灰显，避免用户对未重放内容误裁决。
-   */
-  tier1StaleDiffMessageIds: string[]
-
-  /** 按消息回退到某条消息之前的状态 */
   regenerateAssistant: (sessionId: string, messageId: string) => Promise<void>
-  /** 切换到兄弟分支（翻页器） */
   switchBranch: (sessionId: string, targetMessageId: string) => Promise<void>
-  /** 编辑某条用户消息并重发：分叉手术 + 乐观截断 + 复用流式发送 */
-  editResend: (sessionId: string, messageId: string, newContent: string) => Promise<void>
-  /**
-   * 分叉轮次结束后 bump revision，拉取 branch 元信息；或 send 失败时强制与主进程对齐。
-   */
-  finishBranchMetaRefresh: () => Promise<void>
-  /** 用户关闭 Tier 1 横幅 */
-  dismissTier1BranchNotice: () => void
+  editResend: (sessionId: string, messageId: string, newContent: string) => Promise<boolean>
 }
 
 /** diffSlice 拥有的 diff 投影、review 状态与公开 action。 */
@@ -316,9 +274,6 @@ export interface WorkspaceSyncSliceState {
     availableSessions: Session[]
     /** 同会话内消息序列版本号；与上次不同则强制重拉消息（回退/切分支用，绕过 sessionChanged 守卫） */
     messagesRevision: number
-    tier1BranchContext: Tier1BranchContext | null
-    /** 未重放消息的 diff 灰显标记；切会话时随投影一起清空 */
-    tier1StaleDiffMessageIds: string[]
   }) => void
 }
 

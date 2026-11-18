@@ -1,9 +1,8 @@
 /**
- * 回退与分支重放模块
+ * 工作区按消息回退与快照查询
  *
  * 核心职责：
  * 1. 按消息回退（revert to message）：回退到某条消息之前的完整状态，彻底清理后续所有痕迹
- * 2. 工作区级撤销 / forward 重放（分支切换用，不删 checkpoint）
  *
  * 设计约束：
  * - 回退操作不可撤销
@@ -13,7 +12,7 @@
 import { existsSync, readFileSync, writeFileSync, unlinkSync, rmSync, readdirSync, mkdirSync } from 'fs'
 import { join, dirname } from 'path'
 import type { CheckpointManifest } from './types'
-import { readManifest, getCheckpointDir, getFilesDir, getForwardDir } from './manifest'
+import { readManifest, getCheckpointDir, getFilesDir } from './manifest'
 
 /**
  * 按消息回退：回退到某条消息之前的完整状态
@@ -184,198 +183,4 @@ export function listManifests(
   }
 
   return manifests.sort((a, b) => a.createdAt - b.createdAt)
-}
-
-/** applyForward 结果：完整重放与因缺少 forward 快照而跳过的消息 */
-export interface ApplyForwardResult {
-  appliedMessageIds: string[]
-  incompleteMessageIds: string[]
-}
-
-/**
- * 非破坏性工作区回退：仅还原磁盘文件，保留 checkpoint 目录与 manifest（树模型分叉必备）。
- * 按 createdAt 从新到旧依次撤销指定消息 id 集合内的 active checkpoint。
- */
-export function revertWorkspaceForMessageIds(
-  checkpointRoot: string,
-  workspaceRoot: string,
-  sessionId: string,
-  messageIds: Set<string>,
-  allManifests: CheckpointManifest[]
-): void {
-  if (messageIds.size === 0) return
-
-  const toRevert = allManifests
-    .filter(m => messageIds.has(m.messageId) && m.status === 'active')
-    .sort((a, b) => b.createdAt - a.createdAt)
-
-  verifyWorkspaceRevertPossible(checkpointRoot, sessionId, toRevert)
-
-  for (const manifest of toRevert) {
-    undoSingleManifestWorkspace(checkpointRoot, workspaceRoot, sessionId, manifest)
-  }
-}
-
-/**
- * Tier 2：沿目标路径正向重放 forward 快照（LCA → target 区间内的 assistant checkpoint）。
- * messageIds 须按时间升序传入。
- */
-export function applyForwardForMessageIds(
-  checkpointRoot: string,
-  workspaceRoot: string,
-  sessionId: string,
-  messageIds: string[],
-  allManifests: CheckpointManifest[]
-): ApplyForwardResult {
-  const manifestById = new Map(allManifests.map(m => [m.messageId, m]))
-  const appliedMessageIds: string[] = []
-  const incompleteMessageIds: string[] = []
-  // 只重放完整可验证的前缀：一旦出现缺口，其后所有有改动的消息都不再应用，
-  // 否则后续消息的快照会跨过缺口写到错误基线上
-  let gapSeen = false
-
-  for (const messageId of messageIds) {
-    const manifest = manifestById.get(messageId)
-    if (!manifest || manifest.status !== 'active') continue
-
-    const hasChanges =
-      manifest.createdFiles.length > 0
-      || manifest.modifiedFiles.length > 0
-      || manifest.deletedFiles.length > 0
-    if (!hasChanges) {
-      appliedMessageIds.push(messageId)
-      continue
-    }
-
-    if (gapSeen || !manifest.forwardCaptured || manifest.forwardPruned) {
-      gapSeen = true
-      incompleteMessageIds.push(messageId)
-      continue
-    }
-
-    const ok = applySingleManifestForward(
-      checkpointRoot,
-      workspaceRoot,
-      sessionId,
-      manifest
-    )
-    if (ok) {
-      appliedMessageIds.push(messageId)
-    } else {
-      gapSeen = true
-      incompleteMessageIds.push(messageId)
-    }
-  }
-
-  return { appliedMessageIds, incompleteMessageIds }
-}
-
-/** 撤销单条 manifest 对工作区的改动（不删 checkpoint 目录） */
-function undoSingleManifestWorkspace(
-  checkpointRoot: string,
-  workspaceRoot: string,
-  sessionId: string,
-  manifest: CheckpointManifest
-): void {
-  const filesDir = getFilesDir(checkpointRoot, sessionId, manifest.messageId)
-
-  for (const relPath of manifest.modifiedFiles) {
-    restoreFileFromBackup(filesDir, workspaceRoot, relPath, manifest)
-  }
-  for (const relPath of manifest.createdFiles) {
-    const absPath = join(workspaceRoot, relPath)
-    if (existsSync(absPath)) {
-      unlinkSync(absPath)
-    }
-  }
-  for (const relPath of manifest.deletedFiles) {
-    restoreFileFromBackup(filesDir, workspaceRoot, relPath, manifest)
-  }
-}
-
-/** 将单条 manifest 的 forward 快照应用到工作区；先整体校验再写，保证不半写 */
-function applySingleManifestForward(
-  checkpointRoot: string,
-  workspaceRoot: string,
-  sessionId: string,
-  manifest: CheckpointManifest
-): boolean {
-  const forwardDir = getForwardDir(checkpointRoot, sessionId, manifest.messageId)
-  const skippedPaths = new Set((manifest.skippedFiles ?? []).map(s => s.path))
-  const toWrite = [...manifest.modifiedFiles, ...manifest.createdFiles]
-
-  // 全部 modified/created 路径必须未被 skipped 且 forward 文件存在，否则整条不应用
-  for (const relPath of toWrite) {
-    if (skippedPaths.has(relPath)) return false
-    if (!existsSync(join(forwardDir, relPath))) return false
-  }
-
-  for (const relPath of toWrite) {
-    writeForwardFileToWorkspace(forwardDir, workspaceRoot, relPath)
-  }
-  for (const relPath of manifest.deletedFiles) {
-    const absPath = join(workspaceRoot, relPath)
-    if (existsSync(absPath)) {
-      unlinkSync(absPath)
-    }
-  }
-  return true
-}
-
-function restoreFileFromBackup(
-  filesDir: string,
-  workspaceRoot: string,
-  relPath: string,
-  manifest: CheckpointManifest
-): void {
-  const backupPath = join(filesDir, relPath)
-  if (!existsSync(backupPath)) {
-    const reason = manifest.backupPruned
-      ? '该消息备份已被滚动清理，无法回退'
-      : '备份文件不存在'
-    throw new Error(
-      `[revertWorkspace] ${reason}: message=${manifest.messageId}, file=${relPath}`
-    )
-  }
-  const absPath = join(workspaceRoot, relPath)
-  const targetDir = dirname(absPath)
-  if (!existsSync(targetDir)) {
-    mkdirSync(targetDir, { recursive: true })
-  }
-  writeFileSync(absPath, readFileSync(backupPath))
-}
-
-function writeForwardFileToWorkspace(
-  forwardDir: string,
-  workspaceRoot: string,
-  relPath: string
-): void {
-  const forwardPath = join(forwardDir, relPath)
-  const absPath = join(workspaceRoot, relPath)
-  const targetDir = dirname(absPath)
-  if (!existsSync(targetDir)) {
-    mkdirSync(targetDir, { recursive: true })
-  }
-  writeFileSync(absPath, readFileSync(forwardPath))
-}
-
-function verifyWorkspaceRevertPossible(
-  checkpointRoot: string,
-  sessionId: string,
-  manifestsToRevert: CheckpointManifest[]
-): void {
-  for (const manifest of manifestsToRevert) {
-    const filesDir = getFilesDir(checkpointRoot, sessionId, manifest.messageId)
-    for (const relPath of [...manifest.modifiedFiles, ...manifest.deletedFiles]) {
-      const backupPath = join(filesDir, relPath)
-      if (!existsSync(backupPath)) {
-        const reason = manifest.backupPruned
-          ? '该消息备份已被滚动清理，无法回退'
-          : '备份文件不存在'
-        throw new Error(
-          `[revertWorkspace] 预检失败，${reason}: message=${manifest.messageId}, file=${relPath}`
-        )
-      }
-    }
-  }
 }

@@ -25,7 +25,6 @@ function switchAwayFromCurrentSession(): void {
     currentSessionId: null,
     availableSessions: [],
     messagesRevision: useChatStore.getState().lastMessagesRevision + 1,
-    tier1BranchContext: null
   })
 }
 
@@ -87,7 +86,6 @@ describe('chat diff slice generation fence', () => {
       currentSessionId: 'session-a',
       availableSessions: [],
       messagesRevision: 2,
-      tier1BranchContext: null
     })
     pendingDiff.resolve({
       diffs: [{ filePath: 'src/old-branch.ts', status: 'modified', hunks: [] }],
@@ -350,8 +348,8 @@ describe('chat diff slice generation fence', () => {
     expect(useChatStore.getState().loadingDiffs.has('message-a')).toBe(false)
   })
 
-  it('非 force 的空结果不清 live 占位，force 的终态空结果正常提交并清占位', async () => {
-    // 流式期间挂载触发的早期拉取先于 checkpoint 落盘：空结果不得覆盖 live 占位
+  it('流式活跃轮次的非 force 空结果保留 live 占位；轮次已结束时非 force 空结果也提交并清占位', async () => {
+    useChatStore.setState({ currentGeneratingMessageId: 'message-a' })
     useChatStore.getState().handleDiffUpdate('message-a', 'live', [
       { filePath: 'src/a.ts', status: 'modified' }
     ], {})
@@ -363,9 +361,10 @@ describe('chat diff slice generation fence', () => {
     expect(useChatStore.getState().loadingDiffs.has('message-a')).toBe(true)
     expect(useChatStore.getState().loadingDiffPlaceholders['message-a']).toHaveLength(1)
 
-    // message_end 终态加载返回空（如文件被跳过/改动已撤回）：权威结果必须提交并清占位
+    // 轮次已结束（如异常中断或会话恢复后）：非 force 拉取返回空结果即权威状态，不得卡在 loading 占位
+    useChatStore.setState({ currentGeneratingMessageId: null })
     mockInvoke.mockResolvedValueOnce({ diffs: [], reviews: {} })
-    await useChatStore.getState().loadMessageDiffs('session-a', 'message-a', true)
+    await useChatStore.getState().loadMessageDiffs('session-a', 'message-a')
 
     expect(useChatStore.getState().messageDiffs['message-a']?.diffs).toEqual([])
     expect(useChatStore.getState().loadingDiffs.has('message-a')).toBe(false)

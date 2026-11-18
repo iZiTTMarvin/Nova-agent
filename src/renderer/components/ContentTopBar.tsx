@@ -3,6 +3,7 @@ import {
   MinimizeIcon,
   MaximizeIcon,
   RestoreIcon,
+  ListTodoIcon,
   CloseIcon
 } from './Icons'
 import { DropdownMenu, DropdownMenuItem } from '@astryxdesign/core/DropdownMenu'
@@ -173,6 +174,11 @@ export const ContentTopBar: React.FC = () => {
  * 面板开合按钮是常驻钉在右上角的独立实例，不随面板开合进出本行。
  */
 export const GlassSessionHeader: React.FC = () => {
+  const sessionId = useWorkspaceStore(state => state.currentMode === 'learn' ? null : state.currentSessionId)
+  const statusOpen = useLayoutStore(state => state.inspectorOpen && state.inspectorSurface === 'status' && state.statusSessionId === sessionId)
+  const openStatus = useLayoutStore(state => state.openStatus)
+  const closeInspector = useLayoutStore(state => state.closeInspector)
+  const statusLabel = statusOpen ? '收起会话状态' : '查看会话状态'
   return (
     <div className="glass-header">
       <div className="glass-header__left">
@@ -180,7 +186,17 @@ export const GlassSessionHeader: React.FC = () => {
         <SessionMoreMenu />
       </div>
       <div className="glass-header__right">
-        <div className="glass-header__status-slot" />
+        {sessionId && (
+          <IconButton
+            label={statusLabel}
+            tooltip={statusLabel}
+            icon={<ListTodoIcon size={16} />}
+            variant="ghost"
+            size="md"
+            aria-expanded={statusOpen}
+            onClick={() => statusOpen ? closeInspector() : openStatus(sessionId)}
+          />
+        )}
       </div>
     </div>
   )

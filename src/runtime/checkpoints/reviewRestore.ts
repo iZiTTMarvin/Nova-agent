@@ -5,7 +5,7 @@ import { dirname, join } from 'path'
 import { canonicalizeTargetPath } from '../permissions/pathAccess'
 import type { CheckpointManifest } from './types'
 import { digestFileBytes } from './fileDigest'
-import { getFilesDir, readManifest, writeManifest } from './manifest'
+import { getFilesDir, getForwardDir, readManifest, writeManifest } from './manifest'
 
 /** 单个拒绝目标：filePath 为工作区相对路径，expectedDigest 为用户审阅时看到的版本摘要 */
 export interface ReviewRejectTarget {
@@ -104,6 +104,7 @@ export function planReviewReject(
     sessionId: string
     messageId: string
     targets: ReviewRejectTarget[]
+    verifyRecordedVersion?: boolean
     /** 校验相对路径落在工作区内（沿用 DiffReviewService 的 isWithinWorkspace 口径） */
     isWithinWorkspace: (relPath: string) => boolean
   },
@@ -175,6 +176,21 @@ export function planReviewReject(
     if (currentDigest !== target.expectedDigest) {
       fail(REVIEW_CONFLICT_MESSAGE)
       continue
+    }
+
+    if (params.verifyRecordedVersion) {
+      if (!manifest.forwardCaptured || manifest.forwardPruned || manifest.skippedFiles?.some(file => file.path === relPath)) {
+        fail('无法确认这轮结束时的文件版本，已保留当前文件。')
+        continue
+      }
+      const recorded = io.readFile(join(getForwardDir(checkpointRoot, sessionId, messageId), relPath))
+      const matches = recorded === null
+        ? manifest.deletedFiles.includes(relPath) && beforeImage === null
+        : beforeImage !== null && recorded.equals(beforeImage)
+      if (!matches) {
+        fail('当前文件与这轮结束时的版本不一致，已保留当前文件。')
+        continue
+      }
     }
 
     ops.push({ filePath: relPath, action, content, beforeImage })

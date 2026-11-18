@@ -219,7 +219,6 @@ function App(): React.ReactNode {
     // 监听：Agent 本轮思考和应答全部完成 → 强制 flush
     const unsubMessageEnd = window.api.on('agent:message-end', gateAgentEvent('message-end', (data) => {
       buffer.flushNow()
-      // await dispatchNextPending 的潜在异常，catch 后避免静默吞掉导致 UI 卡死
       Promise.resolve(handleMessageEnd(data.messageId, data.interrupted)).catch((err) => {
         console.error('[message-end] handleMessageEnd 异常:', err)
       })

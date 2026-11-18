@@ -88,17 +88,10 @@ export const createTurnLifecycleSlice: ChatSliceCreator<TurnLifecycleSliceState>
     if (get().currentSessionId !== snapshot.sessionId) return
     set({ sendInFlight: false, branchForkInProgress: false })
     const messageId = snapshot.messageId
-    const reconcile = !messageId
-      ? Promise.resolve()
-      : snapshot.status === 'failed'
-        ? get().handleError(messageId, snapshot.terminalReason ?? '执行失败')
-        : get().handleMessageEnd(messageId, snapshot.status === 'cancelled' || snapshot.status === 'interrupted')
-    // 消息对账不拥有运行终态，慢或失败的 load-session 不阻塞队列。
-    // 取消与异常中断不自动续发；截断轮次与旧版一致，终态仍触发一次派发。
-    const dispatch = snapshot.status === 'completed' || snapshot.status === 'failed'
-      ? get().sendNextPendingMessage()
-      : Promise.resolve()
-    await Promise.all([reconcile, dispatch])
+    if (!messageId) return
+    await (snapshot.status === 'failed'
+      ? get().handleError(messageId, snapshot.terminalReason ?? '执行失败')
+      : get().handleMessageEnd(messageId, snapshot.status === 'cancelled' || snapshot.status === 'interrupted'))
   },
 
   handleMessageEnd: async (messageId: string, interrupted?: boolean) => {
@@ -195,9 +188,6 @@ export const createTurnLifecycleSlice: ChatSliceCreator<TurnLifecycleSliceState>
         )
       })
     }
-
-    // 分叉轮次正常结束：补 bump revision 拉取 branch 元信息（翻页器）
-    await get().finishBranchMetaRefresh()
   },
 
   handleError: async (messageId: string, error: string, opts?: { skipReconcile?: boolean }) => {
@@ -289,8 +279,8 @@ export const createTurnLifecycleSlice: ChatSliceCreator<TurnLifecycleSliceState>
     }
 
     if (get().currentSessionId !== currentSessionId || !isHydrationEpochCurrent(epoch)) return
-    if (get().pendingBranchMetaReload) {
-      await get().finishBranchMetaRefresh()
+    if (currentSessionId) {
+      get().loadMessageDiffs(currentSessionId, messageId, true)
     }
   }
 })

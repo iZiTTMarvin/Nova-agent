@@ -1,5 +1,14 @@
+.chat-workspace {
+  position: relative;
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
 .chat-panel {
   position: relative;
+  flex: 1;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -127,18 +136,7 @@
   }
 }
 
-/* 消息流内层阅读柱容器：最大宽度对齐主流 Agent 黄金阅读行宽（48rem/768px）。
-   大屏居中；当右侧悬浮状态面板展开且窗口缩窄时，通过 --status-shift 平滑向左平移让出空间；
-   round(nearest, ..., 1px) 保证位移始终对齐整数物理像素，杜绝奇数屏宽 0.5px 导致的纹理插值模糊。 */
 .chat-messages__flow-inner {
-  --status-shift: round(
-    nearest,
-    min(
-      max(0px, calc((100cqi - 48px - var(--chat-content-max-width)) / 2)),
-      max(0px, calc(var(--status-clearance, 0px) - max(0px, (100cqi - 48px - var(--chat-content-max-width)) / 2)))
-    ),
-    1px
-  );
   width: 100%;
   max-width: var(--chat-content-max-width);
   margin-inline: auto;
@@ -148,13 +146,6 @@
   background-color: var(--surface-glass);
   /* 消息内浮层依赖此处的层叠上下文（原先由 transform 顺带提供） */
   isolation: isolate;
-}
-
-/* 只有右侧状态面板展开时阅读柱才会平移，也才需要为它建合成层：
-   常驻 translate3d 会让整条消息流成为独立栅格层，折叠改高后右缘会残留旧帧文字。
-   触发条件与 --status-clearance 同源。 */
-.chat-workspace:has(.session-status-rail[data-expanded="true"]) .chat-messages__flow-inner {
-  transform: translate3d(calc(-1 * var(--status-shift, 0px)), 0, 0);
 }
 
 .chat-messages__virtual {
@@ -748,16 +739,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ── Tier 1 切分支提示横幅 ─────────────────────────────────── */
-.chat-tier1-notice {
-  --status-shift: round(
-    nearest,
-    min(
-      max(0px, calc((100cqi - 48px - var(--chat-content-max-width)) / 2)),
-      max(0px, calc(var(--status-clearance, 0px) - max(0px, (100cqi - 48px - var(--chat-content-max-width)) / 2)))
-    ),
-    1px
-  );
+/* ── 会话记忆提示 ─────────────────────────────────── */
+.chat-memory-notice {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -772,10 +755,9 @@
   background: var(--surface-muted);
   font-size: 0.82rem;
   color: var(--text-secondary);
-  transform: translate3d(calc(-1 * var(--status-shift, 0px)), 0, 0);
 }
 
-.chat-tier1-notice__dismiss {
+.chat-memory-notice__dismiss {
   flex-shrink: 0;
   border: none;
   background: transparent;
@@ -787,7 +769,7 @@
   padding: 0 4px;
 }
 
-.chat-tier1-notice__dismiss:hover {
+.chat-memory-notice__dismiss:hover {
   opacity: 1;
 }
 
@@ -1453,7 +1435,7 @@ button.code-index-status-chip:hover {
   border-radius: 6px;
 }
 
-.steering-queue__item + .steering-queue__item {
+.steering-queue__entry + .steering-queue__entry {
   border-top: 1px solid var(--border-cream);
 }
 
@@ -1682,26 +1664,16 @@ button.code-index-status-chip:hover {
 /* ── 阅读区宽度手柄（开发/学习表面共用） ──────────────────────
    阅读柱左缘外 24px 起、向外 10px 的隐形热区：全高可命中但永不可见；
    hover/拖拽中只在指针 Y 处浮现一颗玻璃把手（::after 跟 --chat-handle-y），移开即隐。
-   柱左缘外不足 48px（24 间距 + 24 安全区）时热区收缩为 0，窄窗下不留误命中区域。
-   --status-shift 与 .chat-messages__flow-inner 同公式：悬浮状态面板把柱左移时手柄跟随柱缘。 */
+   柱左缘外不足 48px（24 间距 + 24 安全区）时热区收缩为 0，窄窗下不留误命中区域。 */
 .chat-width-handle {
-  --status-shift: round(
-    nearest,
-    min(
-      max(0px, calc((100cqi - 48px - var(--chat-content-max-width)) / 2)),
-      max(0px, calc(var(--status-clearance, 0px) - max(0px, (100cqi - 48px - var(--chat-content-max-width)) / 2)))
-    ),
-    1px
-  );
   /* 指针距热区顶部的 px 位置，由组件 mousemove 写入；默认居中 */
   --chat-handle-y: 50%;
   position: absolute;
   top: 0;
   bottom: 0;
   z-index: 1;
-  width: min(10px, calc(50% - var(--chat-content-max-width) / 2 - var(--status-shift, 0px) - 48px));
+  width: min(10px, calc(50% - var(--chat-content-max-width) / 2 - 48px));
   right: calc(50% + var(--chat-content-max-width) / 2 + 24px);
-  transform: translate3d(calc(-1 * var(--status-shift, 0px)), 0, 0);
   cursor: col-resize;
 }
 
@@ -1742,4 +1714,21 @@ button.code-index-status-chip:hover {
   outline: 2px solid var(--color-brand);
   outline-offset: 2px;
   border-radius: 999px;
+}
+
+.steering-queue__editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: end;
+  gap: 8px;
+  padding: 4px 8px 8px;
+}
+
+.steering-queue__entry > [role="alert"] {
+  margin: 2px 8px 8px;
+  white-space: normal;
+}
+
+.steering-queue__attachments {
+  color: var(--text-muted);
 }

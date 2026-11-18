@@ -72,8 +72,6 @@ function workspaceStateOf(patch: Partial<WorkspaceState>): WorkspaceState {
     activeModelRef: null,
     availableSessions: [],
     messagesRevision: 0,
-    tier1BranchContext: null,
-    tier1StaleDiffMessageIds: [],
     ...patch
   }
 }

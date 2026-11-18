@@ -168,6 +168,7 @@ export function buildModelPoolWithFallbacks(
 
 export interface PrepareAgentRuntimeInput {
   session: SessionData
+  ignoreContextSnapshot?: boolean
   sessionStore: SessionStore
   sessionId: string
   projectPath: string
@@ -360,7 +361,7 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
   )
   // 呈现模式进程级一次解析（会话内稳定）：code-readonly 时只读探索工具改由 SDK 暴露
   const toolPresentation = getProcessToolPresentationMode()
-  const contextSnapshot = sessionStore.loadContextSnapshot(sessionId)
+  const contextSnapshot = input.ignoreContextSnapshot ? null : sessionStore.loadContextSnapshot(sessionId)
   const ledgerEntryCount = contextSnapshot?.entries.length ?? 0
   const baselineToolDefinitions = applyLedgerToolVisibility(
     projectBaselineToolDefinitions(

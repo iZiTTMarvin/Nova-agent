@@ -21,7 +21,7 @@ import { expect, test, type NovaHarness } from '../fixtures/nova'
  * 产物写入 landing/assets/shots/。
  */
 const OUT_DIR = path.resolve(__dirname, '../../../landing/assets/shots')
-const CAPSULE = '.session-status-rail:not(.session-status-rail--inspector) .session-status'
+const CAPSULE = '.session-status'
 
 const BUGGY_HTML = `<!doctype html>
 <meta charset="utf-8">
@@ -215,16 +215,16 @@ test('宣传页截图：领航用方法定位根因，并留下真实证据', as
     await expect(nova.page.getByTestId('evidence-card')).toBeVisible({ timeout: 60_000 })
     await shot(nova, 'pilot-01-evidence')
 
-    await nova.page.getByRole('button', { name: '审阅、文件与浏览面板' }).click()
-    await expect(nova.page.locator(CAPSULE)).toHaveAttribute('data-expanded', 'true')
+    await nova.page.getByRole('button', { name: '查看会话状态', exact: true }).click()
+    await expect(nova.page.locator(CAPSULE)).toBeVisible()
     await shot(nova, 'pilot-01-todos')
 
     nova.provider.release('pilot-final')
     nova.provider.setTurnFactory(null)
     await nova.waitUntilIdle()
     await expect(nova.page.locator(CAPSULE)).toContainText('审阅这轮改动')
-    await nova.page.locator(CAPSULE).getByRole('button', { name: '收起浮窗' }).click()
-    await expect(nova.page.locator(CAPSULE)).toHaveAttribute('data-expanded', 'false')
+    await nova.page.getByRole('button', { name: '收起会话状态', exact: true }).click()
+    await expect(nova.page.locator(CAPSULE)).toHaveCount(0)
     await shot(nova, 'pilot-02-delivery')
 
     await nova.page.getByTestId('evidence-card').getByRole('button', { name: '查看日志' }).click()

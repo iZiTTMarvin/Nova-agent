@@ -235,7 +235,6 @@ describe('useChatStore 消息分页', () => {
       currentSessionId: 'sess_1',
       availableSessions: [],
       messagesRevision: 2,
-      tier1BranchContext: null
     })
     useChatStore.setState({
       messages: [{ id: 'new-current', sessionId: 'sess_1', role: 'user', content: 'new', timestamp: 2, _revision: 0 }],
@@ -272,7 +271,6 @@ describe('useChatStore 消息分页', () => {
       currentSessionId: 'sess_1',
       availableSessions: [],
       messagesRevision: 2,
-      tier1BranchContext: null
     })
     useChatStore.setState({ isLoadingOlderMessages: true })
     oldPage.reject(new Error('old page failed'))

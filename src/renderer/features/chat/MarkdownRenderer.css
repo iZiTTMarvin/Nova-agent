@@ -46,12 +46,12 @@
   font-weight: 600;
 }
 
-/* 行内代码胶囊：微缩字号与轻描边，融入中英混排节奏 */
+/* 行内代码胶囊：微缩字号与清晰描边，在正文与表格底色上均可辨认 */
 .markdown-body :not(pre) > code {
   padding: 0.14em 0.42em;
   border-radius: 5px;
-  border: 1px solid var(--border-subtle);
-  background-color: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.07));
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.12));
+  background-color: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.085));
   color: light-dark(#18181b, #f4f4f5);
   font-size: 0.875em;
 }
@@ -98,7 +98,7 @@
   color: var(--color-brand-hover);
 }
 
-/* ── 围栏代码块（羊皮纸暖底；字号/行高走 token）─────────────── */
+/* ── 围栏代码块（深浅双主题下沉暗槽与明确描边；字号/行高走 token）── */
 .md-code-block {
   position: relative;
   display: flex;
@@ -106,7 +106,7 @@
   border-radius: var(--radius-md);
   border: 1px solid var(--code-block-border);
   background-color: var(--code-block-bg);
-  box-shadow: var(--ring-shadow-subtle);
+  box-shadow: inset 0 1px 2px light-dark(rgba(0, 0, 0, 0.03), rgba(0, 0, 0, 0.28));
   overflow: hidden;
   max-width: 100%;
   min-width: 0;
@@ -125,6 +125,7 @@
 .md-code-block__lang {
   font-family: var(--font-sans);
   font-size: var(--text-supporting-size);
+  font-weight: 500;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--code-block-muted);
@@ -135,16 +136,17 @@
   align-items: center;
   gap: 4px;
   padding: 3px 8px;
-  border-radius: 4px;
+  border-radius: 5px;
   font-size: var(--text-supporting-size);
   color: var(--code-block-muted);
-  background-color: transparent;
+  background-color: light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.045));
   border: 1px solid var(--code-block-border);
-  transition: background-color var(--transition-fast), color var(--transition-fast);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
 .md-code-block__copy:hover {
   background-color: var(--bg-sand);
+  border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
@@ -152,16 +154,16 @@
   transform: scale(0.96);
 }
 
-/* 纯文本/无语言围栏省略顶栏，复制按钮改为右上角悬浮 */
+/* 纯文本/无语言围栏省略顶栏，右上角复制按钮常驻可见且悬停强化 */
 .md-code-block__copy--floating {
   position: absolute;
   top: 8px;
   right: 8px;
   z-index: 2;
-  background-color: color-mix(in srgb, var(--code-block-header-bg) 82%, transparent);
+  background-color: light-dark(rgba(255, 255, 255, 0.9), rgba(34, 34, 40, 0.92));
   backdrop-filter: blur(6px);
-  opacity: 0;
-  transition: opacity var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+  opacity: 0.88;
+  transition: opacity var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
 .md-code-block--plain:hover .md-code-block__copy--floating,
@@ -235,6 +237,57 @@
 .md-code-block .diff-token--keyword { color: var(--code-token-keyword); font-weight: 600; }
 .md-code-block .diff-token--operator { color: var(--code-token-operator); }
 .md-code-block .diff-token--property { color: var(--code-token-property); }
+
+/* ── GFM 表格（明确外框轮廓、表头底色与行列网格分隔，不影响 InlineUI 自有表格） ── */
+.markdown-body .astryx-table-scroll-wrapper {
+  border: 1px solid var(--table-border);
+  border-radius: var(--radius-md);
+  background-color: var(--table-bg);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.markdown-body .astryx-table {
+  width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+}
+
+.markdown-body .astryx-table-header-cell {
+  background-color: var(--table-header-bg);
+  color: var(--text-primary);
+  font-weight: 600;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--table-border);
+  border-inline-end: 1px solid var(--table-grid);
+}
+
+.markdown-body .astryx-table-header-cell:first-child,
+.markdown-body .astryx-table-cell:first-child {
+  padding-inline-start: 14px;
+}
+
+.markdown-body .astryx-table-header-cell:last-child,
+.markdown-body .astryx-table-cell:last-child {
+  padding-inline-end: 14px;
+  border-inline-end: none;
+}
+
+.markdown-body .astryx-table-cell {
+  padding: 9px 14px;
+  vertical-align: top;
+  line-height: 1.6;
+  border-bottom: 1px solid var(--table-grid);
+  border-inline-end: 1px solid var(--table-grid);
+}
+
+.markdown-body .astryx-table tbody tr:last-child .astryx-table-cell {
+  border-bottom: none;
+}
+
+.markdown-body .astryx-table tbody tr:hover .astryx-table-cell {
+  background-color: var(--table-row-hover);
+}
 
 /* ── 流式 sealed 段落：逐段淡入（仅 chunkFade 场景，如思考块）── */
 .md-sealed-chunk--fade {

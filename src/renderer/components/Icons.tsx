@@ -635,3 +635,25 @@ export const EyeOffIcon: React.FC<IconProps> = ({ size = 16, ...props }) => (
     <line x1="1" y1="1" x2="23" y2="23" />
   </svg>
 )
+
+/** 清单追踪图标 - 会话状态与任务追踪器开关 */
+export const ListTodoIcon: React.FC<IconProps> = ({ size = 16, ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+    <rect x="3" y="5" width="6" height="6" rx="1" />
+    <path d="m3 17 2 2 4-4" />
+    <path d="M13 6h8" />
+    <path d="M13 12h8" />
+    <path d="M13 18h8" />
+  </svg>
+)
+
+/** 文件差异图标 - 代码变更审阅页签 */
+export const FileDiffIcon: React.FC<IconProps> = ({ size = 16, ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+    <polyline points="14 2 14 8 20 8" />
+    <path d="M12 11v4" />
+    <path d="M10 13h4" />
+    <path d="M10 18h4" />
+  </svg>
+)

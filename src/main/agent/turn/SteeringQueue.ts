@@ -1,3 +1,6 @@
+import { randomUUID } from 'crypto'
+import type { SteeringQueueItem, UserMessageSubmission } from '../../../shared/ipc/types'
+
 /**
  * 同会话连发消息的排队队列（steering queue）。
  *
@@ -16,8 +19,7 @@ export interface SteeringMessage {
   sessionId: string
   content: string
   userMessageId?: string
-  images?: Array<{ fileName: string; data: string; mimeType: string }>
-  regenerate?: boolean
+  images?: UserMessageSubmission['images']
   /** 学习交接身份。缺省表示普通用户消息；出队后必须原样恢复，不能降成公开 send。content 为展示短句。 */
   learningHandoff?: {
     readonly kind: 'delivery'
@@ -27,52 +29,111 @@ export interface SteeringMessage {
   }
 }
 
-const queuesBySession = new Map<string, SteeringMessage[]>()
-
-/** 把一条消息追加到指定会话的队尾。 */
-export function enqueueSteeringMessage(
-  sessionId: string,
-  message: SteeringMessage
-): void {
-  // 幂等去重：同会话、同 userMessageId 的重复入队直接跳过
-  if (message.userMessageId) {
-    const existing = queuesBySession.get(sessionId)
-    if (existing?.some(m => m.userMessageId === message.userMessageId)) return
-  }
-  let q = queuesBySession.get(sessionId)
-  if (!q) {
-    q = []
-    queuesBySession.set(sessionId, q)
-  }
-  // 锁定归属当前会话，避免后续递归 send 时 sessionId 与队列键不一致
-  q.push({ ...message, sessionId })
+interface QueuedMessage extends SteeringMessage {
+  id: string
+  sending: boolean
+  error?: string
 }
 
-/** 取出（并移除）指定会话的队首消息；队列为空返回 undefined。 */
-export function dequeueSteeringMessage(
-  sessionId: string
-): SteeringMessage | undefined {
-  const q = queuesBySession.get(sessionId)
-  if (!q || q.length === 0) return undefined
-  const head = q.shift()
-  if (q.length === 0) {
-    queuesBySession.delete(sessionId)
+const queuesBySession = new Map<string, QueuedMessage[]>()
+let notify: ((sessionId: string, items: SteeringQueueItem[]) => void) | undefined
+
+export function observeSteeringQueue(listener: typeof notify): void {
+  notify = listener
+}
+
+export function listSteeringQueue(sessionId: string): SteeringQueueItem[] {
+  return (queuesBySession.get(sessionId) ?? []).filter(item => !item.learningHandoff).map(item => ({
+    id: item.id,
+    content: item.content,
+    imageNames: item.images?.map(image => image.fileName) ?? [],
+    sending: item.sending,
+    error: item.error
+  }))
+}
+
+function publishQueue(sessionId: string): void {
+  notify?.(sessionId, listSteeringQueue(sessionId))
+}
+
+export function enqueueSteeringMessage(sessionId: string, message: SteeringMessage): void {
+  const queue = queuesBySession.get(sessionId) ?? []
+  if (message.userMessageId && queue.some(item => item.userMessageId === message.userMessageId)) return
+  if (!message.learningHandoff && queue.filter(item => !item.learningHandoff).length >= 20) {
+    throw new Error('排队消息已满，请先发送或移除一条消息')
   }
+  const id = message.userMessageId ?? `msg_${randomUUID()}_user`
+  queue.push({ ...message, sessionId, userMessageId: id, id, sending: false })
+  queuesBySession.set(sessionId, queue)
+  publishQueue(sessionId)
+}
+
+export function startSteeringHead(sessionId: string, explicit: boolean): QueuedMessage | undefined {
+  const head = queuesBySession.get(sessionId)?.[0]
+  if (!head || head.sending || (head.error && !explicit)) return
+  head.sending = true
+  delete head.error
+  publishQueue(sessionId)
   return head
 }
 
-/** 指定会话队列是否非空。 */
+export function rejectSteeringHead(sessionId: string, id: string, error: string): void {
+  const head = queuesBySession.get(sessionId)?.[0]
+  if (!head || head.id !== id) return
+  head.sending = false
+  head.error = error
+  publishQueue(sessionId)
+}
+
+export function removeSteeringMessage(sessionId: string, id: string): void {
+  const queue = queuesBySession.get(sessionId)
+  if (!queue) return
+  const index = queue.findIndex(item => item.id === id)
+  if (index === -1) return
+  queue.splice(index, 1)
+  if (queue.length === 0) queuesBySession.delete(sessionId)
+  publishQueue(sessionId)
+}
+
+export function editSteeringMessage(
+  sessionId: string, id: string, content: string | undefined, validate: (item: SteeringMessage) => void
+): void {
+  const item = queuesBySession.get(sessionId)?.find(message => message.id === id && !message.learningHandoff)
+  if (!item || item.sending) throw new Error('这条消息已开始发送或已移除')
+  if (content === undefined) {
+    removeSteeringMessage(sessionId, id)
+    return
+  }
+  validate({ ...item, content })
+  item.content = content
+  delete item.error
+  publishQueue(sessionId)
+}
+
+export function dequeueSteeringMessage(sessionId: string): SteeringMessage | undefined {
+  const head = queuesBySession.get(sessionId)?.[0]
+  if (!head) return
+  removeSteeringMessage(sessionId, head.id)
+  return head
+}
+
 export function hasSteeringMessage(sessionId: string): boolean {
-  const q = queuesBySession.get(sessionId)
-  return !!q && q.length > 0
+  return (queuesBySession.get(sessionId)?.length ?? 0) > 0
 }
 
-/** 清空指定会话的队列（会话删除 / 取消时调用）。 */
 export function clearSteeringQueue(sessionId: string): void {
-  queuesBySession.delete(sessionId)
+  if (queuesBySession.delete(sessionId)) publishQueue(sessionId)
 }
 
-/** 测试用：重置全部队列。 */
+export function cancelInternalSteeringMessages(sessionId: string): void {
+  const queue = queuesBySession.get(sessionId)
+  if (!queue) return
+  const remaining = queue.filter(item => !item.learningHandoff)
+  if (remaining.length === 0) queuesBySession.delete(sessionId)
+  else queuesBySession.set(sessionId, remaining)
+  publishQueue(sessionId)
+}
+
 export function resetSteeringQueueForTests(): void {
   queuesBySession.clear()
 }

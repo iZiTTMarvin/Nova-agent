@@ -18,6 +18,7 @@ import { useFileTreeStore } from '../inspector/useFileTreeStore'
 import {
   compactPathForTrace,
   getActivityHeadline,
+  getRunningActivityHeadline,
   getReadPreviewLocation,
   getToolTraceActionChinese,
   resolveDirectoryTarget,
@@ -64,7 +65,7 @@ function FileBadgeOrIcon({ toolName, ext }: { toolName: string; ext: string }) {
 
 const FILE_TOOL_NAMES = new Set(['read', 'write', 'edit', 'save_plan'])
 
-/** 点击即在右侧打开文件/目录的轻量项；失败或未完成时改用可展开行，让原因可见。 */
+/** 轻量文件项用于直接打开；编辑与失败项保留可展开行，展示 diff 或原因。 */
 function FileOrDirItem({
   block,
   workspaceRoot
@@ -113,6 +114,7 @@ function FileOrDirItem({
         <span className="tool-call-group__item-filename">{displayTarget}</span>
         {dir && filename ? <span className="tool-call-group__item-dirname">{dir}</span> : null}
         {status}
+        <ChevronIcon size={12} direction="right" className="tool-call-group__item-chevron" />
       </div>
     )
   }
@@ -146,6 +148,7 @@ function FileOrDirItem({
       <span className="tool-call-group__item-filename">{filename || 'file'}</span>
       {dir ? <span className="tool-call-group__item-dirname">{dir}</span> : null}
       {status}
+      <ChevronIcon size={12} direction="right" className="tool-call-group__item-chevron" />
     </div>
   )
 }
@@ -173,11 +176,17 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = React.memo(function T
   // 步骤框高度只是阅读偏好，随组件存活即可，不进持久化
   const [boxHeight, setBoxHeight] = useState<number | undefined>(undefined)
   const toolBlocks = items.flatMap(item => (item.kind === 'tool' ? [item.block] : []))
-  const headline = getActivityHeadline(
-    items.map(item =>
-      item.kind === 'tool' ? { toolName: item.block.toolName, arguments: item.block.arguments } : {}
-    )
+  const headlineEntries = items.map(item =>
+    item.kind === 'tool'
+      ? { toolName: item.block.toolName, arguments: item.block.arguments, status: item.block.status }
+      : {}
   )
+  const runningHeadline = isGenerating
+    ? getRunningActivityHeadline(headlineEntries, workspaceRoot)
+    : null
+  const headline = runningHeadline
+    ? `${runningHeadline.action} ${runningHeadline.target}`.trim()
+    : getActivityHeadline(headlineEntries)
   const counts = countToolOutcomes(toolBlocks)
 
   // 授权请求只锚定到 toolCallIds 的最后一项；组负责渲染它，行内不再重复
@@ -213,7 +222,7 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = React.memo(function T
     // 流式 write/edit 的参数尚未成形，交给 ToolTraceRow 按原始 JSON 预览
     const isStreamingArgs = block.argumentsRaw !== undefined
     const showLightItem =
-      isFileOrDir && !isStreamingArgs && (outcome === 'running' || outcome === 'success')
+      isFileOrDir && block.toolName !== 'edit' && !isStreamingArgs && (outcome === 'running' || outcome === 'success')
     return (
       <li key={block.toolCallId} className="tool-call-group__item-wrap">
         {showLightItem ? (
@@ -247,7 +256,14 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = React.memo(function T
         aria-expanded={isOpen}
         title={headline}
       >
-        <span className="tool-call-group__headline">{headline}</span>
+        <span className="tool-call-group__headline">
+          {runningHeadline ? (
+            <>
+              <span className="tool-call-group__headline-action">{runningHeadline.action}</span>
+              <span className="tool-call-group__headline-target">{runningHeadline.target}</span>
+            </>
+          ) : headline}
+        </span>
         {statusParts.length > 0 && (
           <span
             className={`tool-call-group__outcome${hasProblem ? ' tool-call-group__outcome--problem' : ''}`}

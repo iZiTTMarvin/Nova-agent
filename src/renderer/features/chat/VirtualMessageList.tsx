@@ -33,7 +33,7 @@ export interface VirtualMessageListProps {
   currentSessionId: string | null
   onRegenerate: (messageId: string) => void | Promise<void>
   onSwitchBranch: (targetMessageId: string) => void | Promise<void>
-  onEditResend: (messageId: string, newContent: string) => void | Promise<void>
+  onEditResend: (messageId: string, newContent: string) => Promise<boolean>
   rollbackErrors: Record<string, string | undefined>
   onRenderPoolTick: () => void
   /** 该行刚被用户点开/收起：它的高度变化不应反向推动 scrollTop */

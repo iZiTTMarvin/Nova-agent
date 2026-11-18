@@ -40,10 +40,7 @@ export function createWorkspaceSyncSlice(
         sessions: next.availableSessions,
         currentSessionId: next.currentSessionId,
         currentSubagentTask: sessionChanged ? null : prev.currentSubagentTask,
-        lastMessagesRevision: next.messagesRevision,
-        tier1BranchContext: sessionChanged ? null : next.tier1BranchContext,
-        // 灰显标记随会话投影一起处置：切会话即清空（旧会话语境），同会话则跟随主进程广播
-        tier1StaleDiffMessageIds: sessionChanged ? [] : next.tier1StaleDiffMessageIds
+        lastMessagesRevision: next.messagesRevision
       }
 
       // 目标会话的运行态与草稿由 snapshot-first 水合恢复，不能沿用旧会话投影。

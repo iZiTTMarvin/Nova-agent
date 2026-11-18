@@ -9,7 +9,7 @@
  *
  * 与 buildMessageDiffState 共用 computeFileDiff 与读取路径，不复制第二份 diff 计算。
  */
-import { existsSync, readFileSync, readdirSync } from 'fs'
+import { readdirSync } from 'fs'
 import { join } from 'path'
 import type {
   DiffEntry,
@@ -18,6 +18,7 @@ import type {
   SkippedFileInfo
 } from '../../shared/diff/types'
 import { computeFileDiff } from '../../shared/diff/compute'
+import { readRegularFileBytes } from './diffState'
 import { digestFileBytes } from './fileDigest'
 import { readManifest, getFilesDir } from './manifest'
 import type { CheckpointManifest } from './types'
@@ -153,7 +154,7 @@ function buildAggregatedEntry(
   )
   const currentPath = join(workspaceRoot, relPath)
   // 工作区文件只读一次：diff 文本与 currentDigest 共用这次读取
-  const currentBytes = existsSync(currentPath) ? readFileSync(currentPath) : null
+  const currentBytes = readRegularFileBytes(currentPath)
   const currentDigest = currentBytes === null ? null : digestFileBytes(currentBytes)
 
   if (appearance.op === 'created') {
@@ -176,8 +177,9 @@ function buildAggregatedEntry(
       continue
     }
     const backupPath = join(getFilesDir(checkpointRoot, sessionId, manifest.messageId), relPath)
-    if (!existsSync(backupPath)) continue
-    backup = readFileSync(backupPath)
+    const candidate = readRegularFileBytes(backupPath)
+    if (candidate === null) continue
+    backup = candidate
     routeMessageId = manifest.messageId
     break
   }

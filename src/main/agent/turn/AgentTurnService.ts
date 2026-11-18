@@ -1,3 +1,4 @@
+import { slashRejectionText } from '../../../shared/commands/slashRejection'
 /**
  * Agent turn 生命周期：SEND_MESSAGE 主链（preflight → persist → start/resume → execute → cleanup）
  */
@@ -30,7 +31,7 @@ import type {
   SerializableContentBlock
 } from '../../../runtime/sessions/types'
 import type { SkillRegistry } from '../../../runtime/skills/SkillRegistry'
-import type { IpcCommands } from '../../../shared/ipc/types'
+import type { IpcCommands, SteeringQueueCommand, SteeringQueueItem, UserMessageSubmission } from '../../../shared/ipc/types'
 import type { SkillSlashRejection } from '../../../shared/skills/types'
 import {
   parseNativeCommand,
@@ -89,7 +90,11 @@ import {
 import { planReviewWaiters } from '../interaction/planReviewWaiters'
 import {
   enqueueSteeringMessage,
-  dequeueSteeringMessage,
+  editSteeringMessage,
+  listSteeringQueue,
+  rejectSteeringHead,
+  removeSteeringMessage,
+  startSteeringHead,
   type SteeringMessage
 } from './SteeringQueue'
 import { resolveEntryLockAction } from './entryLock'
@@ -175,12 +180,7 @@ export function ensureTerminalHooksRegistered(): void {
   }
 }
 
-export interface SendAgentMessageUserParams {
-  sessionId: string
-  content: string
-  userMessageId?: string
-  images?: Array<{ fileName: string; data: string; mimeType: string }>
-  regenerate?: boolean
+export interface SendAgentMessageUserParams extends UserMessageSubmission {
   internalRelay?: never
 }
 
@@ -191,7 +191,7 @@ export interface SendAgentMessageRelayParams {
   content?: never
   userMessageId?: never
   images?: never
-  regenerate?: never
+  branch?: never
   trustedLearningDelivery?: never
 }
 
@@ -208,7 +208,7 @@ export interface SendAgentMessageLearningDeliveryParams {
   content?: never
   userMessageId?: never
   images?: never
-  regenerate?: never
+  branch?: never
   internalRelay?: never
 }
 
@@ -234,7 +234,8 @@ export interface SendAgentMessageDeps {
  */
 export async function sendAgentMessage(
   params: SendAgentMessageParams,
-  deps: SendAgentMessageDeps
+  deps: SendAgentMessageDeps,
+  onStarted?: () => void
 ): Promise<IpcCommands['send-message']['result']> {
   const { getMainWindow, getModelClient, getImageStore } = deps
 
@@ -250,6 +251,28 @@ export async function sendAgentMessage(
   if (session.kind === 'subagent') {
     throw new Error('Child Session 由父任务的执行服务管理，不能从普通消息入口启动新 turn')
   }
+  const branch = params.branch
+  const activePath = branch ? getSessionActiveMessages(session) : []
+  const branchIndex = activePath.findIndex(message => message.id === branch?.messageId)
+  const branchTarget = activePath[branchIndex]
+  const isRegenerate = branch?.kind === 'regenerate'
+  if (branch && (
+    !branchTarget || branchTarget.role !== (isRegenerate ? 'assistant' : 'user')
+    || (isRegenerate && activePath[branchIndex - 1]?.role !== 'user')
+  )) {
+    throw new Error('目标消息已不在当前分支')
+  }
+  if (branch && isSessionTurnInProgress(params.sessionId)) {
+    throw new Error('生成中，请先停止当前回复')
+  }
+  const branchParent = branch ? {
+    parentId: activePath[branchIndex - 1]?.id ?? null,
+    activeCount: branchIndex
+  } : undefined
+  const invalidateBranch = () => getWorkspaceService().invalidateConversationBranch(
+    params.sessionId,
+    new Set(activePath.slice(branchIndex).map(message => message.id))
+  )
   const projectPath = session.workspaceRoot
   const trustedDelivery =
     'trustedLearningDelivery' in params ? params.trustedLearningDelivery : undefined
@@ -302,7 +325,8 @@ export async function sendAgentMessage(
     const slashRejection = preflightSlashRejection(
       params,
       session,
-      ensureSkillRegistryForWorkspace(projectPath)
+      ensureSkillRegistryForWorkspace(projectPath),
+      isRegenerate ? activePath[branchIndex - 1] : undefined
     )
     if (slashRejection) {
       return { accepted: false, rejection: slashRejection }
@@ -323,11 +347,15 @@ export async function sendAgentMessage(
   }
 
   if (nativeCommand?.command.execution === 'local' && isPublicUserMessageParams(params)) {
-    return executePlanCommand({
+    if (branch) invalidateBranch()
+    const result = executePlanCommand({
       sessionId: params.sessionId,
       content: params.content,
+      branchParent,
       ...(params.userMessageId !== undefined ? { userMessageId: params.userMessageId } : {})
     })
+    if (branch) getWorkspaceService().conversationBranchChanged(params.sessionId)
+    return result
   }
 
   // 会话有效模型：会话覆盖优先，否则跟随全局最近选择；注册表不可解析时回退全局 client
@@ -337,16 +365,8 @@ export async function sendAgentMessage(
     throw new Error('模型未配置，请先在侧边栏底部设置中配置并连接模型。')
   }
 
-  // Preflight：不得在这些可预见的输入错误前创建 run。
-  if (params.regenerate === true) {
-    const activePath = getSessionActiveMessages(session)
-    const leafUser = activePath[activePath.length - 1]
-    if (!leafUser || leafUser.role !== 'user') {
-      throw new Error('重新生成失败：当前激活叶子不是用户消息')
-    }
-    if (params.images && params.images.length > 0) {
-      throw new Error('重新生成暂不支持含图片的消息')
-    }
+  if (isRegenerate && (activePath[branchIndex - 1]?.blocks?.some(block => block.type === 'image') || params.images?.length)) {
+    throw new Error('重新生成暂不支持含图片的消息')
   }
 
   const sessionsDir = sessionStore.getSessionsDir()
@@ -416,7 +436,8 @@ export async function sendAgentMessage(
   onMemoryExtractTurnStarted(session.id)
   session.memorySnapshot = prepareSessionMemorySnapshot(session, novaSettings.memoryEnabled, Date.now(), captureMemorySnapshot)
   const prepared = prepareAgentRuntime({
-    session,
+    session: branchParent ? { ...session, currentLeafId: branchParent.parentId } : session,
+    ignoreContextSnapshot: !!branch,
     sessionStore,
     sessionId: params.sessionId,
     projectPath,
@@ -547,8 +568,6 @@ export async function sendAgentMessage(
     sessionStore.save(session)
   }
 
-  const isRegenerate = params.regenerate === true
-
   // 构建用户消息内容（含图片时为 ContentBlock[]，否则为 string）
   // 用户原文独立落盘；当时的投递注入随 assistant 草稿保存。
   let sendContent: string | ContentBlock[]
@@ -570,16 +589,9 @@ export async function sendAgentMessage(
     turnUserMessageId = relayTrigger.receiveMessageId
     sendContent = RELAY_TASK_INSTRUCTION
   } else if (isRegenerate) {
-    const activePath = getSessionActiveMessages(session)
-    const leafUser = activePath[activePath.length - 1]
-    if (!leafUser || leafUser.role !== 'user') {
-      throw new Error('重新生成失败：当前激活叶子不是用户消息')
-    }
-    turnUserMessageId = leafUser.id
-    if (params.images && params.images.length > 0) {
-      throw new Error('重新生成暂不支持含图片的消息')
-    }
-    sendContent = extractTextFromSerializableContent(leafUser.content)
+    const parentUser = activePath[branchIndex - 1]!
+    turnUserMessageId = parentUser.id
+    sendContent = extractTextFromSerializableContent(parentUser.content)
   } else if (params.images && params.images.length > 0) {
     // 主进程双门闩：非视觉模型拒绝写入会话，避免 image_url 污染历史导致整段会话废掉。
     // 磁盘上已有的 nova-image 资产不在此删除；发 API 时由 visionProjection 按能力剥离。
@@ -666,7 +678,8 @@ export async function sendAgentMessage(
       timestamp: Date.now()
     }
     const wasDraft = sessionStore.isDraft(params.sessionId)
-    const userAppend = sessionStore.appendMessageFast(params.sessionId, userMessage)
+    if (branch) invalidateBranch()
+    const userAppend = sessionStore.appendMessageFast(params.sessionId, userMessage, branchParent)
     if (userAppend.ok && userAppend.status === 'already_exists') {
       // 崩溃窗口：append 返回 already_exists 但 turn 未建 run 时，
       // 按是否已绑定到既有 run 来决定是否跳过执行
@@ -724,7 +737,8 @@ export async function sendAgentMessage(
         }
       }
     }
-    if (wasDraft || capturedSnapshot) getWorkspaceService().refreshAvailableSessions()
+    if (branch) getWorkspaceService().conversationBranchChanged(params.sessionId)
+    else if (wasDraft || capturedSnapshot) getWorkspaceService().refreshAvailableSessions()
   }
   if (!turnUserMessageId) {
     throw new Error('轮次执行缺少持久化用户消息坐标')
@@ -800,6 +814,12 @@ export async function sendAgentMessage(
         ? { recordDeliveredInput: true }
         : {}),
       onStarted: (context) => {
+        onStarted?.()
+        if (isRegenerate && branchParent) {
+          invalidateBranch()
+          sessionStore.setCurrentLeaf(params.sessionId, branchParent.parentId)
+          getWorkspaceService().conversationBranchChanged(params.sessionId)
+        }
         agentLoopsByRunId.set(context.runId, loopForRun)
       },
       afterOutcome: (outcome) => {
@@ -834,7 +854,9 @@ export async function sendAgentMessage(
       loopForRun.dispose()
     }
     // 同会话排队消息：当前 turn 终态后，取出队首发起新 turn（递归，FIFO）
-    const dequeued = drainSteeringQueue(params.sessionId, deps)
+    const status = runCoordinator.getSnapshot(runRefs.runId)?.status
+    const dequeued = (status === 'completed' || status === 'failed')
+      && drainSteeringQueue(params.sessionId, deps)
     // 真实用户排队输入优先：steering queue 出队后才检查空闲接力。
     // 仅本轮正常结束（incomplete 也算收敛）才自动接力；失败/中断/取消后只等用户继续。
     if (!dequeued && runCoordinator.getSnapshot(runRefs.runId)?.status === 'completed') {
@@ -871,26 +893,18 @@ export async function sendAgentMessage(
  */
 function preflightSlashRejection(
   params: SendAgentMessageUserParams,
-  session: SessionData,
-  skillRegistry: SkillRegistry
+  session: Pick<SessionData, 'mode' | 'workspaceRoot'>,
+  skillRegistry: SkillRegistry,
+  regenerateUser?: SessionData['messages'][number]
 ): SkillSlashRejection | NativeCommandRejection | null {
-  let text: string
-  if (params.regenerate === true) {
-    if (params.images && params.images.length > 0) return null
-    const activePath = getSessionActiveMessages(session)
-    const leafUser = activePath[activePath.length - 1]
-    if (!leafUser || leafUser.role !== 'user') return null
-    text = extractTextFromSerializableContent(leafUser.content)
-  } else {
-    if (params.images && params.images.length > 0 && !parseNativeCommand(params.content)) return null
-    text = params.content
-  }
+  if (params.images?.length && !parseNativeCommand(params.content)) return null
+  const text = regenerateUser ? extractTextFromSerializableContent(regenerateUser.content) : params.content
   const route = resolveAgentTurnRoute({
     content: text,
     mode: session.mode,
     skillRegistry,
     workspacePath: session.workspaceRoot,
-    regenerate: params.regenerate === true,
+    regenerate: params.branch?.kind === 'regenerate',
     hasImages: (params.images?.length ?? 0) > 0,
     pilotSkillIds: session.mode === 'pilot' ? loadNovaSettings().pilotSkillIds : undefined
   })
@@ -943,25 +957,77 @@ function retireIdleLoopForSession(sessionId: string): void {
   if (loop) retireIdleLoopIfMatch(sessionId, loop)
 }
 
-/**
- * 取出该会话 steering queue 的队首消息并发起新 turn。
- *
- * 只在当前 turn 真正结束（finally 执行）后调用，保证同会话串行。
- * 返回是否出队：未出队说明队列已空，调用方据此决定能否检查空闲接力。
- * 出队后递归进入 sendAgentMessage，下一轮结束时会再次 drain。
- */
-function drainSteeringQueue(sessionId: string, deps: SendAgentMessageDeps): boolean {
-  const next = dequeueSteeringMessage(sessionId)
+function validateQueuedInput(message: SteeringMessage): void {
+  if (!message.content.trim() && !message.images?.length) throw new Error('请输入消息或添加图片')
+  const session = getSessionStore().loadMetadata(message.sessionId)
+  if (!session || session.kind !== 'primary' || session.mode === 'learn') throw new Error('当前会话无法排队发送消息')
+  const rejection = preflightSlashRejection(
+    message, session, ensureSkillRegistryForWorkspace(session.workspaceRoot)
+  )
+  if (rejection) throw new Error(slashRejectionText(rejection))
+  if (message.images?.length) {
+    const config = resolveSessionModelConfig(session) ?? loadModelConfig(app.getPath('userData'))
+    if (!resolveSupportsVision(config?.modelId ?? '', config?.supportsVision)) {
+      throw new Error('当前模型不支持图片输入')
+    }
+  }
+}
+
+export function handleSteeringQueueCommand(command: SteeringQueueCommand, deps: SendAgentMessageDeps): SteeringQueueItem[] {
+  const { sessionId } = command
+  switch (command.action) {
+    case 'enqueue': {
+      const message = { sessionId, content: command.content.trim(), images: command.images }
+      validateQueuedInput(message)
+      enqueueSteeringMessage(sessionId, message)
+      const status = getRunCoordinator().getSnapshotForSession(sessionId)?.status
+      if (status !== 'cancelled' && status !== 'interrupted') drainSteeringQueue(sessionId, deps)
+      break
+    }
+    case 'edit':
+      editSteeringMessage(sessionId, command.id, command.content.trim(), validateQueuedInput)
+      break
+    case 'remove':
+      editSteeringMessage(sessionId, command.id, undefined, validateQueuedInput)
+      break
+    case 'send':
+      drainSteeringQueue(sessionId, deps, true)
+      break
+  }
+  return listSteeringQueue(sessionId)
+}
+
+/** 队首保留到轮次接纳，拒绝后等待用户处理。 */
+function drainSteeringQueue(sessionId: string, deps: SendAgentMessageDeps, explicit = false): boolean {
+  if (isSessionTurnInProgress(sessionId)) return false
+  const next = startSteeringHead(sessionId, explicit)
   if (!next) return false
-  // 新 turn 在 finally 中执行；异常交给 sendAgentMessage 自身上层处理，不再吞掉
-  void sendAgentMessage(fromSteeringMessage(next), deps)
-    .then((result) => {
-      // 本地拒绝（如 slash 无效）的排队消息不会进入 finally 链：补一次接力检查
-      if (result && result.accepted === false) fireIdleRelay(sessionId)
-    })
-    .catch((err) => {
-      console.error(`[AgentTurnService] steering queue 排队消息执行失败 session=${sessionId}:`, err)
-    })
+  let accepted = false
+  const accept = () => {
+    accepted = true
+    removeSteeringMessage(sessionId, next.id)
+  }
+  const reject = (reason: string) => {
+    if (next.learningHandoff) accept()
+    else rejectSteeringHead(sessionId, next.id, reason)
+    fireIdleRelay(sessionId)
+  }
+  void sendAgentMessage(fromSteeringMessage(next), deps, () => {
+    accept()
+    if (!next.learningHandoff && getWorkspaceService().getState().currentSessionId === sessionId) {
+      getWorkspaceService().bumpMessagesRevision()
+    }
+  }).then(result => {
+    if (!result.accepted) {
+      reject(slashRejectionText(result.rejection))
+      return
+    }
+    accept()
+    if (result.completion && !drainSteeringQueue(sessionId, deps)) fireIdleRelay(sessionId)
+  }).catch(error => {
+    if (!accepted) reject(error instanceof Error ? error.message : String(error))
+    else console.error('[AgentTurnService] 队列轮次执行失败:', error)
+  })
   return true
 }
 
@@ -1049,8 +1115,7 @@ export function fromSteeringMessage(msg: SteeringMessage): SendAgentMessageParam
     sessionId: msg.sessionId,
     content: msg.content,
     ...(msg.userMessageId !== undefined ? { userMessageId: msg.userMessageId } : {}),
-    ...(msg.images !== undefined ? { images: msg.images } : {}),
-    ...(msg.regenerate !== undefined ? { regenerate: msg.regenerate } : {})
+    ...(msg.images !== undefined ? { images: msg.images } : {})
   }
 }
 

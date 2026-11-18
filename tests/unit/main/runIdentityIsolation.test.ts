@@ -165,7 +165,7 @@ describe('main run identity isolation', () => {
     await expect(answer).resolves.toEqual([])
   })
 
-  it('取消 A 在执行收敛前清空 A 队列，不等待 B 也不触碰 B 的提问和队列', async () => {
+  it('取消 A 保留手动排队消息，不等待 B 也不触碰 B 的提问和队列', async () => {
     const sessionA = store.create(host.root).id
     const sessionB = store.create(host.root).id
     const a = start('A', sessionA)
@@ -182,7 +182,7 @@ describe('main run identity isolation', () => {
     enqueueSteeringMessage(sessionB, { sessionId: sessionB, content: 'queued B' })
     const beforeB = getRunCoordinator().getSnapshot('B')
     const cancelling = cancelExecution({ runId: 'A' })
-    expect(dequeueSteeringMessage(sessionA)).toBeUndefined()
+    expect(dequeueSteeringMessage(sessionA)?.content).toBe('queued A')
     await expect(cancelling).resolves.toEqual({ runId: 'A', status: 'cancelled' })
     await expect(answerA).resolves.toEqual([])
     expect(store.getControlIntent(sessionA)).toBeNull()

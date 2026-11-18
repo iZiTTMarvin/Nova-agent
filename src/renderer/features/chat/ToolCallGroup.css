@@ -57,6 +57,28 @@
   color: inherit;
 }
 
+.tool-call-group__headline:has(.tool-call-group__headline-target) {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.tool-call-group__headline-action {
+  flex-shrink: 0;
+  font-weight: 500;
+}
+
+.tool-call-group__headline-target {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+}
+
+.tool-call-group__header:hover .tool-call-group__headline-target {
+  color: var(--text-primary);
+}
+
 /* 组头状态：失败与未完成同时有文字，颜色只是辅助 */
 .tool-call-group__outcome {
   flex-shrink: 0;
@@ -172,7 +194,7 @@
 }
 
 .tool-call-group__item-dirname {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -185,7 +207,7 @@
 
 .tool-call-group__item-status {
   flex-shrink: 0;
-  margin-left: auto;
+  margin-left: 0;
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
@@ -194,6 +216,17 @@
 
 .tool-call-group__item-status--running {
   color: var(--color-brand);
+}
+
+.tool-call-group__item-chevron {
+  flex-shrink: 0;
+  margin-left: 0;
+  opacity: 0.7;
+  color: inherit;
+}
+
+.tool-call-group__item:hover .tool-call-group__item-chevron {
+  opacity: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {

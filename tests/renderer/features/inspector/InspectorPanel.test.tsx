@@ -13,6 +13,7 @@ import { act, renderDom, waitFor } from '../../../unit/renderer/renderDom'
 
 vi.mock('../../../../src/renderer/components/Icons', () => ({
   CloseIcon: () => null,
+  FileDiffIcon: () => null,
   UserCheckIcon: () => null,
   FolderIcon: () => null,
   GlobeIcon: () => null,

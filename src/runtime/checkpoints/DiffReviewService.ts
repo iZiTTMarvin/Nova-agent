@@ -1,5 +1,6 @@
 /** Diff 审阅状态归 checkpoint；拒绝恢复统一交由 reviewRestore 执行。 */
 import type { SessionStore } from '../sessions/SessionStore'
+import { getSessionActiveMessages } from '../sessions/tree'
 import { ToolRegistry } from '../tools/ToolRegistry'
 import { readManifest, writeManifest } from './manifest'
 import {
@@ -69,6 +70,7 @@ export class DiffReviewService {
         sessionId,
         messageId,
         targets: [{ filePath, expectedDigest }],
+        verifyRecordedVersion: getSessionActiveMessages(session).length !== session.messages.length,
         isWithinWorkspace: rel => this.pathValidator.isWithinWorkspace(session.workspaceRoot, rel)
       },
       io
@@ -121,6 +123,7 @@ export class DiffReviewService {
         sessionId,
         messageId,
         targets,
+        verifyRecordedVersion: getSessionActiveMessages(session).length !== session.messages.length,
         isWithinWorkspace: rel => this.pathValidator.isWithinWorkspace(session.workspaceRoot, rel)
       },
       io

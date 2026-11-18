@@ -36,7 +36,6 @@ export {
 } from './sendSlice'
 export {
   createBranchSlice,
-  initialBranchState,
   resetBranchForkOnSessionSwitch
 } from './branchSlice'
 export {

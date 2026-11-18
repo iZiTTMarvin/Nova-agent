@@ -64,6 +64,7 @@ vi.mock('../../../src/renderer/components/Icons', () => ({
 vi.mock('framer-motion', () => import('./_framerMotionMock'))
 
 function defaultInvokeMock(channel: string): unknown {
+  if (channel === 'steering-queue') return Promise.resolve([])
   if (channel === 'send-message') return { accepted: true }
   if (channel === 'settings:get') return { pilotEntryGuideDismissed: true }
   return undefined
@@ -744,7 +745,9 @@ sendInFlight: false})
     await act(async () => {
       editable.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
-    expect(useChatStore.getState().pendingUserMessages.map(item => item.text)).toEqual(['页面标题叫小账本'])
+    expect(mockInvoke).toHaveBeenCalledWith('steering-queue', {
+      sessionId: 'sess_1', action: 'enqueue', content: '页面标题叫小账本', images: []
+    })
     expect(editable.textContent).not.toContain('页面标题叫小账本')
     renderer.unmount()
   })

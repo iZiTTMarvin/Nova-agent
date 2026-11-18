@@ -22,10 +22,8 @@ import {
   WORKSPACE_SET_SESSION_MODEL,
   WORKSPACE_READ_ACTIVE_PLAN,
   WORKSPACE_OPEN_DIRECTORY,
-  WORKSPACE_REGENERATE,
   WORKSPACE_SWITCH_BRANCH,
   WORKSPACE_BUMP_MESSAGES_REVISION,
-  WORKSPACE_EDIT_RESEND,
   WORKSPACE_SELECT_DEFAULT,
   WORKSPACE_CHANGED
 } from '../../shared/ipc/channels'
@@ -115,20 +113,12 @@ export function registerWorkspaceHandler(getMainWindow: () => BrowserWindow | nu
     if (err) throw new Error(`无法打开目录：${err}`)
   })
 
-  handle(WORKSPACE_REGENERATE, async (_event, params: { sessionId: string; messageId: string }) => {
-    return service.prepareRegenerate(params)
-  })
-
   handle(WORKSPACE_SWITCH_BRANCH, async (_event, params: { sessionId: string; targetMessageId: string }) => {
     return service.switchBranch(params)
   })
 
   handle(WORKSPACE_BUMP_MESSAGES_REVISION, async () => {
     return service.bumpMessagesRevision()
-  })
-
-  handle(WORKSPACE_EDIT_RESEND, async (_event, params: { sessionId: string; messageId: string }) => {
-    return service.prepareEditResend(params)
   })
 
   handle(WORKSPACE_SELECT_DEFAULT, async () => {

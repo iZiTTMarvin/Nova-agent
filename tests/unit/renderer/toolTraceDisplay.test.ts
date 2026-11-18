@@ -4,6 +4,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   getActivityHeadline,
+  getRunningActivityHeadline,
+  getEditDiffSummary,
   getReadPreviewLocation,
   getToolTraceAction,
   getToolTraceActionChinese,
@@ -22,7 +24,7 @@ describe('getActivityHeadline', () => {
       { toolName: 'read', arguments: { path: 'src\\a.ts' } },
       { toolName: 'read', arguments: { path: 'src/b.ts' } },
       { toolName: 'bash', arguments: { command: 'npm run lint' } }
-    ])).toBe('运行 2 条命令，读取 2 个文件')
+    ])).toBe('执行了 2 次工具调用，读取了 2 个文件')
   })
 
   it('超过三类时其余合并为「另有 N 项」，按调用次数计', () => {
@@ -33,12 +35,85 @@ describe('getActivityHeadline', () => {
       { toolName: 'grep', arguments: { pattern: 'x' } },
       { toolName: 'invoke_skill' },
       { toolName: 'grep', arguments: { pattern: 'y' } }
-    ])).toBe('写入 1 个文件，运行 1 条命令，编辑 1 个文件，另有 3 项')
+    ])).toBe('写入了 1 个文件，执行了 1 次工具调用，编辑了 1 个文件，另有 3 项')
   })
 
   it('只有思考时显示思考次数；有工具时不提思考', () => {
     expect(getActivityHeadline([{}, {}])).toBe('思考 2 次')
-    expect(getActivityHeadline([{}, { toolName: 'ls', arguments: { path: 'src' } }])).toBe('查看 1 个目录')
+    expect(getActivityHeadline([{}, { toolName: 'ls', arguments: { path: 'src' } }])).toBe('查看了 1 个目录')
+  })
+})
+
+describe('getRunningActivityHeadline', () => {
+  it('倒序选择最新运行工具，并保留动作与目标两段文案', () => {
+    expect(getRunningActivityHeadline([
+      { toolName: 'read', arguments: { path: 'src/a.ts' }, status: 'running' },
+      { toolName: 'grep', arguments: { pattern: 'getLiveActivityHeadline', path: 'src/renderer' }, status: 'running' },
+      { toolName: 'bash', arguments: { command: 'npm test' }, status: 'success' }
+    ])).toEqual({ action: '正在搜索', target: 'getLiveActivityHeadline in src/renderer' })
+  })
+
+  it('文件工具的实时目标不附加估算行数', () => {
+    expect(getRunningActivityHeadline([
+      { toolName: 'edit', arguments: { filePath: 'src/a.ts', old: 'a', new: 'b' }, status: 'running' }
+    ])).toEqual({ action: '正在编辑', target: 'src/a.ts' })
+  })
+
+  it('没有运行工具时不伪造实时活动', () => {
+    expect(getRunningActivityHeadline([
+      { toolName: 'read', arguments: { path: 'src/a.ts' }, status: 'success' },
+      {}
+    ])).toBeNull()
+  })
+})
+
+describe('getEditDiffSummary', () => {
+  const result = [
+    '已修改 "src/a.ts"，替换了 1 处。首个变更行: 12',
+    'matchedVia: #1:exact',
+    '',
+    ' const before = true',
+    '-const oldValue = true',
+    '+const newValue = true',
+    '',
+    '--- patch ---',
+    '--- a/src/a.ts',
+    '+++ b/src/a.ts',
+    '@@ -10,3 +10,3 @@',
+    ' const before = true',
+    '-const oldValue = true',
+    '+const newValue = true',
+    '',
+    '--- snippet ---',
+    '  12 | const newValue = true'
+  ].join('\n')
+
+  it('使用真实 patch 计数，不重复计算前置 diff，并保留首个变更行', () => {
+    expect(getEditDiffSummary('edit', result)).toEqual({
+      additions: 1,
+      deletions: 1,
+      firstChangedLine: 12
+    })
+  })
+
+  it('代码自身的双加号和双减号行仍计入增删统计', () => {
+    const operators = [
+      '--- a/src/a.ts',
+      '+++ b/src/a.ts',
+      '@@ -1 +1 @@',
+      '--- value',
+      '+++ value'
+    ].join('\n')
+    expect(getEditDiffSummary('edit', operators)).toEqual({
+      additions: 1,
+      deletions: 1,
+      firstChangedLine: null
+    })
+  })
+
+  it('结果截断或其他工具不显示可能不准确的统计', () => {
+    expect(getEditDiffSummary('edit', `${result}\n[...truncated, 20 more chars]`)).toBeNull()
+    expect(getEditDiffSummary('write', result)).toBeNull()
   })
 })
 

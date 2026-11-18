@@ -6,7 +6,7 @@
  *
  * 设计原则：
  * - 主进程是唯一写入方：selectProject / createSession / deleteSession / selectSession /
- *   setMode / prepareEditResend / prepareRegenerate / switchBranch 全部在这里完成状态转换 + 副作用，再广播。
+ *   setMode / switchBranch 全部在这里完成状态转换 + 副作用，再广播。
  * - renderer 只订阅 workspace:changed，不反向写其它 store。
  * - 会话列表（availableSessions）随状态一起广播，避免 renderer 二次拉取。
  */
@@ -17,7 +17,7 @@ import type { SessionStore } from '../../runtime/sessions/SessionStore'
 import { getSessionMemorySnapshotSummary } from '../../runtime/sessions/memorySnapshot'
 import type { SessionControlIntent, SessionData, SessionSummary } from '../../runtime/sessions/types'
 import { clampSessionTitle } from '../../shared/session/title'
-import { getSessionActiveMessages, buildChildrenIndex, ensureMessageParentChain, findCommonAncestor, findSubtreeLeaf, resolveCurrentLeafId, computeActivePath, getBranchPosition } from '../../runtime/sessions/tree'
+import { getSessionActiveMessages, buildChildrenIndex, ensureMessageParentChain, findSubtreeLeaf, computeActivePath } from '../../runtime/sessions/tree'
 import type { Mode, PermissionMode, SessionDetail } from '../../shared/session'
 import { assertSessionModeMutable, isAgentSwitchableMode, parseStrictMode } from '../../shared/session/mode'
 import type { LlmRegistry, ReasoningEffort, ActiveModelRef } from '../../shared/config/llmRegistry'
@@ -31,10 +31,8 @@ import type {
   ActivePlanDocument,
   ReadActivePlanParams,
   SetSessionModelParams,
-  WorkspaceState,
-  Tier1BranchContext
+  WorkspaceState
 } from '../../shared/workspace/types'
-import { revertWorkspaceForMessageIds, applyForwardForMessageIds, listManifests } from '../../runtime/checkpoints/restore'
 import { processRegistry } from '../../runtime/process'
 import { loadLlmRegistry } from '../../runtime/model/config'
 import { DiffReviewService } from '../../runtime/checkpoints/DiffReviewService'
@@ -110,14 +108,9 @@ export type WorkspaceRootChangeListener = (
 ) => void | Promise<void>
 
 export class WorkspaceService {
-  /**
-   * 内部状态不含 messagesRevision / tier1 / defaultWorkspacePath 字段：revision 与 tier1
-   * 由独立成员维护，defaultWorkspacePath 从设置解析，均在 getState() / broadcast() 出口统一盖章，
-   * 避免每处状态字面量都漏写。
-   */
   private state: Omit<
     WorkspaceState,
-    'messagesRevision' | 'tier1BranchContext' | 'tier1StaleDiffMessageIds' | 'defaultWorkspacePath'
+    'messagesRevision' | 'defaultWorkspacePath'
   > = {
     currentSessionId: null,
     currentProjectPath: null,
@@ -163,16 +156,6 @@ export class WorkspaceService {
    * renderer 据此绕过 sessionChanged 守卫重拉消息（含 branch 元信息）。
    */
   private messagesRevision = 0
-
-  /** Tier 1 切分支提示上下文；随 workspace:changed 下发给 renderer */
-  private tier1BranchContext: Tier1BranchContext | null = null
-
-  /**
-   * Tier 1/2 未重放消息的 diff 灰显标记（安全禁用 diff 卡裁决）。与横幅
-   * tier1BranchContext 分离：bumpMessagesRevision 只收横幅不收标记；标记只在
-   * switchBranch 按重放结果重写、或分叉/离开会话时清空。
-   */
-  private tier1StaleDiffMessageIds: string[] = []
 
   /** 广播回调：由 workspaceHandler 注入，负责把状态推给 renderer */
   private broadcaster: ((state: WorkspaceState) => void) | null = null
@@ -247,9 +230,6 @@ export class WorkspaceService {
    * 递增 messagesRevision 并广播。用于切分支、分叉轮次结束补 branch 元信息、desync 强制重拉。
    */
   bumpMessagesRevision(): WorkspaceState {
-    // 只收横幅，不收 diff 灰显标记：bump 只是元信息刷新（分叉轮次结束/desync），
-    // 工作区并未真正重放，未重放消息的 diff 卡必须继续保持安全禁用
-    this.tier1BranchContext = null
     this.messagesRevision++
     this.broadcast()
     return this.getState()
@@ -261,7 +241,7 @@ export class WorkspaceService {
     throw new Error(message)
   }
 
-  /** 读取当前状态（不广播）；在此处盖上 messagesRevision、tier1 上下文与默认工作区路径 */
+  /** 读取当前状态（不广播） */
   getState(): WorkspaceState {
     const drafts = this.deps.getSessionStore().listDrafts().map(data => ({
       ...this.summaryFromMetadata(data), isDraft: true as const
@@ -270,16 +250,8 @@ export class WorkspaceService {
       ...this.state,
       availableSessions: drafts.length > 0 ? [...this.state.availableSessions, ...drafts] : this.state.availableSessions,
       defaultWorkspacePath: resolveDefaultWorkspacePath(loadNovaSettings()),
-      messagesRevision: this.messagesRevision,
-      tier1BranchContext: this.tier1BranchContext,
-      tier1StaleDiffMessageIds: this.tier1StaleDiffMessageIds
+      messagesRevision: this.messagesRevision
     }
-  }
-
-  /** 分叉/切会话时清除 Tier 1 视图上下文与 diff 灰显标记（真正重放开始 / 离开会话） */
-  private clearTier1View(): void {
-    this.tier1BranchContext = null
-    this.tier1StaleDiffMessageIds = []
   }
 
   private defaultDevelopmentMode(): Mode {
@@ -394,7 +366,6 @@ export class WorkspaceService {
       if (existing.id === this.state.currentSessionId) return this.getState()
       return this.selectSession(existing.id)
     }
-    this.clearTier1View()
     const previousRoot = this.state.currentProjectPath
     this.maybeLeaveCurrentSession(store)
     const settings = loadNovaSettings()
@@ -520,7 +491,6 @@ export class WorkspaceService {
     // run 先于会话元数据删除；会话按后序遍历子先父后，父元数据（含删除意图）最后移除。
     // 中途失败保留删除意图，启动重放按同一冻结目标补完剩余删除。
     runCoordinator.deleteRunsForSessions(effectiveDeletingIdSet)
-    this.clearTier1View()
     for (const id of orderedDeletingIds) {
       const detail = store.loadMetadata(id)
       if (detail) this.leaveSession(id, detail.workspaceRoot)
@@ -639,7 +609,6 @@ export class WorkspaceService {
 
   /** 切换当前会话（并同步主进程项目路径/模式） */
   selectSession(sessionId: string): WorkspaceState {
-    this.clearTier1View()
     const store = this.deps.getSessionStore()
     const previousRoot = this.state.currentProjectPath
     this.maybeLeaveCurrentSession(store, sessionId)
@@ -947,252 +916,42 @@ export class WorkspaceService {
     return { ...activePlan, content }
   }
 
-  /**
-   * 对指定消息 id 集合执行文件物理回退（仅当集合内存在 active checkpoint 时）。
-   * 裁剪对话树与 setCurrentLeaf 由调用方负责。
-   */
-  private revertFileChangesForMessageIds(session: SessionData, messageIds: Set<string>): void {
-    if (messageIds.size === 0) return
-
-    const store = this.deps.getSessionStore()
-    const checkpointRoot = store.getSessionsDir()
-    const allManifests = listManifests(checkpointRoot, session.id)
-    const hasActive = allManifests.some(
-      m => messageIds.has(m.messageId) && m.status === 'active'
-    )
-    if (!hasActive) return
-
-    revertWorkspaceForMessageIds(
-      checkpointRoot,
-      session.workspaceRoot,
-      session.id,
-      messageIds,
-      allManifests
-    )
+  invalidateConversationBranch(sessionId: string, discardedIds: ReadonlySet<string>): void {
+    this.deps.invalidateBranchDelivery?.(sessionId, discardedIds)
   }
 
-  /**
-   * 重新生成 assistant 消息的「分叉准备」步骤。
-   *
-   * 流程：在激活路径定位 assistant → undo 该条及之后文件改动 →
-   * setCurrentLeaf 倒回其父 user 消息 → 清快照；不 bump messagesRevision。
-   * renderer 随后以 regenerate 模式 send-message，跳过用户 append，直接流式新回答。
-   */
-  prepareRegenerate(params: { sessionId: string; messageId: string }): WorkspaceState {
-    this.assertNotAgentExecuting()
-    this.clearTier1View()
+  /** 对话分支改变后，清除只属于旧历史的运行上下文。 */
+  conversationBranchChanged(sessionId: string): WorkspaceState {
     const store = this.deps.getSessionStore()
-    const { sessionId, messageId } = params
-    const session = store.load(sessionId)
-    if (!session) {
-      throw new Error(`会话 ${sessionId} 不存在`)
-    }
-
-    const activePath = getSessionActiveMessages(session)
-    const targetIdx = activePath.findIndex(m => m.id === messageId)
-    if (targetIdx === -1) {
-      this.failPathDesync('目标消息不在当前激活路径上')
-    }
-    const target = activePath[targetIdx]!
-    if (target.role !== 'assistant') {
-      throw new Error('重新生成失败：只能重新生成助手消息')
-    }
-    const userParentId = target.parentId
-    if (!userParentId) {
-      throw new Error('重新生成失败：找不到对应的用户消息')
-    }
-    const userOnPath = activePath[targetIdx - 1]
-    if (!userOnPath || userOnPath.id !== userParentId || userOnPath.role !== 'user') {
-      throw new Error('重新生成失败：用户消息链不一致')
-    }
-
-    // 失效化先于 leaf 变更：锚点离开激活路径的派遣通知与接力预约先持久作废
-    const discardedIds = new Set(activePath.slice(targetIdx).map(m => m.id))
-    this.deps.invalidateBranchDelivery?.(sessionId, discardedIds)
-
-    this.revertFileChangesForMessageIds(session, discardedIds)
-
-    store.setCurrentLeaf(sessionId, userParentId)
     store.clearContextSnapshot(sessionId)
     clearReadStateForSession(sessionId)
-
-    this.state = {
-      ...this.state,
-      availableSessions: store.list()
-    }
-    this.broadcast()
-    return this.getState()
+    this.state = { ...this.state, availableSessions: store.list() }
+    const refreshed = store.load(sessionId)
+    if (refreshed) pushContextBreakdownForSession(refreshed, this.deps.getMainWindow, store)
+    return this.bumpMessagesRevision()
   }
 
-  /**
-   * 切换到兄弟分支：LCA undo + forward 重放 + setCurrentLeaf + bump revision。
-   *
-   * @param targetMessageId 翻页器选中的兄弟节点 id（须为当前激活路径上某节点的兄弟）
-   */
   switchBranch(params: { sessionId: string; targetMessageId: string }): WorkspaceState {
     this.assertNotAgentExecuting()
     const store = this.deps.getSessionStore()
     const { sessionId, targetMessageId } = params
     const session = store.load(sessionId)
-    if (!session) {
-      throw new Error(`会话 ${sessionId} 不存在`)
-    }
+    if (!session) throw new Error(`会话 ${sessionId} 不存在`)
 
-    const checkpointRoot = store.getSessionsDir()
-    const allManifests = listManifests(checkpointRoot, session.id)
-
-    const allMessages = ensureMessageParentChain(session.messages)
+    const messages = ensureMessageParentChain(session.messages)
     const activePath = getSessionActiveMessages(session)
-    const childrenIndex = buildChildrenIndex(allMessages)
-
-    const isReachableSibling = activePath.some(m => {
-      const siblings = childrenIndex.get(m.parentId ?? null) ?? []
-      return siblings.some(s => s.id === targetMessageId)
-    })
-    if (!isReachableSibling) {
+    const children = buildChildrenIndex(messages)
+    if (!activePath.some(message => children.get(message.parentId ?? null)?.some(sibling => sibling.id === targetMessageId))) {
       this.failPathDesync('目标不在当前可视分支族内')
     }
 
-    const currentLeaf = resolveCurrentLeafId(allMessages, session.currentLeafId)
-    const targetLeaf = findSubtreeLeaf(allMessages, targetMessageId)
-    let lcaId: string | null = null
-
-    if (currentLeaf && currentLeaf !== targetLeaf) {
-      lcaId = findCommonAncestor(allMessages, currentLeaf, targetLeaf)
-      const currentPath = computeActivePath(allMessages, currentLeaf)
-      const lcaIdx = lcaId ? currentPath.findIndex(m => m.id === lcaId) : -1
-      const toRevertIds = new Set(
-        lcaIdx === -1
-          ? currentPath.map(m => m.id)
-          : currentPath.slice(lcaIdx + 1).map(m => m.id)
-      )
-      // 失效化先于 leaf 变更：锚点离开激活路径的派遣通知与接力预约先持久作废
-      this.deps.invalidateBranchDelivery?.(sessionId, toRevertIds)
-      this.revertFileChangesForMessageIds(session, toRevertIds)
-    }
-
-    // Tier 2：从 LCA 正向重放目标分支 assistant checkpoint
-    const targetPath = computeActivePath(allMessages, targetLeaf)
-    const targetLcaIdx = lcaId ? targetPath.findIndex(m => m.id === lcaId) : -1
-    const forwardAssistantIds = targetPath
-      .slice(targetLcaIdx + 1)
-      .filter(m => m.role === 'assistant')
-      .map(m => m.id)
-
-    let incompleteForwardIds: string[] = []
-    if (forwardAssistantIds.length > 0) {
-      const forwardResult = applyForwardForMessageIds(
-        checkpointRoot,
-        session.workspaceRoot,
-        session.id,
-        forwardAssistantIds,
-        allManifests
-      )
-      incompleteForwardIds = forwardResult.incompleteMessageIds
-    }
-
-    const replayableAssistantIds = forwardAssistantIds.filter(id => {
-      const manifest = allManifests.find(m => m.messageId === id && m.status === 'active')
-      if (!manifest) return false
-      return (
-        manifest.modifiedFiles.length > 0
-        || manifest.createdFiles.length > 0
-        || manifest.deletedFiles.length > 0
-      )
-    })
-
+    const targetLeaf = findSubtreeLeaf(messages, targetMessageId)
+    if (targetLeaf === session.currentLeafId) return this.getState()
+    const nextIds = new Set(computeActivePath(messages, targetLeaf).map(message => message.id))
+    const discardedIds = new Set(activePath.filter(message => !nextIds.has(message.id)).map(message => message.id))
+    this.invalidateConversationBranch(sessionId, discardedIds)
     store.setCurrentLeaf(sessionId, targetLeaf)
-    store.clearContextSnapshot(sessionId)
-    clearReadStateForSession(sessionId)
-
-    this.state = {
-      ...this.state,
-      availableSessions: store.list()
-    }
-
-    // 灰显标记随重放结果重写：未重放完成则列出对应消息，全额重放则清空
-    this.tier1StaleDiffMessageIds = incompleteForwardIds
-
-    const refreshed = store.load(sessionId)
-    if (refreshed) {
-      const branchPos = getBranchPosition(allMessages, targetMessageId)
-      if (incompleteForwardIds.length > 0) {
-        this.tier1BranchContext = {
-          branchIndex: branchPos.index,
-          branchTotal: branchPos.total,
-          staleDiffMessageIds: incompleteForwardIds,
-          partialReplay:
-            incompleteForwardIds.length > 0
-            && incompleteForwardIds.length < replayableAssistantIds.length
-        }
-      } else {
-        this.tier1BranchContext = null
-      }
-      pushContextBreakdownForSession(refreshed, this.deps.getMainWindow, this.deps.getSessionStore())
-    } else {
-      this.tier1BranchContext = null
-    }
-
-    this.messagesRevision++
-    this.broadcast()
-    return this.getState()
-  }
-
-  /**
-   * 编辑用户消息并重发的「分叉准备」步骤。
-   *
-   * 与旧版截断式回退不同：edit-resend 只把激活叶子**倒回分叉点**，旧分支节点原样保留在树里（可在后续阶段切回）。
-   *
-   * 流程：
-   * 1. 在当前激活路径上定位目标，必须是 user 消息。
-   * 2. 文件 undo：恢复「目标消息及其之后」区间内 active checkpoint 的改动。
-   * 3. setCurrentLeaf 倒回目标消息的父节点（分叉点，可能为 null=编辑首条消息）。
-   * 4. 清上下文快照 + readState；广播。
-   *
-   * 关键设计：**不 bump messagesRevision**。随后由 renderer 乐观截断视图 + 复用普通
-   * send-message 流式渲染来驱动 UI；若此处也触发 reload，异步回来的消息会覆盖流式中的新消息。
-   * appendMessage 会在 send 时自动把新用户消息的 parentId 设为分叉点，天然形成兄弟分支。
-   */
-  prepareEditResend(params: { sessionId: string; messageId: string }): WorkspaceState {
-    this.assertNotAgentExecuting()
-    this.clearTier1View()
-    const store = this.deps.getSessionStore()
-    const { sessionId, messageId } = params
-    const session = store.load(sessionId)
-    if (!session) {
-      throw new Error(`会话 ${sessionId} 不存在`)
-    }
-
-    // 1. 在激活路径上定位目标（防 desync：目标必须在当前激活路径上）
-    const activePath = getSessionActiveMessages(session)
-    const targetIdx = activePath.findIndex(m => m.id === messageId)
-    if (targetIdx === -1) {
-      this.failPathDesync('目标消息不在当前激活路径上')
-    }
-    const target = activePath[targetIdx]!
-    if (target.role !== 'user') {
-      throw new Error('编辑重发失败：只能编辑用户消息')
-    }
-
-    // 失效化先于 leaf 变更：锚点离开激活路径的派遣通知与接力预约先持久作废
-    const discardedIds = new Set(activePath.slice(targetIdx).map(m => m.id))
-    this.deps.invalidateBranchDelivery?.(sessionId, discardedIds)
-
-    // 2. 文件 undo：恢复「目标消息及其之后」区间内仍 active 的 checkpoint
-    this.revertFileChangesForMessageIds(session, discardedIds)
-
-    // 3. 倒回 currentLeafId 到分叉点（目标用户消息的父；首条消息时为 null）
-    store.setCurrentLeaf(sessionId, target.parentId)
-    store.clearContextSnapshot(sessionId)
-    clearReadStateForSession(sessionId)
-
-    this.state = {
-      ...this.state,
-      availableSessions: store.list()
-    }
-    // 故意不 bump messagesRevision：见方法注释（避免 reload 覆盖随后的流式消息）
-    this.broadcast()
-    return this.getState()
+    return this.conversationBranchChanged(sessionId)
   }
 
   // ── Diff 审阅操作委托给 DiffReviewService（PRD §5.3） ──

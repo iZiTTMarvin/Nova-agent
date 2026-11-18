@@ -114,12 +114,19 @@
   --watermark-fill: light-dark(#6366f1, #a1a1aa);
   --watermark-opacity: 0.11;
 
-  /* 代码块与语法高亮（冷感对齐） */
-  --code-block-bg: light-dark(#f8f9fa, #1f1f22);
-  --code-block-header-bg: light-dark(#f1f3f5, #18181b);
-  --code-block-border: light-dark(rgba(0, 0, 0, 0.08), #27272a);
+  /* 代码块与语法高亮：深色下沉入比聊天玻璃面更深一阶的暗槽，边框抬高明度差确保边界清晰 */
+  --code-block-bg: light-dark(#f2f4f7, #141417);
+  --code-block-header-bg: light-dark(#e7eaef, #1a1a1f);
+  --code-block-border: light-dark(rgba(0, 0, 0, 0.14), #363640);
   --code-block-text: light-dark(#24292f, #fafafa);
-  --code-block-muted: light-dark(#71717a, #71717a);
+  --code-block-muted: light-dark(#52525b, #a1a1aa);
+
+  /* Markdown 表格：明确外框轮廓、表头底色与行列网格分隔 */
+  --table-bg: light-dark(#ffffff, #19191d);
+  --table-header-bg: light-dark(#f2f4f7, #24242a);
+  --table-border: light-dark(rgba(0, 0, 0, 0.14), #383842);
+  --table-grid: light-dark(rgba(0, 0, 0, 0.09), #2f2f37);
+  --table-row-hover: light-dark(rgba(0, 0, 0, 0.025), rgba(255, 255, 255, 0.03));
   --code-token-plain: light-dark(#24292f, #e4e4e7);
   --code-token-comment: light-dark(#6f7d5a, #71717a);
   --code-token-string: light-dark(#0969da, #7dd3fc);

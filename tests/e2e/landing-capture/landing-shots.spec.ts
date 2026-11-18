@@ -28,7 +28,7 @@ import {
  * 产物写入 landing/assets/shots/。
  */
 const OUT_DIR = path.resolve(__dirname, '../../../landing/assets/shots')
-const CAPSULE = '.session-status-rail:not(.session-status-rail--inspector) .session-status'
+const CAPSULE = '.session-status'
 
 const TIMER_HTML = `<!doctype html>
 <meta charset="utf-8">
@@ -109,20 +109,17 @@ async function prepareStoryWorkspace(): Promise<string> {
 
 async function expandCapsule(nova: NovaHarness): Promise<Locator> {
   const capsule = nova.page.locator(CAPSULE)
-  if ((await capsule.getAttribute('data-expanded')) !== 'true') {
+  if (!(await capsule.isVisible())) {
     await nova.page.getByRole('button', { name: '查看会话状态', exact: true }).click()
-    await expect(capsule).toHaveAttribute('data-expanded', 'true')
+    await expect(capsule).toBeVisible()
   }
   return capsule
 }
 
 async function collapseCapsule(nova: NovaHarness): Promise<void> {
-  const capsule = nova.page.locator(CAPSULE)
-  if ((await capsule.count()) === 0) return
-  if ((await capsule.getAttribute('data-expanded')) === 'true') {
-    await capsule.getByRole('button', { name: '收起浮窗' }).click()
-    await expect(capsule).toHaveAttribute('data-expanded', 'false')
-  }
+  if (!(await nova.page.locator(CAPSULE).isVisible())) return
+  await nova.page.getByRole('button', { name: '收起会话状态', exact: true }).click()
+  await expect(nova.page.locator(CAPSULE)).toHaveCount(0)
 }
 
 function lastUserText(body: Record<string, unknown>): string {
@@ -239,9 +236,8 @@ test('宣传页截图：一句话做出来，再切到学习搞懂它', async ({
   await collapseCapsule(nova)
   await shot(nova, 'dev-04-done')
 
-  const capsule = nova.page.locator(CAPSULE)
-  if ((await capsule.count()) > 0) {
-    await expandCapsule(nova)
+  {
+    const capsule = await expandCapsule(nova)
     await shot(nova, 'dev-05-status')
     const reviewEntry = capsule.getByRole('button', { name: '审阅这轮改动' })
     if (await reviewEntry.isVisible().catch(() => false)) {

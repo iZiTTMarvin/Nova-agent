@@ -43,14 +43,6 @@ function clearDiffProjectionPatch(): Pick<
 }
 
 /** active path 已改变时，同时让此前已发出的 diff IPC 结果失效。 */
-export function resetDiffProjectionForBranchChange(): Pick<
-  DiffStateFields,
-  'messageDiffs' | 'loadingDiffs' | 'loadingDiffPlaceholders'
-> {
-  invalidateDiffGeneration()
-  return clearDiffProjectionPatch()
-}
-
 /** 把单条 diff 文件标记为某个 review 状态（若该文件尚未进入 diffs 列表则先追加占位）。 */
 function applyDiffReviewStatus(
   cache: MessageDiffCache,

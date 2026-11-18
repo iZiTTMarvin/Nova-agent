@@ -32,14 +32,12 @@ function makeWorkspaceState(overrides: Partial<{
   currentMode: 'plan' | 'default' | 'pilot'
   availableSessions: Array<{ id: string; workspaceRoot: string; mode: 'plan' | 'default' | 'pilot'; createdAt: number; updatedAt: number; messageCount: number }>
   messagesRevision: number
-  tier1BranchContext: null
 }> = {}): {
   currentSessionId: string | null
   currentProjectPath: string | null
   currentMode: 'plan' | 'default' | 'pilot'
   availableSessions: Array<{ id: string; workspaceRoot: string; mode: 'plan' | 'default' | 'pilot'; createdAt: number; updatedAt: number; messageCount: number }>
   messagesRevision: number
-  tier1BranchContext: null
 } {
   return {
     currentSessionId: null,
@@ -47,13 +45,13 @@ function makeWorkspaceState(overrides: Partial<{
     currentMode: 'default',
     availableSessions: [],
     messagesRevision: 0,
-    tier1BranchContext: null,
     ...overrides
   }
 }
 
 describe('useChatStore Zustand Store', () => {
   beforeEach(() => {
+    mockInvoke.mockReset()
     vi.clearAllMocks()
 
     // 默认处理 run:* IPC，避免 dispatcher/pullSnapshot 吞掉用例里的 mockResolvedValueOnce
@@ -316,6 +314,7 @@ describe('useChatStore Zustand Store', () => {
   })
 
   it('切换分支后重新加载会话时应复用同一套工具结果恢复逻辑', async () => {
+    useChatStore.setState({ currentSessionId: 'sess_1' })
     mockInvoke
       .mockResolvedValueOnce(makeWorkspaceState({ currentSessionId: 'sess_1', currentMode: 'pilot', messagesRevision: 1 }))
       .mockResolvedValueOnce({
@@ -402,59 +401,7 @@ describe('useChatStore Zustand Store', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
 
     expect(mockInvoke).toHaveBeenCalledWith('load-session', { sessionId: 'sess_rev' })
-    expect(useChatStore.getState().messages).toHaveLength(1)
-    expect(useChatStore.getState().messages[0].id).toBe('u1')
-  })
-
-  it('editResend 应先分叉准备再发送新内容', async () => {
-    useWorkspaceStore.setState({
-      currentSessionId: 'sess_edit',
-      currentProjectPath: '/project/root',
-      currentMode: 'default',
-      availableSessions: [],
-      initialized: true
-    })
-    useSettingsStore.setState({
-      currentProject: '/project/root'
-    })
-    useChatStore.setState({
-      currentSessionId: 'sess_edit',
-      messages: [
-        { id: 'u1', sessionId: 'sess_edit', role: 'user', content: '你好', timestamp: 1, _revision: 0 },
-        { id: 'a1', sessionId: 'sess_edit', role: 'assistant', content: '嗨', timestamp: 2, _revision: 0 }
-      ],
-      messageIndexById: { u1: 0, a1: 1 }
-    })
-    useChatStore.setState({ lastMessagesRevision: 0 })
-
-    mockInvoke.mockImplementation(async (channel: string) => {
-      if (channel === 'workspace:edit-resend') {
-        return makeWorkspaceState({ currentSessionId: 'sess_edit', messagesRevision: 0 })
-      }
-      if (channel === 'send-message') return { accepted: true }
-      return undefined
-    })
-
-    await useChatStore.getState().editResend('sess_edit', 'u1', '你好呀')
-
-    expect(mockInvoke).toHaveBeenCalledWith('workspace:edit-resend', {
-      sessionId: 'sess_edit',
-      messageId: 'u1'
-    })
-    const sendCall = mockInvoke.mock.calls.find(c => c[0] === 'send-message')
-    expect(sendCall).toBeDefined()
-    expect(sendCall![1]).toEqual(expect.objectContaining({
-      sessionId: 'sess_edit',
-      content: '你好呀',
-      userMessageId: expect.stringMatching(/^msg_\d+_user$/)
-    }))
-    // 乐观截断后 sendMessage 会追加新用户消息
-    const after = useChatStore.getState()
-    expect(after.messages).toHaveLength(1)
-    expect(after.messages[0].content).toBe('你好呀')
-    expect(after.messages[0].role).toBe('user')
-    // IPC 携带的 userMessageId 须与界面乐观消息 id 一致
-    expect((sendCall![1] as { userMessageId?: string }).userMessageId).toBe(after.messages[0].id)
+    expect(useChatStore.getState().messages.map(message => message.id)).toEqual(['u1'])
   })
 
   it('sendMessage 应向主进程传递与乐观 UI 相同的 userMessageId', async () => {
@@ -506,7 +453,7 @@ describe('useChatStore Zustand Store', () => {
     expect(useChatStore.getState().messages[0]?.role).toBe('user')
   })
 
-  it('regenerateAssistant 应先分叉准备再以 regenerate 模式发送', async () => {
+  it('重新生成携带目标消息提交，历史由主进程发布', async () => {
     useWorkspaceStore.setState({
       currentSessionId: 'sess_regen',
       currentProjectPath: '/project/root',
@@ -527,115 +474,20 @@ describe('useChatStore Zustand Store', () => {
     })
 
     mockInvoke.mockImplementation(async (channel: string) => {
-      if (channel === 'workspace:regenerate') {
-        return makeWorkspaceState({ currentSessionId: 'sess_regen', messagesRevision: 0 })
-      }
       if (channel === 'send-message') return { accepted: true }
       return undefined
     })
 
     await useChatStore.getState().regenerateAssistant('sess_regen', 'a1')
 
-    expect(mockInvoke).toHaveBeenCalledWith('workspace:regenerate', {
-      sessionId: 'sess_regen',
-      messageId: 'a1'
-    })
     const sendCall = mockInvoke.mock.calls.find(c => c[0] === 'send-message')
     expect(sendCall).toBeDefined()
     expect(sendCall![1]).toEqual(expect.objectContaining({
       sessionId: 'sess_regen',
       content: '',
-      regenerate: true
+      branch: { kind: 'regenerate', messageId: 'a1' }
     }))
-    expect(useChatStore.getState().messages).toHaveLength(1)
-    expect(useChatStore.getState().messages[0].id).toBe('u1')
-  })
-
-  it('finishBranchMetaRefresh 应在 pending 时 bump revision 并触发 load-session', async () => {
-    useWorkspaceStore.setState({
-      currentSessionId: 'sess_branch',
-      currentProjectPath: '/project/root',
-      currentMode: 'default',
-      availableSessions: [],
-      initialized: true
-    })
-    useChatStore.setState({
-      currentSessionId: 'sess_branch',
-      lastMessagesRevision: 0,
-      pendingBranchMetaReload: true,
-      messages: [{ id: 'u1', sessionId: 'sess_branch', role: 'user', content: 'x', timestamp: 1, _revision: 0 }],
-      messageIndexById: { u1: 0 }
-    })
-
-    // 逐 channel 路由：dispatcher 还会发出 codeindex 等旁路拉取，once 队列会被其抢先消费
-    mockInvoke.mockReset()
-    mockInvoke.mockImplementation(async (channel: string) => {
-      if (channel === 'workspace:bump-messages-revision') {
-        return makeWorkspaceState({ currentSessionId: 'sess_branch', messagesRevision: 1 })
-      }
-      if (channel === 'load-session') {
-        return {
-          id: 'sess_branch',
-          messages: [
-            { id: 'u1', sessionId: 'sess_branch', role: 'user', content: 'x', timestamp: 1, branch: { index: 1, total: 2, siblingIds: ['u1', 'u2'] } }
-          ],
-          hasMoreMessagesAbove: false
-        }
-      }
-      return undefined
-    })
-
-    await useChatStore.getState().finishBranchMetaRefresh()
-
-    expect(mockInvoke).toHaveBeenCalledWith('workspace:bump-messages-revision')
-    expect(useChatStore.getState().pendingBranchMetaReload).toBe(false)
-    expect(useChatStore.getState().lastMessagesRevision).toBe(1)
-    await vi.waitFor(() => {
-      expect(useChatStore.getState().messages[0]?.branch?.total).toBe(2)
-    })
-  })
-
-  it('editResend send 失败时应 await finishBranchMetaRefresh 对齐主进程', async () => {
-    useWorkspaceStore.setState({
-      currentSessionId: 'sess_fail',
-      currentProjectPath: '/project/root',
-      currentMode: 'default',
-      availableSessions: [],
-      initialized: true
-    })
-    useChatStore.setState({
-      currentSessionId: 'sess_fail',
-      lastMessagesRevision: 0,
-      messages: [
-        { id: 'u1', sessionId: 'sess_fail', role: 'user', content: '你好', timestamp: 1, _revision: 0 },
-        { id: 'a1', sessionId: 'sess_fail', role: 'assistant', content: '嗨', timestamp: 2, _revision: 0 }
-      ],
-      messageIndexById: { u1: 0, a1: 1 }
-    })
-
-    // 按 channel 路由，避免 run:get-snapshot 抢走 once 队列
-    mockInvoke.mockImplementation(async (channel: string) => {
-      if (channel === 'run:get-snapshot') return { snapshot: null, waitingSessions: [] }
-      if (channel === 'run:list-waiting-sessions') return { waitingSessions: [] }
-      if (channel === 'workspace:edit-resend') {
-        return makeWorkspaceState({ currentSessionId: 'sess_fail', messagesRevision: 0 })
-      }
-      if (channel === 'send-message') throw new Error('send failed')
-      if (channel === 'workspace:bump-messages-revision') {
-        return makeWorkspaceState({ currentSessionId: 'sess_fail', messagesRevision: 1 })
-      }
-      if (channel === 'load-session') {
-        return { id: 'sess_fail', messages: [], hasMoreMessagesAbove: false }
-      }
-      return undefined
-    })
-
-    await useChatStore.getState().editResend('sess_fail', 'u1', '你好呀')
-
-    expect(mockInvoke).toHaveBeenCalledWith('workspace:bump-messages-revision')
-    expect(useChatStore.getState().pendingBranchMetaReload).toBe(false)
-    expect(useChatStore.getState().branchForkInProgress).toBe(false)
-    expect(useChatStore.getState().sendInFlight).toBe(false)
+    expect(useChatStore.getState().messages.map(message => message.id)).toEqual(['u1', 'a1'])
   })
 
   it('loadMessageDiffs 应缓存 diff 与审查状态', async () => {

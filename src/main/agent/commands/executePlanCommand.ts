@@ -9,10 +9,11 @@ interface ExecutePlanCommandParams {
   sessionId: string
   content: string
   userMessageId?: string
+  branchParent?: { parentId: string | null; activeCount: number }
 }
 
-function appendMessage(sessionId: string, message: SessionMessageAppend): void {
-  const result = getSessionStore().appendMessageFast(sessionId, message)
+function appendMessage(sessionId: string, message: SessionMessageAppend, branchParent?: ExecutePlanCommandParams['branchParent']): void {
+  const result = getSessionStore().appendMessageFast(sessionId, message, branchParent)
   if (!result.ok) throw new Error(`命令消息写入失败: ${result.error}`)
 }
 
@@ -38,7 +39,7 @@ export function executePlanCommand(
     role: 'user',
     content: params.content,
     timestamp
-  })
+  }, params.branchParent)
   appendMessage(params.sessionId, {
     id: `${userMessageId}_assistant`,
     role: 'assistant',
@@ -55,7 +56,7 @@ export function executePlanCommand(
     )
     workspace.refreshAvailableSessions()
   }
-  workspace.bumpMessagesRevision()
+  if (!params.branchParent) workspace.bumpMessagesRevision()
 
   return { accepted: true, completion: { commandName: 'plan' } }
 }

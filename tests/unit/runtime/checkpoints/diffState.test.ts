@@ -3,6 +3,7 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { buildMessageDiffState } from '../../../../src/runtime/checkpoints/diffState'
+import { CheckpointManager } from '../../../../src/runtime/checkpoints/CheckpointManager'
 import { writeManifest, getFilesDir } from '../../../../src/runtime/checkpoints/manifest'
 import type { CheckpointManifest } from '../../../../src/runtime/checkpoints/types'
 import { digestFileBytes } from '../../../../src/runtime/checkpoints/fileDigest'
@@ -120,5 +121,47 @@ describe('buildMessageDiffState', () => {
 
     expect(result.diffs.map(diff => diff.filePath)).toEqual(['changed.ts', 'rejected.ts'])
     expect(result.reviews).toEqual({ 'rejected.ts': 'rejected' })
+  })
+
+  it('工作区同名路径变为目录时不抛 EISDIR，继续返回同轮正常文件 diff', () => {
+    const messageId = 'msg_dir_collision'
+    fs.mkdirSync(path.join(workspaceRoot, 'DATA'), { recursive: true })
+    writeWorkspaceFile('out.txt', 'hello\n')
+    writeManifest(checkpointRoot, {
+      sessionId,
+      messageId,
+      workspaceRoot,
+      createdFiles: ['DATA', 'out.txt'],
+      modifiedFiles: [],
+      deletedFiles: [],
+      status: 'active',
+      createdAt: Date.now()
+    })
+
+    const result = buildMessageDiffState(checkpointRoot, workspaceRoot, sessionId, messageId)
+    expect(result.diffs.map(diff => diff.filePath)).toEqual(['out.txt'])
+  })
+
+  it('同一消息内先新建再由 bash 删除的临时文件不再残留在 createdFiles，且路径转目录时 endMessage 不报错', () => {
+    const manager = new CheckpointManager({
+      checkpointDir: checkpointRoot,
+      sessionId,
+      workspaceRoot
+    })
+    manager.beginMessage('msg_temp_cleanup')
+    const tempPath = path.join(workspaceRoot, 'DATA')
+    manager.backupBeforeWrite(tempPath, true)
+    fs.writeFileSync(tempPath, 'temp', 'utf8')
+    fs.unlinkSync(tempPath)
+    manager.recordBashChange(tempPath, Buffer.from('temp'), false, true)
+
+    const outPath = path.join(workspaceRoot, 'out.txt')
+    manager.backupBeforeWrite(outPath, true)
+    fs.writeFileSync(outPath, 'final\n', 'utf8')
+    fs.mkdirSync(tempPath, { recursive: true })
+
+    expect(() => manager.endMessage()).not.toThrow()
+    const manifest = manager.getManifest('msg_temp_cleanup')
+    expect(manifest?.createdFiles).toEqual(['out.txt'])
   })
 })

@@ -192,7 +192,10 @@ describe('MarkdownRenderer GFM 全文渲染（Astryx 内核接管后）', () => 
   it('标题/表格/任务列表/引用/代码块在终态路径全部落 DOM', () => {
     const tree = renderDom(<MarkdownRenderer content={GFM_DOC} />)
     expect(tree.container.querySelector('h2')).not.toBeNull()
-    expect(tree.container.querySelector('table')).not.toBeNull()
+    expect(tree.container.querySelector('.astryx-table-scroll-wrapper')).not.toBeNull()
+    expect(tree.container.querySelector('table.astryx-table')).not.toBeNull()
+    expect(tree.container.querySelectorAll('th.astryx-table-header-cell').length).toBe(2)
+    expect(tree.container.querySelectorAll('td.astryx-table-cell').length).toBe(2)
     const checkboxes = tree.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
     expect(checkboxes.length).toBe(2)
     expect(checkboxes[0]?.checked).toBe(true)

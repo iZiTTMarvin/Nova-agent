@@ -126,13 +126,11 @@ export const WORKSPACE_OPEN_ACTIVE_PLAN = 'workspace:open-active-plan' as const
 /** 在系统文件管理器中打开指定目录（项目根目录） */
 export const WORKSPACE_OPEN_DIRECTORY = 'workspace:open-directory' as const
 /** 重新生成助手消息（分叉准备：undo 文件 + 倒回 currentLeafId 到父 user） */
-export const WORKSPACE_REGENERATE = 'workspace:regenerate' as const
 /** 切换兄弟分支（LCA 文件 undo + setCurrentLeaf） */
 export const WORKSPACE_SWITCH_BRANCH = 'workspace:switch-branch' as const
 /** 递增 messagesRevision，触发 renderer 同会话重拉（分叉完成补 branch 元信息 / desync 纠正） */
 export const WORKSPACE_BUMP_MESSAGES_REVISION = 'workspace:bump-messages-revision' as const
 /** 编辑用户消息并重发（分叉准备：undo 文件 + 倒回 currentLeafId 到分叉点） */
-export const WORKSPACE_EDIT_RESEND = 'workspace:edit-resend' as const
 /** 使用 Nova 默认工作区（未选项目时的固定目录），自动创建会话 */
 export const WORKSPACE_SELECT_DEFAULT = 'workspace:select-default' as const
 // ── Git 上下文（Composer 分支 chip） ──────────────────────

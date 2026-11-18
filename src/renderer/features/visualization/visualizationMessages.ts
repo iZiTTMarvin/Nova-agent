@@ -3,6 +3,7 @@
  * 这里的 submitVisualizationMessage 是开发对话的默认实现：运行中排队，空闲时直接发送。
  */
 import { useChatStore } from '../../stores/useChatStore'
+import { enqueueFollowUp } from '../chat/SteeringQueuePanel'
 import { selectSessionIsRunning, useRunStore } from '../../stores/useRunStore'
 
 const MAX_REPORTED_ERRORS = 5
@@ -41,13 +42,15 @@ export function formatVisualizationRepairMessage(title: string, errors: readonly
 
 export const submitVisualizationMessage: VisualizationMessageSubmitter = async text => {
   const chat = useChatStore.getState()
-  if (selectSessionIsRunning(useRunStore.getState(), chat.currentSessionId) || chat.sendInFlight) {
-    chat.enqueuePendingMessage(text, [])
+  const sessionId = chat.currentSessionId
+  if (!sessionId) return { status: 'blocked', notice: '请先选择会话' }
+  try {
+    if (!selectSessionIsRunning(useRunStore.getState(), sessionId) && !chat.sendInFlight) {
+      if (await chat.sendMessage(text)) return { status: 'sent' }
+    }
+    await enqueueFollowUp(sessionId, text)
     return { status: 'queued' }
+  } catch (error) {
+    return { status: 'blocked', notice: error instanceof Error ? error.message : String(error) }
   }
-  // 发送守卫拦截（如分叉准备窗口）时转入排队，交互不会无声丢失
-  const accepted = await chat.sendMessage(text)
-  if (accepted) return { status: 'sent' }
-  useChatStore.getState().enqueuePendingMessage(text, [])
-  return { status: 'queued' }
 }

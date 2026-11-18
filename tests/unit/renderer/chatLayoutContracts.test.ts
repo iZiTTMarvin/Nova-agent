@@ -55,11 +55,8 @@ describe('chat panel layout contracts', () => {
     expect(flowInner).toMatch(/max-width:\s*var\(--chat-content-max-width\)/)
     expect(flowInner).toMatch(/margin-inline:\s*auto/)
     expect(flowInner).toMatch(/background-color:\s*var\(--surface-glass\)/)
-    expect(flowInner).toMatch(/--status-shift:\s*round\(\s*nearest,[\s\S]*?1px\s*\)/)
     expect(flowInner).toMatch(/isolation:\s*isolate/)
     expect(flowInner).not.toMatch(/transform:/)
-    const shiftedFlowInner = rule('.chat-workspace:has(.session-status-rail[data-expanded="true"]) .chat-messages__flow-inner')
-    expect(shiftedFlowInner).toMatch(/transform:\s*translate3d\(calc\(-1\s*\*\s*var\(--status-shift,\s*0px\)\),\s*0,\s*0\)/)
     expect(flowInner).not.toMatch(/transition:[\s\S]*?max-width/)
 
     const virtualList = rule('.chat-messages__virtual')
@@ -69,13 +66,11 @@ describe('chat panel layout contracts', () => {
     const composerInner = rule('.chat-panel__composer-inner')
     expect(composerInner).toMatch(/max-width:\s*var\(--chat-content-max-width\)/)
     expect(composerInner).toMatch(/margin-inline:\s*auto/)
-    expect(composerInner).toMatch(/--status-shift:\s*round\(\s*nearest,[\s\S]*?1px\s*\)/)
-    expect(composerInner).toMatch(/transform:\s*translate3d\(calc\(-1\s*\*\s*var\(--status-shift,\s*0px\)\),\s*0,\s*0\)/)
     expect(composerInner).not.toMatch(/transition:[\s\S]*?max-width/)
 
-    const tier1Notice = rule('.chat-tier1-notice')
-    expect(tier1Notice).toMatch(/max-width:\s*var\(--chat-content-max-width\)/)
-    expect(tier1Notice).toMatch(/margin-inline:\s*auto/)
+    const memoryNotice = rule('.chat-memory-notice')
+    expect(memoryNotice).toMatch(/max-width:\s*var\(--chat-content-max-width\)/)
+    expect(memoryNotice).toMatch(/margin-inline:\s*auto/)
   })
 
   it('keeps reading columns responsive without hard width freezes', () => {
@@ -95,9 +90,6 @@ describe('chat panel layout contracts', () => {
     expect(handle).toMatch(/cursor:\s*col-resize/)
     // 右缘锚定阅读柱左缘外侧；柱宽变量变化时手柄位置跟随
     expect(handle).toMatch(/right:\s*calc\(50%\s*\+\s*var\(--chat-content-max-width\)\s*\/\s*2/)
-    // 悬浮状态面板把柱左移时手柄用同一 --status-shift 公式跟随
-    expect(handle).toMatch(/--status-shift:\s*round\(\s*nearest,[\s\S]*?1px\s*\)/)
-    expect(handle).toMatch(/transform:\s*translate3d\(calc\(-1\s*\*\s*var\(--status-shift,\s*0px\)\),\s*0,\s*0\)/)
     // 热区自身不可见；可见部分是指针 Y 处的渐隐指示条，只在 hover/拖拽中出现
     expect(handle).not.toMatch(/background:\s*var\(--color-overlay-hover\)/)
     const indicator = rule('.chat-width-handle::after')

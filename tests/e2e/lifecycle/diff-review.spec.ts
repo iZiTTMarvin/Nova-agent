@@ -2,6 +2,46 @@ import { expect, test } from '../fixtures/nova'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
+test('旧分支的回退保留另一条分支写入的文件', async ({ nova }) => {
+  await nova.createSession('default')
+  const relPath = 'branch-review.txt'
+  const target = path.join(nova.workspacePath, relPath)
+  await writeFile(target, 'BASELINE\n')
+
+  for (const [content, answer] of [
+    ['OLDER_BRANCH\n', 'OLDER_BRANCH_RESPONSE'],
+    ['NEWER_BRANCH\n', 'NEWER_BRANCH_RESPONSE']
+  ] as const) {
+    nova.provider.enqueue(
+      { kind: 'tool', name: 'write', arguments: { path: relPath, content } },
+      { kind: 'text', text: answer }
+    )
+    if (answer === 'OLDER_BRANCH_RESPONSE') {
+      await nova.sendPrompt('修改 branch-review.txt')
+    } else {
+      await nova.page.getByRole('button', { name: '重新生成此回答', exact: true }).click()
+    }
+    await expect(nova.page.getByText(answer, { exact: true })).toBeVisible()
+    await nova.waitUntilIdle()
+  }
+
+  await nova.page.getByRole('button', { name: '上一条分支', exact: true }).click()
+  await expect(nova.page.getByText('OLDER_BRANCH_RESPONSE', { exact: true })).toBeVisible()
+  await nova.page.getByRole('button', { name: '查看会话状态', exact: true }).click()
+  await nova.page.getByRole('button', { name: '审阅这轮改动' }).click()
+  const filePanel = nova.page.locator('.inspector-review__file-item').filter({ hasText: relPath })
+  await filePanel.getByRole('button', { name: '回退', exact: true }).click()
+  await expect(nova.page.getByRole('alert').filter({ hasText: '与这轮结束时的版本不一致' })).toBeVisible()
+  expect(await readFile(target, 'utf8')).toBe('NEWER_BRANCH\n')
+
+  await nova.page.getByRole('button', { name: '下一条分支', exact: true }).click()
+  await expect(nova.page.getByText('NEWER_BRANCH_RESPONSE', { exact: true })).toBeVisible()
+  await nova.page.getByRole('button', { name: '查看会话状态', exact: true }).click()
+  await nova.page.getByRole('button', { name: '审阅这轮改动' }).click()
+  await filePanel.getByRole('button', { name: '回退', exact: true }).click()
+  await expect.poll(() => readFile(target, 'utf8')).toBe('OLDER_BRANCH\n')
+})
+
 /**
  * 拒绝改动与用户后续编辑冲突时的保护链路：
  * agent 写文件 → 用户在外部又改 → 点拒绝 → 摘要不一致，UI 提示且文件不被覆盖；
@@ -29,6 +69,7 @@ test('查看 diff 后文件又被修改时拒绝被拦下，刷新后可正常�
   await nova.waitUntilIdle()
   expect(await readFile(target, 'utf8')).toBe('AGENT_EDITED\n')
 
+  await nova.page.getByRole('button', { name: '查看会话状态', exact: true }).click()
   await nova.page.getByRole('button', { name: '审阅这轮改动' }).click()
   const filePanel = nova.page.locator('.inspector-review__file-item').filter({ hasText: relPath })
   await expect(filePanel).toBeVisible()
@@ -64,11 +105,13 @@ test('取消 bash 后只展示真实改动，重载与拒绝仍保留正确文�
   await expect.poll(async () => readFile(target, 'utf8')).toBe('AGENT_EDITED\n')
   await nova.page.getByRole('button', { name: '中断生成' }).click()
   await nova.waitUntilIdle()
+  await nova.page.getByRole('button', { name: '查看会话状态', exact: true }).click()
   await nova.page.getByRole('button', { name: '审阅这轮改动' }).click()
   await expect(nova.page.locator('.inspector-review__file-item').filter({ hasText: 'changed.txt' })).toBeVisible()
   await expect(nova.page.locator('.inspector-review__file-item').filter({ hasText: 'untouched.txt' })).toHaveCount(0)
 
   await nova.page.reload()
+  await nova.page.getByRole('button', { name: '查看会话状态', exact: true }).click()
   await nova.page.getByRole('button', { name: '审阅这轮改动' }).click()
   const filePanel = nova.page.locator('.inspector-review__file-item').filter({ hasText: 'changed.txt' })
   await expect(filePanel).toBeVisible()

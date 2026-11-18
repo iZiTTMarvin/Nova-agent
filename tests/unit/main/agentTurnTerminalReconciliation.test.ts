@@ -82,7 +82,7 @@ vi.mock('../../../src/main/services/SubagentDeliveryCoordinatorHost', () => ({
 }))
 
 vi.mock('../../../src/main/services/WorkspaceService', () => ({
-  getWorkspaceService: () => ({ refreshAvailableSessions: vi.fn(), setMode: vi.fn() })
+  getWorkspaceService: () => ({ refreshAvailableSessions: vi.fn(), setMode: vi.fn(), getState: () => ({ currentSessionId: 'sess-1' }), bumpMessagesRevision: vi.fn() })
 }))
 
 vi.mock('../../../src/main/services/MemoryConsolidationHost', () => ({

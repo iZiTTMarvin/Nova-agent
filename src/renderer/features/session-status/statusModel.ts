@@ -53,11 +53,3 @@ export function buildStatusDiffTurns(
   }
   return turns.reverse()
 }
-
-export const STATUS_RAIL_WIDTH = 0
-export const STATUS_RAIL_COMPACT_WIDTH = 0
-export const STATUS_WIDE_MIN_WIDTH = 680
-
-export function statusRailWidth(_workspaceWidth: number, _inspectorOpen: boolean, _hasRail: boolean): number {
-  return 0
-}

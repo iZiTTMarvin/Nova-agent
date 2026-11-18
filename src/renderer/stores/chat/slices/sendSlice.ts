@@ -1,20 +1,18 @@
 import { selectSessionIsRunning, useRunStore } from '../../useRunStore'
 import type { MessageBlock } from '../../../../shared/session/types'
 import type { ExtendedMessage } from '../types'
-import { MAX_PENDING_MESSAGES } from '../constants'
-import { commitMessageList, dispatchNextPendingMessage, setRollbackErrorPatch } from '../internal'
-import { slashRejectionText } from '../../../lib/slashRejection'
+import { commitMessageList } from '../internal'
+import { slashRejectionText } from '../../../../shared/commands/slashRejection'
 import type { ChatSliceCreator, SendSliceState } from '../types'
 
-export function initialSendState(): Pick<SendSliceState, 'sendInFlight' | 'sendRequestId' | 'pendingUserMessages'> {
-  return { sendInFlight: false, sendRequestId: null, pendingUserMessages: [] }
+export function initialSendState(): Pick<SendSliceState, 'sendInFlight' | 'sendRequestId'> {
+  return { sendInFlight: false, sendRequestId: null }
 }
 
 /**
- * 切会话时丢弃发送中标记与 steering 队列：挂起消息属于旧会话语境，
- * 不得跨会话自动派发。
+ * 切会话时清除当前发送请求的投影。
  */
-export function resetSendOnSessionSwitch(): Pick<SendSliceState, 'sendInFlight' | 'sendRequestId' | 'pendingUserMessages'> {
+export function resetSendOnSessionSwitch(): Pick<SendSliceState, 'sendInFlight' | 'sendRequestId'> {
   return initialSendState()
 }
 
@@ -24,12 +22,7 @@ export const createSendSlice: ChatSliceCreator<SendSliceState> = (set, get) => (
   sendMessage: async (content, images, options): Promise<boolean> => {
     const { currentSessionId, sendInFlight, branchForkInProgress } = get()
     if (selectSessionIsRunning(useRunStore.getState(), currentSessionId) || sendInFlight) return false
-    // 分叉准备窗口（prepare → send 两段 IPC 之间）锁住普通发送，避免乐观截断覆盖
-    // 刚追加的用户消息；editResend 自身的延续发送（带 rollbackSnapshot）在此窗口放行
-    if (branchForkInProgress && !options?.rollbackSnapshot) return false
-
-    // 新发消息会改变工作区语义，退出 Tier 1「仅对话历史」视图
-    set({ tier1BranchContext: null })
+    if (branchForkInProgress) return false
 
     // project 路径统一从 workspace store 读取（单一事实源）
     const { useWorkspaceStore } = await import('../../useWorkspaceStore')
@@ -37,7 +30,7 @@ export const createSendSlice: ChatSliceCreator<SendSliceState> = (set, get) => (
     if (!currentProject) return false
     const latest = get()
     if (latest.currentSessionId !== currentSessionId || selectSessionIsRunning(useRunStore.getState(), currentSessionId) || latest.sendInFlight) return false
-    if (latest.branchForkInProgress && !options?.rollbackSnapshot) return false
+    if (latest.branchForkInProgress) return false
 
     const activeSessionId = currentSessionId || 'session_default'
     const requestId = crypto.randomUUID()
@@ -98,22 +91,17 @@ export const createSendSlice: ChatSliceCreator<SendSliceState> = (set, get) => (
       })
       if (!isCurrentRequest()) return true
       if (!result.accepted) {
-        // 本地拒绝：输入未落盘。普通发送移除乐观用户消息、恢复草稿，
-        // 错误消息跳过对账直接展示（无落盘就无可对账的新状态）；
-        // 分叉延续发送仍抛给快照回滚统一路径。
-        if (!options?.rollbackSnapshot) {
-          set(state => ({
-            ...commitMessageList(state, {
-              nextMessages: state.messages.filter(m => m.id !== userMsg.id),
-              skipWindowTrim: true
-            })
-          }))
-          options?.onRejected?.(content)
-          set({ sendInFlight: false, activeAgentSessionId: null })
-          await get().handleError('msg_err_' + Date.now(), slashRejectionText(result.rejection), { skipReconcile: true })
-          return true
-        }
-        throw new Error(slashRejectionText(result.rejection))
+        set(state => ({
+          ...commitMessageList(state, {
+            nextMessages: state.messages.filter(message => message.id !== userMsg.id),
+            skipWindowTrim: true
+          }),
+          sendInFlight: false,
+          activeAgentSessionId: null
+        }))
+        options?.onRejected?.(content)
+        await get().handleError('msg_err_' + Date.now(), slashRejectionText(result.rejection), { skipReconcile: true })
+        return true
       }
       if (result.completion) {
         // 本地命令已完成，持久化消息由 messagesRevision 广播刷新，不等待 Agent 轮次。
@@ -124,28 +112,6 @@ export const createSendSlice: ChatSliceCreator<SendSliceState> = (set, get) => (
       if (isCurrentRequest()) set({ sendInFlight: false })
     } catch (err) {
       if (!isCurrentRequest()) return true
-      if (options?.rollbackSnapshot) {
-        set({
-          ...commitMessageList(get(), {
-            nextMessages: options.rollbackSnapshot.messages,
-            nextIndex: options.rollbackSnapshot.messageIndexById,
-            skipWindowTrim: true
-          }),
-          sendInFlight: false,
-          activeAgentSessionId: null,
-          branchForkInProgress: false,
-          pendingBranchMetaReload: false
-        })
-        try {
-          const { useWorkspaceStore } = await import('../../useWorkspaceStore')
-          await useWorkspaceStore.getState().bumpMessagesRevision()
-        } catch (reloadErr) {
-          console.error('[sendMessage] 回滚后重载会话失败:', reloadErr)
-        }
-        if (!isCurrentRequest()) return true
-        set(state => setRollbackErrorPatch(state, userMsg.id, (err as Error).message))
-        return true
-      }
       const selected = get().sessions.find(session => session.id === activeSessionId)
       if (selected?.kind === 'primary' && selected.isDraft) {
         try {
@@ -171,42 +137,5 @@ export const createSendSlice: ChatSliceCreator<SendSliceState> = (set, get) => (
       if (isCurrentRequest()) set({ sendRequestId: null })
     }
     return true
-  },
-
-  enqueuePendingMessage: (text, images) => {
-    set(state => {
-      // 防止用户疯狂输入导致队列无限增长。超过上限时丢弃最早的项。
-      if (state.pendingUserMessages.length >= MAX_PENDING_MESSAGES) {
-        const dropped = state.pendingUserMessages.length - MAX_PENDING_MESSAGES + 1
-        console.warn(`[enqueuePendingMessage] 队列已满（${MAX_PENDING_MESSAGES}），丢弃最早的 ${dropped} 条`)
-        return {
-          pendingUserMessages: [
-            ...state.pendingUserMessages.slice(dropped),
-            {
-              text,
-              images: [...images]
-            }
-          ]
-        }
-      }
-      return {
-        pendingUserMessages: [
-          ...state.pendingUserMessages,
-          { text, images: [...images] }
-        ]
-      }
-    })
-  },
-
-  sendNextPendingMessage: () => dispatchNextPendingMessage({ getState: get, setState: set }),
-
-  removePendingMessage: (index) => {
-    set(state => ({
-      pendingUserMessages: state.pendingUserMessages.filter((_, i) => i !== index)
-    }))
-  },
-
-  clearPendingMessages: () => {
-    set({ pendingUserMessages: [] })
   }
 })

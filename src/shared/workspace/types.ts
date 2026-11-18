@@ -48,29 +48,10 @@ export interface WorkspaceState {
    * Tier 1 切分支后的视图上下文：工作区停在 LCA，仅展示对话历史。
    * 非切分支操作为 null。
    */
-  tier1BranchContext: Tier1BranchContext | null
-  /**
-   * Tier 1/2 切分支后未重放消息的 diff 灰显标记（安全禁用），与可关闭的横幅
-   * tier1BranchContext 解耦：横幅可被用户关闭或随 bump 隐式消失，灰显标记必须
-   * 保留到真正重放（成功切到全额重放的分支）或离开会话才清除。
-   */
-  tier1StaleDiffMessageIds: string[]
+
 }
 
 /** Tier 1 分支视图：磁盘未重放目标分支的文件改动 */
-export interface Tier1BranchContext {
-  /** 当前激活路径上翻页器序号（1-based） */
-  branchIndex: number
-  branchTotal: number
-  /**
-   * Tier 1/2 切分支后的 diff 灰显列表：forward 重放未完成时，对应 assistant 消息的 diff 仅作历史展示。
-   * partialReplay=true 表示部分消息已成功重放，仅灰显未完成项。
-   */
-  staleDiffMessageIds: string[]
-  /** true=部分 forward 重放成功；false=全部未能重放（Tier 1 回退） */
-  partialReplay?: boolean
-}
-
 /** 选择项目操作的参数（预留扩展） */
 export interface SelectProjectParams {
   /** 强制指定路径；为空时由主进程弹文件夹选择对话框 */

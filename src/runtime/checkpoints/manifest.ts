@@ -37,7 +37,7 @@ export function getFilesDir(
   return join(getCheckpointDir(checkpointRoot, sessionId, messageId), 'files')
 }
 
-/** 获取 forward 快照目录（改动后内容，Tier 2 分支重放用） */
+/** 获取改动后版本的快照目录。 */
 export function getForwardDir(
   checkpointRoot: string,
   sessionId: string,

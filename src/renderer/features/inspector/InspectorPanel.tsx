@@ -174,7 +174,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ onDragSessionCha
               <SubagentInspectorView />
             ) : !isLearn && inspectorSurface === 'status' && statusSessionId === currentSessionId && currentSessionId ? (
               <Suspense fallback={null}>
-                <SessionStatusPanel key={currentSessionId} sessionId={currentSessionId} surface="inspector" />
+                <SessionStatusPanel key={currentSessionId} sessionId={currentSessionId} />
               </Suspense>
             ) : (
               <>

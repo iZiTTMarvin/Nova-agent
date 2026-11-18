@@ -61,3 +61,52 @@ test('交错工具分片重复携带 id 时名称和参数保留，结果按调�
   expect((await nova.getRunSnapshot())?.status).toBe('completed')
   expect(nova.pageErrors).toEqual([])
 })
+
+test('编辑活动展示真实增删统计，操作与箭头跟随内容', async ({ nova }) => {
+  nova.provider.enqueue(
+    {
+      kind: 'tool',
+      name: 'read',
+      arguments: { path: 'e2e-marker.txt' },
+      callId: 'call_read_before_edit'
+    },
+    {
+      kind: 'tool',
+      name: 'edit',
+      arguments: {
+        filePath: 'e2e-marker.txt',
+        edits: [{ oldText: 'Nova Electron E2E marker', newText: 'Nova Electron E2E marker updated' }]
+      },
+      callId: 'call_edit_marker'
+    },
+    { kind: 'text', text: 'NOVA_EDIT_PRESENTATION_OK' }
+  )
+
+  await nova.sendPrompt('读取并更新标记文件')
+  await expect(nova.page.getByText('NOVA_EDIT_PRESENTATION_OK', { exact: false })).toBeVisible()
+  await nova.waitUntilIdle()
+  await nova.page.getByRole('button', { name: /已工作/ }).click()
+  const group = nova.page.locator('.tool-call-group__header').first()
+  await expect(group).toBeVisible()
+  await group.click()
+
+  const row = nova.page.locator('.tool-trace-row').filter({ hasText: 'e2e-marker.txt' }).first()
+  const filename = row.locator('.tool-trace-row__filename')
+  const stat = row.locator('.tool-trace-row__diff-stat')
+  const chevron = row.locator('.tool-trace-row__chevron')
+  await expect(stat).toContainText('+1')
+  await expect(stat).toContainText('−1')
+
+  const rowBox = await row.boundingBox()
+  const filenameBox = await filename.boundingBox()
+  const statBox = await stat.boundingBox()
+  const chevronBox = await chevron.boundingBox()
+  expect(rowBox && filenameBox && statBox && chevronBox).not.toBeNull()
+  if (!rowBox || !filenameBox || !statBox || !chevronBox) return
+  expect(statBox.x - (filenameBox.x + filenameBox.width)).toBeLessThanOrEqual(12)
+  expect(chevronBox.x + chevronBox.width).toBeLessThan(rowBox.x + rowBox.width - 100)
+
+  await row.locator('.tool-trace-row__file-target').click()
+  const targetLine = nova.page.locator('[data-line-number="1"][data-read-target="true"]')
+  await expect(targetLine).toContainText('Nova Electron E2E marker updated')
+})

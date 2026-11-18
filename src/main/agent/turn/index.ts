@@ -1,5 +1,6 @@
 export {
   sendAgentMessage,
+  handleSteeringQueueCommand,
   getAgentLoopForRun,
   ensureTerminalHooksRegistered,
   disposeIdleLoopForSession,

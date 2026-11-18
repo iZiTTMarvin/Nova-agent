@@ -1020,7 +1020,8 @@ export class SessionStore {
    */
   appendMessageFast(
     sessionId: string,
-    message: SessionMessageAppend
+    message: SessionMessageAppend,
+    branch?: { parentId: string | null; activeCount: number }
   ): AppendMessageResult {
     const draft = this.drafts.get(sessionId)
     if (draft) return this.commitDraft(draft, message)
@@ -1042,7 +1043,7 @@ export class SessionStore {
     try {
       const metadata = migrateSessionFile(this.sessionsDir, sessionId)
       const base = metadata ?? (migrateSessionData(JSON.parse(fs.readFileSync(sessionFile, 'utf8'))) as SessionData)
-      return this.appendMessageFastToMetadata(base, sessionId, message)
+      return this.appendMessageFastToMetadata(base, sessionId, message, branch)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       console.error(`[SessionStore] 追加消息到会话 ${sessionId} 失败:`, err)
@@ -1080,14 +1081,15 @@ export class SessionStore {
   private appendMessageFastToMetadata(
     metadata: SessionData,
     sessionId: string,
-    message: SessionMessageAppend
+    message: SessionMessageAppend,
+    branch?: { parentId: string | null; activeCount: number }
   ): AppendMessageResult {
     const dir = path.join(this.sessionsDir, sessionId)
     const appendStartedAt = Date.now()
 
     const normalizedAppend = serializeMessageForDisk({
       ...message,
-      parentId: metadata.currentLeafId ?? null
+      parentId: branch ? branch.parentId : metadata.currentLeafId ?? null
     } as SessionMessage)
 
     const messageWithParent: SessionMessage = normalizedAppend
@@ -1132,6 +1134,8 @@ export class SessionStore {
       return { ok: true, status: 'already_exists', meta: metaOnly }
     }
 
+    if (branch) previousActiveCount = branch.activeCount
+
     const line = JSON.stringify(messageWithParent) + '\n'
     const lineBytes = Buffer.byteLength(line, 'utf8')
 
@@ -1144,21 +1148,23 @@ export class SessionStore {
       fs.closeSync(fd)
     }
 
-    // 只写 SQLite 派生索引，停写 entries.jsonl / meta / legacy
-    try {
-      const sqlite = ensureSessionIndexFresh(dir, fileSize, metadata.currentLeafId ?? null)
-      sqlite.appendEntry({
-        messageId: messageWithParent.id,
-        parentId: messageWithParent.parentId ?? null,
-        offset: fileSize,
-        length: lineBytes,
-        activeDepth: previousActiveCount
-      })
-    } catch (err) {
-      console.warn(
-        `[SessionStore] SQLite 索引写入失败 session=${sessionId}，将在下次 load/append 时从 jsonl 重建:`,
-        err
-      )
+    // 分叉后要重建整条激活路径。文件尺寸与叶子变化会使旧索引在下次读取时失效。
+    if (!branch) {
+      try {
+        const sqlite = ensureSessionIndexFresh(dir, fileSize, metadata.currentLeafId ?? null)
+        sqlite.appendEntry({
+          messageId: messageWithParent.id,
+          parentId: messageWithParent.parentId ?? null,
+          offset: fileSize,
+          length: lineBytes,
+          activeDepth: previousActiveCount
+        })
+      } catch (err) {
+        console.warn(
+          `[SessionStore] SQLite 索引写入失败 session=${sessionId}，将在下次 load/append 时从 jsonl 重建:`,
+          err
+        )
+      }
     }
 
     metadata.currentLeafId = messageWithParent.id

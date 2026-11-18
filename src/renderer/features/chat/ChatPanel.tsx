@@ -28,6 +28,7 @@ import {
 } from '../../components/Icons'
 import { VirtualMessageList } from './VirtualMessageList'
 import { preSendGate } from './sendOrchestration'
+import { enqueueFollowUp, SteeringQueuePanel } from './SteeringQueuePanel'
 import { ModeSwitch } from '../mode-switch/ModeSwitch'
 import { PermissionModeButton } from '../permissions/PermissionModeButton'
 import { ModelSelector } from './ModelSelector'
@@ -153,14 +154,9 @@ export const ChatPanel: React.FC = () => {
   const editResend = useChatStore(state => state.editResend)
   const rollbackErrors = useChatStore(state => state.rollbackErrors)
   // Steering Queue
-  const pendingUserMessages = useChatStore(state => state.pendingUserMessages)
-  const enqueuePendingMessage = useChatStore(state => state.enqueuePendingMessage)
-  const removePendingMessage = useChatStore(state => state.removePendingMessage)
   const hasMoreMessagesAbove = useChatStore(state => state.hasMoreMessagesAbove)
   const isLoadingOlderMessages = useChatStore(state => state.isLoadingOlderMessages)
   const loadOlderMessages = useChatStore(state => state.loadOlderMessages)
-  const tier1BranchContext = useChatStore(state => state.tier1BranchContext)
-  const dismissTier1BranchNotice = useChatStore(state => state.dismissTier1BranchNotice)
 
   // ── agent store（权限/取消/验证权限/askQuestion） ──
   const cancelExecution = useAgentStore(state => state.cancelExecution)
@@ -218,10 +214,9 @@ export const ChatPanel: React.FC = () => {
     await switchBranch(currentSessionId, targetMessageId)
   }, [currentSessionId, switchBranch])
 
-  // 编辑用户消息并重发（分叉保留旧分支，走 workspace:edit-resend + 普通 sendMessage）
   const handleEditResend = useCallback(async (messageId: string, newContent: string) => {
-    if (!currentSessionId) return
-    await editResend(currentSessionId, messageId, newContent)
+    if (!currentSessionId) return false
+    return editResend(currentSessionId, messageId, newContent)
   }, [currentSessionId, editResend])
 
   // 草稿按会话暂存：切会话、切学习表面再返回时各自原文可用
@@ -667,6 +662,8 @@ export const ChatPanel: React.FC = () => {
     }, 3200)
   }, [])
 
+  const queueSubmitting = useRef<string | null>(null)
+
   const handleSend = async () => {
     if (!inputVal.trim() && imageAttachments.length === 0) return
     if (!modelConfig) {
@@ -716,9 +713,22 @@ export const ChatPanel: React.FC = () => {
     const stillGenerating = selectSessionIsRunning(useRunStore.getState(), sendingSessionId) || latestSendState.sendInFlight
 
     // Steering Queue：Agent 正在运行时，新消息进入挂起队列，turn boundary 自动 dispatch
-    if (stillGenerating) {
-      enqueuePendingMessage(text, images)
-      clearAcceptedDraft()
+    if (stillGenerating && sendingSessionId) {
+      if (queueSubmitting.current === sendingSessionId) return
+      queueSubmitting.current = sendingSessionId
+      try {
+        await enqueueFollowUp(sendingSessionId, text, images)
+        // 草稿写入按 sessionId 绑定，切走后也要清掉已确认入队的那一份。
+        setInputVal(current => current === inputVal ? '' : current)
+        setImageAttachments(current => current === images ? [] : current)
+        if (useChatStore.getState().currentSessionId === sendingSessionId) restoreComposerFocus()
+      } catch (error) {
+        if (useChatStore.getState().currentSessionId === sendingSessionId) {
+          showToast(error instanceof Error ? error.message : String(error))
+        }
+      } finally {
+        if (queueSubmitting.current === sendingSessionId) queueSubmitting.current = null
+      }
       return
     }
 
@@ -982,31 +992,12 @@ export const ChatPanel: React.FC = () => {
           style={{ overflowAnchor: 'none' }}
         >
           {showMemoryNotice && (
-            <div className="chat-tier1-notice" role="status">
+            <div className="chat-memory-notice" role="status">
               <Button label={`已加载 ${memoryCount} 条记忆`} variant="ghost" size="sm" onClick={openMemorySettings} />
-              <IconButton className="chat-tier1-notice__dismiss" label="关闭记忆提示" icon={<span aria-hidden="true">×</span>}
+              <IconButton className="chat-memory-notice__dismiss" label="关闭记忆提示" icon={<span aria-hidden="true">×</span>}
                 variant="ghost" size="sm" onClick={() => setDismissedMemoryNotices(previous => new Set([...previous, memoryNoticeKey]))} />
             </div>
           )}
-          {tier1BranchContext && (
-            <div className="chat-tier1-notice" role="status">
-              <span className="chat-tier1-notice__text">
-                已切换到分支 {tier1BranchContext.branchIndex}/{tier1BranchContext.branchTotal}
-                {tier1BranchContext.partialReplay
-                  ? '（部分文件改动因缺少 forward 快照未能重放）'
-                  : '（仅对话历史，工作区停在分叉点状态）'}
-              </span>
-              <IconButton
-                label="关闭提示"
-                icon={<span aria-hidden="true">×</span>}
-                variant="ghost"
-                size="sm"
-                className="chat-tier1-notice__dismiss"
-                onClick={dismissTier1BranchNotice}
-              />
-            </div>
-          )}
-
           {(isLoadingOlderMessages || hasMoreMessagesAbove) && (
             <div className="chat-messages__history-hint" aria-live="polite">
               {isLoadingOlderMessages ? '正在加载更早的消息…' : '向上滚动加载更早的消息'}
@@ -1132,41 +1123,8 @@ export const ChatPanel: React.FC = () => {
             {/* Agent 恢复 / Hook 状态条：贴近输入框，对齐主流 Agent IDE 的 composer 状态区 */}
             <RecoveryBanner messageId={currentGeneratingMessageId} />
 
-          {/* Steering Queue：排队消息吸附在 composer 上方，像一叠待发卡片 */}
-          {pendingUserMessages.length > 0 && (
-            <div className="w-full pointer-events-auto">
-              <div className="steering-queue">
-                <div className="steering-queue__header">
-                  <span className="steering-queue__title">
-                    已排队 {pendingUserMessages.length} 条消息
-                  </span>
-                  <span className="steering-queue__hint">
-                    {isGenerating ? '本轮正常结束后发送' : '等待继续'}
-                  </span>
-                  {!isGenerating && !sendInFlight && (
-                    <Button label="发送排队消息" variant="secondary" size="sm" onClick={() => void useChatStore.getState().sendNextPendingMessage()}>
-                      发送排队消息
-                    </Button>
-                  )}
-                </div>
-                <div className="steering-queue__list">
-                  {pendingUserMessages.map((msg, idx) => (
-                    <div key={`pending-${idx}`} className="steering-queue__item">
-                      <span className="steering-queue__index">{idx + 1}</span>
-                      <span className="steering-queue__text">{msg.text || '(空文本)'}</span>
-                      <IconButton
-                        label="从队列移除"
-                        icon={<span aria-hidden="true">×</span>}
-                        variant="ghost"
-                        size="sm"
-                        className="steering-queue__remove"
-                        onClick={() => removePendingMessage(idx)}
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
+          {currentSessionId && currentSession?.kind === 'primary' && (
+            <SteeringQueuePanel key={currentSessionId} sessionId={currentSessionId} running={isGenerating || cancellingForCurrentSession} />
           )}
 
             {isEmptyState && <WelcomeHero hasDraft={Boolean(inputVal.trim())} />}

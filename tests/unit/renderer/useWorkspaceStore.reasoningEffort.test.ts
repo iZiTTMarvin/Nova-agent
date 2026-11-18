@@ -13,7 +13,7 @@ const invoke = vi.fn()
 const state: WorkspaceState = {
   currentSessionId: 'session-1', currentProjectPath: null, currentMode: 'default',
   reasoningEffortOverride: 'max', activeModelRef: { providerId: 'provider', modelEntryId: 'model' },
-  availableSessions: [], messagesRevision: 0, tier1BranchContext: null, tier1StaleDiffMessageIds: []
+  availableSessions: [], messagesRevision: 0
 }
 
 function deferred() {

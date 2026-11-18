@@ -2,7 +2,7 @@
 import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SessionStatusPanel } from '../../../src/renderer/features/session-status/SessionStatusPanel'
-import { buildStatusDiffTurns, statusRailWidth } from '../../../src/renderer/features/session-status/statusModel'
+import { buildStatusDiffTurns } from '../../../src/renderer/features/session-status/statusModel'
 import { useTodoStore } from '../../../src/renderer/features/todo/useTodoStore'
 import { useSubagentProjectionStore } from '../../../src/renderer/features/subagents/projection'
 import { resetChatStoreForTests, useChatStore } from '../../../src/renderer/stores/useChatStore'
@@ -33,60 +33,17 @@ beforeEach(() => {
   useAgentStore.setState({ cancelExecution: cancel })
   invoke.mockImplementation(async channel => channel === 'workspace:read-active-plan' ? plan : channel === 'get-message-diffs' ? { diffs: [], reviews: {} } : undefined)
   Object.assign(window, { api: { invoke, on: vi.fn(() => () => {}) } })
-  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
-  const computed = window.getComputedStyle.bind(window)
-  vi.stubGlobal('getComputedStyle', (element: Element) => {
-    const style = computed(element)
-    if (element.classList.contains('session-status-rail')) style.setProperty('--status-wide', '1')
-    return style
-  })
 })
 afterEach(() => vi.unstubAllGlobals())
 
 describe('会话状态入口', () => {
-  it('任务原序保留，完成勾选；正文更新不重新展开，任务状态更新才激活', async () => {
+  it('保留任务原序并显示最新完成状态', async () => {
     useTodoStore.getState().setSessionTodos('sess_1', todos)
     const view = panel(); await flush()
     expect([...view.container.querySelectorAll('.session-status__task-text')].map(element => element.textContent)).toEqual(['打开计时器', '开始倒计时'])
     expect(view.container.querySelector('[data-status="completed"] [aria-label="已完成"]')).not.toBeNull()
-    click(view.container.querySelector('.session-status__collapse')!)
-    act(() => useChatStore.setState({ messages: [message('text-only')] }))
-    await flush()
-    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('false')
     act(() => useTodoStore.getState().setSessionTodos('sess_1', todos.map(todo => ({ ...todo, status: 'completed' }))))
-    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('true')
     expect(view.container.querySelectorAll('[data-status="completed"]')).toHaveLength(2)
-    view.unmount()
-  })
-
-  it('Inspector 打开期间新任务只更新内容，关闭后恢复；取消项不伪装全部完成', async () => {
-    useTodoStore.getState().setSessionTodos('sess_1', todos)
-    const view = panel(); await flush()
-    act(() => useLayoutStore.getState().openFiles())
-    act(() => useTodoStore.getState().setSessionTodos('sess_1', [{ ...todos[0], status: 'cancelled' }]))
-    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('false')
-    expect(view.container.querySelector('.session-status')?.getAttribute('data-tiny')).toBe('true')
-    expect(view.container.querySelector('.session-status')?.getAttribute('data-complete')).toBe('false')
-    act(() => useLayoutStore.getState().closeInspector())
-    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('true')
-    view.unmount()
-  })
-
-  it('窄窗已有详情时一次点击直接进入状态，再次点击退出而不复活原侧栏', async () => {
-    const computed = getComputedStyle
-    vi.stubGlobal('getComputedStyle', (element: Element) => {
-      const style = computed(element)
-      style.setProperty('--status-wide', '0')
-      return style
-    })
-    useTodoStore.getState().setSessionTodos('sess_1', todos)
-    useLayoutStore.getState().openFiles()
-    const view = panel(); await flush()
-    click(view.container.querySelector('.session-status__trigger')!)
-    expect(useLayoutStore.getState()).toMatchObject({ inspectorOpen: true, inspectorSurface: 'status', statusSessionId: 'sess_1' })
-    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('false')
-    click(view.container.querySelector('.session-status__trigger')!)
-    expect(useLayoutStore.getState()).toMatchObject({ inspectorOpen: false, inspectorSurface: 'standard', statusSessionId: null })
     view.unmount()
   })
 
@@ -99,20 +56,9 @@ describe('会话状态入口', () => {
     view.unmount()
   })
 
-  it('胶囊常驻顶部栏槽位并通过点击激活或收起下方浮窗；前置完成项可折叠展开', async () => {
+  it('前置完成项可折叠展开', async () => {
     invoke.mockImplementation(async () => undefined)
-    const slot = document.createElement('div')
-    slot.className = 'glass-header__status-slot'
-    document.body.appendChild(slot)
     const view = panel(); await flush()
-    const topbarBtn = () => slot.querySelector<HTMLButtonElement>('.session-status__topbar-capsule')
-    expect(topbarBtn()).not.toBeNull()
-    expect(view.container.querySelector('.session-status')).toBeNull()
-    click(topbarBtn()!)
-    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('true')
-    click(topbarBtn()!)
-    expect(view.container.querySelector('.session-status')).toBeNull()
-
     act(() => useTodoStore.getState().setSessionTodos('sess_1', [
       { content: '步骤 1', status: 'completed', priority: 'medium' },
       { content: '步骤 2', status: 'completed', priority: 'medium' },
@@ -120,30 +66,38 @@ describe('会话状态入口', () => {
       { content: '步骤 4', status: 'in_progress', priority: 'medium' },
       { content: '步骤 5', status: 'pending', priority: 'medium' }
     ]))
-    expect(topbarBtn()?.textContent).toContain('3/5')
-    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('true')
+    expect(view.container.querySelector('.session-status__header')?.textContent).toContain('3/5')
     const fold = view.container.querySelector<HTMLButtonElement>('.session-status__fold-toggle')
     expect(fold?.textContent).toContain('已完成 2 项')
     expect([...view.container.querySelectorAll('.session-status__task-text')].map(el => el.textContent)).toEqual(['步骤 3', '步骤 4', '步骤 5'])
     click(fold!)
     expect([...view.container.querySelectorAll('.session-status__task-text')].map(el => el.textContent)).toEqual(['步骤 1', '步骤 2', '步骤 3', '步骤 4', '步骤 5'])
     view.unmount()
-    slot.remove()
   })
 
-  it('隐藏文档与等待用户期间停止运行态动画', async () => {
-    act(() => publishRunSnapshot(makeRunSnapshot()))
-    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  it('运行中且存在实时文件改动占位时，头部图标不旋转且审阅按钮保持明确动作文案', async () => {
+    act(() => {
+      publishRunSnapshot(makeRunSnapshot({ messageId: 'msg_live' }))
+      useChatStore.setState({
+        messages: [message('msg_live')],
+        currentGeneratingMessageId: 'msg_live'
+      })
+      useChatStore.getState().handleDiffUpdate(
+        'msg_live',
+        'live',
+        [{ filePath: 'DATA', status: 'added' }, { filePath: 'out.txt', status: 'added' }],
+        {}
+      )
+    })
     const view = panel(); await flush()
-    expect(view.container.querySelector('.status-sprite')?.getAttribute('data-running')).toBe('true')
-    act(() => { visibility.mockReturnValue('hidden'); document.dispatchEvent(new Event('visibilitychange')) })
-    expect(view.container.querySelector('.status-sprite')?.getAttribute('data-running')).toBe('false')
-    act(() => { visibility.mockReturnValue('visible'); document.dispatchEvent(new Event('visibilitychange')); publishRunSnapshot(makeRunSnapshot({ sequence: 2, status: 'waiting_user' })) })
-    expect(view.container.querySelector('.status-sprite')?.getAttribute('data-running')).toBe('false')
-    view.unmount(); visibility.mockRestore()
+    expect(view.container.querySelector('.status-sprite')?.getAttribute('data-running')).toBeNull()
+    expect(view.container.textContent).toContain('文件改动 2')
+    expect(view.container.textContent).toContain('审阅这轮改动')
+    expect(view.container.textContent).not.toContain('正在读取差异')
+    view.unmount()
   })
 
-  it('保存新计划刷新已打开浮窗，旧格式仍可从计划入口阅读全文', async () => {
+  it('保存新计划刷新已打开的状态面板，旧格式仍可从计划入口阅读全文', async () => {
     const view = panel(); await flush()
     invoke.mockImplementation(async channel => channel === 'workspace:read-active-plan' ? { ...plan, title: '新方案', content: '# 旧格式\n原有技术表格', updatedAt: 2 } : { diffs: [], reviews: {} })
     act(() => useChatStore.setState({ messages: [{ ...message('save'), blocks: [{ type: 'tool', toolName: 'save_plan', toolCallId: 'new-plan', arguments: { title: '新方案' }, status: 'success' }] }] }))
@@ -174,10 +128,4 @@ describe('会话状态入口', () => {
     expect(turns[0].cache?.skippedFiles?.[0].path).toBe('large.dat')
   })
 
-  it('悬浮状态区始终零文档流占位，不挤压对话阅读列宽度', () => {
-    expect(statusRailWidth(900, false, true)).toBe(0)
-    expect(statusRailWidth(900, true, true)).toBe(0)
-    expect(statusRailWidth(600, false, true)).toBe(0)
-    expect(statusRailWidth(900, false, false)).toBe(0)
-  })
 })

@@ -161,6 +161,29 @@ export type RendererRecoveryState =
 
 // ── renderer → main 命令的参数和返回值 ──────────────────────
 
+export type UserMessageSubmission = {
+  sessionId: string
+  content: string
+  userMessageId?: string
+  images?: Array<{ fileName: string; data: string; mimeType: string }>
+  branch?: { kind: 'edit' | 'regenerate'; messageId: string }
+}
+
+export type SteeringQueueItem = {
+  id: string
+  content: string
+  imageNames: string[]
+  sending: boolean
+  error?: string
+}
+
+export type SteeringQueueCommand = { sessionId: string } & (
+  | { action: 'list' | 'send' }
+  | { action: 'enqueue'; content: string; images?: UserMessageSubmission['images'] }
+  | { action: 'edit'; id: string; content: string }
+  | { action: 'remove'; id: string }
+)
+
 export interface IpcCommands {
   ping: {
     params: void
@@ -223,26 +246,7 @@ export interface IpcCommands {
     result: LearningCommandReceipt
   }
   'send-message': {
-    params: {
-      sessionId: string
-      content: string
-      /**
-       * 渲染进程乐观追加的用户消息 id，主进程 appendMessage 必须复用，
-       * 否则 UI 与磁盘 id 不一致会导致 edit-resend / diff 等按 id 查找失败。
-       */
-      userMessageId?: string
-      images?: Array<{
-        fileName: string
-        /**
-         * 图片引用。渲染层上传时已落盘，通常为 nova-image:// URL；
-         * 主进程发给模型 API 时会临时读回 base64 data URL（模型不认识自定义协议）。
-         */
-        data: string
-        mimeType: string
-      }>
-      /** true 时跳过用户消息 append，从当前 leaf（user）取内容重新生成 assistant */
-      regenerate?: boolean
-    }
+    params: UserMessageSubmission
     /**
      * accepted 为 false 时输入未落盘、未建 run、未调模型；
      * renderer 回滚乐观消息、恢复草稿并展示 rejection。
@@ -251,6 +255,7 @@ export interface IpcCommands {
       | { accepted: true; completion?: NativeCommandCompletion }
       | { accepted: false; rejection: SkillSlashRejection | NativeCommandRejection }
   }
+  'steering-queue': { params: SteeringQueueCommand; result: SteeringQueueItem[] }
   'cancel-execution': {
     /** 精确取消指定 run tree；缺少身份时拒绝，不推断当前执行。 */
     params: { runId: string }
@@ -566,20 +571,12 @@ export interface IpcCommands {
     params: { path: string }
     result: void
   }
-  'workspace:regenerate': {
-    params: { sessionId: string; messageId: string }
-    result: WorkspaceState
-  }
   'workspace:switch-branch': {
     params: { sessionId: string; targetMessageId: string }
     result: WorkspaceState
   }
   'workspace:bump-messages-revision': {
     params: void
-    result: WorkspaceState
-  }
-  'workspace:edit-resend': {
-    params: { sessionId: string; messageId: string }
     result: WorkspaceState
   }
   'workspace:select-default': {
@@ -803,6 +800,7 @@ export interface AgentToolProcessHandle {
 }
 
 export interface IpcEvents {
+  'steering-queue:changed': { sessionId: string; items: SteeringQueueItem[] }
   'agent:message-start': {
     messageId: string
   }

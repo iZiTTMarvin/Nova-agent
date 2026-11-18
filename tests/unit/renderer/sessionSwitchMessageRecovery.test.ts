@@ -69,7 +69,6 @@ function workspaceState(
       }
     ],
     messagesRevision,
-    tier1BranchContext: null
   }
 }
 

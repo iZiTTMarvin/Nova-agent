@@ -4,13 +4,9 @@ import { InspectorPanel } from '../inspector/InspectorPanel'
 import { InspectorToggleButton } from '../inspector/InspectorToggleButton'
 import { GlassSessionHeader } from '../../components/ContentTopBar'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
-import { useChatStore } from '../../stores/useChatStore'
 // 学习表面是另一套完整交互面，开发会话首屏用不到：按需加载，不进首屏包。
 const LearningSurface = lazy(() =>
   import('../learning/LearningSurface').then(m => ({ default: m.LearningSurface }))
-)
-const SessionStatusPanel = lazy(() =>
-  import('../session-status/SessionStatusPanel').then(m => ({ default: m.SessionStatusPanel }))
 )
 
 /**
@@ -22,8 +18,6 @@ const SessionStatusPanel = lazy(() =>
 export function BrowserWorkspaceBody(): ReactNode {
   const currentSessionId = useWorkspaceStore((state) => state.currentSessionId)
   const currentMode = useWorkspaceStore((state) => state.currentMode)
-  const sessionKind = useChatStore(state => state.sessions.find(session => session.id === currentSessionId)?.kind)
-  const isSessionLoading = useWorkspaceStore(state => state.isSessionLoading)
 
   // learn 会话走独立学习表面；会话焦点仍由主进程 Workspace Owner 决定
   const isLearnSurface = currentMode === 'learn' && currentSessionId !== null
@@ -40,11 +34,6 @@ export function BrowserWorkspaceBody(): ReactNode {
           ) : (
             <div className="chat-workspace">
               <ChatPanel />
-              {currentSessionId && sessionKind && !isSessionLoading && (
-                <Suspense fallback={null}>
-                  <SessionStatusPanel key={currentSessionId} sessionId={currentSessionId} />
-                </Suspense>
-              )}
             </div>
           )}
         </div>

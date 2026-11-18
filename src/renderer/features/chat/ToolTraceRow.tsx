@@ -20,6 +20,7 @@ import { useLayoutStore } from '../../stores/useLayoutStore'
 import { useFileTreeStore } from '../inspector/useFileTreeStore'
 import {
   compactPathForTrace,
+  getEditDiffSummary,
   getReadPreviewLocation,
   getToolTraceActionChinese,
   getToolTraceTarget,
@@ -272,6 +273,7 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
       : `${actionText} ${generalTarget || fileParts?.filename || ''}`
 
   const outcome = resolveToolOutcome({ status, result })
+  const diffSummary = useMemo(() => getEditDiffSummary(name, result), [name, result])
   const awaitingPermission = anchoredRequest !== null
   const statusLabel = awaitingPermission
     ? AWAITING_PERMISSION_LABEL
@@ -291,7 +293,10 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
     const relPath = rawPath ? compactPathForTrace(rawPath, workspaceRoot) : ''
     if (!relPath) return
     useLayoutStore.getState().openFiles()
-    useFileTreeStore.getState().selectFile(relPath, getReadPreviewLocation(name, args))
+    const location = getReadPreviewLocation(name, args) ?? (
+      diffSummary?.firstChangedLine ? { startLine: diffSummary.firstChangedLine } : null
+    )
+    useFileTreeStore.getState().selectFile(relPath, location)
   }
 
   const handleOpenDir = () => {
@@ -346,6 +351,15 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
             ) : (
               <>
                 <span className="tool-trace-row__filename">{fileParts?.filename || 'file'}</span>
+                {diffSummary && (
+                  <span
+                    className="tool-trace-row__diff-stat"
+                    title={`新增 ${diffSummary.additions} 行，删除 ${diffSummary.deletions} 行`}
+                  >
+                    <span className="tool-trace-row__diff-add">+{diffSummary.additions}</span>
+                    <span className="tool-trace-row__diff-del">−{diffSummary.deletions}</span>
+                  </span>
+                )}
                 {fileParts?.dir ? <span className="tool-trace-row__dirname">{fileParts.dir}</span> : null}
               </>
             )}

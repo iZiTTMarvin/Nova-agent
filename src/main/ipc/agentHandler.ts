@@ -1,3 +1,5 @@
+import type { SteeringQueueCommand, UserMessageSubmission } from '../../shared/ipc/types'
+import { observeSteeringQueue } from '../agent/turn/SteeringQueue'
 /**
  * Agent IPC Handler
  * 纯 IPC 适配层：将 renderer 命令转发到 turn / interaction 服务
@@ -16,6 +18,7 @@ import type { ModelClient } from '../../runtime/model/ModelClient'
 import { ImageStore } from '../../runtime/storage/ImageStore'
 import {
   sendAgentMessage,
+  handleSteeringQueueCommand,
   ensureTerminalHooksRegistered,
   configureIdleRelay,
   resumeIdleRelaysAfterStartup
@@ -29,6 +32,33 @@ import {
   respondAskQuestion
 } from '../agent/interaction'
 
+function isMessageImage(value: unknown): value is NonNullable<UserMessageSubmission['images']>[number] {
+  return !!value && typeof value === 'object'
+    && 'fileName' in value && typeof value.fileName === 'string'
+    && 'data' in value && typeof value.data === 'string'
+    && 'mimeType' in value && typeof value.mimeType === 'string'
+}
+
+function parseSteeringQueueCommand(value: unknown): SteeringQueueCommand {
+  if (value && typeof value === 'object' && 'sessionId' in value && typeof value.sessionId === 'string' && 'action' in value) {
+    const { sessionId, action } = value
+    if (action === 'list' || action === 'send') return { sessionId, action }
+    if (action === 'remove' && 'id' in value && typeof value.id === 'string') return { sessionId, action, id: value.id }
+    if ('content' in value && typeof value.content === 'string') {
+      if (action === 'edit' && 'id' in value && typeof value.id === 'string') {
+        return { sessionId, action, id: value.id, content: value.content }
+      }
+      if (action === 'enqueue') {
+        const images = 'images' in value ? value.images : undefined
+        if (images === undefined || (Array.isArray(images) && images.every(isMessageImage))) {
+          return { sessionId, action, content: value.content, images }
+        }
+      }
+    }
+  }
+  throw new Error('排队消息请求不合法')
+}
+
 /**
  * 注册 agent 相关的 IPC handler
  * @param getMainWindow 获取当前活跃的 Electron 主窗口
@@ -39,6 +69,14 @@ export function registerAgentHandler(
   getModelClient: () => ModelClient | null,
   getImageStore: () => ImageStore
 ): void {
+  const deps = { getMainWindow, getModelClient, getImageStore }
+  observeSteeringQueue((sessionId, items) => {
+    const window = getMainWindow()
+    if (window && !window.isDestroyed()) window.webContents.send('steering-queue:changed', { sessionId, items })
+  })
+  handle('steering-queue', (_event, params: unknown) =>
+    handleSteeringQueueCommand(parseSteeringQueueCommand(params), deps)
+  )
   ensureTerminalHooksRegistered()
   configureIdleRelay({ getMainWindow, getModelClient, getImageStore })
   ensureProcessCleanupWired()
@@ -51,7 +89,15 @@ export function registerAgentHandler(
   }
   resumeIdleRelaysAfterStartup()
 
-  handle(SEND_MESSAGE, async (_event, params) => {
+  handle(SEND_MESSAGE, async (_event, params: UserMessageSubmission) => {
+    const branch: unknown = params.branch
+    if (branch !== undefined && (
+      !branch || typeof branch !== 'object'
+      || !('kind' in branch) || (branch.kind !== 'edit' && branch.kind !== 'regenerate')
+      || !('messageId' in branch) || typeof branch.messageId !== 'string' || !branch.messageId
+    )) {
+      throw new Error('分支操作请求不合法')
+    }
     // 显式挑选用户字段：renderer 不能伪造内部接力入场
     return sendAgentMessage(
       {
@@ -59,9 +105,9 @@ export function registerAgentHandler(
         content: params.content,
         ...(params.userMessageId !== undefined ? { userMessageId: params.userMessageId } : {}),
         ...(params.images !== undefined ? { images: params.images } : {}),
-        ...(params.regenerate !== undefined ? { regenerate: params.regenerate } : {})
+        ...(params.branch !== undefined ? { branch: params.branch } : {})
       },
-      { getMainWindow, getModelClient, getImageStore }
+      deps
     )
   })
 

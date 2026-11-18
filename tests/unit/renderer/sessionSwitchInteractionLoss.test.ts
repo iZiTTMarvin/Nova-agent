@@ -106,7 +106,6 @@ function makeWorkspaceState(sessionId: string | null): WorkspaceState {
         ]
       : [],
     messagesRevision: 1,
-    tier1BranchContext: null
   }
 }
 

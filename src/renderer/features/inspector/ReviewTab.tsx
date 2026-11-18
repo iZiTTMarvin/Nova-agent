@@ -75,12 +75,11 @@ const ReviewContent: React.FC<{
   localFileMode: boolean
 }> = React.memo(({ messageId, preferredFilePath, localFileMode }) => {
   const diffCache = useChatStore(s => s.messageDiffs[messageId])
+  const isLoadingDiff = useChatStore(s => s.loadingDiffs.has(messageId))
   const currentSessionId = useChatStore(s => s.currentSessionId)
   const acceptFile = useChatStore(s => s.acceptFile)
   const rejectFile = useChatStore(s => s.rejectFile)
   const loadMessageDiffs = useChatStore(s => s.loadMessageDiffs)
-  // stale 判定与消息卡片同一来源：灰显标记独立于可关闭的横幅，关闭横幅不解除安全禁用
-  const tier1Stale = useChatStore(s => s.tier1StaleDiffMessageIds.includes(messageId))
   const selectReviewFile = useLayoutStore(s => s.selectReviewFile)
 
   /** 默认全部折叠为紧凑文件行，由用户点击按需展开 */
@@ -170,7 +169,7 @@ const ReviewContent: React.FC<{
   }
 
   const handleAccept = async (filePath: string) => {
-    if (!currentSessionId || tier1Stale || busyFilePath) return
+    if (!currentSessionId || busyFilePath) return
     setBusyFilePath(filePath)
     setActionError(null)
     try {
@@ -183,7 +182,7 @@ const ReviewContent: React.FC<{
   }
 
   const handleReject = async (filePath: string) => {
-    if (!currentSessionId || tier1Stale || busyFilePath) return
+    if (!currentSessionId || busyFilePath) return
     setBusyFilePath(filePath)
     setActionError(null)
     try {
@@ -198,7 +197,18 @@ const ReviewContent: React.FC<{
   if (!diffCache) {
     return (
       <div className="inspector-empty">
-        <p className="inspector-empty__hint">正在加载文件变更…</p>
+        <p className="inspector-empty__hint">
+          {isLoadingDiff ? '正在加载文件变更…' : '未能读取本轮文件变更'}
+        </p>
+        {!isLoadingDiff && currentSessionId && (
+          <button
+            type="button"
+            className="inspector-toggle"
+            onClick={() => void loadMessageDiffs(currentSessionId, messageId, true)}
+          >
+            重试
+          </button>
+        )}
       </div>
     )
   }
@@ -213,10 +223,10 @@ const ReviewContent: React.FC<{
   }
 
   const reviewedCount = diffs.filter(d => reviews[d.filePath]).length
-  const actionsDisabled = Boolean(busyFilePath) || tier1Stale || !currentSessionId
+  const actionsDisabled = Boolean(busyFilePath) || !currentSessionId
 
   return (
-    <div className={`inspector-review${tier1Stale ? ' inspector-review--stale' : ''}`}>
+    <div className="inspector-review">
       <div className="inspector-review__toolbar">
         <div className="inspector-review__summary">
           <span className="inspector-review__summary-count">{diffs.length} 个文件</span>
@@ -262,12 +272,6 @@ const ReviewContent: React.FC<{
           </button>
         </div>
       </div>
-
-      {tier1Stale && (
-        <div className="inspector-review__stale-banner" title="此消息的文件改动未同步到当前工作区，以下 diff 仅作历史参考">
-          工作区未同步，仅作历史参考
-        </div>
-      )}
 
       {actionError && (
         <div className="inspector-review__error" role="alert">
@@ -413,14 +417,13 @@ const ReviewContent: React.FC<{
 function ReviewTurnActions({ messageId }: { messageId: string }) {
   const sessionId = useChatStore(state => state.currentSessionId)
   const cache = useChatStore(state => state.messageDiffs[messageId])
-  const stale = useChatStore(state => state.tier1StaleDiffMessageIds.includes(messageId))
   const acceptAll = useChatStore(state => state.acceptAllFiles)
   const rejectAll = useChatStore(state => state.rejectAllFiles)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const pending = cache?.diffs.filter(diff => !cache.reviews[diff.filePath]).map(diff => diff.filePath) ?? []
   const apply = async (reject: boolean) => {
-    if (!sessionId || stale || busy || pending.length === 0) return
+    if (!sessionId || busy || pending.length === 0) return
     setBusy(true)
     setError(null)
     try {
@@ -438,7 +441,7 @@ function ReviewTurnActions({ messageId }: { messageId: string }) {
         <button
           type="button"
           className="inspector-review__batch-btn inspector-review__batch-btn--reject"
-          disabled={busy || stale}
+          disabled={busy}
           onClick={() => void apply(true)}
         >
           <UndoIcon size={12} />
@@ -447,7 +450,7 @@ function ReviewTurnActions({ messageId }: { messageId: string }) {
         <button
           type="button"
           className="inspector-review__batch-btn inspector-review__batch-btn--accept"
-          disabled={busy || stale}
+          disabled={busy}
           onClick={() => void apply(false)}
         >
           <CheckIcon size={12} />

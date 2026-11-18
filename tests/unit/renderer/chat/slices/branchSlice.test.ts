@@ -47,34 +47,25 @@ describe('branchSlice', () => {
     } as unknown as Window & typeof globalThis
   })
 
-  it('regenerateAssistant 乐观截断，send 失败时回滚消息树并记录错误', async () => {
+  it('编辑被拒时保留完整对话，并允许继续重发', async () => {
     const messages = seedMessages(4)
-    vi.spyOn(useWorkspaceStore.getState(), 'prepareRegenerate').mockResolvedValue()
-    vi.spyOn(useWorkspaceStore.getState(), 'bumpMessagesRevision').mockResolvedValue()
-    mockInvoke.mockImplementation(async (channel: string) => {
-      if (channel === 'send-message') throw new Error('IPC 断开')
-      return undefined
+    mockInvoke.mockResolvedValueOnce({
+      accepted: false,
+      rejection: { reason: 'not_found', skillName: 'missing', suggestions: [] }
     })
-
-    await useChatStore.getState().regenerateAssistant('sess-1', 'msg_3')
-
-    const state = useChatStore.getState()
-    expect(state.messages).toEqual(messages)
-    expect(state.messageIndexById).toEqual(
-      Object.fromEntries(messages.map((m, i) => [m.id, i]))
-    )
-    expect(state.rollbackErrors.msg_3).toBe('IPC 断开')
-    expect(state.branchForkInProgress).toBe(false)
-    expect(state.sendInFlight).toBe(false)
-    expect(state.pendingBranchMetaReload).toBe(false)
+    const result = await useChatStore.getState().editResend('sess-1', 'msg_0', '/missing')
+    expect(result).toBe(false)
+    expect(useChatStore.getState().messages).toBe(messages)
+    expect(useChatStore.getState().rollbackErrors.msg_0).toContain('/missing')
+    expect(await useChatStore.getState().editResend('sess-1', 'msg_0', '新需求')).toBe(true)
+    expect(useChatStore.getState().rollbackErrors.msg_0).toBeUndefined()
   })
 
   it('重新生成的迟到失败不能回滚已经切换到的新会话', async () => {
     seedMessages(4)
-    vi.spyOn(useWorkspaceStore.getState(), 'prepareRegenerate').mockResolvedValue()
     let rejectOld!: (error: Error) => void
-    mockInvoke.mockImplementation((channel: string, params?: { regenerate?: boolean; sessionId?: string }) => {
-      if (channel === 'send-message') return params?.regenerate
+    mockInvoke.mockImplementation((channel: string, params?: { branch?: { kind: string }; sessionId?: string }) => {
+      if (channel === 'send-message') return params?.branch?.kind === 'regenerate'
         ? new Promise((_resolve, reject) => { rejectOld = reject }) : new Promise(() => {})
       if (channel === 'run:get-snapshot') return Promise.resolve({ snapshot: null, waitingSessions: [] })
       if (channel === 'load-session') return Promise.resolve({ id: params?.sessionId, messages: [] })
@@ -83,8 +74,7 @@ describe('branchSlice', () => {
     const old = useChatStore.getState().regenerateAssistant('sess-1', 'msg_3')
     await vi.waitFor(() => expect(rejectOld).toBeTypeOf('function'))
     useChatStore.getState().syncFromWorkspace({
-      currentSessionId: 'sess-2', availableSessions: [], messagesRevision: 1,
-      tier1BranchContext: null, tier1StaleDiffMessageIds: []
+      currentSessionId: 'sess-2', availableSessions: [], messagesRevision: 1
     })
     await vi.waitFor(() => expect(mockInvoke).toHaveBeenCalledWith('load-session', { sessionId: 'sess-2' }))
     await vi.waitFor(() => expect(useWorkspaceStore.getState().isSessionLoading).toBe(false))
@@ -95,143 +85,5 @@ describe('branchSlice', () => {
     expect(useChatStore.getState().messages.map(message => message.content)).toEqual(['新会话输入'])
     expect(useChatStore.getState().sendInFlight).toBe(true)
     expect(useChatStore.getState().rollbackErrors).toEqual({})
-  })
-
-  it('regenerateAssistant 叶子 slash 已失效时回滚并展示拒绝原因', async () => {
-    const messages = seedMessages(4)
-    vi.spyOn(useWorkspaceStore.getState(), 'prepareRegenerate').mockResolvedValue()
-    vi.spyOn(useWorkspaceStore.getState(), 'bumpMessagesRevision').mockResolvedValue()
-    mockInvoke.mockImplementation(async (channel: string) => {
-      if (channel === 'send-message') {
-        return {
-          accepted: false,
-          rejection: { reason: 'not_found', skillName: 'gone', suggestions: [] }
-        }
-      }
-      return undefined
-    })
-
-    await useChatStore.getState().regenerateAssistant('sess-1', 'msg_3')
-
-    const state = useChatStore.getState()
-    expect(state.messages).toEqual(messages)
-    expect(state.rollbackErrors.msg_3).toContain('未找到技能 /gone')
-    expect(state.branchForkInProgress).toBe(false)
-    expect(state.sendInFlight).toBe(false)
-    expect(state.pendingBranchMetaReload).toBe(false)
-  })
-
-  it('regenerateAssistant 成功路径乐观截断到目标消息之前', async () => {
-    seedMessages(4)
-    vi.spyOn(useWorkspaceStore.getState(), 'prepareRegenerate').mockResolvedValue()
-
-    await useChatStore.getState().regenerateAssistant('sess-1', 'msg_3')
-
-    const state = useChatStore.getState()
-    expect(state.messages.map(m => m.id)).toEqual(['msg_0', 'msg_1', 'msg_2'])
-    // send-message 在轮次结束后才返回 accepted，发送锁随之释放；分叉元信息仍等终态快照收口
-    expect(state.sendInFlight).toBe(false)
-    expect(state.pendingBranchMetaReload).toBe(true)
-    expect(state.branchForkInProgress).toBe(true)
-  })
-
-  it('branchForkInProgress 期间 switchBranch 被拒', async () => {
-    seedMessages(2)
-    const wsSwitch = vi.spyOn(useWorkspaceStore.getState(), 'switchBranch').mockResolvedValue()
-    useChatStore.setState({ branchForkInProgress: true })
-
-    await useChatStore.getState().switchBranch('sess-1', 'msg_1')
-
-    expect(wsSwitch).not.toHaveBeenCalled()
-  })
-
-  it('分叉准备窗口内 regenerateAssistant 被拒绝，不进入 prepare 与截断', async () => {
-    const messages = seedMessages(4)
-    const prepare = vi.spyOn(useWorkspaceStore.getState(), 'prepareRegenerate').mockResolvedValue()
-    useChatStore.setState({ branchForkInProgress: true })
-
-    await useChatStore.getState().regenerateAssistant('sess-1', 'msg_3')
-
-    expect(prepare).not.toHaveBeenCalled()
-    expect(useChatStore.getState().messages).toEqual(messages)
-    expect(useChatStore.getState().sendInFlight).toBe(false)
-  })
-
-  it('分叉准备窗口内 editResend 被拒绝，不进入 prepare', async () => {
-    const messages = seedMessages(4)
-    const prepare = vi.spyOn(useWorkspaceStore.getState(), 'prepareEditResend').mockResolvedValue()
-    useChatStore.setState({ branchForkInProgress: true })
-
-    await useChatStore.getState().editResend('sess-1', 'msg_2', '改写后的内容')
-
-    expect(prepare).not.toHaveBeenCalled()
-    expect(useChatStore.getState().messages).toEqual(messages)
-  })
-
-  it('分叉准备窗口内普通 sendMessage 被拒，editResend 延续发送（带 rollbackSnapshot）放行', async () => {
-    seedMessages(2)
-    useChatStore.setState({ branchForkInProgress: true })
-    mockInvoke.mockClear()
-
-    const rejected = await useChatStore.getState().sendMessage('窗口内发送', [])
-    expect(rejected).toBe(false)
-    expect(mockInvoke).not.toHaveBeenCalled()
-
-    mockInvoke.mockImplementation(async (channel: string) =>
-      channel === 'send-message' ? { accepted: true } : undefined
-    )
-    const allowed = await useChatStore.getState().sendMessage('延续发送', [], {
-      rollbackSnapshot: { messages: [], messageIndexById: {} }
-    })
-    expect(allowed).toBe(true)
-    expect(mockInvoke).toHaveBeenCalledWith(
-      'send-message',
-      expect.objectContaining({ content: '延续发送', sessionId: 'sess-1' })
-    )
-  })
-
-  it('editResend 发送失败时消息树恢复到截断前', async () => {
-    const messages = seedMessages(4)
-    vi.spyOn(useWorkspaceStore.getState(), 'prepareEditResend').mockResolvedValue()
-    vi.spyOn(useWorkspaceStore.getState(), 'bumpMessagesRevision').mockResolvedValue()
-    mockInvoke.mockImplementation(async (channel: string) => {
-      if (channel === 'send-message') throw new Error('send 失败')
-      return undefined
-    })
-
-    await useChatStore.getState().editResend('sess-1', 'msg_2', '改写后的内容')
-
-    const state = useChatStore.getState()
-    expect(state.messages).toEqual(messages)
-    expect(state.branchForkInProgress).toBe(false)
-    expect(state.sendInFlight).toBe(false)
-    expect(Object.values(state.rollbackErrors)).toContain('send 失败')
-  })
-
-  it('finishBranchMetaRefresh 只在 pendingBranchMetaReload 为真时发起重拉', async () => {
-    const bump = vi.spyOn(useWorkspaceStore.getState(), 'bumpMessagesRevision').mockResolvedValue()
-
-    await useChatStore.getState().finishBranchMetaRefresh()
-    expect(bump).not.toHaveBeenCalled()
-
-    useChatStore.setState({ pendingBranchMetaReload: true })
-    await useChatStore.getState().finishBranchMetaRefresh()
-
-    expect(bump).toHaveBeenCalledTimes(1)
-    expect(useChatStore.getState().pendingBranchMetaReload).toBe(false)
-  })
-
-  it('finishBranchMetaRefresh bump 失败时保留标记，下次调用重试、成功后清除', async () => {
-    const bump = vi.spyOn(useWorkspaceStore.getState(), 'bumpMessagesRevision')
-    bump.mockRejectedValueOnce(new Error('reload 失败'))
-    useChatStore.setState({ pendingBranchMetaReload: true })
-
-    await useChatStore.getState().finishBranchMetaRefresh()
-    expect(useChatStore.getState().pendingBranchMetaReload).toBe(true)
-
-    bump.mockResolvedValueOnce()
-    await useChatStore.getState().finishBranchMetaRefresh()
-    expect(bump).toHaveBeenCalledTimes(2)
-    expect(useChatStore.getState().pendingBranchMetaReload).toBe(false)
   })
 })

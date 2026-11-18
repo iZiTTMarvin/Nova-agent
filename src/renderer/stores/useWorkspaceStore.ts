@@ -65,13 +65,11 @@ export interface WorkspaceStoreState {
   /** 设置当前会话模型；ref 为 null 清除会话覆盖 */
   setSessionModel: (ref: ActiveModelRef | null) => Promise<void>
   /** 重新生成助手消息的分叉准备 */
-  prepareRegenerate: (sessionId: string, messageId: string) => Promise<void>
   /** 切换到兄弟分支 */
   switchBranch: (sessionId: string, targetMessageId: string) => Promise<void>
   /** 递增 messagesRevision，触发同会话消息重拉 */
   bumpMessagesRevision: () => Promise<void>
   /** 编辑用户消息并重发的分叉准备（undo 文件 + 倒回 currentLeafId 到分叉点） */
-  prepareEditResend: (sessionId: string, messageId: string) => Promise<void>
 }
 
 let reasoningEffortRequestVersion = 0
@@ -231,12 +229,6 @@ export const useWorkspaceStore = create<WorkspaceStoreState>(() => ({
     dispatchWorkspaceChange(state)
   },
 
-  prepareRegenerate: async (sessionId: string, messageId: string) => {
-    const state = await window.api.invoke('workspace:regenerate', { sessionId, messageId })
-    const { dispatchWorkspaceChange } = await import('./workspaceDispatcher')
-    dispatchWorkspaceChange(state)
-  },
-
   switchBranch: async (sessionId: string, targetMessageId: string) => {
     const state = await window.api.invoke('workspace:switch-branch', { sessionId, targetMessageId })
     const { dispatchWorkspaceChange } = await import('./workspaceDispatcher')
@@ -245,13 +237,6 @@ export const useWorkspaceStore = create<WorkspaceStoreState>(() => ({
 
   bumpMessagesRevision: async () => {
     const state = await window.api.invoke('workspace:bump-messages-revision')
-    const { dispatchWorkspaceChange } = await import('./workspaceDispatcher')
-    dispatchWorkspaceChange(state)
-  },
-
-  prepareEditResend: async (sessionId: string, messageId: string) => {
-    // 不吞错：失败时让调用方（useChatStore.editResend）据此中止后续乐观截断与发送
-    const state = await window.api.invoke('workspace:edit-resend', { sessionId, messageId })
     const { dispatchWorkspaceChange } = await import('./workspaceDispatcher')
     dispatchWorkspaceChange(state)
   }

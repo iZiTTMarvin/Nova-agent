@@ -1,7 +1,6 @@
 /** chat store 共享常量：steering 队列容量与消息窗口裁剪阈值。 */
 
 /** 单个会话最多保留的挂起消息数。超过后丢弃最早入队的项。 */
-export const MAX_PENDING_MESSAGES = 20
 
 /** 消息数组超过此阈值触发裁剪 */
 export const MESSAGE_WINDOW_MAX_SIZE = 240

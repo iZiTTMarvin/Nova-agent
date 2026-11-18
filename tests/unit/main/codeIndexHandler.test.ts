@@ -119,6 +119,5 @@ function workspaceState(root: string | null, sessionId: string | null): Workspac
     reasoningEffortOverride: null,
     availableSessions: [],
     messagesRevision: 0,
-    tier1BranchContext: null
   }
 }

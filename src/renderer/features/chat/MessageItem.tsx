@@ -66,7 +66,7 @@ export interface MessageItemProps {
   /** 切换到兄弟分支（翻页器） */
   onSwitchBranch?: (targetMessageId: string) => void
   /** 编辑用户消息并重发：分叉出新分支（保留旧分支），随后流式生成新回答 */
-  onEditResend?: (messageId: string, newContent: string) => void
+  onEditResend?: (messageId: string, newContent: string) => Promise<boolean>
   onRenderPoolTick: () => void
   turnProcessOpen?: boolean
   onTurnProcessOpenChange?: (messageId: string, open: boolean) => void
@@ -224,9 +224,6 @@ function MessageItemInner({
   const [isEditing, setIsEditing] = useState(false)
   const [editText, setEditText] = useState('')
 
-  // 分叉准备窗口（prepare → send 两段 IPC 之间）：隐藏/禁用全部分支操作，
-  // 防止并发点击产生视图与持久化错位。经 store 直接订阅，避免向 ChatPanel
-  // 增加一层透传 prop。
   const branchForkInProgress = useChatStore(state => state.branchForkInProgress)
 
   // 流式动画的有效开关：轮次进行中且未因等待用户输入而暂停；static 行强制关闭。
@@ -408,7 +405,7 @@ function MessageItemInner({
           icon={<span aria-hidden="true">‹</span>}
           variant="ghost"
           size="sm"
-          isDisabled={msg.branch.index <= 1 || !!rollbackError || historyLocked}
+          isDisabled={msg.branch.index <= 1 || historyLocked}
           onClick={() => onSwitchBranch(msg.branch!.siblingIds[msg.branch!.index - 2]!)}
           tooltip={historyLockReason ?? '上一条分支'}
         />
@@ -420,7 +417,7 @@ function MessageItemInner({
           icon={<span aria-hidden="true">›</span>}
           variant="ghost"
           size="sm"
-          isDisabled={msg.branch.index >= msg.branch.total || !!rollbackError || historyLocked}
+          isDisabled={msg.branch.index >= msg.branch.total || historyLocked}
           onClick={() => onSwitchBranch(msg.branch!.siblingIds[msg.branch!.index]!)}
           tooltip={historyLockReason ?? '下一条分支'}
         />
@@ -448,7 +445,7 @@ function MessageItemInner({
             variant="ghost"
             size="sm"
             onClick={() => onRegenerate(msg.id)}
-            isDisabled={!!rollbackError || regenerateBlocked || historyLocked}
+            isDisabled={regenerateBlocked || historyLocked}
             tooltip={
               rollbackError
                 ? `无法重新生成：${rollbackError}`
@@ -473,7 +470,7 @@ function MessageItemInner({
             setEditText(typeof textContent === 'string' ? textContent : '')
             setIsEditing(true)
           }}
-          isDisabled={!!rollbackError || historyLocked}
+          isDisabled={historyLocked}
           tooltip={
             rollbackError
               ? `无法编辑：${rollbackError}`
@@ -535,12 +532,12 @@ function MessageItemInner({
                       e.preventDefault()
                       const t = editText.trim()
                       if (t && !historyLocked) {
-                        setIsEditing(false)
-                        onEditResend?.(msg.id, t)
+                        void onEditResend?.(msg.id, t).then(accepted => { if (accepted) setIsEditing(false) })
                       }
                     }
                   }}
                 />
+                {rollbackError && <p role="alert">{rollbackError}</p>}
                 <div className="chat-msg__edit-actions">
                   <Button
                     label="取消"
@@ -556,8 +553,7 @@ function MessageItemInner({
                     onClick={() => {
                       const t = editText.trim()
                       if (t && !historyLocked) {
-                        setIsEditing(false)
-                        onEditResend?.(msg.id, t)
+                        void onEditResend?.(msg.id, t).then(accepted => { if (accepted) setIsEditing(false) })
                       }
                     }}
                   />

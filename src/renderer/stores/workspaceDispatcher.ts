@@ -49,9 +49,7 @@ export function dispatchWorkspaceChange(state: WorkspaceState): void {
   useChatStore.getState().syncFromWorkspace({
     currentSessionId: state.currentSessionId,
     availableSessions: state.availableSessions,
-    messagesRevision: state.messagesRevision,
-    tier1BranchContext: state.tier1BranchContext,
-    tier1StaleDiffMessageIds: state.tier1StaleDiffMessageIds
+    messagesRevision: state.messagesRevision
   })
 
   // 2. settings store：同步镜像（currentProject / currentMode）

@@ -57,14 +57,10 @@ describe('chat workspace sync reset ownership', () => {
       lastMessagesRevision: 1,
       messages: [{ id: 'message-a', sessionId: 'session-a', role: 'assistant', content: 'a', timestamp: 1, _revision: 0 }],
       messageIndexById: { 'message-a': 0 },
-      pendingBranchMetaReload: true,
       branchForkInProgress: true,
-      tier1BranchContext: { branchMessageId: 'message-a', branchType: 'tier1', siblingCount: 2, selectedSiblingIndex: 1 },
-      tier1StaleDiffMessageIds: ['message-a'],
       currentGeneratingMessageId: 'message-a',
       activeAgentSessionId: 'session-a',
       sendInFlight: true,
-      pendingUserMessages: [{ text: 'queued', images: [] }],
       streamingToolArgs: { tool: '{"path":' },
       liveTurn: { 'message-a': { type: 'text', content: 'streaming tail' } },
       messageDiffs: { 'message-a': { diffs: [], reviews: {} } },
@@ -87,8 +83,6 @@ describe('chat workspace sync reset ownership', () => {
       currentSessionId: 'session-b',
       availableSessions: [{ id: 'session-b', workspaceRoot: 'w', mode: 'default', createdAt: 2, updatedAt: 2, messageCount: 0 }],
       messagesRevision: 2,
-      tier1BranchContext: null,
-      tier1StaleDiffMessageIds: ['message-b']
     })
     unsubscribe()
 
@@ -100,14 +94,10 @@ describe('chat workspace sync reset ownership', () => {
     expect(state.messageIndexById).toEqual({})
     expect(state.branchForkInProgress).toBe(false)
     // 分叉刷新标记与灰显标记同属旧会话语境：切会话即清零，不能跨会话残留
-    expect(state.pendingBranchMetaReload).toBe(false)
-    expect(state.tier1BranchContext).toBeNull()
-    expect(state.tier1StaleDiffMessageIds).toEqual([])
     expect(selectSessionIsRunning(useRunStore.getState(), state.currentSessionId)).toBe(false)
     expect(state.currentGeneratingMessageId).toBeNull()
     expect(state.activeAgentSessionId).toBeNull()
     expect(state.sendInFlight).toBe(false)
-    expect(state.pendingUserMessages).toEqual([])
     expect(state.streamingToolArgs).toEqual({})
     expect(state.liveTurn).toEqual({})
     expect(state.messageDiffs).toEqual({})
@@ -133,7 +123,6 @@ describe('chat workspace sync reset ownership', () => {
       currentGeneratingMessageId: 'message-a',
       activeAgentSessionId: 'session-a',
       sendInFlight: true,
-      pendingUserMessages: [{ text: 'queued', images: [] }],
       branchForkInProgress: true,
       streamingToolArgs: { tool: '{}' },
       messageDiffs: { 'message-a': { diffs: [], reviews: {} } },
@@ -144,7 +133,6 @@ describe('chat workspace sync reset ownership', () => {
       isLoadingOlderMessages: true,
       oldestLoadedMessageId: 'message-a',
       suspendHeadTrim: true,
-      tier1StaleDiffMessageIds: ['message-a']
     })
 
     const running = snap({ runId: 'run-a', sessionId: 'session-a', sequence: 1, status: 'running', messageId: 'message-a' })
@@ -153,8 +141,6 @@ describe('chat workspace sync reset ownership', () => {
       currentSessionId: 'session-a',
       availableSessions: [],
       messagesRevision: 2,
-      tier1BranchContext: null,
-      tier1StaleDiffMessageIds: ['message-b-stale']
     })
 
     const state = useChatStore.getState()
@@ -164,10 +150,8 @@ describe('chat workspace sync reset ownership', () => {
     expect(state.currentGeneratingMessageId).toBe('message-a')
     expect(state.activeAgentSessionId).toBe('session-a')
     expect(state.sendInFlight).toBe(true)
-    expect(state.pendingUserMessages).toEqual([{ text: 'queued', images: [] }])
     expect(state.branchForkInProgress).toBe(true)
     // 同会话灰显标记跟随主进程广播（切分支重放结果），不被清理
-    expect(state.tier1StaleDiffMessageIds).toEqual(['message-b-stale'])
     expect(state.streamingToolArgs).toEqual({ tool: '{}' })
     expect(state.messageDiffs).toEqual({})
     expect(state.loadingDiffs.size).toBe(0)
@@ -199,8 +183,6 @@ describe('chat workspace sync reset ownership', () => {
       currentSessionId: null,
       availableSessions: [],
       messagesRevision: 2,
-      tier1BranchContext: null,
-      tier1StaleDiffMessageIds: []
     })
     unsubscribe()
 
@@ -281,8 +263,6 @@ describe('chat workspace sync reset ownership', () => {
         { id: 'session-b', workspaceRoot: 'w', mode: 'default', createdAt: 2, updatedAt: 2, messageCount: 0 }
       ],
       messagesRevision: 2,
-      tier1BranchContext: null,
-      tier1StaleDiffMessageIds: []
     })
 
     // pull 尚未返回：目标轮次先结束，renderer 已回到非生成态
@@ -322,7 +302,6 @@ describe('chat workspace sync reset ownership', () => {
         currentSessionId: 'session-b',
         availableSessions: [],
         messagesRevision: 2,
-        tier1BranchContext: null
       })
       await vi.waitFor(() => {
         expect(consoleError).toHaveBeenCalled()
@@ -359,8 +338,6 @@ describe('chat workspace sync reset ownership', () => {
         currentSessionId: 'session-b',
         availableSessions: [],
         messagesRevision: 2,
-        tier1BranchContext: null,
-        tier1StaleDiffMessageIds: []
       })
       await vi.waitFor(() => {
         expect(consoleError).toHaveBeenCalled()

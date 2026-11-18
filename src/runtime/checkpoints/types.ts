@@ -27,7 +27,7 @@ export interface CheckpointManifest {
   forwardPruned?: boolean
   /** 滚动清理发生的时间戳（毫秒） */
   prunedAt?: number
-  /** Tier 2：消息结束时是否已捕获改动后快照（forward/） */
+  /** 消息结束时是否已捕获改动后快照（forward/） */
   forwardCaptured?: boolean
 }
 

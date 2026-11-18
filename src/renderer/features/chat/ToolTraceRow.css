@@ -110,6 +110,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: 0 1 auto;
+  max-width: 100%;
   min-width: 0;
   cursor: pointer;
   border: 0;
@@ -141,8 +143,35 @@
   font-size: 13px;
 }
 
+.tool-trace-row__diff-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .tool-trace-row__line:hover .tool-trace-row__diff-add {
+    color: var(--color-success);
+  }
+
+  .tool-trace-row__line:hover .tool-trace-row__diff-del {
+    color: var(--color-error);
+  }
+
+  .tool-trace-row__file-target:hover .tool-trace-row__diff-add,
+  .tool-trace-row__file-target:hover .tool-trace-row__diff-del {
+    color: var(--text-secondary);
+  }
+}
+
 .tool-trace-row__dirname {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -154,7 +183,7 @@
 }
 
 .tool-trace-row__command {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -165,7 +194,7 @@
 }
 
 .tool-trace-row__text {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -177,7 +206,7 @@
 /* 状态文案：失败与未完成靠文字区分，不只靠颜色 */
 .tool-trace-row__status {
   flex-shrink: 0;
-  margin-left: auto;
+  margin-left: 0;
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
@@ -200,7 +229,7 @@
   flex-shrink: 0;
   opacity: 0.7;
   color: var(--text-secondary);
-  margin-left: auto;
+  margin-left: 0;
 }
 
 .tool-trace-row__status + .tool-trace-row__chevron {

@@ -77,14 +77,14 @@ export const createDiffSlice: ChatSliceCreator<DiffSliceState> = (set, get) => (
         set(current => clearDiffLoadingPatch(current, messageId))
         return
       }
-      // 流式期间挂载的消息会在 checkpoint 落盘前拉取：空结果不能覆盖
-      // live 占位或已有的真实数据，留给 message_end 的终态加载写入；
-      // force 重拉发生在操作失败后，空结果即权威状态，正常提交
+      // 仅在轮次仍处于流式生成期时保留 live 占位，避免早期拉取覆盖尚未落盘的 checkpoint；
+      // 轮次结束后空结果即权威状态，正常提交以清掉残留占位。
       if (result.diffs.length === 0 && !force) {
         const current = get()
-        // 有 live 占位说明 checkpoint 稍后才落盘，保留 loading 交给终态加载
-        if ((current.loadingDiffPlaceholders[messageId]?.length ?? 0) > 0) return
-        // 已有真实数据（终态加载已完成）时同理只退 loading，不回退成空缓存
+        const isStreamingMessage =
+          current.currentGeneratingMessageId === messageId ||
+          current.liveTurn[messageId] !== undefined
+        if (isStreamingMessage && (current.loadingDiffPlaceholders[messageId]?.length ?? 0) > 0) return
         if ((current.messageDiffs[messageId]?.diffs.length ?? 0) > 0) {
           set(cur => clearDiffLoadingPatch(cur, messageId))
           return
