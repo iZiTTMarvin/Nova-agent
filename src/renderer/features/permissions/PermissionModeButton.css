@@ -1,9 +1,12 @@
 .permission-mode__menu {
   display: inline-flex;
+  flex: 0 0 auto;
 }
 
 .permission-mode__trigger {
-  min-width: 0;
+  order: 2;
+  min-width: max-content;
+  white-space: nowrap;
 }
 
 .permission-mode__trigger--full_access {
@@ -56,13 +59,4 @@
   background: var(--color-warning-fill);
   border-color: var(--color-warning-fill);
   color: var(--color-warning-on-fill);
-}
-
-/* 窄输入区只留盾牌图标，档位名仍由按钮可访问名与 tooltip 提供 */
-@container chat-composer (max-width: 560px) {
-  .permission-mode__trigger {
-    width: 32px;
-    overflow: hidden;
-    white-space: nowrap;
-  }
 }

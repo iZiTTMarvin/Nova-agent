@@ -111,6 +111,23 @@ describe('useLayoutStore', () => {
     expect(s.reviewTarget).toEqual({ messageId: 'm1', filePath: 'a.ts' })
   })
 
+  it('工作区按钮从状态页切回最近页签，再次点击才收起', () => {
+    useLayoutStore.getState().setInspectorTab('files')
+    useLayoutStore.getState().openStatus('s1')
+
+    useLayoutStore.getState().toggleInspector()
+    expect(useLayoutStore.getState()).toMatchObject({
+      inspectorOpen: true,
+      inspectorSurface: 'standard',
+      inspectorTab: 'files',
+      statusSessionId: null,
+      detailReturnState: null
+    })
+
+    useLayoutStore.getState().toggleInspector()
+    expect(useLayoutStore.getState().inspectorOpen).toBe(false)
+  })
+
   it('toggleInspector：无 tab 开合；同 tab 再点关闭；异 tab 打开并切换', () => {
     useLayoutStore.getState().toggleInspector()
     expect(useLayoutStore.getState().inspectorOpen).toBe(true)

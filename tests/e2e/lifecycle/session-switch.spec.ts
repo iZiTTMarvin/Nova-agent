@@ -3,6 +3,27 @@ import { isTerminalRunStatus } from '../../../src/shared/run/types'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 
+test('消息输入内 Ctrl+N 新建会话，两个会话的草稿各自恢复', async ({ nova }) => {
+  const input = nova.page.getByLabel('消息输入')
+  const first = (await nova.getWorkspace()).currentSessionId
+  if (!first) throw new Error('first session id missing')
+  nova.provider.enqueue({ kind: 'text', text: 'CTRL_N_SESSION_READY' })
+  await nova.sendPrompt('保存原会话')
+  await nova.waitUntilIdle()
+  await input.fill('第一个会话的草稿')
+  await input.press('Control+n')
+
+  await expect.poll(async () => (await nova.getWorkspace()).currentSessionId).not.toBe(first)
+  const second = (await nova.getWorkspace()).currentSessionId
+  await expect(input).toHaveText('')
+  await input.fill('第二个会话的草稿')
+  await nova.selectSession(first)
+  await expect(input).toHaveText('第一个会话的草稿')
+  await nova.selectSession(second!)
+  await expect(input).toHaveText('第二个会话的草稿')
+  expect(nova.pageErrors).toEqual([])
+})
+
 test('读取旧会话详情不会改变当前选择或重新进入加载状态', async ({ nova }) => {
   nova.provider.enqueue({ kind: 'text', text: 'FIRST_SESSION_READY' })
   await nova.sendPrompt('保留第一条会话')

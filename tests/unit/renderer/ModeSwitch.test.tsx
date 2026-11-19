@@ -3,8 +3,10 @@
 import React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ModeSwitch } from '../../../src/renderer/features/mode-switch/ModeSwitch'
+import { createComposerSkillTrigger } from '../../../src/renderer/features/skills/composerSkillTrigger'
+import type { ChatComposerTrigger } from '@astryxdesign/core/Chat'
 import { useSettingsStore } from '../../../src/renderer/stores/useSettingsStore'
-import { act, renderDom } from './renderDom'
+import { act, renderDom, waitFor } from './renderDom'
 
 vi.mock('framer-motion', () => import('./_framerMotionMock'))
 
@@ -25,7 +27,7 @@ describe('ModeSwitch 工作流菜单', () => {
     vi.clearAllMocks()
   })
 
-  it('选择 Plan 使用现有会话模式真源并关闭菜单', async () => {
+  it('默认模式不占用 Composer 状态标签，选择计划后显示中文标签', async () => {
     const originalSetMode = useSettingsStore.getState().setMode
     const setMode = vi.fn(async () => {
       useSettingsStore.setState({ currentMode: 'plan' })
@@ -34,21 +36,69 @@ describe('ModeSwitch 工作流菜单', () => {
 
     try {
       const renderer = renderDom(<ModeSwitch />)
+      expect(renderer.container.querySelector('[data-testid="active-mode-chip"]')).toBeNull()
       act(() => {
-        renderer.container.querySelector<HTMLButtonElement>('[aria-label="添加工作流、上下文与工具"]')?.click()
+        renderer.container.querySelector<HTMLButtonElement>('[aria-label="添加"]')?.click()
       })
+      await waitFor(() => Array.from(renderer.container.querySelectorAll('button')).some(button => button.textContent?.includes('计划模式') ?? false))
       await act(async () => {
-        findButton(renderer.container, '计划模式').click()
+        findButton(renderer.container, '计划模式').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
         await Promise.resolve()
       })
 
       expect(setMode).toHaveBeenCalledWith('plan')
       expect(useSettingsStore.getState().currentMode).toBe('plan')
       expect(renderer.container.querySelector('[data-testid="active-mode-chip"]')).not.toBeNull()
+      expect(renderer.container.querySelector('.mode-switch__chip-label')?.textContent).toBe('计划')
       renderer.unmount()
     } finally {
       useSettingsStore.setState({ setMode: originalSetMode })
     }
+  })
+
+  it('＋内引用文件复用文件 Trigger 的 Token 结果，打开菜单本身不选中内容', async () => {
+    const fileTrigger: ChatComposerTrigger = {
+      character: '@',
+      searchSource: {
+        bootstrap: () => [],
+        search: () => [{ id: 'file:src/a.ts', label: 'src/a.ts' }]
+      },
+      onSelect: () => ({ value: '@src/a.ts', label: '@src/a.ts', variant: 'blue' })
+    }
+    let inserted: unknown = null
+    const onSelectTriggerItem = vi.fn((trigger: ChatComposerTrigger, item: Parameters<ChatComposerTrigger['onSelect']>[0]) => {
+      inserted = trigger.onSelect(item)
+    })
+    const renderer = renderDom(<ModeSwitch fileTrigger={fileTrigger} onSelectTriggerItem={onSelectTriggerItem} />)
+
+    act(() => renderer.container.querySelector<HTMLButtonElement>('[aria-label="添加"]')!.click())
+    await waitFor(() => Array.from(renderer.container.querySelectorAll('button')).some(button => button.textContent?.includes('引用文件') ?? false))
+    expect(onSelectTriggerItem).not.toHaveBeenCalled()
+    act(() => findButton(renderer.container, '引用文件').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })))
+    await waitFor(() => Array.from(renderer.container.querySelectorAll('button')).some(button => button.textContent === 'src/a.ts'))
+    act(() => findButton(renderer.container, 'src/a.ts').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })))
+
+    expect(onSelectTriggerItem).toHaveBeenCalledWith(fileTrigger, expect.objectContaining({ id: 'file:src/a.ts' }))
+    expect(inserted).toEqual({ value: '@src/a.ts', label: '@src/a.ts', variant: 'blue' })
+    renderer.unmount()
+  })
+
+  it('＋内的 plan 与斜杠入口调用同一个计划模式动作，不生成技能芯片', async () => {
+    const onSelectPlan = vi.fn()
+    const skillTrigger = createComposerSkillTrigger(() => [], { onSelectPlan })
+    const onSelectTriggerItem = (trigger: ChatComposerTrigger, item: Parameters<ChatComposerTrigger['onSelect']>[0]) => {
+      expect(trigger.onSelect(item)).toBe('')
+    }
+    const renderer = renderDom(<ModeSwitch skillTrigger={skillTrigger} onSelectTriggerItem={onSelectTriggerItem} />)
+
+    act(() => renderer.container.querySelector<HTMLButtonElement>('[aria-label="添加"]')!.click())
+    await waitFor(() => Array.from(renderer.container.querySelectorAll('button')).some(button => button.textContent?.includes('技能与命令') ?? false))
+    act(() => findButton(renderer.container, '技能与命令').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })))
+    await waitFor(() => Array.from(renderer.container.querySelectorAll('[role="option"]')).some(button => button.textContent?.includes('plan') ?? false))
+    act(() => findButton(renderer.container, '/plan').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })))
+
+    expect(onSelectPlan).toHaveBeenCalledTimes(1)
+    renderer.unmount()
   })
 
   it('明确退出领航后关闭普通模式中的后续推荐', async () => {
@@ -73,7 +123,7 @@ describe('ModeSwitch 工作流菜单', () => {
     }
   })
 
-  it('Plan 标签可通过关闭按钮返回默认模式', async () => {
+  it('计划标签可通过关闭按钮返回默认模式', async () => {
     const originalSetMode = useSettingsStore.getState().setMode
     const setMode = vi.fn(async (mode: 'default' | 'plan' | 'pilot') => {
       useSettingsStore.setState({ currentMode: mode })
@@ -84,7 +134,7 @@ describe('ModeSwitch 工作流菜单', () => {
       const renderer = renderDom(<ModeSwitch />)
       expect(renderer.container.querySelector('[data-testid="active-mode-chip"]')).not.toBeNull()
       await act(async () => {
-        renderer.container.querySelector<HTMLButtonElement>('[aria-label="退出 Plan"]')?.click()
+        renderer.container.querySelector<HTMLButtonElement>('[aria-label="退出 计划"]')?.click()
         await Promise.resolve()
       })
 

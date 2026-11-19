@@ -1,8 +1,8 @@
 /**
  * Composer `/` trigger — 把 slash 候选接到 ChatComposerInput 的官方 SearchSource。
  *
- * 选中后插入行内 token 芯片，序列化值仍是 `/${name}`：草稿、发送与拒绝路径
- * 继续走纯文本协议。官方 trigger 在空白边界关闭菜单，不拦截参数阶段 Enter。
+ * 技能与普通命令插入纯文本协议的行内 token；本地计划命令直接切换模式。
+ * 官方 trigger 在空白边界关闭菜单，不拦截参数阶段 Enter。
  */
 import type { ReactNode } from 'react'
 import type {
@@ -67,6 +67,8 @@ function rankQuery(
 }
 
 export interface ComposerSkillTriggerOptions {
+  /** 本地计划命令与模式按钮共用同一个模式 Owner。 */
+  onSelectPlan: () => void
   /** 无结果时的空态文案 */
   emptySearchResultsText?: string
   /** 目录诊断；模式受限类在候选项上给出发送前提示 */
@@ -83,9 +85,9 @@ export interface ComposerSkillTriggerOptions {
  */
 export function createComposerSkillTrigger(
   getSkills: () => SkillSummary[] | Promise<SkillSummary[]>,
-  opts?: ComposerSkillTriggerOptions
+  opts: ComposerSkillTriggerOptions
 ): ChatComposerTrigger {
-  const getDiagnostics = opts?.getDiagnostics ?? (() => [])
+  const getDiagnostics = opts.getDiagnostics ?? (() => [])
   const searchSource: SearchSource<ComposerSkillItem> = {
     bootstrap: async () => {
       const skills = await getSkills()
@@ -101,7 +103,7 @@ export function createComposerSkillTrigger(
     character: '/',
     searchSource,
     menuLabel: '技能与命令',
-    emptySearchResultsText: opts?.emptySearchResultsText ?? '没有匹配的技能或命令',
+    emptySearchResultsText: opts.emptySearchResultsText ?? '没有匹配的技能或命令',
     loadingText: '搜索中…',
     renderItem: (item): ReactNode => {
       const candidate = (item as ComposerSkillItem).auxiliaryData
@@ -145,6 +147,10 @@ export function createComposerSkillTrigger(
     },
     onSelect: item => {
       const candidate = (item as ComposerSkillItem).auxiliaryData
+      if (candidate.kind === 'command' && candidate.name === 'plan') {
+        opts.onSelectPlan()
+        return ''
+      }
       if (candidate.isAction) {
         candidate.action?.()
         return ''

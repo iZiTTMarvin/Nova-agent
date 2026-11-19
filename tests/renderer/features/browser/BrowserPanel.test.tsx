@@ -19,6 +19,20 @@ function enterAddress(input: HTMLInputElement, value: string): void {
   })
 }
 
+function applyLoadError(errorCode: number, message: string): void {
+  useBrowserStore.getState().applySnapshot({
+    sequence: 1, activeBrowserId: 'user-page', maxLivePages: 2,
+    pages: [{
+      browserId: 'user-page', sessionId: null, generation: 1, documentEpoch: 1,
+      url: 'http://localhost:65534', title: '本地页面', loading: false, lifecycle: 'ready',
+      control: { holder: 'user' }, capabilities: BROWSER_ENGINE_CAPABILITIES,
+      faviconUrl: null,
+      loadError: { errorCode, message, url: 'http://localhost:65534', isCertificateError: false },
+      notice: null
+    }]
+  })
+}
+
 describe('浏览器地址栏交互', () => {
   beforeEach(() => {
     resetBrowserStoreForTests()
@@ -84,6 +98,38 @@ describe('浏览器地址栏交互', () => {
       enterAddress(input, 'baidu.com')
       await act(async () => { button!.click() })
       expect(invoke).toHaveBeenCalledWith(BROWSER_OPEN, { sessionId: null, url: 'https://baidu.com' })
+    } finally { view.unmount() }
+  })
+
+  it('受限端口提供编辑网址动作，不错误触发重新加载', () => {
+    applyLoadError(-312, 'ERR_UNSAFE_PORT')
+    const view = renderDom(<BrowserPanel />)
+    try {
+      expect(view.container.textContent).toContain('此端口不能在内置浏览器中打开')
+      const edit = Array.from(view.container.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent === '编辑网址')
+      expect(edit).toBeDefined()
+      act(() => edit!.click())
+      expect(document.activeElement).toBe(view.container.querySelector('[data-testid="browser-address"]'))
+      expect(invoke).not.toHaveBeenCalled()
+      expect(view.container.querySelector('details')?.open).toBe(false)
+    } finally { view.unmount() }
+  })
+
+  it('连接拒绝说明服务检查方法，原始错误码按需展开且可重新加载', async () => {
+    applyLoadError(-102, 'ERR_CONNECTION_REFUSED')
+    const view = renderDom(<BrowserPanel />)
+    try {
+      expect(view.container.textContent).toContain('服务器未响应')
+      expect(view.container.textContent).toContain('检查服务是否已启动')
+      const details = view.container.querySelector('details')!
+      expect(details.open).toBe(false)
+      expect(details.textContent).toContain('ERR_CONNECTION_REFUSED')
+      await act(async () => {
+        view.container.querySelector<HTMLButtonElement>('[data-testid="browser-load-error-retry"]')!.click()
+      })
+      expect(invoke).toHaveBeenCalledWith(BROWSER_NAVIGATE, {
+        sessionId: null, browserId: 'user-page', action: { kind: 'reload' }
+      })
     } finally { view.unmount() }
   })
 

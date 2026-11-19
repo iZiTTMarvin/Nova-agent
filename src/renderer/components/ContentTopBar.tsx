@@ -13,6 +13,7 @@ import { useWorkspaceStore } from '../stores/useWorkspaceStore'
 import { useChatStore } from '../stores/useChatStore'
 import { SessionBreadcrumb } from '../features/chat/SessionBreadcrumb'
 import { exportSession } from '../features/chat/exportSession'
+import { deleteSessionWithConfirmation } from '../features/chat/deleteSessionWithConfirmation'
 import { confirmDialog } from '../features/confirm/confirmDialog'
 import './ContentTopBar.css'
 
@@ -75,31 +76,11 @@ const SessionMoreMenu: React.FC = () => {
   if (!currentSession || currentSession.kind !== 'primary') return null
   if (currentSession.isDraft && currentSession.mode === 'learn') return null
 
-  const handleDelete = async () => {
-    const response = await confirmDialog({
-      type: 'warning',
-      title: '删除会话',
-      message: '确定要删除这个会话吗？',
-      detail: '删除后无法恢复。',
-      buttons: ['取消', '删除'],
-      defaultId: 0
-    })
-    if (response !== 1) return
-    try {
-      await deleteSession(currentSession.id)
-    } catch (err) {
-      // 主进程拒绝（如会话正在运行）：给出可见反馈，不能静默关闭确认框
-      await confirmDialog({
-        type: 'error',
-        title: '无法删除会话',
-        message: err instanceof Error ? err.message : '删除会话失败',
-        detail: '请先停止该会话的任务，再重试删除。',
-        buttons: ['确定'],
-        defaultId: 0,
-        cancelId: 0
-      })
-    }
-  }
+  const handleDelete = () => deleteSessionWithConfirmation({
+    session: currentSession,
+    sessions,
+    deleteSession
+  })
 
   return (
     <DropdownMenu

@@ -13,7 +13,12 @@ import {
   StopIcon
 } from '../../components/Icons'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
-import { BROWSER_MAX_USER_PAGES, BROWSER_USER_PAGE_CAP_MESSAGE } from '../../../shared/browser'
+import {
+  BROWSER_ERR_CONNECTION_REFUSED,
+  BROWSER_ERR_UNSAFE_PORT,
+  BROWSER_MAX_USER_PAGES,
+  BROWSER_USER_PAGE_CAP_MESSAGE
+} from '../../../shared/browser'
 import type { BrowserPageProjection } from '../../../shared/browser'
 import { shouldCommitAddressKey } from './addressInput'
 import { pagesForSession, pickFocusedPage } from './sessionFilter'
@@ -229,14 +234,6 @@ export function BrowserPanel(): ReactNode {
             )}
           </span>
         )}
-        <IconButton
-          label="关闭页面"
-          icon={<CloseIcon size={14} />}
-          variant="ghost"
-          size="sm"
-          isDisabled={!page}
-          onClick={() => void useBrowserStore.getState().closeFocused()}
-        />
       </header>
       {loading && <div className="browser-panel__loading" aria-hidden />}
       {lastError && <div className="browser-panel__error" data-testid="browser-surface-error" role="status">{lastError}</div>}
@@ -273,6 +270,10 @@ export function BrowserPanel(): ReactNode {
           <BrowserLoadError
             page={page}
             onRetry={() => void useBrowserStore.getState().retryFocused()}
+            onEdit={() => {
+              addressRef.current?.focus()
+              addressRef.current?.select()
+            }}
           />
         )}
         {failed && page && (
@@ -352,22 +353,37 @@ function BrowserPageTab(props: {
 function BrowserLoadError(props: {
   page: BrowserPageProjection
   onRetry: () => void
+  onEdit: () => void
 }): ReactNode {
-  const { page, onRetry } = props
+  const { page, onRetry, onEdit } = props
   const error = page.loadError
   if (!error) return null
   const cert = error.isCertificateError
+  const unsafePort = error.errorCode === BROWSER_ERR_UNSAFE_PORT
+  const connectionRefused = error.errorCode === BROWSER_ERR_CONNECTION_REFUSED
   const openUrl = error.url || page.url
+  const title = cert
+    ? '该站点的 HTTPS 证书不受信任'
+    : unsafePort
+      ? '此端口不能在内置浏览器中打开'
+      : connectionRefused
+        ? '服务器未响应'
+        : '无法打开该页面'
+  const hint = cert
+    ? '可在系统浏览器中打开此地址继续访问。'
+    : unsafePort
+      ? '修改地址中的端口后再打开。'
+      : connectionRefused
+        ? '检查服务是否已启动，以及地址和端口是否正确。'
+        : null
   return (
     <div className="browser-panel__failed" data-testid="browser-load-error" role="alert">
       <LoadErrorIcon />
-      <h3 className="browser-panel__failed-title">
-        {cert ? '该站点的 HTTPS 证书不受信任' : '无法打开该页面'}
-      </h3>
-      <p className="browser-panel__failed-url">{error.message}</p>
-      {cert && (
-        <p className="browser-panel__failed-hint" data-testid="browser-load-error-cert-hint">
-          可在系统浏览器中打开此地址继续访问。
+      <h3 className="browser-panel__failed-title">{title}</h3>
+      {openUrl && <p className="browser-panel__failed-url">{openUrl}</p>}
+      {hint && (
+        <p className="browser-panel__failed-hint" data-testid={cert ? 'browser-load-error-cert-hint' : undefined}>
+          {hint}
         </p>
       )}
       {cert && openUrl && (
@@ -383,11 +399,15 @@ function BrowserLoadError(props: {
       <button
         type="button"
         className="browser-panel__failed-close"
-        data-testid="browser-load-error-retry"
-        onClick={onRetry}
+        data-testid={unsafePort ? 'browser-load-error-edit' : 'browser-load-error-retry'}
+        onClick={unsafePort ? onEdit : onRetry}
       >
-        重新加载
+        {unsafePort ? '编辑网址' : '重新加载'}
       </button>
+      <details className="browser-panel__failed-details">
+        <summary>错误详情</summary>
+        <p>{error.message}（{error.errorCode}）</p>
+      </details>
     </div>
   )
 }

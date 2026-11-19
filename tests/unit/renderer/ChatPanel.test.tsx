@@ -40,9 +40,7 @@ vi.mock('../../../src/renderer/features/chat/MessageItem', () => ({
 }))
 
 vi.mock('../../../src/renderer/features/mode-switch/ModeSwitch', () => ({
-  ModeSwitch: (props: { onSelectSkills?: () => void }) => (
-    <button type="button" aria-label="打开技能与命令" onClick={props.onSelectSkills} />
-  )
+  ModeSwitch: () => null
 }))
 vi.mock('../../../src/renderer/features/chat/ModelSelector', () => ({ ModelSelector: () => null }))
 vi.mock('../../../src/renderer/features/chat/ContextIndicator', () => ({ ContextIndicator: () => null }))
@@ -605,32 +603,6 @@ describe('ChatPanel → sendMessage 拒绝时草稿与附件保留', () => {
       useChatStore.setState({currentSessionId: 'sess_1',
 sendInFlight: false})
     })
-  })
-
-  it('技能目录为空且加载失败时，+ 命令入口仍插入 /', async () => {
-    window.nova.skill.list = vi.fn().mockRejectedValue(new Error('目录不可用'))
-    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-      callback(0)
-      return 1
-    })
-    const renderer = renderDom(React.createElement(ChatPanel))
-    try {
-      await act(async () => {
-        await Promise.resolve()
-        await Promise.resolve()
-      })
-      expect(useSkillsStore.getState().skills).toEqual([])
-      expect(useSkillsStore.getState().error).toBe('目录不可用')
-
-      const editable = renderer.container.querySelector<HTMLElement>('[contenteditable="true"]')!
-      act(() => {
-        renderer.container.querySelector<HTMLButtonElement>('[aria-label="打开技能与命令"]')!.click()
-      })
-      expect(editable.textContent).toBe('/')
-    } finally {
-      renderer.unmount()
-      vi.unstubAllGlobals()
-    }
   })
 
   it('分叉准备窗口内发送被拒：草稿不被清空，未发 IPC', async () => {

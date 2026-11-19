@@ -118,7 +118,7 @@ test('修改意见回灌同一 run，再次保存时原位更新唯一计划卡'
   await nova.page.getByLabel('实施计划审批').getByRole('button', { name: '忽略' }).click()
   await nova.waitUntilIdle()
   expect((await nova.getRunSnapshot(sessionId))?.status).toBe('completed')
-  await expect(nova.page.getByTestId('active-mode-chip')).toContainText('Plan')
+  await expect(nova.page.getByTestId('active-mode-chip')).toContainText('计划')
   expect(nova.pageErrors).toEqual([])
 })
 
@@ -144,7 +144,7 @@ test('忽略计划正常完成当前 run，并保留 Plan 模式和 active plan'
   expect(completed?.runId).toBe(waiting?.runId)
   expect(completed?.status).toBe('completed')
   expect(completed?.terminalReason).toBeUndefined()
-  await expect(nova.page.getByTestId('active-mode-chip')).toContainText('Plan')
+  await expect(nova.page.getByTestId('active-mode-chip')).toContainText('计划')
   // 忽略决定持久记录在审批卡上：完成后随工作过程折叠，展开可见灰态「已忽略」
   await nova.page.getByTestId('turn-process-header').click()
   await expect(nova.page.getByLabel('实施计划审批')).toContainText('已忽略')

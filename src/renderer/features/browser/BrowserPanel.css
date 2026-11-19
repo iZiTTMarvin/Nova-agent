@@ -303,6 +303,21 @@
   font-size: 12px;
 }
 
+.browser-panel__failed-details {
+  max-width: 100%;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.browser-panel__failed-details summary {
+  cursor: pointer;
+}
+
+.browser-panel__failed-details p {
+  margin: 4px 0 0;
+}
+
 .browser-panel__failed-close {
   appearance: none;
   border: 1px solid var(--border-subtle);

@@ -15,6 +15,8 @@ import {
 
 /** Chromium ERR_ABORTED：被后续导航打断，不是用户可见的加载失败。 */
 export const BROWSER_ERR_ABORTED = -3
+export const BROWSER_ERR_CONNECTION_REFUSED = -102
+export const BROWSER_ERR_UNSAFE_PORT = -312
 
 /** Chromium 证书错误码区间（ERR_CERT_COMMON_NAME_INVALID … ERR_CERT_KNOWN_INTERCEPTION_BLOCKED）。 */
 export const BROWSER_CERT_ERROR_CODE_MIN = -217

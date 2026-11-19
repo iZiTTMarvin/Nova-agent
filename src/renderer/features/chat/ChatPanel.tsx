@@ -126,6 +126,7 @@ export const ChatPanel: React.FC = () => {
   const clearComposerPrefill = useSettingsStore(state => state.clearComposerPrefill)
   const openMemorySettings = useSettingsStore(state => state.openMemorySettings)
   const openPilotSettings = useSettingsStore(state => state.openPilotSettings)
+  const setMode = useSettingsStore(state => state.setMode)
   const isSessionLoading = useWorkspaceStore(state => state.isSessionLoading)
   const setPermissionMode = useWorkspaceStore(state => state.setPermissionMode)
 
@@ -266,25 +267,6 @@ export const ChatPanel: React.FC = () => {
 
   // `/`、`@` 菜单钉在 composer 盒上沿并等宽，几何由盒上 CSS 变量驱动
   useTriggerMenuGeometry(composerBoxRef)
-
-  // 命令不依赖技能目录；trigger 保持稳定，打开菜单时读取最新技能。
-  const skillTrigger = useMemo(
-    () => createComposerSkillTrigger(getSlashSkills, {
-      emptySearchResultsText: '没有匹配的技能或命令',
-      getDiagnostics: () => skillsDiagnosticsRef.current,
-      getMode: () => currentModeRef.current,
-      onOpenPilotSettings: () => openPilotSettings()
-    }),
-    [getSlashSkills, openPilotSettings]
-  )
-  const fileTrigger = useMemo(
-    () => createComposerFileTrigger(() => currentProject),
-    [currentProject]
-  )
-  const composerTriggers = useMemo<ChatComposerTrigger[]>(
-    () => [skillTrigger, fileTrigger],
-    [skillTrigger, fileTrigger]
-  )
 
   // 技能目录随工作区切换由主进程对齐并推送 skill:changed，这里只拉首帧并订阅
   useEffect(() => {
@@ -662,6 +644,43 @@ export const ChatPanel: React.FC = () => {
     }, 3200)
   }, [])
 
+  const handleSelectPlan = useCallback(() => {
+    void setMode('plan').catch(error => {
+      showToast(error instanceof Error ? error.message : '切换计划模式失败')
+    })
+  }, [setMode, showToast])
+
+  const skillTrigger = useMemo(
+    () => createComposerSkillTrigger(getSlashSkills, {
+      emptySearchResultsText: '没有匹配的技能或命令',
+      getDiagnostics: () => skillsDiagnosticsRef.current,
+      getMode: () => currentModeRef.current,
+      onOpenPilotSettings: () => openPilotSettings(),
+      onSelectPlan: handleSelectPlan
+    }),
+    [getSlashSkills, handleSelectPlan, openPilotSettings]
+  )
+  const fileTrigger = useMemo(
+    () => createComposerFileTrigger(() => currentProject),
+    [currentProject]
+  )
+  const composerTriggers = useMemo<ChatComposerTrigger[]>(
+    () => [skillTrigger, fileTrigger],
+    [skillTrigger, fileTrigger]
+  )
+
+  const handleTriggerSelect = useCallback((trigger: ChatComposerTrigger, item: Parameters<ChatComposerTrigger['onSelect']>[0]) => {
+    const handle = composerInputHandleRef.current
+    if (!handle) return
+    handle.focus()
+    const result = trigger.onSelect(item)
+    if (typeof result === 'string') {
+      if (result) handle.insertText(result)
+    } else {
+      handle.insertToken(result)
+    }
+  }, [])
+
   const queueSubmitting = useRef<string | null>(null)
 
   const handleSend = async () => {
@@ -753,59 +772,6 @@ export const ChatPanel: React.FC = () => {
     }
     e.preventDefault()
     void handleSend()
-  }
-
-  const handleSlashButton = () => {
-    requestAnimationFrame(() => {
-      const handle = composerInputHandleRef.current
-      const editable = composerBoxRef.current?.querySelector<HTMLElement>('[contenteditable="true"]')
-      if (!handle || !editable) return
-
-      handle.focus()
-      const currentValue = handle.getValue()
-      const selection = window.getSelection()
-      let range = selection && selection.rangeCount > 0 && editable.contains(selection.getRangeAt(0).startContainer)
-        ? selection.getRangeAt(0)
-        : null
-      if (range && !range.collapsed) {
-        range.collapse(false)
-        selection?.removeAllRanges()
-        selection?.addRange(range)
-      }
-      if (!range && selection) {
-        range = document.createRange()
-        range.selectNodeContents(editable)
-        range.collapse(false)
-        selection.removeAllRanges()
-        selection.addRange(range)
-      }
-
-      const textBeforeCursor = range?.startContainer.nodeType === Node.TEXT_NODE
-        ? (range.startContainer.textContent ?? '').slice(0, range.startOffset)
-        : currentValue
-      const hasActiveSlash = textBeforeCursor.endsWith('/') || /(?:^|\s)\/\S*$/.test(textBeforeCursor)
-      const insertion = hasActiveSlash
-        ? ''
-        : currentValue.trim() === ''
-        ? '/'
-        : /\s$/.test(textBeforeCursor)
-          ? '/'
-          : ' /'
-      // 走编辑器公开插入接口，再派发真实 input，让官方 trigger 复用键入 `/` 的菜单状态。
-      if (insertion) {
-        handle.insertText(insertion)
-        // 公开接口把光标留在文本节点之后的元素偏移上，而 trigger 只识别文本节点内的光标。
-        const caret = window.getSelection()?.rangeCount ? window.getSelection()?.getRangeAt(0) : null
-        const inserted = caret?.startContainer.nodeType === Node.ELEMENT_NODE
-          ? caret.startContainer.childNodes[caret.startOffset - 1]
-          : null
-        if (caret && inserted?.nodeType === Node.TEXT_NODE) {
-          caret.setStart(inserted, (inserted.textContent ?? '').length)
-          caret.collapse(true)
-        }
-      }
-      editable.dispatchEvent(new Event('input', { bubbles: true }))
-    })
   }
 
   // ── 图片上传交互 ─────────────────────────────────────────
@@ -1194,8 +1160,10 @@ export const ChatPanel: React.FC = () => {
                 <div className="chat-composer__footer-start">
                   <ModeSwitch
                     supportsVision={supportsVision}
+                    fileTrigger={fileTrigger}
+                    skillTrigger={skillTrigger}
                     onSelectImage={() => fileInputRef.current?.click()}
-                    onSelectSkills={handleSlashButton}
+                    onSelectTriggerItem={handleTriggerSelect}
                   />
                   {currentSession && (
                     <PermissionModeButton

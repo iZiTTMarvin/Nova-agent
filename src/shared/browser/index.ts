@@ -109,6 +109,8 @@ export {
   BROWSER_CERT_ERROR_CODE_MAX,
   BROWSER_CERT_ERROR_CODE_MIN,
   BROWSER_ERR_ABORTED,
+  BROWSER_ERR_CONNECTION_REFUSED,
+  BROWSER_ERR_UNSAFE_PORT,
   isCertificateBrowserLoadError,
   projectBrowserPage,
   projectFaviconUrl,

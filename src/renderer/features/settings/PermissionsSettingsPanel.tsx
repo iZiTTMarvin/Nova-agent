@@ -29,6 +29,30 @@ const BEHAVIOR_LABEL: Record<PermissionBehavior, BehaviorLabel> = {
   deny: '拒绝'
 }
 
+interface PermissionRuleDraft {
+  toolName: string
+  behavior: PermissionBehavior
+  scope: 'global' | 'project'
+  commandPrefix: string
+}
+
+export function permissionRulePreview(draft: PermissionRuleDraft): string {
+  const action = BEHAVIOR_LABEL[draft.behavior]
+  const scope = draft.scope === 'project' ? '本项目' : '全局'
+  const prefix = draft.commandPrefix.trim()
+  if (draft.toolName === 'bash') {
+    return prefix
+      ? `${action}${scope}中前缀为“${prefix}”的 Bash 命令`
+      : `${action}${scope}的所有 Bash 命令`
+  }
+  if (draft.toolName === '*') return `${action}${scope}的所有工具调用`
+  return `${action}${scope}的所有 ${draft.toolName} 工具调用`
+}
+
+function needsBroadAllowConfirmation(draft: PermissionRuleDraft): boolean {
+  return draft.behavior === 'allow' && (draft.toolName !== 'bash' || !draft.commandPrefix.trim())
+}
+
 function ruleConditions(rule: PermissionRuleDto): string[] {
   const parts: string[] = []
   if (rule.commandPrefix) parts.push(`前缀：${rule.commandPrefix}`)
@@ -70,18 +94,31 @@ export const PermissionsSettingsPanel: React.FC = () => {
   }, [loadRules])
 
   const handleAdd = async () => {
-    setAdding(true)
     setError(null)
+    setAdding(true)
     try {
+      const draft = { toolName, behavior, scope, commandPrefix }
+      if (needsBroadAllowConfirmation(draft)) {
+        const choice = await confirmDialog({
+          type: 'warning',
+          title: '添加宽范围允许规则？',
+          message: permissionRulePreview(draft),
+          detail: '保存后，匹配的操作将自动允许。',
+          buttons: ['取消', '添加规则'],
+          defaultId: 0,
+          cancelId: 0
+        })
+        if (choice !== 1) return
+      }
       const params: PermissionUpsertParams = {
         toolName: toolName.trim() || '*',
         behavior,
         scope
       }
-      if (commandPrefix.trim()) {
+      if (toolName === 'bash' && commandPrefix.trim()) {
         params.commandPrefix = commandPrefix.trim()
       }
-      params.description = `${scope === 'project' ? '本项目' : '全局'} ${BEHAVIOR_LABEL[behavior]} ${toolName}${commandPrefix ? ' ' + commandPrefix : ''}`
+      params.description = permissionRulePreview(draft)
       await window.api.invoke('permission:upsert', params)
       setCommandPrefix('')
       await loadRules()
@@ -131,7 +168,10 @@ export const PermissionsSettingsPanel: React.FC = () => {
                   { value: '*', label: '所有工具 (*)' }
                 ]}
                 value={toolName}
-                onChange={value => setToolName(value)}
+                onChange={value => {
+                  setToolName(value)
+                  setCommandPrefix('')
+                }}
                 width={120}
                 isDisabled={adding}
               />
@@ -159,14 +199,16 @@ export const PermissionsSettingsPanel: React.FC = () => {
                 width={110}
                 isDisabled={adding}
               />
-              <TextInput
-                label="命令前缀"
-                isLabelHidden
-                value={commandPrefix}
-                onChange={value => setCommandPrefix(value)}
-                placeholder="命令前缀（可选，如 npm install）"
-                isDisabled={adding}
-              />
+              {toolName === 'bash' && (
+                <TextInput
+                  label="命令前缀"
+                  isLabelHidden
+                  value={commandPrefix}
+                  onChange={value => setCommandPrefix(value)}
+                  placeholder="命令前缀（可选，如 npm install）"
+                  isDisabled={adding}
+                />
+              )}
               <Button
                 label={adding ? '添加中…' : '添加'}
                 variant="primary"
@@ -177,6 +219,7 @@ export const PermissionsSettingsPanel: React.FC = () => {
                 {adding ? '添加中…' : '添加'}
               </Button>
             </div>
+            <p className="perm-rule-preview">将添加：{permissionRulePreview({ toolName, behavior, scope, commandPrefix })}</p>
           </SettingsCard>
 
           <SettingsCard

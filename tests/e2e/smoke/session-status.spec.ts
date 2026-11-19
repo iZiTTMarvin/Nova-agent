@@ -22,6 +22,15 @@ test('会话状态在 Inspector 内展示，可审阅回退，历史按钮仍可
   await expect(status.getByLabel('任务清单')).toContainText('更新说明')
   await expect(status.getByLabel('文件改动')).toContainText('e2e-marker.txt')
 
+  const workspaceToggle = nova.page.getByRole('button', { name: '审阅、文件与浏览面板', exact: true })
+  await workspaceToggle.click()
+  await expect(status).toHaveCount(0)
+  await expect(nova.page.getByTestId('inspector-launcher-files')).toBeVisible()
+  await workspaceToggle.click()
+  await expect(nova.page.getByTestId('inspector-launcher-files')).toHaveCount(0)
+  await nova.page.getByRole('button', { name: '查看会话状态', exact: true }).click()
+  await expect(status).toBeVisible()
+
   const user = nova.page.getByRole('article', { name: 'Message from user' })
   await user.hover()
   await user.getByRole('button', { name: '复制此消息', exact: true }).click()

@@ -548,6 +548,13 @@
   align-items: center;
 }
 
+.perm-rule-preview {
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .perm-rule__label {
   display: inline-flex;
   align-items: center;

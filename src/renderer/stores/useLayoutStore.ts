@@ -485,6 +485,18 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => ({
   toggleInspector: (tab) => {
     const state = get()
     if (tab === undefined) {
+      if (state.inspectorSurface !== 'standard') {
+        set({
+          inspectorOpen: true,
+          inspectorSurface: 'standard',
+          planTarget: null,
+          subagentTarget: null,
+          statusSessionId: null,
+          detailReturnState: null,
+          ...USER_OWNS_PANE
+        })
+        return
+      }
       set({ inspectorOpen: !state.inspectorOpen, ...USER_OWNS_PANE })
       return
     }

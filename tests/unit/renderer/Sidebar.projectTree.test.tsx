@@ -165,6 +165,41 @@ describe('Sidebar 项目树交互与悬浮窗优化', () => {
     renderer.unmount()
   })
 
+  it('Composer 内 Ctrl+N 新建会话，模态框输入与 IME 组合键仍归当前控件', () => {
+    const createNewSession = vi.fn().mockResolvedValue(undefined)
+    useChatStore.setState({ createNewSession })
+    useSettingsStore.setState({ currentProject: 'D:/test-workspace' })
+    const renderer = renderDom(<Sidebar />)
+    const composer = document.createElement('div')
+    composer.className = 'chat-composer__input'
+    const editable = document.createElement('div')
+    editable.contentEditable = 'true'
+    Object.defineProperty(editable, 'isContentEditable', { value: true })
+    composer.appendChild(editable)
+    document.body.appendChild(composer)
+
+    const event = new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true, cancelable: true })
+    editable.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(createNewSession).toHaveBeenCalledWith('D:/test-workspace')
+
+    createNewSession.mockClear()
+    editable.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, isComposing: true, bubbles: true, cancelable: true }))
+    expect(createNewSession).not.toHaveBeenCalled()
+
+    const dialog = document.createElement('dialog')
+    dialog.open = true
+    const input = document.createElement('input')
+    dialog.appendChild(input)
+    document.body.appendChild(dialog)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true, cancelable: true }))
+    expect(createNewSession).not.toHaveBeenCalled()
+
+    dialog.remove()
+    composer.remove()
+    renderer.unmount()
+  })
+
   it('项目行包含加号新建会话按钮，点击触发 createNewSession', () => {
     const createNewSession = vi.fn().mockResolvedValue(undefined)
     useChatStore.setState({

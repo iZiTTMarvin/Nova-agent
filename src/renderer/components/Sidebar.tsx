@@ -53,6 +53,7 @@ import {
   switchToLearningSurface
 } from '../features/learning/learningSurfaceSwitch'
 import { exportSession } from '../features/chat/exportSession'
+import { deleteSessionWithConfirmation } from '../features/chat/deleteSessionWithConfirmation'
 import { confirmDialog } from '../features/confirm/confirmDialog'
 import type { AppUpdateSnapshot } from '../../shared/update'
 import { UpdateIndicator } from '../features/update/UpdateIndicator'
@@ -78,6 +79,12 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   const tag = target.tagName
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+
+function isComposerKeyboardTarget(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement &&
+    target.closest('.chat-composer__input') !== null &&
+    target.closest('dialog[open]') === null
 }
 
 function newSessionShortcutLabel(): string {
@@ -436,9 +443,9 @@ const SidebarSessions = React.memo(function SidebarSessions() {
   // Ctrl+N 快捷键监听
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.isComposing) return
       if (event.key.toLowerCase() !== 'n') return
-      if (isEditableKeyboardTarget(event.target)) return
+      if (isEditableKeyboardTarget(event.target) && !isComposerKeyboardTarget(event.target)) return
       event.preventDefault()
       void createNewSession(currentProject || undefined)
     }
@@ -564,28 +571,9 @@ const SidebarSessions = React.memo(function SidebarSessions() {
   }
 
   const handleDelete = async (sessionId: string) => {
-    const response = await confirmDialog({
-      type: 'warning',
-      title: '删除会话',
-      message: '确定要删除这个会话吗？',
-      detail: '删除后无法恢复。',
-      buttons: ['取消', '删除'],
-      defaultId: 0
-    })
-    if (response !== 1) return
-    try {
-      await deleteSession(sessionId)
-    } catch (err) {
-      await confirmDialog({
-        type: 'error',
-        title: '无法删除会话',
-        message: err instanceof Error ? err.message : '删除会话失败',
-        detail: '请先停止该会话的任务，再重试删除。',
-        buttons: ['确定'],
-        defaultId: 0,
-        cancelId: 0
-      })
-    }
+    const session = sessions.find((candidate): candidate is PrimarySession => candidate.id === sessionId && candidate.kind === 'primary')
+    if (!session) return
+    await deleteSessionWithConfirmation({ session, sessions, deleteSession })
   }
 
   const startEditing = (session: Session) => {

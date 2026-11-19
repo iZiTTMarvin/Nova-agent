@@ -60,6 +60,7 @@ test('领航视觉：空会话气泡、草稿退出、光晕、模式切换与�
   // 3. 清空草稿，气泡恢复；明确退出领航后不再展示推荐，重载也不复发
   await composerInput.fill('')
   await expect(bubble).toBeVisible()
+  await chip.hover()
   await nova.page.getByRole('button', { name: '退出 领航' }).click()
   await expect(nova.page.locator('.chat-composer-box--pilot')).toHaveCount(0)
   await expect(nova.page.locator('.border-beam')).toHaveCount(0)
@@ -75,22 +76,23 @@ test('领航视觉：空会话气泡、草稿退出、光晕、模式切换与�
   await expect(bubble).toHaveCount(0)
 
   // 4. 仍可从模式菜单主动切回领航
-  await nova.page.getByRole('button', { name: '添加工作流、上下文与工具' }).click()
-  await nova.page.getByRole('menuitem', { name: '领航模式' }).click()
+  await nova.page.getByRole('button', { name: '添加', exact: true }).click()
+  await nova.page.getByRole('option', { name: /领航模式/ }).click()
   await expect(nova.page.locator('.chat-composer-box--pilot')).toBeVisible()
   await expect(chip).toContainText('领航')
   await expect(bubble).toContainText('把你的 idea 告诉我吧，我将替你完成一切！')
 
   // 5. 切换到计划模式 (plan)
-  await nova.page.getByRole('button', { name: '添加工作流、上下文与工具' }).click()
-  await nova.page.getByRole('menuitem', { name: '计划模式' }).click()
-  await expect(chip).toContainText('Plan')
+  await nova.page.getByRole('button', { name: '添加', exact: true }).click()
+  await nova.page.getByRole('option', { name: /计划模式/ }).click()
+  await expect(chip).toContainText('计划')
   await expect(nova.page.locator('.chat-composer-box--pilot')).toHaveCount(0)
 
   // 切回领航模式
-  await nova.page.getByRole('button', { name: '退出 Plan' }).click()
-  await nova.page.getByRole('button', { name: '添加工作流、上下文与工具' }).click()
-  await nova.page.getByRole('menuitem', { name: '领航模式' }).click()
+  await chip.hover()
+  await nova.page.getByRole('button', { name: '退出 计划', exact: true }).click()
+  await nova.page.getByRole('button', { name: '添加', exact: true }).click()
+  await nova.page.getByRole('option', { name: /领航模式/ }).click()
   await expect(nova.page.locator('.chat-composer-box--pilot')).toBeVisible()
 
   // 6. 切换到深色主题

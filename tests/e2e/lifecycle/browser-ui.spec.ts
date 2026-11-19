@@ -58,7 +58,7 @@ test('可从地址栏打开、后退前进刷新停止并关闭，聊天仍可�
     await expect(composer).toBeVisible()
 
     // 浏览器是右侧面板页签：最后一页关闭后留在原处显示空态，聊天区始终可见
-    await nova.page.getByRole('button', { name: '关闭页面' }).click()
+    await nova.page.getByTestId('browser-tab').first().getByTestId('browser-tab-close').click()
     await expect(guest).toHaveCount(0)
     await expect(nova.page.getByTestId('browser-panel')).toBeVisible()
     await expect(nova.page.getByText('输入网址并点击访问')).toBeVisible()
@@ -387,7 +387,7 @@ test('加载失败显示错误与重试', async ({ nova }) => {
 
     const error = nova.page.getByTestId('browser-load-error')
     await expect(error).toBeVisible({ timeout: 20_000 })
-    await expect(error.getByText('无法打开该页面')).toBeVisible()
+    await expect(error.getByText('服务器未响应')).toBeVisible()
     await nova.page.getByTestId('browser-load-error-retry').click()
     await expect(error).toBeVisible()
   } finally {

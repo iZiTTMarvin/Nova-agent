@@ -61,8 +61,8 @@ test('干净安装默认领航，经受保护方法读取工作流，删除最�
 test('已有普通会话重启后优先保留自身模式，新会话沿用当前选择', async ({}, testInfo) => {
   let nova = await launchNova(testInfo)
   try {
-    await nova.page.getByRole('button', { name: '添加工作流、上下文与工具' }).click()
-    await nova.page.getByRole('menuitem', { name: '默认模式', exact: false }).click()
+    await nova.page.getByRole('button', { name: '添加', exact: true }).click()
+    await nova.page.getByRole('option', { name: /默认模式/ }).click()
     await expect.poll(async () => (await nova.getWorkspace()).currentMode).toBe('default')
     await nova.runTurnToCompletion({ prompt: '保存普通会话', text: 'NOVA_DEFAULT_SESSION_KEPT' })
     const sessionId = (await nova.getWorkspace()).currentSessionId

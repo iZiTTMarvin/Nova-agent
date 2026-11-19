@@ -173,6 +173,13 @@ describe('ContentTopBar 删除会话错误反馈', () => {
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 50))
     })
+    const warning = mockConfirm.mock.calls.find(([opts]) => opts.type === 'warning')
+    expect(warning?.[0]).toMatchObject({
+      title: '删除“会话A”？',
+      message: '删除后无法恢复。',
+      defaultId: 0,
+      cancelId: 0
+    })
     const errorDialogs = mockConfirm.mock.calls.filter(([opts]) => opts.type === 'error')
     expect(errorDialogs).toHaveLength(1)
     expect(errorDialogs[0][0].message).toContain('请先停止再删除')
