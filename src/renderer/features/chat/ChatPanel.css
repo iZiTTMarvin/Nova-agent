@@ -4,6 +4,7 @@
   height: 100%;
   min-height: 0;
   min-width: 0;
+  container: session-workspace / inline-size;
 }
 
 .chat-panel {
@@ -136,7 +137,17 @@
   }
 }
 
+/* 消息流阅读柱：大屏居中；右侧浮层展开时以 --status-shift 向左平移让出 312px 净空，
+   round(nearest, ..., 1px) 对齐整数物理像素防止文字发虚；默认不挂 transform 以免常驻合成层。 */
 .chat-messages__flow-inner {
+  --status-shift: round(
+    nearest,
+    min(
+      max(0px, calc((100cqi - 48px - var(--chat-content-max-width)) / 2)),
+      max(0px, calc(312px - max(0px, (100cqi - 48px - var(--chat-content-max-width)) / 2)))
+    ),
+    1px
+  );
   width: 100%;
   max-width: var(--chat-content-max-width);
   margin-inline: auto;
@@ -146,6 +157,53 @@
   background-color: var(--surface-glass);
   /* 消息内浮层依赖此处的层叠上下文（原先由 transform 顺带提供） */
   isolation: isolate;
+}
+
+/* 浮层展开或避让过渡期间统一由 GPU 合成器驱动平移；收起落定后撤掉 transform 释放合成层 */
+.chat-workspace[data-status-expanded="true"] :is(
+  .chat-messages__flow-inner,
+  .chat-memory-notice,
+  .chat-panel__composer-inner,
+  .chat-width-handle
+) {
+  transform: translate3d(calc(-1 * var(--status-shift, 0px)), 0, 0);
+}
+
+.chat-workspace[data-status-expanded="false"][data-status-motion="true"] :is(
+  .chat-messages__flow-inner,
+  .chat-memory-notice,
+  .chat-panel__composer-inner,
+  .chat-width-handle
+) {
+  transform: translate3d(0, 0, 0);
+}
+
+.chat-workspace[data-status-motion="true"] :is(
+  .chat-messages__flow-inner,
+  .chat-memory-notice,
+  .chat-panel__composer-inner,
+  .chat-width-handle
+) {
+  will-change: transform;
+  transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.chat-workspace[data-status-expanded="false"][data-status-motion="true"] :is(
+  .chat-messages__flow-inner,
+  .chat-memory-notice,
+  .chat-panel__composer-inner,
+  .chat-width-handle
+) {
+  transition-duration: 240ms;
+}
+
+html[data-pane-dragging='true'] .chat-workspace :is(
+  .chat-messages__flow-inner,
+  .chat-memory-notice,
+  .chat-panel__composer-inner,
+  .chat-width-handle
+) {
+  transition: none !important;
 }
 
 .chat-messages__virtual {
@@ -741,6 +799,14 @@
 
 /* ── 会话记忆提示 ─────────────────────────────────── */
 .chat-memory-notice {
+  --status-shift: round(
+    nearest,
+    min(
+      max(0px, calc((100cqi - 48px - var(--chat-content-max-width)) / 2)),
+      max(0px, calc(312px - max(0px, (100cqi - 48px - var(--chat-content-max-width)) / 2)))
+    ),
+    1px
+  );
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1293,6 +1359,25 @@ button.code-index-status-chip:hover {
   flex: 0 0 auto;
 }
 
+/* 发送钮：深色下唯一纯白圆钮焦点；浅色保持原样。
+   圆角走组件预留的 --_button-radius 钩子；该 Electron 的 border-radius 不支持 light-dark()，按主题分支；
+   背景用同级特异性压过 StyleX 的 :not(#\#) 提升，只覆写启用态，禁用态半透明语义保留 */
+.chat-composer__footer-end > button[aria-label='发送'] {
+  --_button-radius: var(--radius-md);
+}
+html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送'] {
+  --_button-radius: 999px;
+}
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme]) .chat-composer__footer-end > button[aria-label='发送'] {
+    --_button-radius: 999px;
+  }
+}
+.chat-composer__footer-end > button[aria-label='发送']:not(#\#):not(#\#):not([aria-disabled='true']):not(:disabled) {
+  background-color: light-dark(var(--color-accent), #ffffff);
+  color: light-dark(var(--color-on-accent), #070708);
+}
+
 .chat-composer__footer-end .model-selector__label {
   display: inline-block;
   min-width: 0;
@@ -1654,7 +1739,13 @@ button.code-index-status-chip:hover {
   .context-popover,
   .chat-scroll-to-bottom,
   .chat-session-loading,
-  .chat-session-loading__spinner {
+  .chat-session-loading__spinner,
+  .chat-workspace[data-status-motion="true"] :is(
+    .chat-messages__flow-inner,
+    .chat-memory-notice,
+    .chat-panel__composer-inner,
+    .chat-width-handle
+  ) {
     animation: none;
     transition: none;
   }
@@ -1665,6 +1756,14 @@ button.code-index-status-chip:hover {
    hover/拖拽中只在指针 Y 处浮现一颗玻璃把手（::after 跟 --chat-handle-y），移开即隐。
    柱左缘外不足 48px（24 间距 + 24 安全区）时热区收缩为 0，窄窗下不留误命中区域。 */
 .chat-width-handle {
+  --status-shift: round(
+    nearest,
+    min(
+      max(0px, calc((100cqi - 48px - var(--chat-content-max-width)) / 2)),
+      max(0px, calc(312px - max(0px, (100cqi - 48px - var(--chat-content-max-width)) / 2)))
+    ),
+    1px
+  );
   /* 指针距热区顶部的 px 位置，由组件 mousemove 写入；默认居中 */
   --chat-handle-y: 50%;
   position: absolute;
@@ -1674,6 +1773,10 @@ button.code-index-status-chip:hover {
   width: min(10px, calc(50% - var(--chat-content-max-width) / 2 - 48px));
   right: calc(50% + var(--chat-content-max-width) / 2 + 24px);
   cursor: col-resize;
+}
+
+.chat-workspace[data-status-expanded="true"] .chat-width-handle {
+  width: min(10px, calc(50% - var(--chat-content-max-width) / 2 - var(--status-shift, 0px) - 48px));
 }
 
 /* 指示条：滚动条 thumb 形态的 3px 竖线，实心核上下各 28px 渐隐、两端不封口；

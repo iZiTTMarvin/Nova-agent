@@ -1,13 +1,34 @@
-import { lazy, Suspense, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ChatPanel } from '../chat/ChatPanel'
 import { InspectorPanel } from '../inspector/InspectorPanel'
 import { InspectorToggleButton } from '../inspector/InspectorToggleButton'
 import { GlassSessionHeader } from '../../components/ContentTopBar'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
-// 学习表面是另一套完整交互面，开发会话首屏用不到：按需加载，不进首屏包。
+import { useChatStore } from '../../stores/useChatStore'
+// 学习表面与会话状态浮层按需加载，不进首屏包。
 const LearningSurface = lazy(() =>
   import('../learning/LearningSurface').then(m => ({ default: m.LearningSurface }))
 )
+const SessionStatusPanel = lazy(() =>
+  import('../session-status/SessionStatusPanel').then(m => ({ default: m.SessionStatusPanel }))
+)
+
+const STATUS_EXPAND_SETTLE_MS = 320
+const STATUS_COLLAPSE_SETTLE_MS = 260
+
+interface StatusLayoutState {
+  sessionId: string | null
+  expanded: boolean
+  motion: boolean
+}
+
+const IDLE_STATUS_LAYOUT: StatusLayoutState = { sessionId: null, expanded: false, motion: false }
+
+function shouldAnimateStatusShift(): boolean {
+  if (typeof window === 'undefined') return false
+  if (document.documentElement.dataset.paneDragging === 'true') return false
+  return !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+}
 
 /**
  * 主区表面切换器：决定显示聊天还是学习表面；右侧面板（审阅/文件/浏览器）常驻。
@@ -18,22 +39,83 @@ const LearningSurface = lazy(() =>
 export function BrowserWorkspaceBody(): ReactNode {
   const currentSessionId = useWorkspaceStore((state) => state.currentSessionId)
   const currentMode = useWorkspaceStore((state) => state.currentMode)
+  const isSessionLoading = useWorkspaceStore((state) => state.isSessionLoading)
+  const sessionKind = useChatStore((state) => state.sessions.find(session => session.id === currentSessionId)?.kind)
 
   // learn 会话走独立学习表面；会话焦点仍由主进程 Workspace Owner 决定
   const isLearnSurface = currentMode === 'learn' && currentSessionId !== null
+  const showChatStatus = Boolean(!isLearnSurface && currentSessionId && sessionKind && !isSessionLoading)
+
+  const [statusSlot, setStatusSlot] = useState<HTMLDivElement | null>(null)
+  const [statusLayout, setStatusLayout] = useState<StatusLayoutState>(IDLE_STATUS_LAYOUT)
+  const statusLayoutRef = useRef<StatusLayoutState>(IDLE_STATUS_LAYOUT)
+  const motionTimerRef = useRef<number | null>(null)
+
+  const clearMotionTimer = useCallback(() => {
+    if (motionTimerRef.current !== null) {
+      window.clearTimeout(motionTimerRef.current)
+      motionTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => clearMotionTimer, [clearMotionTimer])
+
+  useLayoutEffect(() => {
+    if (!showChatStatus || !currentSessionId) {
+      clearMotionTimer()
+      statusLayoutRef.current = IDLE_STATUS_LAYOUT
+      setStatusLayout(prev => (prev === IDLE_STATUS_LAYOUT ? prev : IDLE_STATUS_LAYOUT))
+    }
+  }, [showChatStatus, currentSessionId, clearMotionTimer])
+
+  const handleStatusExpandedChange = useCallback((sessionId: string, expanded: boolean) => {
+    const prev = statusLayoutRef.current
+    if (prev.sessionId === sessionId && prev.expanded === expanded) return
+    clearMotionTimer()
+    // 仅同会话内切换开合才启动避让过渡；切会话或首帧落位直接到位不晃动。
+    const animate = prev.sessionId === sessionId && shouldAnimateStatusShift()
+    const next: StatusLayoutState = { sessionId, expanded, motion: animate }
+    statusLayoutRef.current = next
+    setStatusLayout(next)
+    if (animate) {
+      motionTimerRef.current = window.setTimeout(() => {
+        motionTimerRef.current = null
+        statusLayoutRef.current = { ...statusLayoutRef.current, motion: false }
+        setStatusLayout(curr => (curr.motion ? { ...curr, motion: false } : curr))
+      }, expanded ? STATUS_EXPAND_SETTLE_MS : STATUS_COLLAPSE_SETTLE_MS)
+    }
+  }, [clearMotionTimer])
+
+  const activeExpanded = showChatStatus && statusLayout.sessionId === currentSessionId && statusLayout.expanded
+  const activeMotion = showChatStatus && statusLayout.sessionId === currentSessionId && statusLayout.motion
 
   return (
     <div className="app-workspace__body">
       <div className="app-workspace__main">
-        <GlassSessionHeader />
+        <GlassSessionHeader statusSlotRef={setStatusSlot} />
         <div className="app-workspace__stage">
           {isLearnSurface && currentSessionId ? (
             <Suspense fallback={null}>
               <LearningSurface sessionId={currentSessionId} />
             </Suspense>
           ) : (
-            <div className="chat-workspace">
+            <div
+              className="chat-workspace"
+              data-status-expanded={activeExpanded}
+              data-status-motion={activeMotion}
+            >
               <ChatPanel />
+              {showChatStatus && currentSessionId && (
+                <Suspense fallback={null}>
+                  <SessionStatusPanel
+                    key={currentSessionId}
+                    sessionId={currentSessionId}
+                    headerSlot={statusSlot}
+                    statusMotion={activeMotion}
+                    onExpandedChange={handleStatusExpandedChange}
+                  />
+                </Suspense>
+              )}
             </div>
           )}
         </div>

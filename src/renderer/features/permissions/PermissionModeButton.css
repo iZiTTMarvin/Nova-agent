@@ -10,7 +10,8 @@
 }
 
 .permission-mode__trigger--full_access {
-  color: var(--color-warning-text);
+  /* 深色走零彩色路线：全权限是状态而非品牌，琥珀只留在浅色与确认弹窗 */
+  color: light-dark(var(--color-warning-text), var(--text-secondary));
 }
 
 .permission-mode__menu-title {

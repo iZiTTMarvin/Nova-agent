@@ -168,7 +168,7 @@
 }
 
 .mode-switch__chip--plan {
-  color: var(--color-warning-text);
+  color: light-dark(var(--color-warning-text), var(--text-secondary));
 }
 
 .mode-switch__chip--pilot .mode-switch__chip-label {

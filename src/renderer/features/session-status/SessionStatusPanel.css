@@ -1,11 +1,225 @@
-.session-status {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  width: 100%;
-  min-height: 0;
+/* 零文档流占位锚点：纵贯聊天区右缘，为浮层卡片提供高度上限与定位参照 */
+.session-status-rail {
+  --status-wide: 0;
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 25;
 }
 
+@container session-workspace (min-width: 680px) {
+  .session-status-rail {
+    --status-wide: 1;
+  }
+}
+
+/* ── 顶部栏常驻状态胶囊按钮 ────────────────────────────────────────── */
+.session-status__topbar-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    transform 120ms var(--ease-out-expo);
+}
+
+.session-status__topbar-capsule[data-has-content="false"] {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+  border-color: transparent;
+}
+
+.session-status__topbar-capsule:hover {
+  background-color: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.session-status__topbar-capsule:active {
+  transform: scale(0.96);
+}
+
+.session-status__topbar-capsule[data-active="true"] {
+  background-color: var(--surface-muted);
+  border-color: var(--border-status-glass);
+  color: var(--text-primary);
+}
+
+.session-status__topbar-capsule:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+.session-status__topbar-text {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: session-status-topbar-label-in 200ms var(--ease-out-expo) both;
+}
+
+.session-status__topbar-capsule > .session-status__count {
+  overflow: hidden;
+  white-space: nowrap;
+  animation: session-status-topbar-label-in 200ms var(--ease-out-expo) both;
+}
+
+@keyframes session-status-topbar-label-in {
+  from {
+    max-width: 0;
+    opacity: 0;
+  }
+  to {
+    max-width: 110px;
+    opacity: 1;
+  }
+}
+
+/* ── 聊天区右上角悬浮毛玻璃卡片（纯 GPU 合成器开合，0 布局重排） ──────── */
+.session-status {
+  position: absolute;
+  top: 10px;
+  right: 16px;
+  width: 288px;
+  max-height: min(520px, calc(100% - 20px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  pointer-events: auto;
+  transform-origin: top right;
+  contain: layout style;
+  border: 1px solid var(--border-status-glass);
+  border-radius: 14px;
+  background: var(--surface-status-glass);
+  backdrop-filter: blur(16px) saturate(125%);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-status-glass);
+  opacity: 0;
+  visibility: hidden;
+  transform: translate3d(6px, -10px, 0) scale(0.94);
+  transition:
+    transform 220ms cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 160ms ease-out,
+    visibility 0s linear 220ms;
+}
+
+.session-status::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--status-glass-sheen);
+  opacity: 0;
+  box-shadow:
+    inset 0 1px 0 var(--status-glass-light),
+    inset 1px 0 0 var(--status-glass-edge),
+    inset -1px -1px 0 var(--status-glass-edge);
+  transition: opacity 220ms var(--ease-out-expo);
+}
+
+.session-status[data-expanded="true"] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s;
+}
+
+@starting-style {
+  .session-status-rail:not(.session-status-rail--inspector) .session-status[data-expanded="true"] {
+    opacity: 0;
+    transform: translate3d(6px, -10px, 0) scale(0.94);
+  }
+}
+
+.session-status[data-expanded="true"]::before {
+  opacity: 1;
+}
+
+.session-status[data-expanded="false"] {
+  pointer-events: none;
+}
+
+/* 仅动画帧内提升合成层，静止态自动归还，平衡流畅度与显存占用 */
+.chat-workspace[data-status-motion="true"] .session-status-rail:not(.session-status-rail--inspector) .session-status {
+  will-change: transform, opacity;
+}
+
+/* 收起静止后关闭离屏毛玻璃滤镜与阴影，彻底回收 GPU 合成纹理 */
+.chat-workspace[data-status-motion="false"] .session-status-rail:not(.session-status-rail--inspector) .session-status[data-expanded="false"] {
+  backdrop-filter: none;
+  box-shadow: none;
+  will-change: auto;
+}
+
+/* ── Inspector 窄屏降级表面：平铺满高，无悬浮边框阴影 ────────────────── */
+.session-status-rail--inspector.session-status-rail {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  min-height: 0;
+  pointer-events: auto;
+  z-index: auto;
+}
+
+.session-status-rail--inspector .session-status {
+  position: relative;
+  top: auto;
+  right: auto;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  box-shadow: none;
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition: none;
+  contain: none;
+}
+
+.session-status-rail--inspector .session-status::before {
+  display: none;
+}
+
+.session-status-rail--inspector .session-status__header {
+  height: auto;
+  padding: 12px 44px 12px 14px;
+}
+
+.session-status-rail--inspector .session-status__viewport {
+  opacity: 1;
+  transition: none;
+}
+
+/* ── 卡片内部排版与控件 ────────────────────────────────────────────── */
 .session-status button {
   font: inherit;
   cursor: pointer;
@@ -25,7 +239,26 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 44px 12px 14px;
+  height: 42px;
+  padding: 0 8px 0 12px;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.session-status__title,
+.session-status__trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  border-radius: 7px;
 }
 
 .session-status__headline {
@@ -48,16 +281,47 @@
   margin-left: 2px;
 }
 
+.session-status__collapse {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  transition: background-color 140ms, color 140ms, transform 120ms var(--ease-out-expo);
+}
+
+.session-status__collapse:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.session-status__collapse:active {
+  transform: scale(0.92);
+}
+
 .session-status__viewport {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.session-status[data-expanded="true"] .session-status__viewport {
+  opacity: 1;
+  transition: opacity 200ms 45ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .session-status__body {
   display: flow-root;
-  width: 286px;
-  padding: 0 12px 12px;
+  width: 100%;
+  padding: 0 12px 14px;
 }
 
 .session-status__section {
@@ -102,7 +366,7 @@
   padding: 4px 6px;
   margin-bottom: 2px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
   font-size: 12.5px;
@@ -123,7 +387,7 @@
   min-height: 30px;
   padding: 4px 6px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
   text-align: left;
@@ -166,7 +430,7 @@
   min-height: 30px;
   font-size: 12.5px;
   line-height: 1.45;
-  border-radius: 6px;
+  border-radius: 8px;
   transition: background-color 180ms;
 }
 
@@ -309,10 +573,9 @@
 }
 
 .status-sprite__drawing {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   overflow: visible;
-  transform-origin: center;
 }
 
 .status-sprite__body {
@@ -327,4 +590,31 @@
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+@keyframes status-consider {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes status-check-in {
+  from {
+    transform: scale(0.84);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-status,
+  .session-status::before,
+  .session-status *,
+  .session-status__topbar-capsule,
+  .session-status__topbar-capsule * {
+    transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
+    animation: none !important;
+  }
 }

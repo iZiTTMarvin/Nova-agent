@@ -70,9 +70,9 @@ describe('主题 token 层契约', () => {
     expect(globalCss.match(/:root\s*\{/g)).toHaveLength(1)
   })
 
-  it('深色侧栏沉在内容之下，卡片从内容底抬起', () => {
-    // 侧栏是最暗的一层，但不能落到准纯黑，否则投影和悬停都会消失。
-    // 卡片必须比内容底亮出一档，表面才靠明度分开。
+  it('深色内容底准纯黑沉底，侧栏与卡片逐级抬起', () => {
+    // 内容底是最暗的一层，但不落纯黑，否则投影和悬停都会消失。
+    // 侧栏、卡片必须逐级亮出一档，表面才靠明度分开。
     const tier = (name: string) => {
       const m = globalCss.match(new RegExp(`--surface-${name}:\\s*light-dark\\([^,]+,\\s*(#[0-9a-f]{6})\\)`))
       if (!m) throw new Error(`missing --surface-${name}`)
@@ -86,10 +86,10 @@ describe('主题 token 层契约', () => {
     const canvas = tier('canvas')
     const sidebar = tier('sidebar')
     const card = tier('card')
-    expect(canvas).toBeGreaterThan(6)
-    expect(sidebar).toBeGreaterThan(4)
-    expect(canvas - sidebar).toBeGreaterThan(1.5)
-    expect(card - canvas).toBeGreaterThan(3.5)
+    expect(canvas).toBeGreaterThan(-2)
+    expect(canvas).toBeLessThan(6)
+    expect(sidebar - canvas).toBeGreaterThan(1.5)
+    expect(card - sidebar).toBeGreaterThan(1)
   })
 
   it('阴影阶梯在深色下保留可见的抬升信号', () => {

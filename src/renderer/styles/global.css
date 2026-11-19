@@ -7,23 +7,23 @@
  * `light dark` 让 light-dark() 直接取 OS 方案。该映射是整层 token 的承重前提，
  * 由 themeCascadeContracts 测试保护，不再靠复制两份深色值维持。
  *
- * 深色是无色相 zinc 阶梯：侧栏最暗，内容底在其上，卡片和次级面再逐级抬亮。
- * 边框用实色台阶。主强调色是近白；成功、警告、危险单独用低饱和色，不拿来做品牌色。
+ * 深色是无色相近黑阶梯：内容底准纯黑沉底，侧栏与卡片逐级抬亮。
+ * 边框用暗实色台阶。主强调色是纯白；成功、警告、危险单独用低饱和色，不拿来做品牌色。
  */
 :root {
   color-scheme: light dark;
 
-  /* 表面层级：侧栏沉底，其余越靠近观察者越亮 */
-  --surface-canvas: light-dark(#ffffff, #18181b);
-  --surface-sidebar: light-dark(#f8f9fa, #131316);
+  /* 表面层级：内容底沉底，其余越靠近观察者越亮 */
+  --surface-canvas: light-dark(#ffffff, #070708);
+  --surface-sidebar: light-dark(#f8f9fa, #101013);
   --surface-hover: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.08)); /* 悬停底色，侧栏/顶栏/折叠头共用 */
-  --surface-sidebar-active: light-dark(#ffffff, #27272a);                      /* 侧栏选中行，与卡片同档 */
-  --surface-glass: light-dark(#fdfdfe, #1f1f22);                               /* 聊天玻璃面：比内容底亮一阶 */
+  --surface-sidebar-active: light-dark(#ffffff, #1e1e23);                      /* 侧栏选中行，与卡片同档 */
+  --surface-glass: light-dark(#fdfdfe, #0c0c0e);                               /* 聊天玻璃面：比内容底亮一阶 */
   --glass-top-light: light-dark(rgba(255, 255, 255, 0.65), rgba(255, 255, 255, 0.06)); /* 玻璃顶部受光内边缘 */
-  --surface-card: light-dark(#ffffff, #27272a);
-  --surface-muted: light-dark(#f4f4f5, #3f3f46);                               /* 次级面 / 用户气泡 */
-  --surface-input: light-dark(#ffffff, #27272a);
-  --surface-status-glass: light-dark(rgba(255, 255, 255, 0.83), rgba(39, 39, 42, 0.84));
+  --surface-card: light-dark(#ffffff, #141419);
+  --surface-muted: light-dark(#f4f4f5, #26262b);                               /* 次级面 / 用户气泡 */
+  --surface-input: light-dark(#ffffff, #141419);
+  --surface-status-glass: light-dark(rgba(255, 255, 255, 0.83), rgba(20, 20, 25, 0.84));
   --border-status-glass: light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.11));
   --border-status-section: light-dark(rgba(0, 0, 0, 0.055), rgba(255, 255, 255, 0.065));
   --status-glass-light: light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.16));
@@ -42,21 +42,21 @@
   --bg-sand: var(--surface-muted);
   --bg-input: var(--surface-input);
 
-  /* 边框：浅色仍用弱透明，深色用 zinc 实色台阶 */
-  --border-subtle: light-dark(rgba(0, 0, 0, 0.06), #27272a); /* 侧栏、顶栏与结构分隔线 */
-  --border-item: light-dark(rgba(0, 0, 0, 0.04), #1f1f22);   /* 列表项微弱分隔线 */
-  --border-focus: light-dark(rgba(59, 130, 246, 0.45), rgba(228, 228, 231, 0.72));
-  --border-strong: light-dark(rgba(0, 0, 0, 0.12), #303036); /* 浮层与弹窗边框 */
+  /* 边框：浅色仍用弱透明，深色用暗实色台阶，不勾亮边 */
+  --border-subtle: light-dark(rgba(0, 0, 0, 0.06), #1a1a1e); /* 侧栏、顶栏与结构分隔线 */
+  --border-item: light-dark(rgba(0, 0, 0, 0.04), #141417);   /* 列表项微弱分隔线 */
+  --border-focus: light-dark(rgba(59, 130, 246, 0.45), rgba(255, 255, 255, 0.72));
+  --border-strong: light-dark(rgba(0, 0, 0, 0.12), #26262b); /* 浮层与弹窗边框 */
   --border-cream: var(--border-subtle);
   --border-warm: var(--border-subtle);
-  /* composer 呼吸描边：跟着强调色走；lo/hi 为呼吸两档。深色强调色本身是近白，要压得更淡才不显白边 */
+  /* composer 呼吸描边：跟着强调色走；lo/hi 为呼吸两档。深色强调色是纯白，峰值压到暗边档才不显白框 */
   --composer-breath-lo: light-dark(
     color-mix(in srgb, var(--accent-purple) 26%, transparent),
-    color-mix(in srgb, var(--accent-purple) 15%, transparent)
+    color-mix(in srgb, var(--accent-purple) 6%, transparent)
   );
   --composer-breath-hi: light-dark(
     color-mix(in srgb, var(--accent-purple) 55%, transparent),
-    color-mix(in srgb, var(--accent-purple) 30%, transparent)
+    color-mix(in srgb, var(--accent-purple) 12%, transparent)
   );
   --border-composer: var(--composer-breath-lo);
 
@@ -81,22 +81,22 @@
   --surface-gutter: light-dark(rgba(0, 0, 0, 0.03), rgba(255, 255, 255, 0.04)); /* 代码行号栏 */
 
   /* 文本梯度：深色主文字近白；弱文字在侧栏、内容底与卡片上都保持 ≥4.5:1，仍比 secondary 低一档 */
-  --text-primary: light-dark(#18181b, #fafafa);
-  --text-secondary: light-dark(#52525b, #a1a1aa);
+  --text-primary: light-dark(#18181b, #ffffff);
+  --text-secondary: light-dark(#52525b, #bcbdc6);
   --text-muted: light-dark(#71717a, #8e8e96);           /* 相对时间、辅助说明 */
   --text-placeholder: light-dark(#a1a1aa, #71717a);
   --text-charcoal: light-dark(#27272a, #e4e4e7);
 
-  /* 深色主强调色是近白；状态色保持色相，但压到同一明度，避免高饱和色块 */
-  --accent-primary: light-dark(#3b82f6, #e4e4e7);
+  /* 深色主强调色是纯白，唯一高亮留给交互焦点；状态色保持色相，但压到同一明度，避免高饱和色块 */
+  --accent-primary: light-dark(#3b82f6, #ffffff);
   --accent-running: light-dark(#22c55e, #6cb17b);       /* 运行中 */
   --accent-warning: light-dark(#f59e0b, #c09664);       /* 等待授权/处理 */
   --accent-error: light-dark(#ef4444, #d8847b);
-  --accent-purple: light-dark(#6366f1, #e4e4e7);
+  --accent-purple: light-dark(#6366f1, #ffffff);
 
   --color-brand: var(--accent-primary);
   --color-brand-hover: light-dark(#2563eb, #fafafa);
-  --color-brand-dim: light-dark(rgba(59, 130, 246, 0.08), rgba(228, 228, 231, 0.14));
+  --color-brand-dim: light-dark(rgba(59, 130, 246, 0.08), rgba(255, 255, 255, 0.14));
   --color-accent: var(--accent-primary);
   /* 警告文字与填充分离，浅色表面上的小字号不复用亮黄指示色。 */
   --color-warning-fill: light-dark(#a15c00, #c09664);
@@ -116,16 +116,16 @@
 
   /* 代码块与语法高亮：深色下沉入比聊天玻璃面更深一阶的暗槽，边框抬高明度差确保边界清晰 */
   --code-block-bg: light-dark(#f2f4f7, #141417);
-  --code-block-header-bg: light-dark(#e7eaef, #1a1a1f);
-  --code-block-border: light-dark(rgba(0, 0, 0, 0.14), #363640);
+  --code-block-header-bg: light-dark(#e7eaef, #17171b);
+  --code-block-border: light-dark(rgba(0, 0, 0, 0.14), #2a2a31);
   --code-block-text: light-dark(#24292f, #fafafa);
   --code-block-muted: light-dark(#52525b, #a1a1aa);
 
   /* Markdown 表格：明确外框轮廓、表头底色与行列网格分隔 */
-  --table-bg: light-dark(#ffffff, #19191d);
-  --table-header-bg: light-dark(#f2f4f7, #24242a);
-  --table-border: light-dark(rgba(0, 0, 0, 0.14), #383842);
-  --table-grid: light-dark(rgba(0, 0, 0, 0.09), #2f2f37);
+  --table-bg: light-dark(#ffffff, #0e0e11);
+  --table-header-bg: light-dark(#f2f4f7, #17171b);
+  --table-border: light-dark(rgba(0, 0, 0, 0.14), #2a2a31);
+  --table-grid: light-dark(rgba(0, 0, 0, 0.09), #222228);
   --table-row-hover: light-dark(rgba(0, 0, 0, 0.025), rgba(255, 255, 255, 0.03));
   --code-token-plain: light-dark(#24292f, #e4e4e7);
   --code-token-comment: light-dark(#6f7d5a, #71717a);
@@ -177,8 +177,8 @@
     inset 0 1px 0 light-dark(transparent, rgba(255, 255, 255, 0.07));
   --shadow-composer-focus:
     0 4px 24px light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.65)),
-    inset 0 0 0 1px light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.22)),
-    0 0 0 1px light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.22)),
+    inset 0 0 0 1px light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.12)),
+    0 0 0 1px light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.12)),
     inset 0 1px 0 light-dark(transparent, rgba(255, 255, 255, 0.08));
 
   /* 缓动曲线与过渡周期 */

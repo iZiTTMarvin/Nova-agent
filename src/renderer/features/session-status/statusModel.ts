@@ -12,6 +12,8 @@ export interface StatusDiffTurn {
   removed: number
 }
 
+export const STATUS_WIDE_MIN_WIDTH = 680
+
 export function findStatusPlan(messages: readonly ExtendedMessage[], sessionId: string): (PlanTarget & { title: string }) | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]

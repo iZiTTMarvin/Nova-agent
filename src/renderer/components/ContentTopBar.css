@@ -101,6 +101,11 @@
   padding-right: 34px;
 }
 
+.glass-header__status-slot {
+  display: flex;
+  align-items: center;
+}
+
 .glass-header__left .content-topbar__btn {
   width: 28px;
   height: 28px;
