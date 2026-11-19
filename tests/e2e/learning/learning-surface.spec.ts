@@ -881,7 +881,11 @@ test.describe('学习表面主路径', () => {
     const sessionId = await createLearnSession(nova)
 
     const main = learningMain(nova)
-    await expect(main.getByRole('button', { name: '思考强度：Max' })).toBeVisible()
+    const modelTrigger = main.getByRole('button', { name: '切换模型' })
+    await expect(modelTrigger).toContainText('· Max')
+    await modelTrigger.click()
+    await expect(main.getByRole('slider', { name: '思考强度' })).toHaveAttribute('aria-valuetext', 'Max')
+    await main.getByRole('slider', { name: '思考强度' }).press('Escape')
     await expect(main.getByRole('button', { name: /上下文容量/ })).toBeVisible()
     await expect(main.getByRole('button', { name: /工作区：/ })).toBeVisible()
 

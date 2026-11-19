@@ -10,8 +10,7 @@ import { SendIcon, StopIcon } from '../../components/Icons'
 import type { LearningSurfaceProjection } from '../../../shared/learning/surface'
 import { useAgentStore } from '../../stores/useAgentStore'
 import { ContextIndicator } from '../chat/ContextIndicator'
-import { ModelSelector } from '../chat/ModelSelector'
-import { ReasoningEffortControl } from '../chat/ReasoningEffortControl'
+import { ModelSelector } from '../chat/model-selector'
 import { CodeIndexStatusChip } from '../chat/CodeIndexStatusChip'
 import { ComposerContextBar } from '../composer-context/ComposerContextBar'
 import { useImeEnterGuard } from '../chat/imeEnterGuard'
@@ -123,7 +122,6 @@ export function LearningComposer({
           <div className="chat-composer__footer-end">
             <ContextIndicator />
             <ModelSelector />
-            <ReasoningEffortControl />
             {isGenerating ? (
               <IconButton
                 label={LEARNING_STOP_LABEL}

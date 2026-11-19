@@ -1,19 +1,8 @@
 /*
- * 思考强度浮层：连续拖动、离散落档的档位滑杆。
+ * 思考强度面板：连续拖动、离散落档的档位滑杆，嵌入模型选择弹窗底部。
  * 旋钮半宽与轨道外边距必须相等（15px），端点停靠时旋钮才与轨道两端齐平。
  * 最高档的粒子层只跑 transform 动画（合成器线程），且仅在最高档解除 paused。
  */
-.effort-control {
-  display: inline-flex;
-}
-
-.effort-control__trigger .effort-control__content {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-variant-numeric: tabular-nums;
-}
-
 .effort-panel {
   --effort-knob-fill: light-dark(#d95f9c, #f472b6);
   --effort-knob-ring: light-dark(#8e2a5f, #9f1239);
@@ -30,7 +19,7 @@
   --effort-top-hi: color-mix(in srgb, var(--effort-top-fill) 95%, transparent);
   display: flex;
   flex-direction: column;
-  width: 248px;
+  width: 100%;
   padding: 6px 6px 4px;
   user-select: none;
   color: var(--text-primary);
@@ -253,19 +242,6 @@
 .effort-slider--dragging .effort-slider__fill,
 .effort-slider--dragging .effort-slider__knob {
   transition: none;
-}
-
-.effort-panel__footer {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 9px;
-  padding: 0 1px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.effort-panel__footer span:last-child {
-  color: color-mix(in srgb, var(--text-primary) 70%, var(--text-muted));
 }
 
 .effort-panel__error {

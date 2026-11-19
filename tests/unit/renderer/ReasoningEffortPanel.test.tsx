@@ -2,17 +2,11 @@
 
 import React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ReasoningEffortControl } from '../../../src/renderer/features/chat/ReasoningEffortControl'
+import { ReasoningEffortSection } from '../../../src/renderer/features/chat/ReasoningEffortPanel'
 import { resetSettingsStoreForTests, useSettingsStore } from '../../../src/renderer/stores/useSettingsStore'
 import { resetWorkspaceStoreForTests, useWorkspaceStore } from '../../../src/renderer/stores/useWorkspaceStore'
 import { createProviderFromPreset, type LlmRegistry } from '../../../src/shared/config/llmRegistry'
 import { act, renderDom } from './renderDom'
-
-vi.mock('@astryxdesign/core/Popover', () => ({
-  Popover: ({ children, content }: { children: React.ReactNode; content: React.ReactNode }) => (
-    <div>{children}{content}</div>
-  )
-}))
 
 function registryFor(modelId: string): LlmRegistry {
   const provider = createProviderFromPreset('glm', 'key')
@@ -43,7 +37,7 @@ function mountMiniMax() {
   const registry = registryFor('glm-5.2')
   registry.providers[0].models[0].reasoningEffort = 'high'
   useSettingsStore.setState({ llmRegistry: registry })
-  const renderer = renderDom(<ReasoningEffortControl />)
+  const renderer = renderDom(<ReasoningEffortSection />)
   const slider = renderer.container.querySelector<HTMLElement>('[role="slider"]')!
   vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue({
     x: 0, y: 0, left: 0, top: 0, right: 100, bottom: 36, width: 100, height: 36,
@@ -52,7 +46,7 @@ function mountMiniMax() {
   return { renderer, slider }
 }
 
-describe('ReasoningEffortControl', () => {
+describe('ReasoningEffortPanel', () => {
   const setReasoningEffortOverride = vi.fn(async () => {})
 
   beforeEach(() => {
@@ -79,8 +73,8 @@ describe('ReasoningEffortControl', () => {
   ] as const)('具体型号 %s 的 %s 显示真实档位 %s', (modelId, effort, label) => {
     useSettingsStore.setState({ llmRegistry: registryFor(modelId) })
     useWorkspaceStore.setState({ reasoningEffortOverride: effort })
-    const renderer = renderDom(<ReasoningEffortControl />)
-    expect(renderer.container.querySelector('.effort-control__label')?.textContent).toBe(label)
+    const renderer = renderDom(<ReasoningEffortSection />)
+    expect(renderer.container.querySelector('.effort-panel__value')?.textContent).toBe(label)
     expect(renderer.container.querySelector('[role="slider"]')?.getAttribute('aria-valuetext')).toBe(label)
     renderer.unmount()
   })
@@ -90,7 +84,7 @@ describe('ReasoningEffortControl', () => {
       useWorkspaceStore.setState({ reasoningEffortOverride: effort })
     })
     useSettingsStore.setState({ llmRegistry: registryFor(modelId) })
-    const renderer = renderDom(<ReasoningEffortControl />)
+    const renderer = renderDom(<ReasoningEffortSection />)
     const slider = renderer.container.querySelector<HTMLElement>('[role="slider"]')!
     vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue({
       x: 0, y: 0, left: 0, top: 0, right: 100, bottom: 36, width: 100, height: 36, toJSON: () => ({})
@@ -132,7 +126,7 @@ describe('ReasoningEffortControl', () => {
     setReasoningEffortOverride.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
     useSettingsStore.setState({ llmRegistry: registryFor('gpt-5.4') })
     useWorkspaceStore.setState({ reasoningEffortOverride: 'medium' })
-    const renderer = renderDom(<ReasoningEffortControl />)
+    const renderer = renderDom(<ReasoningEffortSection />)
     const slider = renderer.container.querySelector<HTMLElement>('[role="slider"]')!
     act(() => slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
     act(() => slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
@@ -215,7 +209,7 @@ describe('ReasoningEffortControl', () => {
     useSettingsStore.setState({ llmRegistry: registryFor('gpt-5.4') })
     useWorkspaceStore.setState({ reasoningEffortOverride: 'medium' })
 
-    const renderer = renderDom(<ReasoningEffortControl />)
+    const renderer = renderDom(<ReasoningEffortSection />)
     const slider = renderer.container.querySelector<HTMLElement>('[role="slider"]')
     expect(slider?.getAttribute('aria-valuemax')).toBe('4')
     expect(slider?.getAttribute('aria-valuetext')).toBe('Medium')
@@ -234,7 +228,7 @@ describe('ReasoningEffortControl', () => {
       useSettingsStore.setState({ llmRegistry: registryFor(modelId) })
       useWorkspaceStore.setState({ reasoningEffortOverride: null })
 
-      const renderer = renderDom(<ReasoningEffortControl />)
+      const renderer = renderDom(<ReasoningEffortSection />)
       const slider = renderer.container.querySelector<HTMLElement>('[role="slider"]')
       if (modelId === 'MiniMax-M3') {
         expect(slider?.getAttribute('aria-valuemax')).toBe('1')
@@ -246,15 +240,15 @@ describe('ReasoningEffortControl', () => {
     }
   })
 
-  it('能力未知时保留原控件并禁用调节，没有当前会话时隐藏', () => {
+  it('能力未知时不渲染面板，没有当前会话时隐藏', () => {
     useSettingsStore.setState({ llmRegistry: registryFor('custom-model') })
-    const unknown = renderDom(<ReasoningEffortControl />)
+    const unknown = renderDom(<ReasoningEffortSection />)
     expect(unknown.container.querySelector('[role="slider"]')).toBeNull()
     unknown.unmount()
 
     useSettingsStore.setState({ llmRegistry: registryFor('gpt-5.4') })
     useWorkspaceStore.setState({ currentSessionId: null })
-    const withoutSession = renderDom(<ReasoningEffortControl />)
+    const withoutSession = renderDom(<ReasoningEffortSection />)
     expect(withoutSession.container.querySelector('[role="slider"]')).toBeNull()
     withoutSession.unmount()
   })
@@ -314,11 +308,10 @@ describe('ReasoningEffortControl', () => {
 
   it('MiniMax-M3.1-Flash 自动选中 Max，只有五个实际强度且没有默认文案', () => {
     useSettingsStore.setState({ llmRegistry: registryFor('MiniMax-M3.1-Flash') })
-    const renderer = renderDom(<ReasoningEffortControl />)
-    expect(renderer.container.querySelector('.effort-control__label')?.textContent).toBe('Max')
+    const renderer = renderDom(<ReasoningEffortSection />)
+    expect(renderer.container.querySelector('.effort-panel__value')?.textContent).toBe('Max')
     expect(renderer.container.querySelector('[role="slider"]')?.getAttribute('aria-valuetext')).toBe('Max')
     expect(renderer.container.querySelectorAll('.effort-slider__stop')).toHaveLength(5)
-    expect(renderer.container.querySelector('.effort-panel__footer')).toBeNull()
     expect(renderer.container.textContent).not.toContain('默认')
     renderer.unmount()
   })

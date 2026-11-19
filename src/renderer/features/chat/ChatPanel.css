@@ -1302,19 +1302,6 @@ button.code-index-status-chip:hover {
   white-space: nowrap;
 }
 
-.chat-composer__footer-end .effort-control,
-.chat-composer__footer-end .effort-control__trigger,
-.chat-composer__footer-end .effort-control__content {
-  min-width: 0;
-}
-
-.chat-composer__footer-end .effort-control__label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .chat-composer__footer button.code-index-status-chip:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
@@ -1348,7 +1335,7 @@ button.code-index-status-chip:hover {
   }
 }
 
-/* 窄宽度：思考强度与模式标签只留图标，名称由按钮可访问名与 tooltip 提供 */
+/* 窄宽度：思考强度后缀与模式标签只留图标，名称由按钮可访问名与 tooltip 提供 */
 @container chat-composer (max-width: 420px) {
   .chat-composer__footer {
     gap: 6px;
@@ -1359,7 +1346,7 @@ button.code-index-status-chip:hover {
     gap: 4px;
   }
 
-  .chat-composer__footer-end .effort-control__label,
+  .chat-composer__footer-end .model-selector__effort,
   .chat-composer__footer .mode-switch__chip-label {
     display: none;
   }

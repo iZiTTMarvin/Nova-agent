@@ -31,8 +31,7 @@ import { preSendGate } from './sendOrchestration'
 import { enqueueFollowUp, SteeringQueuePanel } from './SteeringQueuePanel'
 import { ModeSwitch } from '../mode-switch/ModeSwitch'
 import { PermissionModeButton } from '../permissions/PermissionModeButton'
-import { ModelSelector } from './ModelSelector'
-import { ReasoningEffortControl } from './ReasoningEffortControl'
+import { ModelSelector } from './model-selector'
 import {
   AUTO_SCROLL_BOTTOM_THRESHOLD_PX,
   browserFrameScheduler,
@@ -1177,7 +1176,6 @@ export const ChatPanel: React.FC = () => {
                 <div className="chat-composer__footer-end">
                   <ContextIndicator />
                   <ModelSelector />
-                  <ReasoningEffortControl />
                   {isGenerating || sendInFlight || cancellingForCurrentSession ? (
                     <IconButton
                       label={cancellingForCurrentSession ? '正在停止' : '中断生成'}

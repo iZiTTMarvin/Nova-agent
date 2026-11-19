@@ -1,14 +1,10 @@
 /**
- * ReasoningEffortControl — Composer 的思考强度选择器。
+ * 思考强度面板 — 连续拖动、离散落档的档位滑杆，节点由当前模型的真实能力决定。
  *
- * 触发器显示当前生效档位；浮层以连续拖动、离散落档的方式选择推理强度，
- * 节点由当前模型的真实能力决定；默认、开关与强度沿用同一轨道交互。
- *
- * 选择写回会话级覆盖（选回模型默认档时清除覆盖）；覆盖不再适用于当前模型时自动清除。
+ * Section 负责 store 解析与隐藏规则，Panel 只承担滑杆交互；选择写回会话级覆盖
+ * （选回模型默认档时清除覆盖），覆盖不再适用于当前模型时自动清除。
  */
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Button } from '@astryxdesign/core/Button'
-import { Popover } from '@astryxdesign/core/Popover'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import {
@@ -16,10 +12,12 @@ import {
   findProvider,
   getSupportedReasoningEfforts,
   resolveModelReasoningEffort,
+  type ModelEntry,
+  type ActiveModelRef,
   type ReasoningEffort
 } from '../../../shared/config/llmRegistry'
-import { ChevronIcon, InfoIcon, ThinkIcon } from '../../components/Icons'
-import './ReasoningEffortControl.css'
+import { InfoIcon } from '../../components/Icons'
+import './ReasoningEffortPanel.css'
 import { resolveReasoningSelection, getReasoningDefault, REASONING_LABELS } from '../../../shared/config/reasoning'
 
 /** 档位标签：统一首字母大写英文，跨模型可辨且不随界面语言漂移。 */
@@ -29,14 +27,21 @@ const EFFORT_INFO_TEXT = '思考强度越高，模型可能推理越充分，等
 
 type ConcreteEffort = ReasoningEffort
 
-export const ReasoningEffortControl: React.FC = () => {
+export interface ReasoningEffortState {
+  currentSessionId: string | null
+  currentRef: ActiveModelRef | null
+  entry: ModelEntry | null
+  tiers: readonly ConcreteEffort[]
+  defaultEffort: ReasoningEffort
+  effectiveTier: ConcreteEffort | null
+}
+
+/** 强度解析的唯一来源：触发器后缀与弹窗内滑条共用同一份生效档位。 */
+export function useReasoningEffortState(): ReasoningEffortState {
   const llmRegistry = useSettingsStore(state => state.llmRegistry)
   const override = useWorkspaceStore(state => state.reasoningEffortOverride)
   const activeModelRef = useWorkspaceStore(state => state.activeModelRef)
   const currentSessionId = useWorkspaceStore(state => state.currentSessionId)
-  const setReasoningEffortOverride = useWorkspaceStore(
-    state => state.setReasoningEffortOverride
-  )
 
   const currentRef = activeModelRef ?? llmRegistry?.activeModel ?? null
   const entry = useMemo(() => {
@@ -62,10 +67,17 @@ export const ReasoningEffortControl: React.FC = () => {
     return selected === 'auto' ? getReasoningDefault(entry.modelId) ?? null : selected
   }, [entry, override])
 
+  return { currentSessionId, currentRef, entry, tiers, defaultEffort, effectiveTier }
+}
+
+export const ReasoningEffortSection: React.FC = () => {
+  const { currentSessionId, currentRef, entry, tiers, defaultEffort, effectiveTier } = useReasoningEffortState()
+  const setReasoningEffortOverride = useWorkspaceStore(state => state.setReasoningEffortOverride)
+
   if (!currentSessionId || !entry || !currentRef || !effectiveTier || tiers.length === 0) return null
 
   return (
-    <ReasoningEffortSlider
+    <ReasoningEffortPanel
       key={JSON.stringify([currentSessionId, currentRef.providerId, currentRef.modelEntryId, tiers, defaultEffort])}
       tiers={tiers}
       modelId={entry.modelId}
@@ -76,7 +88,7 @@ export const ReasoningEffortControl: React.FC = () => {
   )
 }
 
-interface ReasoningEffortSliderProps {
+interface ReasoningEffortPanelProps {
   modelId: string
   tiers: readonly ConcreteEffort[]
   effectiveTier: ConcreteEffort
@@ -84,7 +96,7 @@ interface ReasoningEffortSliderProps {
   setReasoningEffortOverride: (effort: ReasoningEffort | null) => Promise<void>
 }
 
-const ReasoningEffortSlider: React.FC<ReasoningEffortSliderProps> = ({
+export const ReasoningEffortPanel: React.FC<ReasoningEffortPanelProps> = ({
   modelId, tiers, effectiveTier, defaultEffort, setReasoningEffortOverride
 }) => {
   const infoId = useId()
@@ -104,7 +116,6 @@ const ReasoningEffortSlider: React.FC<ReasoningEffortSliderProps> = ({
   const shownIndex = previewIndex ?? pendingIndex ?? activeIndex
   const shownTier = tiers[shownIndex] ?? effectiveTier
   const shownLabel = EFFORT_LABELS[shownTier]
-  const triggerLabel = EFFORT_LABELS[tiers[pendingIndex ?? activeIndex] ?? effectiveTier]
   const isHighest = shownIndex === tiers.length - 1 && shownTier !== 'auto' && shownTier !== 'enabled' && shownTier !== 'none'
 
   const commitTier = useCallback((tier: ConcreteEffort) => {
@@ -169,7 +180,7 @@ const ReasoningEffortSlider: React.FC<ReasoningEffortSliderProps> = ({
     if (!draggingRef.current) return
     releaseDrag()
     setPreviewIndex(null)
-  }, [releaseDrag])
+  }, [])
 
   const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     const lastIndex = tiers.length - 1
@@ -188,7 +199,7 @@ const ReasoningEffortSlider: React.FC<ReasoningEffortSliderProps> = ({
     '--effort-ratio': previewIndex === null ? shownIndex / Math.max(1, tiers.length - 1) : dragRatioRef.current
   }
 
-  const panel = (
+  return (
     <div className="effort-panel">
       <div className="effort-panel__header">
         <div className="effort-panel__heading" aria-live="polite">
@@ -252,30 +263,5 @@ const ReasoningEffortSlider: React.FC<ReasoningEffortSliderProps> = ({
       </div>
       {saveError && <div className="effort-panel__error" role="alert">{saveError}</div>}
     </div>
-  )
-
-  return (
-    <Popover
-      label="思考强度"
-      placement="above"
-      alignment="end"
-      hasAutoFocus={false}
-      className="effort-control"
-      content={panel}
-    >
-      <Button
-        label={`思考强度：${triggerLabel}`}
-        variant="ghost"
-        size="sm"
-        tooltip="思考强度"
-        className="effort-control__trigger"
-      >
-        <span className="effort-control__content">
-          <ThinkIcon size={14} />
-          <span className="effort-control__label">{triggerLabel}</span>
-          <ChevronIcon size={12} direction="down" />
-        </span>
-      </Button>
-    </Popover>
   )
 }
