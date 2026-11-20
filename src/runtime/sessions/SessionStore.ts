@@ -574,27 +574,29 @@ export class SessionStore {
   }
 
   /** 中断草稿补回原用户消息之后；后续追问接回该记录，已有回答分支保持独立。 */
-  recoverAssistantMessage(sessionId: string, message: SessionMessageAppend & { role: 'assistant' }, userMessageId: string): void {
+  recoverAssistantMessage(sessionId: string, message: SessionMessageAppend & { role: 'assistant' }, anchorId: string, continuing = false): void {
     const session = this.load(sessionId)
     if (!session) throw new Error(`会话 ${sessionId} 不存在`)
-    const parentIndex = session.messages.findIndex(m => m.id === userMessageId && m.role === 'user')
+    const parentIndex = session.messages.findIndex(m => m.id === anchorId && (continuing || m.role === 'user'))
     if (parentIndex < 0) throw new Error('中断记录缺少原始用户消息，保留草稿等待恢复')
     const existing = session.messages.find(m => m.id === message.id)
-    if (existing && (existing.role !== 'assistant' || existing.parentId !== userMessageId)) {
+    if (existing && (existing.role !== 'assistant' || existing.parentId !== anchorId)) {
       throw new Error('中断记录身份与已有消息冲突')
     }
-    if (!existing && session.currentLeafId === userMessageId) {
+    if (!existing && session.currentLeafId === anchorId) {
       const result = this.appendMessageFast(sessionId, message)
       if (!result.ok) throw new Error(`中断记录归档失败: ${result.error}`)
       return
     }
     if (!existing) {
-      session.messages.splice(parentIndex + 1, 0, normalizeMessageToBlocksSource({ ...message, parentId: userMessageId }))
-      session.messages = session.messages.map(m =>
-        m.role === 'user' && m.parentId === userMessageId ? { ...m, parentId: message.id } : m
-      )
+      session.messages.splice(parentIndex + 1, 0, normalizeMessageToBlocksSource({ ...message, parentId: anchorId }))
+      if (!continuing) {
+        session.messages = session.messages.map(m =>
+          m.role === 'user' && m.parentId === anchorId ? { ...m, parentId: message.id } : m
+        )
+      }
     }
-    if (session.currentLeafId === userMessageId) session.currentLeafId = message.id
+    if (session.currentLeafId === anchorId) session.currentLeafId = message.id
     const dir = this.resolveSessionDir(sessionId)
     // 先原子提交消息图，再更新派生元数据；任一步失败都可用原草稿幂等重试。
     if (!existing) {
@@ -978,7 +980,7 @@ export class SessionStore {
     if (!session) return null
     for (const message of getSessionActiveMessages(session)) {
       for (const block of message.blocks ?? []) {
-        if (block.type === 'runtime_input' && block.notificationId === notificationId) {
+        if (block.type === 'runtime_input' && block.inputKind === 'subagent_notification' && block.notificationId === notificationId) {
           return { messageId: message.id, input: structuredClone(block) }
         }
       }

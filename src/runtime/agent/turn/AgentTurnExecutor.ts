@@ -97,7 +97,8 @@ export interface AgentTurnExecutorInput {
   readonly resourceOwnerRunId?: string
   readonly resourceOwnerGeneration?: number
   readonly runRefs?: AgentTurnRunRefs
-  readonly userMessageId: string
+  readonly userMessageId?: string
+  readonly continueFromHistory?: true
   /** 任务文本不同于落盘用户原文时为 true，由 AgentLoop 记入投递事实。 */
   readonly recordDeliveredInput?: boolean
   readonly dispatch?: SubagentRunDispatch
@@ -212,6 +213,7 @@ export class AgentTurnExecutor {
 
       const outcome = await input.agentLoop.sendMessage(input.task, input.route, {
         userMessageId: input.userMessageId,
+        ...(input.continueFromHistory ? { continueFromHistory: true } : {}),
         ...(input.recordDeliveredInput ? { recordDeliveredInput: true } : {})
       })
       await input.afterOutcome?.(outcome, context)

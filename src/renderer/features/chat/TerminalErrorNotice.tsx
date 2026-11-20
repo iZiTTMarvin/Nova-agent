@@ -25,11 +25,13 @@ export interface TerminalErrorNoticeProps {
   notice: string
   actions?: TerminalErrorAction[]
   messageId: string
+  onResume?: () => void
+  hasPartialOutput?: boolean
   onRegenerate: (messageId: string) => void
 }
 
 export const TerminalErrorNotice: React.FC<TerminalErrorNoticeProps> = React.memo(
-  function TerminalErrorNotice({ notice, actions, messageId, onRegenerate }) {
+  function TerminalErrorNotice({ notice, actions, messageId, onResume, hasPartialOutput, onRegenerate }) {
     const handleAction = (action: TerminalErrorAction) => {
       switch (action) {
         case 'retry':
@@ -54,7 +56,17 @@ export const TerminalErrorNotice: React.FC<TerminalErrorNoticeProps> = React.mem
           <AlertIcon size={14} />
         </span>
         <span className="terminal-error-notice__text">{notice}</span>
-        {actions && actions.length > 0 ? (
+        {onResume ? (
+          <span className="terminal-error-notice__actions">
+            {hasPartialOutput && <Button label="原地继续" size="sm" variant="primary" onClick={onResume} />}
+            <Button
+              label={hasPartialOutput ? '重新生成' : '重试'}
+              size="sm"
+              variant={hasPartialOutput ? 'secondary' : 'primary'}
+              onClick={() => onRegenerate(messageId)}
+            />
+          </span>
+        ) : actions?.length ? (
           <span className="terminal-error-notice__actions">
             {actions.map(action => (
               <Button
@@ -63,9 +75,7 @@ export const TerminalErrorNotice: React.FC<TerminalErrorNoticeProps> = React.mem
                 size="sm"
                 variant="secondary"
                 onClick={() => handleAction(action)}
-              >
-                {ACTION_LABELS[action]}
-              </Button>
+              />
             ))}
           </span>
         ) : null}

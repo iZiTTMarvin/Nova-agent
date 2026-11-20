@@ -165,8 +165,7 @@ vi.mock('../../../src/main/services/SkillServiceHost', () => ({
 
 import {
   sendAgentMessage,
-  configureIdleRelay,
-  resumeIdleRelaysAfterStartup
+  configureIdleRelay
 } from '../../../src/main/agent/turn/AgentTurnService'
 import {
   enqueueSteeringMessage,
@@ -193,6 +192,7 @@ const sessionStore = {
   load: vi.fn(() => makeSession()),
   save: vi.fn(),
   getSessionsDir: vi.fn(() => '/tmp/sessions'),
+  listInternal: vi.fn(() => []),
   ensureCacheRoutingKey: vi.fn(() => null),
   appendMessageFast: vi.fn(() => ({ ok: true })),
   updateTitle: vi.fn(() => false),
@@ -385,25 +385,4 @@ describe('空闲接力在 turn 正常收敛后才接管', () => {
     expect(deliveryCoordinator.admitIdleRelay.mock.calls[0]).toEqual([sessionId])
   })
 
-  it('启动恢复对仍待接力的会话逐个触发接管', async () => {
-    // 两个会话都登记了同一份未执行预约：接管按会话逐个发起，不遗漏也不重复
-    snapHolder.byRunId.set(relayRunId, {
-      runId: relayRunId, kind: 'agent', status: 'queued',
-      sessionId, workspaceId: '/tmp/ws', relayTrigger: trigger
-    })
-    deliveryCoordinator.listSessionsAwaitingRelay.mockReturnValue([sessionId, 'sess-other'])
-    deliveryCoordinator.admitIdleRelay.mockReturnValue({ relayRunId })
-    configureIdleRelay(deps)
-
-    resumeIdleRelaysAfterStartup()
-    await vi.waitFor(() => expect(stubAgentLoop.sendMessage).toHaveBeenCalledTimes(1))
-    await new Promise(resolve => setTimeout(resolve, 0))
-
-    expect(deliveryCoordinator.listSessionsAwaitingRelay).toHaveBeenCalledTimes(1)
-    // 两个会话都被查询接纳，不遗漏
-    expect(deliveryCoordinator.admitIdleRelay.mock.calls).toEqual([[sessionId], ['sess-other']])
-    // 同一 relayRunId 的接管单飞：第二次触发 join 已有接管，不重复执行
-    expect(coordinator.startRun.mock.calls.filter(call => call[0]?.runId === relayRunId)).toHaveLength(1)
-    expect(stubAgentLoop.sendMessage).toHaveBeenCalledTimes(1)
-  })
 })

@@ -1,3 +1,4 @@
+import { registerChatEscape } from '../../lib/chatEscape'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { shallow } from 'zustand/shallow'
@@ -169,14 +170,12 @@ export function SessionStatusPanel({
 
   useEffect(() => {
     if (!expanded || surface === 'inspector') return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+    return registerChatEscape('status', () => {
       setWantsExpanded(false)
       setManualEmptyOpen(false)
       triggerRef.current?.focus()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
+      return true
+    })
   }, [expanded, surface])
 
   // 前置已完成项超长时自动折叠为「已完成 N 项」，仅露出末尾最近/进行中项。

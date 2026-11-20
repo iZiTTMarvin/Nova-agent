@@ -312,7 +312,8 @@ const SettingsModalSession: React.FC<{
     if (!dialog) return
     let resetTimer = 0
     const claimEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+      event.preventDefault()
       escapeOwnedByNested.current = dialog.querySelector('dialog[open]') !== null
       window.clearTimeout(resetTimer)
       resetTimer = window.setTimeout(() => {

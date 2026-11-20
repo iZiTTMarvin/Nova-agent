@@ -6,6 +6,8 @@
  * - 挂起的权限请求在启动对账时收敛为已取消，不再残留「等待你处理」徽标
  * - 轮次失败/中断后，落盘工具块为终态：重载后仍是终态而非永久执行中
  */
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { readFile, writeFile } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import sharp from 'sharp'
@@ -77,7 +79,7 @@ async function relaunchSameProfile(
   })
 }
 
-test('运行中退出重启后按中断终态恢复，手动继续开新轮次', async ({ nova }, testInfo) => {
+test('强杀后启动只恢复本地记录，继续按钮开新轮次且不新增用户消息', async ({ nova }, testInfo) => {
   const state = await nova.createSession('default')
   const sessionId = state.currentSessionId
   if (!sessionId) throw new Error('session id missing')
@@ -98,15 +100,25 @@ test('运行中退出重启后按中断终态恢复，手动继续开新轮次',
   await expect(nova.page.locator('.tool-trace-row').filter({ hasText: 'interrupt-target.txt' }))
     .toBeVisible()
 
-  // 进程退出：不取消运行，run 保持非终态落盘
-  await quitAppWithoutCancelling(nova.app)
+  const proc = nova.app.process()
+  const closed = nova.app.waitForEvent('close')
+  if (process.platform === 'win32') {
+    await promisify(execFile)('taskkill', ['/pid', String(proc.pid), '/T', '/F'])
+  } else {
+    proc.kill('SIGKILL')
+  }
+  await closed
 
   const resumed = await relaunchSameProfile(testInfo, nova)
   try {
     await resumed.selectSession(sessionId)
 
-    // 启动对账：run 收敛为 interrupted，消息流显示异常提示
-    await expect(resumed.page.getByText('任务意外中断', { exact: false })).toBeVisible()
+    await expect(resumed.page.getByText('上次运行已中断', { exact: true })).toBeVisible()
+    const resume = resumed.page.getByRole('button', { name: '继续执行' })
+    await expect(resume).toBeEnabled()
+    expect(await resumed.invoke('resume-turn', { sessionId, expectedLastRunId: 'stale-run' }))
+      .toMatchObject({ kind: 'rejected', code: 'stale_run' })
+    expect(resumed.provider.requests).toHaveLength(2)
     await expect(resumed.page.getByRole('button', { name: '继续分析' })).toHaveCount(0)
     await expect.poll(async () => (await resumed.getRunSnapshot(sessionId))?.status)
       .toBe('interrupted')
@@ -128,7 +140,7 @@ test('运行中退出重启后按中断终态恢复，手动继续开新轮次',
 
     // 手动继续开新轮次
     resumed.provider.enqueue({ kind: 'hold', id: 'resume-hold', text: 'NOVA_E2E_RECOVERED' })
-    await resumed.sendPrompt(CONTINUE_PROMPT)
+    await resume.click()
 
     await resumed.provider.waitForRequestCount(3)
     await expect(resumed.page.getByRole('button', { name: '继续分析' })).toHaveCount(0)
@@ -143,7 +155,9 @@ test('运行中退出重启后按中断终态恢复，手动继续开新轮次',
     }).toBeGreaterThanOrEqual(0)
     resumed.provider.release('resume-hold')
     expect(JSON.stringify(resumed.provider.requests[2].body.messages)).toContain('interrupt-target.txt')
-    await expect(resumed.page.getByText(CONTINUE_PROMPT, { exact: false })).toBeVisible()
+    expect(JSON.stringify(resumed.provider.requests[2].body.messages)).toContain('<turn_aborted>')
+    const history = await resumed.invoke('load-session-messages', { sessionId, limit: 50 })
+    expect(history.messages.filter(message => message.role === 'user' && !message.internalSource)).toHaveLength(1)
     await expect(resumed.page.getByText('NOVA_E2E_RECOVERED', { exact: false })).toBeVisible()
     await expect(resumed.page.getByRole('button', { name: '继续分析' })).toHaveCount(0)
     await resumed.waitUntilIdle()
@@ -193,7 +207,7 @@ test('挂起权限请求在重启对账后收敛为已取消，不残留「等�
     await resumed.selectSession(sessionId)
 
     // 对账：run 为 interrupted，挂起权限请求已收敛为已取消，等待列表为空
-    await expect(resumed.page.getByText('任务意外中断', { exact: false })).toBeVisible()
+    await expect(resumed.page.getByText('上次运行已中断', { exact: true })).toBeVisible()
     await expect.poll(async () => (await resumed.getRunSnapshot(sessionId))?.status)
       .toBe('interrupted')
     await expect.poll(async () => {
@@ -279,4 +293,40 @@ test('工具调用流中途失败后重载：工具块保持终态不转圈', as
   expect(nova.provider.requests).toHaveLength(maxRequests)
 
   expect(nova.pageErrors).toEqual([])
+})
+
+test('已提交工具后服务暂不可用，错误卡可原地继续并保留成果', async ({ nova }) => {
+  let available = false
+  nova.provider.setTurnFactory(() => {
+    if (nova.provider.requests.length === 1) {
+      return { kind: 'tool', name: 'write', callId: 'write-before-503',
+        arguments: { path: 'before-503.txt', content: 'preserved' } }
+    }
+    return available
+      ? { kind: 'text', text: 'NOVA_E2E_RESUMED_AFTER_503' }
+      : { kind: 'error', status: 503, retryAfterSeconds: 0 }
+  })
+
+  await nova.sendPrompt('写入文件后报告结果')
+  await expect.poll(async () => (await nova.getRunSnapshot())?.status).toBe('failed')
+  const previous = (await nova.getRunSnapshot())!
+  expect(previous.terminalReason).toContain('ModelFailure:provider_unavailable:')
+  expect(previous.toolCommits).toContainEqual(expect.objectContaining({
+    toolCallId: 'write-before-503', phase: 'committed'
+  }))
+  const notice = nova.page.getByTestId('terminal-error-notice')
+  await expect(notice.getByRole('button', { name: '原地继续' })).toBeVisible()
+  await expect(notice.getByRole('button', { name: '重新生成' })).toBeVisible()
+  await expect(nova.page.getByRole('button', { name: '继续执行' })).toBeEnabled()
+  available = true
+  await notice.getByRole('button', { name: '原地继续' }).click()
+  await expect(nova.page.getByText('NOVA_E2E_RESUMED_AFTER_503')).toBeVisible()
+  await nova.waitUntilIdle()
+  const latest = (await nova.getRunSnapshot())!
+  expect(latest.runId).not.toBe(previous.runId)
+  expect(latest.status).toBe('completed')
+  expect(JSON.stringify(nova.provider.requests.at(-1)?.body.messages)).toContain('<turn_aborted>')
+  expect(await readFile(path.join(nova.workspacePath, 'before-503.txt'), 'utf8')).toBe('preserved')
+  const history = await nova.invoke('load-session-messages', { sessionId: previous.sessionId, limit: 50 })
+  expect(history.messages.filter(message => message.role === 'user' && !message.internalSource)).toHaveLength(1)
 })

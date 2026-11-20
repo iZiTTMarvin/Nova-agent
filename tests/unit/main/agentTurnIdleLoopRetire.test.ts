@@ -260,6 +260,7 @@ const sessionStore = {
   })),
   save: vi.fn(),
   getSessionsDir: vi.fn(() => '/tmp/sessions'),
+  listInternal: vi.fn(() => []),
   ensureCacheRoutingKey: vi.fn(() => null),
   appendMessageFast: vi.fn(() => ({ ok: true })),
   updateTitle: vi.fn(() => false),

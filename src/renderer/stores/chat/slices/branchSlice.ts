@@ -49,6 +49,7 @@ export const createBranchSlice: ChatSliceCreator<BranchSliceState> = (set, get) 
       try {
         const { useWorkspaceStore } = await import('../../useWorkspaceStore')
         await useWorkspaceStore.getState().switchBranch(sessionId, targetMessageId)
+        await useRunStore.getState().pullSnapshot(sessionId)
         if (get().currentSessionId === sessionId) set(state => clearRollbackErrorPatch(state, targetMessageId))
       } catch (error) {
         if (get().currentSessionId === sessionId) {

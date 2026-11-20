@@ -461,49 +461,25 @@ sessions: [primarySession('sessA')]})
     renderer.unmount()
   })
 
-  it('异常提示只出现在所属会话消息流，正常停止不显示恢复操作', () => {
-    act(() => {
-      useChatStore.setState({
-        currentSessionId: 'sessB',
-        sessions: [primarySession('sessB')],
-        messages: [{ id: 'msgA', role: 'assistant', content: '保留内容', timestamp: 1 }]
-      })
-      useRunStore.setState({
-        snapshot: {
-          runId: 'runA', sessionId: 'sessA', kind: 'agent', workspaceId: '/ws',
-          status: 'interrupted', terminalReason: 'process_exit', sequence: 1,
-          createdAt: 1, updatedAt: 1, lastHeartbeatAt: 1, messageId: 'msgA',
-          pendingInteractions: [], currentAttempt: null, progress: null
-        }
-      })
+  it('继续按钮只读取当前会话激活路径的轮次', () => {
+    Object.defineProperty(window.HTMLElement.prototype, 'scrollTo', {
+      configurable: true, value: vi.fn()
     })
-
+    const active = makeRunSnapshot({ sessionId: 'sessA', messageId: 'msgA', status: 'interrupted' })
+    const sibling = makeRunSnapshot({
+      runId: 'sibling', sessionId: 'sessA', messageId: 'msgB', status: 'completed', createdAt: active.createdAt + 1
+    })
+    useRunStore.setState({ snapshotsByRunId: { [active.runId]: active, [sibling.runId]: sibling } })
+    useChatStore.setState({
+      currentSessionId: 'sessA',
+      sessions: [primarySession('sessA')],
+      messages: [makeAssistantMessage('msgA')]
+    })
     const renderer = renderDom(React.createElement(ChatPanel))
-    expect(renderer.container.textContent ?? '').not.toContain('上次任务异常中断')
-
-    // 切回所属会话后，在消息流中显示具体问题。
-    act(() => {
-      useChatStore.setState({
-        currentSessionId: 'sessA',
-        sessions: [primarySession('sessA')]
-      })
-    })
-    expect(renderer.container.querySelector('.chat-messages__interruption')?.textContent).toContain('任务意外中断')
-    expect(renderer.container.querySelector('.chat-panel__composer-area')?.textContent).not.toContain('任务意外中断')
-    expect(renderer.container.textContent).not.toMatch(/继续分析|回滚本轮|查看已执行步骤/)
-    // 用户主动停止（含 grace 超时与强制终止）保持沉默，不产生中断提示。
-    for (const terminalReason of ['cancel_execution:grace_expired', 'force_terminate', 'force_terminate_grace_expired']) {
-      act(() => {
-        const snapshot = useRunStore.getState().snapshot!
-        useRunStore.setState({ snapshot: { ...snapshot, terminalReason } })
-      })
-      expect(renderer.container.querySelector('.chat-messages__interruption')).toBeNull()
-    }
-    act(() => {
-      const snapshot = useRunStore.getState().snapshot!
-      useRunStore.setState({ snapshot: { ...snapshot, status: 'cancelled', terminalReason: 'cancel_execution' } })
-    })
-    expect(renderer.container.querySelector('.chat-messages__interruption')).toBeNull()
+    const resume = () => renderer.container.querySelector('[aria-label="继续执行"]')
+    expect(resume()).not.toBeNull()
+    act(() => useChatStore.setState({ messages: [makeAssistantMessage('msgB')] }))
+    expect(resume()).toBeNull()
     renderer.unmount()
   })
 

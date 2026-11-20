@@ -9,6 +9,8 @@ export const PING = 'ping' as const
 /** 开发环境：主进程 event-loop lag 快照（仅 dev） */
 export const DEV_MAIN_LOOP_LAG_SNAPSHOT = 'dev:main-loop-lag-snapshot' as const
 export const DEV_MAIN_LOOP_LAG_RESET = 'dev:main-loop-lag-reset' as const
+export const RESUME_TURN = 'resume-turn' as const
+export const SUBAGENT_INTERACT = 'subagent:interact' as const
 export const SEND_MESSAGE = 'send-message' as const
 /** Skill 管理 IPC（renderer → main） */
 export const SKILL_LIST = 'skill:list' as const

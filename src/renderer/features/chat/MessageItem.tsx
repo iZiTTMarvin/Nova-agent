@@ -1,3 +1,4 @@
+import { useRunStore } from '../../stores/useRunStore'
 /**
  * MessageItem — 单条消息渲染组件
  *
@@ -58,6 +59,7 @@ export interface MessageItemProps {
   currentGeneratingMessageId: string | null
   currentMode: Mode
   currentSessionId: string | null
+  onResume?: () => void
   onRegenerate: (messageId: string) => void
   /** 该消息操作失败时的错误提示；存在时操作按钮应置灰并展示 Tooltip */
   rollbackError?: string
@@ -200,6 +202,7 @@ function MessageItemInner({
   currentMode,
   currentSessionId,
   onRegenerate,
+  onResume,
   regenerateBlocked = false,
   rollbackError,
   onSwitchBranch,
@@ -315,12 +318,22 @@ function MessageItemInner({
     streamStyle
   }
 
+  const interruption = useRunStore(state => {
+    if (!msg.interrupted) return undefined
+    const run = Object.values(state.snapshotsByRunId).find(snapshot =>
+      snapshot.sessionId === currentSessionId && snapshot.messageId === msg.id)
+    const stopped = run?.status === 'cancelled' ||
+      run?.terminalReason?.startsWith('cancel_execution') ||
+      run?.terminalReason?.startsWith('force_terminate')
+    return stopped ? '你已停止本轮' : '上次运行已中断'
+  })
   const turnTree = isAssistant && turnModel ? (
     <TurnProcessTree
       model={turnModel}
       messageId={msg.id}
       isLive={turnPhase === 'live'}
       interrupted={msg.interrupted}
+      interruption={interruption}
       isCurrentAssistantGenerating={isCurrentAssistantGenerating}
       onRenderPoolTick={handleRenderPoolTick}
       isTurnActiveForThisMsg={isTurnActiveForThisMsg}
@@ -593,6 +606,11 @@ function MessageItemInner({
         <TerminalErrorNotice
           notice={noticeText}
           actions={noticeActions}
+          onResume={onResume}
+          hasPartialOutput={renderBlocks?.some(block =>
+            (block.type === 'text' && !!block.content.trim()) ||
+            (block.type === 'tool' && block.status === 'success')
+          )}
           messageId={msg.id}
           onRegenerate={onRegenerate}
         />
@@ -638,6 +656,7 @@ export function areEqual(prev: MessageItemProps, next: MessageItemProps): boolea
     prev.currentMode === next.currentMode &&
     prev.currentSessionId === next.currentSessionId &&
     prev.onRegenerate === next.onRegenerate &&
+    prev.onResume === next.onResume &&
     prev.regenerateBlocked === next.regenerateBlocked &&
     prev.rollbackError === next.rollbackError &&
     prev.onSwitchBranch === next.onSwitchBranch &&

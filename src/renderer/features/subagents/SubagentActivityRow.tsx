@@ -23,7 +23,7 @@ const SubagentDetailPopover = lazy(() => import('./SubagentDetailPopover').then(
 import { SubagentDiffCard } from './SubagentDiffCard'
 import { formatSubagentModelParts } from './modelLine'
 import { presentSubagentStatus } from './statusPresentation'
-import { requestSubagentResume } from './resumeSubagentExecution'
+import { SubagentResumeAction } from './SubagentResumeAction'
 import './SubagentActivityRow.css'
 
 function isActive(status: SubagentActivityProjection['status']): boolean {
@@ -63,7 +63,6 @@ export const SubagentActivityRow: React.FC<SubagentActivityRowProps> = ({
   projection,
   fallbackResult
 }) => {
-  type ResumeState = 'idle' | 'submitting' | 'waiting' | 'started' | 'failed'
 
   const active = isActive(projection.status)
   const [open, setOpen] = useState(false)
@@ -111,32 +110,10 @@ export const SubagentActivityRow: React.FC<SubagentActivityRowProps> = ({
     }
   }, [measureAnchor, open])
 
-  const [resumeState, setResumeState] = useState<ResumeState>('idle')
-  const [resumeRejection, setResumeRejection] = useState<string>('')
   const [stopError, setStopError] = useState('')
-  const unsubscribeRef = useRef<(() => void) | null>(null)
-
-  const latestProjection = useSubagentProjectionStore((state) =>
+  const latestProjection = useSubagentProjectionStore(state =>
     selectLatestSubagentByChildSessionId(state, projection.childSessionId)
   )
-  const isLatest = latestProjection?.childRunId === projection.childRunId
-
-  const subscribeResumed = useCallback(() => {
-    if (!projection.childRunId) return
-    unsubscribeRef.current?.()
-    const unsub = useSubagentProjectionStore.subscribe((state) => {
-      // 续跑产生新 childRunId，通过 resumedFromRunId 反向定位旧 run 的接替者
-      const updated = Object.values(state.byChildRunId).find(
-        item => item.resumedFromRunId === projection.childRunId && item.status !== 'interrupted'
-      )
-      if (updated) setResumeState('started')
-    })
-    unsubscribeRef.current = unsub
-  }, [projection.childRunId])
-
-  useEffect(() => {
-    return () => unsubscribeRef.current?.()
-  }, [])
 
   /** 单独停止后台目标：只取消该 run，不影响父执行与兄弟任务；结果经权威快照回填。 */
   const handleStop = useCallback(async (targetRunId: string, label: string) => {
@@ -147,24 +124,6 @@ export const SubagentActivityRow: React.FC<SubagentActivityRowProps> = ({
       setStopError(`${label}失败：${error instanceof Error ? error.message : String(error)}`)
     }
   }, [])
-
-  const handleResume = useCallback(async (e: React.MouseEvent) => {
-    e.stopPropagation()
-    setResumeState('submitting')
-    setResumeRejection('')
-    const result = await requestSubagentResume({
-      parentSessionId: projection.parentSessionId,
-      childSessionId: projection.childSessionId,
-      childRunId: projection.childRunId
-    })
-    if (result.ok) {
-      setResumeState('waiting')
-      subscribeResumed()
-    } else {
-      setResumeState('failed')
-      setResumeRejection(result.rejection ?? '提交失败')
-    }
-  }, [projection, subscribeResumed])
 
   useEffect(() => {
     if (!active || !projection.startedAt) return
@@ -179,7 +138,7 @@ export const SubagentActivityRow: React.FC<SubagentActivityRowProps> = ({
   )
   // 后台子代理的单独停止入口：父空闲也能停；同步子代理跟随父 turn 的中断入口
   const stopTarget =
-    projection.execution === 'background_read_only' && active && projection.status !== 'cancelling'
+    (projection.execution === 'background_read_only' || projection.detached) && active && projection.status !== 'cancelling'
       ? projection.childRunId
       : undefined
   const pendingRelayRunId = projection.pendingRelayRunId
@@ -300,35 +259,9 @@ export const SubagentActivityRow: React.FC<SubagentActivityRowProps> = ({
         </div>
       )}
 
-      {((projection.status === 'interrupted' && isLatest) || resumeState !== 'idle') && (
+      {projection.canResume && latestProjection?.childRunId === projection.childRunId && (
         <div className="subagent-activity-row__resume">
-          {resumeState === 'idle' && (
-            <button
-              type="button"
-              className="subagent-activity-row__resume-btn"
-              onClick={handleResume}
-            >
-              继续此子任务
-            </button>
-          )}
-          {resumeState === 'submitting' && (
-            <span className="subagent-activity-row__resume-status">提交中…</span>
-          )}
-          {resumeState === 'waiting' && (
-            <span className="subagent-activity-row__resume-status">已提交，等待父会话处理</span>
-          )}
-          {resumeState === 'failed' && (
-            <button
-              type="button"
-              className="subagent-activity-row__resume-btn subagent-activity-row__resume-btn--danger"
-              onClick={handleResume}
-            >
-              {`重试${resumeRejection ? ` (${resumeRejection})` : ''}`}
-            </button>
-          )}
-          {resumeState === 'started' && (
-            <span className="subagent-activity-row__resume-status">已开始</span>
-          )}
+          <SubagentResumeAction key={projection.childRunId} projection={projection} />
         </div>
       )}
 

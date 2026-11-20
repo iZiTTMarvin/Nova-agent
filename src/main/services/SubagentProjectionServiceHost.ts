@@ -1,3 +1,4 @@
+import { getSubagentDeliveryCoordinator } from './SubagentDeliveryCoordinatorHost'
 import { SubagentProjectionService } from '../agent/subagents'
 import { getRunCoordinator } from './RunCoordinatorHost'
 import { getSessionStore } from './SessionStoreHost'
@@ -8,7 +9,8 @@ export function initSubagentProjectionServiceHost(): SubagentProjectionService {
   if (!projectionService) {
     projectionService = new SubagentProjectionService({
       sessionStore: getSessionStore(),
-      runCoordinator: getRunCoordinator()
+      runCoordinator: getRunCoordinator(),
+      listUndeliveredResults: sessionId => getSubagentDeliveryCoordinator().listUndeliveredCompletedResults(sessionId)
     })
   }
   return projectionService

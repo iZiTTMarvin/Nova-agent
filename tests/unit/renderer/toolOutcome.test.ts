@@ -34,7 +34,7 @@ describe('getToolOutcomeLabel', () => {
     expect(getToolOutcomeLabel('web_fetch', 'failed')).toBe('读取失败')
     expect(getToolOutcomeLabel('web_search', 'running')).toBe('正在搜索')
     expect(getToolOutcomeLabel('web_search', 'success')).toBe('已搜索')
-    expect(getToolOutcomeLabel('web_search', 'incomplete')).toBe('未完成')
+    expect(getToolOutcomeLabel('web_search', 'incomplete')).toBe('已停止')
   })
 
   it('其他工具成功时不额外加标签', () => {

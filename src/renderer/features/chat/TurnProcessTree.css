@@ -87,3 +87,9 @@
   content-visibility: visible;
   contain: none;
 }
+
+.turn-process-tree__interruption {
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding-block: 4px;
+}

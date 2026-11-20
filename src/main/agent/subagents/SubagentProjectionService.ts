@@ -1,3 +1,5 @@
+import { isDetachedSubagentDispatch, isRecoverableChildRun } from '../../../runtime/subagents'
+import type { UndeliveredSubagentResult } from '../../../shared/subagents/recovery'
 import type { RunCoordinator } from '../../../runtime/run'
 import type { SessionStore } from '../../../runtime/sessions'
 import { generateSessionTitleFromText } from '../../../runtime/sessions/types'
@@ -20,6 +22,7 @@ import type {
 export interface SubagentProjectionServiceDeps {
   readonly sessionStore: SessionStore
   readonly runCoordinator: RunCoordinator
+  readonly listUndeliveredResults?: (sessionId: string) => ReadonlyMap<string, UndeliveredSubagentResult>
 }
 
 type SubagentSummary = Extract<InternalSessionSummary, { kind: 'subagent' }>
@@ -34,6 +37,7 @@ interface FollowupAttribution {
 /** 一次同步投影请求的只读输入与派生归属，请求结束即丢弃。 */
 interface ProjectionReadContext {
   readonly runsBySession: ReadonlyMap<string, readonly RunSnapshot[]>
+  readonly undeliveredByParent: ReadonlyMap<string, ReadonlyMap<string, UndeliveredSubagentResult>>
   readonly followupIndexes: Map<string, Map<string, FollowupAttribution>>
 }
 
@@ -81,7 +85,12 @@ export class SubagentProjectionService {
       runs.push(snapshot)
       runsBySession.set(snapshot.sessionId, runs)
     }
-    const reads: ProjectionReadContext = { runsBySession, followupIndexes: new Map() }
+    const undeliveredByParent = new Map<string, ReadonlyMap<string, UndeliveredSubagentResult>>()
+    for (const parentId of parentSessionIds) {
+      const results = this.deps.listUndeliveredResults?.(parentId)
+      if (results?.size) undeliveredByParent.set(parentId, results)
+    }
+    const reads: ProjectionReadContext = { runsBySession, undeliveredByParent, followupIndexes: new Map() }
     return children.flatMap(session => this.projectRuns(session, includeTerminalDetails, reads))
   }
 
@@ -168,6 +177,7 @@ export class SubagentProjectionService {
           ? { parentToolCallId: attribution.parentToolCallId, taskLabel: attribution.taskLabel }
           : {}),
         includeTerminalDetails,
+        isLatest: snapshot.runId === lastRunId,
         ...(reads ? { reads } : {}),
         // 会话级 diff 是聚合值，只挂最后一个终态 run，避免多行重复展示同一份改动
         withFileChanges:
@@ -183,6 +193,7 @@ export class SubagentProjectionService {
     snapshot: RunSnapshot | null,
     options: {
       readonly isBirth: boolean
+      readonly isLatest?: boolean
       readonly parentToolCallId?: string
       readonly taskLabel?: string
       readonly includeTerminalDetails: boolean
@@ -215,7 +226,12 @@ export class SubagentProjectionService {
       : options.parentToolCallId
         ? { parentToolCallId: options.parentToolCallId }
         : {}
+    const undeliveredResult = snapshot && (options.reads
+      ? options.reads.undeliveredByParent.get(lineage.parentSessionId)?.get(snapshot.runId)
+      : this.deps.listUndeliveredResults?.(lineage.parentSessionId).get(snapshot.runId))
     const base = {
+      ...(snapshot?.dispatch?.callKind === 'direct_resume' ? { detached: true as const } : {}),
+      ...(undeliveredResult ? { undeliveredResult } : {}),
       childSessionId: session.id,
       childRunId: snapshot?.runId ?? lineage.spawnRunId,
       parentSessionId: lineage.parentSessionId,
@@ -260,11 +276,13 @@ export class SubagentProjectionService {
       }
     }
 
+    const canResume = options.isLatest && !!snapshot.dispatch && isRecoverableChildRun(snapshot)
     if (!options.includeTerminalDetails) {
       const pendingRelayRunId = this.findPendingRelayRunId(lineage.parentSessionId, snapshot, options.reads)
       return {
         ...base,
         status: snapshot.status,
+        ...(canResume ? { canResume } : {}),
         sequence: snapshot.sequence,
         startedAt: snapshot.turnStartedAt ?? snapshot.createdAt,
         completedAt: snapshot.updatedAt,
@@ -294,6 +312,7 @@ export class SubagentProjectionService {
       completedAt: result.completedAt,
       latestActivity: snapshot.progress?.label,
       summary: result.summary,
+      ...(canResume ? { canResume } : {}),
       artifactCount: result.artifactIds.length,
       ...(result.failure ? { failure: result.failure } : {}),
       ...(pendingRelayRunId ? { pendingRelayRunId } : {}),
@@ -307,7 +326,7 @@ export class SubagentProjectionService {
     snapshot: RunSnapshot,
     reads?: ProjectionReadContext
   ): string | undefined {
-    if (snapshot.dispatch?.execution !== 'background_read_only') return undefined
+    if (!isDetachedSubagentDispatch(snapshot.dispatch)) return undefined
     if (!isTerminalRunStatus(snapshot.status) || snapshot.status === 'interrupted') return undefined
     if (snapshot.deliveryBinding?.paused || snapshot.deliveryBinding?.invalidatedReason) {
       return undefined

@@ -264,7 +264,7 @@ export function selectActiveBackgroundSubagentsByParentSessionId(
   return childRunIds
     .map((id) => state.byChildRunId[id])
     .filter((p): p is SubagentActivityProjection =>
-      Boolean(p && p.execution === 'background_read_only' && isSubagentActive(p.status))
+      Boolean(p && (p.execution === 'background_read_only' || p.detached) && isSubagentActive(p.status))
     )
 }
 

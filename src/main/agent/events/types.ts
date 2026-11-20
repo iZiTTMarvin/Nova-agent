@@ -41,6 +41,7 @@ export interface TurnEventContext {
   runId?: string
   /** 当前执行 generation；副作用与 late-event fencing */
   executionGeneration?: number
+  continuationParentId?: string
 }
 
 export type MessageContext = TurnEventContext

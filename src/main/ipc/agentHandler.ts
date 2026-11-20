@@ -8,6 +8,8 @@ import { BrowserWindow } from 'electron'
 import { handle } from './secureIpc'
 import {
   SEND_MESSAGE,
+  RESUME_TURN,
+  SUBAGENT_INTERACT,
   CANCEL_EXECUTION,
   RESPOND_PERMISSION,
   RESPOND_PLAN_REVIEW,
@@ -21,7 +23,8 @@ import {
   handleSteeringQueueCommand,
   ensureTerminalHooksRegistered,
   configureIdleRelay,
-  resumeIdleRelaysAfterStartup
+  resumeSubagent,
+  resumeTurn
 } from '../agent/turn'
 import { getSubagentDeliveryCoordinator } from '../services/SubagentDeliveryCoordinatorHost'
 import { ensureProcessCleanupWired } from '../services/ProcessCleanupHost'
@@ -81,13 +84,42 @@ export function registerAgentHandler(
   configureIdleRelay({ getMainWindow, getModelClient, getImageStore })
   ensureProcessCleanupWired()
   // 启动时 RunCoordinator 对账与草稿恢复已在 registerIpcHandlers 完成；
-  // 此处先补账（幂等补绑/补消息），再接管对账后仍有效的预约。
+  // 预约只补齐持久事实，用户继续后才接管。
   try {
     getSubagentDeliveryCoordinator().reconcileDeliveryOnStartup()
   } catch (error) {
     console.error('[agentHandler] 接力投递启动对账失败:', error)
   }
-  resumeIdleRelaysAfterStartup()
+  handle(RESUME_TURN, (_event, params: unknown) => {
+    if (!params || typeof params !== 'object' ||
+        !('sessionId' in params) || typeof params.sessionId !== 'string' || !params.sessionId ||
+        !('expectedLastRunId' in params) ||
+        (params.expectedLastRunId !== null && (typeof params.expectedLastRunId !== 'string' || !params.expectedLastRunId))) {
+      return { kind: 'rejected', code: 'invalid_request', message: '继续请求不合法' }
+    }
+    return resumeTurn({ sessionId: params.sessionId, expectedLastRunId: params.expectedLastRunId }, deps)
+  })
+
+  handle(SUBAGENT_INTERACT, (_event, params: unknown) => {
+    if (!params || typeof params !== 'object' || !('kind' in params) || params.kind !== 'resume' ||
+        !('parentSessionId' in params) || typeof params.parentSessionId !== 'string' || !params.parentSessionId ||
+        !('childSessionId' in params) || typeof params.childSessionId !== 'string' || !params.childSessionId ||
+        !('resumeRunId' in params) || typeof params.resumeRunId !== 'string' || !params.resumeRunId ||
+        ('note' in params && params.note !== undefined && typeof params.note !== 'string') ||
+        ('acknowledgeUncertainTools' in params && params.acknowledgeUncertainTools !== undefined &&
+          typeof params.acknowledgeUncertainTools !== 'boolean')) {
+      return { kind: 'rejected', code: 'invalid_request', message: '子任务恢复请求不合法' }
+    }
+    return resumeSubagent({
+      kind: 'resume',
+      parentSessionId: params.parentSessionId,
+      childSessionId: params.childSessionId,
+      resumeRunId: params.resumeRunId,
+      ...('note' in params && typeof params.note === 'string' ? { note: params.note } : {}),
+      ...('acknowledgeUncertainTools' in params && typeof params.acknowledgeUncertainTools === 'boolean'
+        ? { acknowledgeUncertainTools: params.acknowledgeUncertainTools } : {})
+    }, deps)
+  })
 
   handle(SEND_MESSAGE, async (_event, params: UserMessageSubmission) => {
     const branch: unknown = params.branch

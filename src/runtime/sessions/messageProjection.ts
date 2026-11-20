@@ -1,3 +1,4 @@
+import { runtimeInputId } from '../../shared/session/types'
 import { serializeToolArguments } from '../request-projection'
 /**
  * 消息 block 单一事实源 — projection 与兼容序列化
@@ -244,8 +245,8 @@ function validateMessageFacts(message: SessionMessage): void {
     }
     if (block.type === 'runtime_input') {
       const decoded = decodeRuntimeInputBlock(block)
-      if (notificationIds.has(decoded.notificationId)) throw new Error('Duplicate runtime input notification')
-      notificationIds.add(decoded.notificationId)
+      if (notificationIds.has(runtimeInputId(decoded))) throw new Error('Duplicate runtime input identity')
+      notificationIds.add(runtimeInputId(decoded))
       const previousOrder = runtimeInputOrders.get(decoded.afterStep)
       if (previousOrder !== undefined && decoded.order <= previousOrder) {
         throw new Error('Invalid runtime input order')

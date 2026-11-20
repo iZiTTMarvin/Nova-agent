@@ -243,3 +243,21 @@
     animation: none;
   }
 }
+
+.chat-composer__primary-action {
+  position: relative;
+}
+
+.chat-composer__esc-hint {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  z-index: 1;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--surface-overlay, var(--surface));
+  color: var(--text-secondary);
+  font-size: 12px;
+  pointer-events: none;
+}

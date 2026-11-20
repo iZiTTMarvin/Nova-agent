@@ -141,6 +141,8 @@ export interface ToolCommitRecord {
  * 终态 finalize 后写入 SessionStore，再从 snapshot 清除。
  */
 export interface TurnDraft {
+  /** 无新增用户消息的续跑，固定在开始时的分支叶子。 */
+  continuationParentId?: string
   userDelivery?: import('../session/types').UserDeliveryFacts
   messageId: string
   attemptId: string
@@ -293,7 +295,7 @@ export type InteractionAnswerResult =
 /** 每次子 run 的版本化派遣关联；SubagentExecutionService 是唯一写入方。 */
 export const SUBAGENT_RUN_DISPATCH_VERSION = 1
 
-export type SubagentRunDispatchCallKind = 'task' | 'batch_task' | 'task_followup' | 'skill_fork'
+export type SubagentRunDispatchCallKind = 'task' | 'batch_task' | 'task_followup' | 'skill_fork' | 'direct_resume'
 
 export interface SubagentRunDispatch {
   readonly version: 1
@@ -341,7 +343,8 @@ export function decodeSubagentRunDispatch(
     callKind !== 'task' &&
     callKind !== 'batch_task' &&
     callKind !== 'task_followup' &&
-    callKind !== 'skill_fork'
+    callKind !== 'skill_fork' &&
+    callKind !== 'direct_resume'
   ) {
     throw new Error(`dispatch: invalid callKind "${callKind}"`)
   }

@@ -545,7 +545,7 @@ describe('消息事实提交往返', () => {
     }
 
     expect(persistRuntimeInputFact({ messageId: 'a', input }, ctx))
-      .toMatchObject({ status: 'committed', notificationId: input.notificationId })
+      .toMatchObject({ status: 'committed', inputId: input.notificationId })
     activeStreams.get('a')!.blocks = activeStreams.get('a')!.blocks.filter(
       block => block.type !== 'runtime_input'
     )

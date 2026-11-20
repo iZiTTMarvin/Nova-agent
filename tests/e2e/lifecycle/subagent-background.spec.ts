@@ -31,7 +31,6 @@ const PARENT_TEXT_AFTER_WAIT = 'NOVA_E2E_BG_PARENT_AFTER_WAIT'
 const CHILD_REPORT_AFTER_APPROVAL = 'NOVA_E2E_BG_CHILD_REPORT_APPROVED'
 const CHILD_A_REPORT = 'NOVA_E2E_BATCH_CHILD_A_REPORT'
 const AFTER_RESTART_ANSWER = 'NOVA_E2E_BG_AFTER_RESTART_ANSWER'
-const PARENT_AFTER_RESUME = 'NOVA_E2E_BG_PARENT_AFTER_RESUME'
 const CHILD_B_RESUMED_REPORT = 'NOVA_E2E_BATCH_CHILD_B_RESUMED_REPORT'
 
 type ToolBlockView = Extract<MessageBlock, { type: 'tool' }>
@@ -315,7 +314,7 @@ test('task_wait 显式等待返回 waiting_user；父界面交互入口批准后
   expect(nova.pageErrors).toEqual([])
 })
 
-test('父空闲可单独停止后台子代理；连点不重复取消，取消前内容保留', async ({ nova }) => {
+test('单独停止后台子任务后可直连恢复，结果恰好回传一次', async ({ nova }) => {
   const preset = bgPreset('stop', 'NOVA_E2E_BG_PROBE_STOP_MARKER', ['ls'])
   const dispatch = await dispatchBackgroundChild(nova, preset, 'bg-stop-hold')
 
@@ -347,6 +346,20 @@ test('父空闲可单独停止后台子代理；连点不重复取消，取消�
   await expect(nova.page.getByRole('button', { name: `子代理 ${preset.name}` })).toHaveCount(1)
   await expect(nova.page.getByRole('button', { name: `子代理 ${preset.name}` })).toContainText('已取消')
   expect(nova.provider.requests).toHaveLength(3)
+  const resumedReport = 'NOVA_E2E_DIRECT_RESUMED_CHILD'
+  const resumedAnswer = 'NOVA_E2E_DIRECT_RELAY_ANSWER'
+  nova.provider.enqueueLane(preset.marker, { kind: 'text', text: resumedReport })
+  nova.provider.enqueue({ kind: 'text', text: resumedAnswer })
+  await nova.page.getByRole('button', { name: '继续此子任务' }).click()
+  await expect(nova.page.getByText(resumedAnswer, { exact: false })).toBeVisible()
+  const projections = await listProjections(nova, dispatch.parentSessionId)
+  const resumed = projections.find(projection => projection.resumedFromRunId === dispatch.childRunId)
+  expect(resumed).toMatchObject({ childSessionId: dispatch.childSessionId, status: 'completed' })
+  expect(nova.provider.requests).toHaveLength(5)
+  expect(JSON.stringify(nova.provider.requests[3].body.messages)).toContain('<turn_aborted>')
+  const parentMessages = await loadMessages(nova, dispatch.parentSessionId)
+  expect(parentMessages.filter(message => message.role === 'user' && !message.internalSource)).toHaveLength(1)
+  expect(messageTexts(parentMessages).filter(text => text.includes(resumedReport))).toHaveLength(1)
   expect(nova.pageErrors).toEqual([])
 })
 
@@ -422,12 +435,17 @@ test('崩溃中断的同步 batch 一成一中断；重启精确结算不借用�
     const projections = await listProjections(nova, parentSessionId)
     return projections.find(projection => projection.profile.profileId === presetA.id)?.status ?? ''
   }).toBe('completed')
-  const crashed = await crashAndRelaunch(nova, testInfo)
+  const previousEconomy = process.env.NOVA_TOOL_ECONOMY
+  process.env.NOVA_TOOL_ECONOMY = 'on'
+  const crashed = await crashAndRelaunch(nova, testInfo).finally(() => {
+    if (previousEconomy === undefined) delete process.env.NOVA_TOOL_ECONOMY
+    else process.env.NOVA_TOOL_ECONOMY = previousEconomy
+  })
   try {
     await crashed.selectSession(parentSessionId)
 
     // 启动对账：父 run interrupted；batch 工具块精确结算，两项互不借用结果
-    await expect(crashed.page.getByText('任务意外中断', { exact: false })).toBeVisible()
+    await expect(crashed.page.getByText('上次运行已中断', { exact: true })).toBeVisible()
     const batchBlocks = toolBlocks(await loadMessages(crashed, parentSessionId), 'batch_task')
     expect(batchBlocks).toHaveLength(1)
     const batchResult = batchBlocks[0]!.result ?? ''
@@ -438,16 +456,27 @@ test('崩溃中断的同步 batch 一成一中断；重启精确结算不借用�
     const projections = await listProjections(crashed, parentSessionId)
     expect(projections.find(projection => projection.profile.profileId === presetA.id)?.status)
       .toBe('completed')
-    expect(projections.find(projection => projection.profile.profileId === presetB.id)?.status)
-      .toBe('interrupted')
+    const interrupted = projections.find(projection => projection.profile.profileId === presetB.id)
+    expect(interrupted?.status).toBe('interrupted')
     expect(new Set(projections.map(projection => projection.childRunId)).size).toBe(2)
+    expect(crashed.provider.requests).toHaveLength(3)
+    crashed.provider.enqueue({ kind: 'text', text: 'NOVA_E2E_PARENT_RECOVERED_BATCH' })
+    await crashed.page.getByRole('button', { name: '继续执行' }).click()
+    await crashed.provider.waitForRequestCount(4)
+    const request = crashed.provider.requests[3].body
+    expect(JSON.stringify(request.messages)).toContain('<interrupted_subagents>')
+    expect(JSON.stringify(request.messages)).toContain(interrupted!.childRunId)
+    expect(request.tools).toEqual(expect.arrayContaining([
+      expect.objectContaining({ function: expect.objectContaining({ name: 'task_followup' }) })
+    ]))
+    await expect(crashed.page.getByText('NOVA_E2E_PARENT_RECOVERED_BATCH')).toBeVisible()
     expect(crashed.pageErrors).toEqual([])
   } finally {
     await crashed.cleanup()
   }
 })
 
-test('崩溃中断的同步子代理重启后精确结算；继续入口不伪装已执行，模型失效明确报错', async ({ nova }, testInfo) => {
+test('崩溃中断的同步子代理精确结算，冻结模型失效时直连恢复被拒绝', async ({ nova }, testInfo) => {
   const preset = bgPreset('resume', 'NOVA_E2E_RESUME_PROBE_MARKER', ['ls'])
   await createPreset(nova, preset.spec)
 
@@ -470,7 +499,7 @@ test('崩溃中断的同步子代理重启后精确结算；继续入口不伪�
     await crashed.selectSession(parentSessionId)
 
     // 启动对账：父 run 与 child run 均收敛 interrupted；task 工具块精确结算且不转圈
-    await expect(crashed.page.getByText('任务意外中断', { exact: false })).toBeVisible()
+    await expect(crashed.page.getByText('上次运行已中断', { exact: true })).toBeVisible()
     const projections = await listProjections(crashed, parentSessionId)
     const interruptedChild = projections.find(
       projection => projection.profile.profileId === preset.id
@@ -481,17 +510,6 @@ test('崩溃中断的同步子代理重启后精确结算；继续入口不伪�
     expect(taskBlocks[0]!.status).not.toBe('success')
     expect(taskBlocks[0]!.result ?? '').toContain(`会话 ${interruptedChild!.childSessionId}`)
 
-    // 继续入口点击后走父消息入口；本隔离 profile 重启后持久化 API Key 密文跨进程不可解，
-    // 父侧模型客户端缺失 → 提交必须如实失败：不创建父 run、不发请求，行内给出重试入口，
-    // 不把「已提交」伪装成「子任务已恢复」
-    await crashed.page.getByRole('button', { name: '继续此子任务' }).first().click()
-    const retry = crashed.page.getByRole('button', { name: /重试/ }).first()
-    await expect(retry).toBeVisible()
-    expect(crashed.provider.requests).toHaveLength(2)
-    expect((await crashed.getRunSnapshot(parentSessionId))?.status).toBe('interrupted')
-
-    // 重建模型客户端后重试：新保存会重生成 model entry id，与 child 冻结 header 失配 →
-    // 续跑按设计明确失败（不自动换模型），父会话收到可读错误，child 保持 interrupted
     await crashed.invoke(SAVE_MODEL_CONFIG, {
       baseUrl: nova.provider.baseUrl,
       apiKey: 'nova-e2e-key',
@@ -500,29 +518,10 @@ test('崩溃中断的同步子代理重启后精确结算；继续入口不伪�
       toolDialect: 'native'
     })
 
-    crashed.provider.enqueue(
-      {
-        kind: 'tool',
-        name: 'task_followup',
-        arguments: {
-          child_session_id: interruptedChild!.childSessionId,
-          resume_run_id: interruptedChild!.childRunId,
-          task: 'NOVA_E2E_RESUME_TASK 继续'
-        },
-        callId: 'call_sync_resume'
-      },
-      { kind: 'text', text: PARENT_AFTER_RESUME }
-    )
-
-    await retry.click()
-    await crashed.provider.waitForRequestCount(4)
-    await crashed.waitUntilIdle()
-
-    const followupBlocks = toolBlocks(await loadMessages(crashed, parentSessionId), 'task_followup')
-    expect(followupBlocks).toHaveLength(1)
-    expect(followupBlocks[0]!.status).toBe('error')
-    expect(followupBlocks[0]!.result ?? '').toContain('不可用')
-    // child 不伪装恢复：仍为 interrupted，且未出现 resumedFromRunId 的新 run
+    await crashed.page.getByRole('button', { name: '继续此子任务' }).first().click()
+    await expect(crashed.page.getByText(/不可用|冻结模型/).last()).toBeVisible()
+    expect(crashed.provider.requests).toHaveLength(2)
+    expect((await crashed.getRunSnapshot(parentSessionId))?.status).toBe('interrupted')
     const afterProjections = await listProjections(crashed, parentSessionId)
     expect(afterProjections.find(p => p.profile.profileId === preset.id)?.status).toBe('interrupted')
     expect(afterProjections.some(p => p.resumedFromRunId === interruptedChild!.childRunId)).toBe(false)

@@ -569,6 +569,10 @@ describe('SubagentLifecycleCoordinator', () => {
     createRun('run-parent-old', parentSessionId)
     coordinator.commitTerminal({ runId: 'run-parent-old', status: 'completed' })
     createChild(parentSessionId, 'run-parent-old', 'run-bg-old', 1, 'background_read_only')
+    createChild(parentSessionId, 'run-parent', 'run-bg-current', 1, 'background_read_only')
+    registerSettlingHandle('run-bg-current')
+    const crashed = createChild(parentSessionId, 'run-parent-old', 'run-crashed', 1, 'background_read_only')
+    coordinator.commitTerminal({ runId: 'run-crashed', status: 'interrupted' })
     // 当前父轮派出的已完成可投递 child
     createChild(parentSessionId, 'run-parent', 'run-bg-done', 1, 'background_read_only')
     coordinator.commitTerminal({
@@ -586,7 +590,7 @@ describe('SubagentLifecycleCoordinator', () => {
 
     // 冻结集合覆盖全部目标；requestedRunIds 只含需要取消的非终态项
     expect(new Set(result.requestedRunIds)).toEqual(new Set([
-      'run-parent', 'run-bg-old', 'run-relay'
+      'run-parent', 'run-bg-old', 'run-bg-current', 'run-relay'
     ]))
     expect(coordinator.getSnapshot('run-parent')?.status).toBe('cancelled')
     expect(coordinator.getSnapshot('run-bg-old')?.status).toBe('cancelled')
@@ -601,6 +605,18 @@ describe('SubagentLifecycleCoordinator', () => {
     // 已终态的上一父轮不进冻结集合
     expect(coordinator.getSnapshot('run-parent-old')?.status).toBe('completed')
     expect(store.getControlIntent(parentSessionId)).toBeNull()
+
+    const reborn = new SubagentLifecycleCoordinator(store, createRunCoordinator(root), registry, scheduler)
+    const recoverable = reborn.listRecoverableChildrenForParent(parentSessionId, 'run-parent')
+    expect(recoverable.resumeSuggested.map(child => child.resumeRunId).sort()).toEqual(['run-bg-current', 'run-crashed'])
+    expect(recoverable.informOnly.map(child => child.resumeRunId)).toEqual(['run-bg-old'])
+
+    createRun('run-crashed-successor', crashed.id, {
+      ...coordinator.getSnapshot('run-crashed')!.dispatch!,
+      sourceChildRunId: 'run-crashed'
+    })
+    expect(lifecycle.listRecoverableChildrenForParent(parentSessionId, 'run-parent')
+      .resumeSuggested.map(child => child.resumeRunId)).toEqual(['run-bg-current'])
   })
 
   it('单独停止 child 只覆盖该 child 会话子树，不影响父会话其他分支', async () => {

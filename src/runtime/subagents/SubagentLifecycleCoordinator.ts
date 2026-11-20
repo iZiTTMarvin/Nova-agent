@@ -1,3 +1,6 @@
+import { getSessionActiveMessages } from '../sessions/tree'
+import { isDetachedSubagentDispatch, isRecoverableChildRun, listUncertainSubagentTools } from './subagentRecovery'
+import type { UncertainSubagentTool } from '../../shared/subagents/recovery'
 import { createHash } from 'crypto'
 import type { RunCoordinator } from '../run/RunCoordinator'
 import type { AbortResult, RunExecutionRegistry } from '../run/RunExecutionRegistry'
@@ -7,6 +10,17 @@ import { writerLeaseRegistry } from '../workspace'
 import { isTerminalRunStatus, type RunSnapshot } from '../../shared/run/types'
 import type { SubagentScheduler } from './SubagentScheduler'
 import { isSubagentNotificationEligible } from './SubagentDeliveryCoordinator'
+
+interface RecoverableChild {
+  childSessionId: string
+  resumeRunId: string
+  name: string
+  task: string
+  execution: NonNullable<RunSnapshot['dispatch']>['execution']
+  currentTurn: boolean
+  committedTools: number
+  uncertainTools: readonly UncertainSubagentTool[]
+}
 
 export interface CancelSubagentTreeResult {
   readonly requestedRunIds: readonly string[]
@@ -30,6 +44,44 @@ export class SubagentLifecycleCoordinator {
     private readonly executionRegistry: RunExecutionRegistry,
     private readonly scheduler: SubagentScheduler
   ) {}
+
+  listRecoverableChildrenForParent(parentSessionId: string, lastParentRunId: string | null): {
+    resumeSuggested: RecoverableChild[]
+    informOnly: RecoverableChild[]
+  } {
+    const resumeSuggested: RecoverableChild[] = []
+    const informOnly: RecoverableChild[] = []
+    const children = this.sessionStore.listInternal().filter(child =>
+      child.kind === 'subagent' && child.subagent.lineage.parentSessionId === parentSessionId)
+    if (children.length === 0) return { resumeSuggested, informOnly }
+    const runs = this.runCoordinator.listSnapshotsForSessions(new Set(children.map(child => child.id)))
+    const latestBySession = new Map(runs.map(run => [run.sessionId, run]))
+    for (const child of children) {
+      if (child.kind !== 'subagent') continue
+      const run = latestBySession.get(child.id)
+      const dispatch = run?.dispatch
+      if (!run || !dispatch || dispatch.parentSessionId !== parentSessionId || !isRecoverableChildRun(run)) continue
+      if (run.status === 'cancelled' &&
+          run.deliveryBinding?.invalidatedReason !== `control_intent:stop:${lastParentRunId}`) continue
+      const currentTurn = dispatch.parentRunId === lastParentRunId
+      const session = this.sessionStore.load(child.id)
+      if (!session) continue
+      const task = getSessionActiveMessages(session).find(message => message.role === 'user')?.content
+      const item: RecoverableChild = {
+        childSessionId: child.id,
+        resumeRunId: run.runId,
+        name: child.subagent.profile.name,
+        task: typeof task === 'string' ? task.slice(0, 300) : child.title ?? '',
+        execution: dispatch.execution,
+        currentTurn,
+        committedTools: (run.toolCommits ?? []).filter(commit => commit.phase === 'committed').length,
+        uncertainTools: listUncertainSubagentTools(run, session, true)
+      }
+      if (run.status === 'interrupted' || currentTurn) resumeSuggested.push(item)
+      else informOnly.push(item)
+    }
+    return { resumeSuggested, informOnly }
+  }
 
   getRootRunId(runId: string): string {
     const child = this.sessionStore.listInternal().find(session =>
@@ -136,7 +188,7 @@ export class SubagentLifecycleCoordinator {
         const current = this.runCoordinator.getSnapshot(candidate)
         writerLeaseRegistry.release(candidate)
         const rootOwnerRunId = rootOwnerByRun.get(candidate)
-        if (rootOwnerRunId && current && current.dispatch?.execution !== 'background_read_only') {
+        if (rootOwnerRunId && current && !isDetachedSubagentDispatch(current.dispatch)) {
           writerLeaseRegistry.release(rootOwnerRunId)
         }
         if (!current || isTerminalRunStatus(current.status)) {
@@ -526,7 +578,7 @@ export class SubagentLifecycleCoordinator {
       const rootOwnerRunId = rootOwnerByRun.get(snapshot.runId)
       if (
         rootOwnerRunId &&
-        snapshot.dispatch?.execution !== 'background_read_only'
+        !isDetachedSubagentDispatch(snapshot.dispatch)
       ) {
         writerLeaseRegistry.release(rootOwnerRunId)
       }

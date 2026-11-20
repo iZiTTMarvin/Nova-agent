@@ -141,7 +141,7 @@ describe('web_fetch 过程呈现', () => {
     expect(header.textContent).toContain('1 项未完成')
     expect(header.textContent).not.toContain('失败')
     act(() => header.click())
-    expect(statusOf(rowHeaders(view.container)[1])).toBe('未完成')
+    expect(statusOf(rowHeaders(view.container)[1])).toBe('已停止')
     view.unmount()
   })
 

@@ -466,6 +466,11 @@ export class AgentLoop {
    * 注入工具分组可用性 Owner。
    * enabled=false 时投影隐藏 load_tools、其余全量可见；enabled=true 时按组过滤。
    */
+  requireToolsForTurn(names: readonly string[]): void {
+    const availability = this.ctx.toolAvailability
+    if (availability?.getEconomyMode() === 'on') availability.setRequiredToolNames(names)
+  }
+
   setToolAvailability(availability: import('../tools/availability').ToolAvailability | null): void {
     this.ctx.toolAvailability = availability
   }
@@ -780,7 +785,7 @@ export class AgentLoop {
   async sendMessage(
     content: string | ContentBlock[],
     route: AgentTurnRoute,
-    options?: { userMessageId?: string; recordDeliveredInput?: boolean }
+    options?: { userMessageId?: string; recordDeliveredInput?: boolean; continueFromHistory?: true }
   ): Promise<AgentTurnOutcome> {
     if (this.state === 'running') {
       const busy = '当前正在执行中，请先取消'
@@ -827,7 +832,7 @@ export class AgentLoop {
         })
       }
 
-      outcome = await this.runTurn(content, route, messageId, options?.userMessageId, options?.recordDeliveredInput === true)
+      outcome = await this.runTurn(content, route, messageId, options?.userMessageId, options?.recordDeliveredInput === true, options?.continueFromHistory === true)
     } catch (err) {
       if (this.cancelled) {
         // 取消引发的执行中断（abort 拒绝等）按取消收尾，不伪装成失败
@@ -854,7 +859,8 @@ export class AgentLoop {
     route: AgentTurnRoute,
     messageId: string,
     userMessageId?: string,
-    recordDeliveredInput = false
+    recordDeliveredInput = false,
+    continueFromHistory = false
   ): Promise<AgentTurnOutcome> {
     let userText = typeof content === 'string'
       ? content
@@ -913,7 +919,7 @@ export class AgentLoop {
       this.addSkillRoot(dispatched.grantedSkillRoot)
     }
     userText = dispatched.userText
-    deliverUser(userText, dispatched.assistantPrelude)
+    if (!continueFromHistory) deliverUser(userText, dispatched.assistantPrelude)
 
     // 此处只估算，不抛硬预算：阈值压缩在 runAgentLoop 内先于模型调用执行。
     // 硬上限在压缩之后、发模型之前套用（见 runAgentLoop），避免大历史无法进入压缩。

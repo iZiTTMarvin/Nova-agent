@@ -1,3 +1,8 @@
+import { canResumeSession, isRetryableRunFailure, selectLatestEffectiveRunOnActiveBranch } from '../../../shared/run/canResume'
+import { useSubagentProjectionStore } from '../subagents/projection'
+import { deriveComposerPrimaryAction } from './deriveComposerPrimaryAction'
+import { ComposerActionIcon } from './ComposerActionIcon'
+import { registerChatEscape } from '../../lib/chatEscape'
 import React, { lazy, Suspense, useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, Profiler } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import { IconButton } from '@astryxdesign/core/IconButton'
@@ -13,15 +18,12 @@ import {
   selectPendingPlanReview,
   selectSessionSnapshot,
   selectSessionIsRunning,
-  getRunInterruptionNotice,
   useRunStore
 } from '../../stores/useRunStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { selectSupportsVisionFromConfig } from '../../stores/selectors'
 import {
-  SendIcon,
-  StopIcon,
   NovaLogo,
   ChevronIcon,
   CloseIcon
@@ -170,9 +172,6 @@ export const ChatPanel: React.FC = () => {
       : null
   )
   const dismissCancelError = useRunStore(state => state.dismissCancelError)
-  const interruptionNotice = useRunStore(state =>
-    state.snapshot?.sessionId === currentSessionId ? getRunInterruptionNotice(state.snapshot) : null
-  )
   const runPhaseLabel = useRunStore(state =>
     describeRunPhase(selectSessionSnapshot(state, currentSessionId))
   )
@@ -680,6 +679,93 @@ export const ChatPanel: React.FC = () => {
     }
   }, [])
 
+  const [resumingSessionId, setResumingSessionId] = useState<string | null>(null)
+  const resumeTurn = useAgentStore(state => state.resumeTurn)
+  const activeMessageIds = useMemo(() => new Set(messages.map(message => message.id)), [messages])
+  const latestEffectiveRun = useRunStore(state => selectLatestEffectiveRunOnActiveBranch(
+    Object.values(state.snapshotsByRunId).filter(run => run.sessionId === currentSessionId),
+    activeMessageIds
+  ))
+  const undeliveredResult = useSubagentProjectionStore(state => {
+    if (!currentSessionId) return undefined
+    const ids = state.childRunIdsByParentSessionId[currentSessionId] ?? []
+    return ids.map(id => state.byChildRunId[id]?.undeliveredResult).find(Boolean)
+  })
+  const resumeAvailable = currentSession?.kind === 'primary' && canResumeSession({
+    sessionMode: currentMode,
+    latestEffectiveRunOnActiveBranch: latestEffectiveRun,
+    hasUndeliveredCompletedSubagents: undeliveredResult !== undefined,
+    hasPendingGoalConfirmation: false
+  })
+  const handleResume = useCallback(async () => {
+    if (!currentSessionId || resumingSessionId === currentSessionId || !resumeAvailable ||
+        runtimeRunning || sendInFlight || cancellingForCurrentSession || isPausedForUserInput) return
+    setResumingSessionId(currentSessionId)
+    autoScrollModeRef.current = 'stream'
+    try {
+      const result = await resumeTurn({
+        sessionId: currentSessionId,
+        expectedLastRunId: latestEffectiveRun?.runId ?? null
+      })
+      if (result.kind === 'rejected') throw new Error(result.message)
+    } catch (error) {
+      if (useChatStore.getState().currentSessionId === currentSessionId) {
+        showToast(error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      setResumingSessionId(session => session === currentSessionId ? null : session)
+    }
+  }, [currentSessionId, resumingSessionId, resumeAvailable, runtimeRunning, sendInFlight,
+    cancellingForCurrentSession, isPausedForUserInput, resumeTurn, latestEffectiveRun, showToast])
+
+  const [escArmed, setEscArmed] = useState(false)
+  const escTimer = useRef<number | null>(null)
+  useEffect(() => {
+    if (!runtimeRunning || cancellingForCurrentSession || currentSession?.kind !== 'primary') return
+    const clearHint = () => {
+      if (escTimer.current !== null) window.clearTimeout(escTimer.current)
+      escTimer.current = null
+      setEscArmed(false)
+    }
+    const unregister = registerChatEscape('stop', event => {
+      if (event.repeat) return false
+      if (escTimer.current !== null) {
+        clearHint()
+        void cancelExecution()
+      } else {
+        setEscArmed(true)
+        escTimer.current = window.setTimeout(clearHint, 2500)
+      }
+      return true
+    })
+    return () => {
+      unregister()
+      clearHint()
+    }
+  }, [runtimeRunning, cancellingForCurrentSession, currentSessionId, currentSession?.kind, cancelExecution])
+  const primaryAction = deriveComposerPrimaryAction({
+    hasContent: !!inputVal.trim() || imageAttachments.length > 0,
+    running: runtimeRunning,
+    starting: sendInFlight,
+    stopping: cancellingForCurrentSession,
+    stopGraceExceeded: cancelGraceExceeded,
+    resuming: resumingSessionId === currentSessionId && currentSessionId !== null,
+    canResume: resumeAvailable,
+    learning: currentMode === 'learn',
+    pendingInteraction: isPausedForUserInput,
+    escArmed
+  })
+  const primaryLabel = primaryAction.kind === 'stop'
+    ? (cancellingForCurrentSession ? '正在停止' : runtimeRunning ? '中断生成' : '正在启动')
+    : primaryAction.kind === 'resume'
+      ? (primaryAction.loading ? '正在继续' : '继续执行')
+      : '发送'
+  const resumeTooltip = undeliveredResult === 'relay_budget_exhausted'
+    ? '自动接力已达上限，后台结果待交付'
+    : undeliveredResult === 'restart_leftover'
+      ? '上次运行遗留的后台结果待交付'
+      : '原地继续'
+
   const queueSubmitting = useRef<string | null>(null)
 
   const handleSend = async () => {
@@ -770,7 +856,8 @@ export const ChatPanel: React.FC = () => {
       return
     }
     e.preventDefault()
-    void handleSend()
+    if (primaryAction.kind === 'resume') void handleResume()
+    else if (primaryAction.kind === 'send' && !primaryAction.disabled) void handleSend()
   }
 
   // ── 图片上传交互 ─────────────────────────────────────────
@@ -979,6 +1066,10 @@ export const ChatPanel: React.FC = () => {
           currentMode={currentMode}
           currentSessionId={currentSessionId}
           onRegenerate={handleRegenerate}
+          resumableErrorMessageId={resumeAvailable && resumingSessionId !== currentSessionId && latestEffectiveRun && isRetryableRunFailure(latestEffectiveRun)
+            ? latestEffectiveRun.messageId
+            : undefined}
+          onResume={handleResume}
           onSwitchBranch={handleSwitchBranch}
           onEditResend={handleEditResend}
           rollbackErrors={rollbackErrors}
@@ -988,12 +1079,6 @@ export const ChatPanel: React.FC = () => {
           pausedMessageId={pausedMessageId}
           pendingPlanReview={pendingPlanReview}
         />
-
-        {interruptionNotice && (
-          <div className="chat-messages__interruption" role="status">
-            {interruptionNotice}
-          </div>
-        )}
 
         {/* 流尾状态指示器：在 Agent 运行时稳稳挂在消息流最底部（零抖动） */}
         {isGenerating && !isPausedForUserInput && !cancellingForCurrentSession && (
@@ -1176,25 +1261,23 @@ export const ChatPanel: React.FC = () => {
                 <div className="chat-composer__footer-end">
                   <ContextIndicator />
                   <ModelSelector />
-                  {isGenerating || sendInFlight || cancellingForCurrentSession ? (
+                  <div className="chat-composer__primary-action">
+                    {escArmed && <span className="chat-composer__esc-hint" role="status">再按一次 Esc 停止</span>}
                     <IconButton
-                      label={cancellingForCurrentSession ? '正在停止' : '中断生成'}
-                      icon={<StopIcon size={14} />}
-                      variant="destructive"
+                      label={primaryLabel}
+                      tooltip={primaryAction.kind === 'resume' ? resumeTooltip : undefined}
+                      icon={<ComposerActionIcon kind={primaryAction.kind} />}
+                      variant={primaryAction.kind === 'stop' ? 'destructive' : 'primary'}
                       size="md"
-                      onClick={() => void cancelExecution()}
-                      isDisabled={cancellingForCurrentSession && !cancelGraceExceeded}
+                      isDisabled={primaryAction.disabled}
+                      isLoading={primaryAction.loading}
+                      onClick={() => {
+                        if (primaryAction.kind === 'stop') void cancelExecution()
+                        else if (primaryAction.kind === 'resume') void handleResume()
+                        else void handleSend()
+                      }}
                     />
-                  ) : (
-                    <IconButton
-                      label="发送"
-                      icon={<SendIcon size={14} />}
-                      variant="primary"
-                      size="md"
-                      onClick={handleSend}
-                      isDisabled={!inputVal.trim() && imageAttachments.length === 0}
-                    />
-                  )}
+                  </div>
                 </div>
               </div>
               <BorderBeam active={currentMode === 'pilot'} />

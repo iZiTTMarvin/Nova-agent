@@ -21,6 +21,7 @@ export interface TurnProcessTreeProps {
   messageId: string
   isLive: boolean
   interrupted?: boolean
+  interruption?: string
   isCurrentAssistantGenerating: boolean
   onRenderPoolTick?: () => void
   isTurnActiveForThisMsg: boolean
@@ -53,6 +54,7 @@ export const TurnProcessTree: React.FC<TurnProcessTreeProps> = React.memo(functi
   messageId,
   isLive,
   interrupted = false,
+  interruption,
   isCurrentAssistantGenerating,
   onRenderPoolTick,
   isTurnActiveForThisMsg,
@@ -102,7 +104,7 @@ export const TurnProcessTree: React.FC<TurnProcessTreeProps> = React.memo(functi
         const childRunId = state.childRunIdByParentToolCallId[block.toolCallId]
         if (childRunId) {
           const projection = state.byChildRunId[childRunId]
-          if (projection && projection.execution === 'background_read_only' && isSubagentActive(projection.status)) {
+          if (projection && (projection.execution === 'background_read_only' || projection.detached) && isSubagentActive(projection.status)) {
             count++
           }
         }
@@ -170,6 +172,8 @@ export const TurnProcessTree: React.FC<TurnProcessTreeProps> = React.memo(functi
           {trace(group.segments)}
         </TurnProcessCollapsible>
       ))}
+
+      {interruption && <div className="turn-process-tree__interruption" role="status">{interruption}</div>}
 
       {model.missingAnswer && !interrupted && (
         <div className="turn-process-tree__no-summary" data-testid="turn-no-summary">

@@ -1,3 +1,4 @@
+import { decodeRuntimeInputBlock } from '../../../../src/shared/session/types'
 /**
  * 消息 block 单一事实源 + schema v8 迁移
  */
@@ -190,7 +191,7 @@ describe('消息 block 单一事实源', () => {
     { blocks: [{ type: 'text', content: 'x', responseStep: -1 }] },
     { blocks: [{ type: 'text', content: 'x', responseStep: 2 }, { type: 'text', content: 'y', responseStep: 1 }] },
     { blocks: [{ type: 'tool', toolCallId: 't', toolName: 'read', arguments: [], status: 'success' }] },
-    { blocks: [{ type: 'runtime_input', version: 2, inputKind: 'subagent_notification', notificationId: 'n', sourceRunId: 'r', afterStep: 0, order: 0, content: 'x' }] },
+    { blocks: [{ type: 'runtime_input', version: 3, inputKind: 'subagent_notification', notificationId: 'n', sourceRunId: 'r', afterStep: 0, order: 0, content: 'x' }] },
     { internalSource: 'runtime_input', blocks: [{ type: 'text', content: '伪装用户输入' }] }
   ])('损坏的新事实元数据拒绝提交 %#', invalid => {
     const message = JSON.parse(JSON.stringify({ id: 'a', parentId: null, role: 'assistant',
@@ -261,5 +262,37 @@ describe('消息 block 单一事实源', () => {
       }]
     }
     expect(() => serializeMessageForDisk(message)).toThrow('subagentNotificationIds only allowed on task_wait success')
+  })
+})
+
+describe('持久运行时输入', () => {
+  const position = { type: 'runtime_input', afterStep: -1, order: 0, content: 'fact' } as const
+  const notification = { ...position, inputKind: 'subagent_notification', notificationId: 'n', sourceRunId: 'r' }
+  const steering = {
+    ...position, version: 2, inputKind: 'user_steering', submissionId: 'submit', actor: 'user',
+    imageRefs: [{ fileName: 'a.png', dataUrl: 'nova-image://session/a.png', mimeType: 'image/png' }]
+  }
+
+  it.each([
+    { ...notification, version: 1 },
+    { ...notification, version: 2 },
+    steering,
+    { ...steering, content: '' },
+    ...['turn_aborted', 'interrupted_subagents', 'goal_steering'].map(inputKind => ({
+      ...position, version: 2, inputKind, entryId: 'entry'
+    }))
+  ])('无损解码 $version $inputKind', input => {
+    expect(decodeRuntimeInputBlock(JSON.parse(JSON.stringify(input)))).toEqual(input)
+  })
+
+  it.each([
+    { ...notification, version: 3 },
+    { ...position, version: 2, inputKind: 'future' },
+    { ...position, version: 1, inputKind: 'turn_aborted', entryId: 'entry' },
+    { ...position, version: 2, inputKind: 'turn_aborted' },
+    { ...steering, actor: 'unknown' },
+    { ...steering, imageRefs: [null] }
+  ])('拒绝未知版本与损坏字段 %#', input => {
+    expect(() => decodeRuntimeInputBlock(input)).toThrow(/runtime_input/)
   })
 })

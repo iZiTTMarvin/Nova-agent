@@ -77,6 +77,9 @@ function createHarness(): Harness {
   coordinator.upsertTurnDraft(parentRun.runId, {
     messageId: 'parent-message', attemptId: 'attempt', blocks: [], finalized: false
   })
+  sessionStore.appendMessageFast(parent.id, {
+    id: 'user-message', role: 'user', content: 'dispatch tasks', timestamp: 1
+  })
   const active = new Set<string>()
 
   const addSource = (index: number, options: SourceOptions = {}): string => {
@@ -140,7 +143,7 @@ function createHarness(): Harness {
           boundSessionId: parent.id
         })
         persisted.push(input)
-        return { notificationId: input.notificationId }
+        return { inputId: input.notificationId }
       }
     }
   })
@@ -329,7 +332,7 @@ describe('SubagentDeliveryCoordinator 活跃 turn 接收', () => {
         persist: async (_messageId, input) => {
           persisted.push(input)
           await gate
-          return { notificationId: input.notificationId }
+          return { inputId: input.notificationId }
         }
       }
     })
@@ -364,7 +367,7 @@ describe('SubagentDeliveryCoordinator 活跃 turn 接收', () => {
             boundRunId: 'parent-active',
             boundSessionId: fixture.parent.id
           })
-          return { notificationId: input.notificationId }
+          return { inputId: input.notificationId }
         }
       }
     })
@@ -445,6 +448,16 @@ describe('SubagentDeliveryCoordinator 空闲接力接纳', () => {
     expect(reborn.sessionStore.findRuntimeInputFact(fixture.parent.id, notificationOf(reborn.coordinator, fourth)))
       .toBeNull()
     expect(info).toHaveBeenCalled()
+    expect(reborn.delivery.hasUndeliveredCompletedResults(fixture.parent.id)).toBe(true)
+    expect(reborn.delivery.listUndeliveredCompletedResults(fixture.parent.id).get(fourth))
+      .toBe('relay_budget_exhausted')
+
+    const userRelay = reborn.delivery.admitIdleRelay(fixture.parent.id, 'user')
+    expect(userRelay).not.toBeNull()
+    expect(reborn.coordinator.getSnapshot(userRelay!.relayRunId)?.relayTrigger?.items)
+      .toEqual([expect.objectContaining({ sourceRunId: fourth })])
+    reborn.coordinator.markRunning(userRelay!.relayRunId)
+    expect(reborn.delivery.hasUndeliveredCompletedResults(fixture.parent.id)).toBe(false)
   })
 
   it('接力消息已构成接收事实时不再重复接纳', () => {
@@ -621,8 +634,9 @@ describe('SubagentDeliveryCoordinator 接力预约断电恢复', () => {
     expect(reborn.delivery.reconcileDeliveryOnStartup()).toEqual([fixture.parent.id])
     expect(boundRunId(reborn.coordinator, child)).toBe(reservation.runId)
     expect(relayMessages(reborn.sessionStore, fixture.parent.id)).toHaveLength(1)
+    expect(reborn.delivery.listUndeliveredCompletedResults(fixture.parent.id).get(child)).toBe('restart_leftover')
 
-    expect(reborn.delivery.admitIdleRelay(fixture.parent.id)?.relayRunId).toBe(reservation.runId)
+    expect(reborn.delivery.admitIdleRelay(fixture.parent.id, 'user')?.relayRunId).toBe(reservation.runId)
     expect(relayRuns(reborn.coordinator, fixture.parent.id)).toHaveLength(1)
     expect(relayMessages(reborn.sessionStore, fixture.parent.id)).toHaveLength(1)
   })
@@ -773,7 +787,7 @@ describe('SubagentDeliveryCoordinator task_wait receipt 消重', () => {
       sessionId: fixture.parent.id,
       runId: () => reborn.coordinator.listSnapshotsForSession(fixture.parent.id)[0]?.runId ?? '',
       persistence: {
-        persist: () => ({ notificationId })
+        persist: () => ({ inputId: notificationId })
       }
     })
     const messages = await rebornReceiver.receive({ messageId: 'parent-message', afterStep: -1 })

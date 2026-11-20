@@ -69,6 +69,29 @@ describe('中断草稿归档', () => {
     expect(readFileSync(file, 'utf8')).toBe(bytes)
   })
 
+  it('无用户消息的续跑再中断，按固定叶子恢复且保留兄弟分支', () => {
+    const { store, sessionId, coordinator, runId, reboot } = setup()
+    coordinator.commitTerminal({ runId, status: 'interrupted' })
+    recoverSessionTurnDrafts(sessionId, store, coordinator)
+    const continued = coordinator.startRun({ kind: 'agent', sessionId, workspaceId: root })
+    coordinator.markRunning(continued.runId, 'continued')
+    coordinator.upsertTurnDraft(continued.runId, {
+      messageId: 'continued', continuationParentId: 'assistant', blocks: []
+    })
+    coordinator.upsertTurnDraft(continued.runId, {
+      messageId: 'continued',
+      blocks: [{ type: 'text', content: '续跑时保存的正文', responseStep: 0 }]
+    })
+    store.appendMessageFast(sessionId, { id: 'sibling', role: 'user', content: '另一分支', timestamp: 3 })
+
+    const reloaded = reboot()
+    recoverSessionTurnDrafts(sessionId, store, reloaded)
+    expect(store.loadActivePath(sessionId)?.messages.map(message => message.id)).toEqual(['user', 'assistant', 'sibling'])
+    const message = store.load(sessionId)?.messages.find(message => message.id === 'continued')
+    expect(message).toMatchObject({ parentId: 'assistant', content: '续跑时保存的正文', interrupted: true })
+    expect(reloaded.getSnapshot(continued.runId)?.turnDraft).toBeNull()
+  })
+
   it('已有继续消息时补回原位置，保留后来消息并更新分页索引', () => {
     const { store, sessionId, reboot } = setup()
     store.appendMessageFast(sessionId, { id: 'followup', role: 'user', content: '从中断处继续', timestamp: 2 })

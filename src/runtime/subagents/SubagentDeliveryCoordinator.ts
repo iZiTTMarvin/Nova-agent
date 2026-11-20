@@ -1,3 +1,7 @@
+import { isUnstartedRelayReservation as isQueuedReservation } from '../../shared/run/canResume'
+import { isDetachedSubagentDispatch } from './subagentRecovery'
+import { getSessionActiveMessages } from '../sessions/tree'
+import type { UndeliveredSubagentResult } from '../../shared/subagents/recovery'
 import { randomUUID } from 'crypto'
 import {
   deriveSubagentNotificationId,
@@ -6,7 +10,7 @@ import {
   type RunSnapshot,
   type SubagentRelayTrigger
 } from '../../shared/run/types'
-import { RUNTIME_INPUT_VERSION, type RuntimeInputBlock } from '../../shared/session/types'
+import { RUNTIME_INPUT_VERSION, type SubagentNotificationInput } from '../../shared/session/types'
 import type { ChatMessage } from '../model/types'
 import type { RunCoordinator } from '../run'
 import type { SessionStore } from '../sessions'
@@ -26,8 +30,8 @@ export const MAX_RELAY_TURNS_PER_CHAIN = 3
 export interface RuntimeInputPersistencePort {
   persist(
     messageId: string,
-    input: RuntimeInputBlock
-  ): { notificationId: string } | Promise<{ notificationId: string }>
+    input: SubagentNotificationInput
+  ): { inputId: string } | Promise<{ inputId: string }>
 }
 
 export interface ActiveSubagentDeliveryReceiver {
@@ -115,7 +119,7 @@ export class SubagentDeliveryCoordinator {
 
         for (let index = 0; index < selected.length; index++) {
           const item = selected[index]
-          const block: RuntimeInputBlock = {
+          const block: SubagentNotificationInput = {
             type: 'runtime_input',
             version: 1,
             inputKind: 'subagent_notification',
@@ -126,7 +130,7 @@ export class SubagentDeliveryCoordinator {
             content: item.content
           }
           const receipt = await input.persistence.persist(boundary.messageId, block)
-          if (receipt.notificationId !== block.notificationId) {
+          if (receipt.inputId !== block.notificationId) {
             throw new Error('runtime_input persistence receipt does not match notification')
           }
           acceptedIds.add(item.notificationId)
@@ -152,14 +156,15 @@ export class SubagentDeliveryCoordinator {
    * 空闲会话接纳一次自动接力：先持久 queued 预约（冻结通知集合），再补绑与补接力消息。
    * 全同步短临界区，不发起 run 执行（执行由主进程接管）。
    */
-  admitIdleRelay(sessionId: string): SubagentRelayAdmission | null {
+  admitIdleRelay(sessionId: string, triggerMode: 'automatic' | 'user' = 'automatic'): SubagentRelayAdmission | null {
     if (this.deps.isRelayAdmissionClosed?.()) return null
     // 会话存在控制意图（停止/分支失效化/删除）时冻结接力入场：
     // 意图窗口内接纳的预约会逃出冻结集合，也无法再被失效化覆盖
     if (this.deps.sessionStore.getControlIntent(sessionId)) return null
     const live = this.findLiveReservation(sessionId)
     if (live) return this.materializeReservation(live)
-    const candidates = this.selectRelayCandidates(sessionId)
+    const requested = triggerMode === 'user' ? this.listUndeliveredCompletedResults(sessionId) : null
+    const candidates = this.selectRelayCandidates(sessionId).filter(run => !requested || requested.has(run.runId))
     if (candidates.length === 0) return null
     const session = this.deps.sessionStore.load(sessionId)
     if (!session) return null
@@ -167,10 +172,7 @@ export class SubagentDeliveryCoordinator {
     const originUserMessageId =
       candidates[0].dispatch!.originUserMessageId ?? candidates[0].dispatch!.parentMessageId
     // 预算从已持久 trigger 派生：同一发起用户消息链上最多 MAX_RELAY_TURNS_PER_CHAIN 次接力
-    const chainTurns = this.deps.runCoordinator
-      .listSnapshotsForSession(sessionId)
-      .filter(snapshot => snapshot.relayTrigger?.originUserMessageId === originUserMessageId).length
-    if (chainTurns >= MAX_RELAY_TURNS_PER_CHAIN) {
+    if (triggerMode === 'automatic' && this.isRelayBudgetExhausted(sessionId, originUserMessageId)) {
       console.info(
         `[SubagentDeliveryCoordinator] 接力预算耗尽等待用户继续 session=${sessionId} origin=${originUserMessageId}`
       )
@@ -272,7 +274,7 @@ export class SubagentDeliveryCoordinator {
     return [...awaiting]
   }
 
-  /** 待处理通知或有效预约所在的会话：供启动后补触发自动接力。 */
+  /** 待处理通知或有效预约所在的会话。 */
   listSessionsAwaitingRelay(): string[] {
     const sessions = new Set<string>()
     for (const [sessionId, pending] of this.pendingBySession) {
@@ -282,6 +284,45 @@ export class SubagentDeliveryCoordinator {
       if (this.findLiveReservation(sessionId)) sessions.add(sessionId)
     }
     return [...sessions]
+  }
+
+  hasUndeliveredCompletedResults(sessionId: string): boolean {
+    return this.listUndeliveredCompletedResults(sessionId).size > 0
+  }
+
+  listUndeliveredCompletedResults(sessionId: string): ReadonlyMap<string, UndeliveredSubagentResult> {
+    const results = new Map<string, UndeliveredSubagentResult>()
+    const session = this.deps.sessionStore.load(sessionId)
+    if (!session) return results
+    const activeIds = new Set(getSessionActiveMessages(session).map(message => message.id))
+    for (const runId of this.pendingBySession.get(sessionId) ?? []) {
+      const run = this.deps.runCoordinator.getSnapshot(runId)
+      if (!run || run.status !== 'completed' || run.incompleteReason ||
+          !isSubagentNotificationEligible(run)) continue
+      const child = this.deps.sessionStore.load(run.sessionId)
+      if (!child || !child.messages.some(message => message.id === run.messageId && message.role === 'assistant')) continue
+      const dispatch = run.dispatch!
+      const origin = dispatch.originUserMessageId ?? dispatch.parentMessageId
+      if (!activeIds.has(origin)) continue
+      const id = deriveSubagentNotificationId(runId, run.terminalTransitionId!)
+      const receivingRun = run.deliveryBinding?.boundRunId
+        ? this.deps.runCoordinator.getSnapshot(run.deliveryBinding.boundRunId)
+        : null
+      if (receivingRun && isQueuedReservation(receivingRun)) {
+        results.set(runId, 'restart_leftover')
+      } else if (this.classifySource(sessionId, run, id) === 'eligible') {
+        results.set(runId, this.isRelayBudgetExhausted(sessionId, origin)
+          ? 'relay_budget_exhausted'
+          : 'restart_leftover')
+      }
+    }
+    return results
+  }
+
+  private isRelayBudgetExhausted(sessionId: string, originUserMessageId: string): boolean {
+    return this.deps.runCoordinator.listSnapshotsForSession(sessionId)
+      .filter(snapshot => snapshot.relayTrigger?.originUserMessageId === originUserMessageId).length
+      >= MAX_RELAY_TURNS_PER_CHAIN
   }
 
   private async runSessionDrain(
@@ -560,9 +601,6 @@ export class SubagentDeliveryCoordinator {
 const EMPTY_ACCEPTED_IDS: ReadonlySet<string> = new Set()
 
 /** 未执行（无 turnStartedAt）的 queued 接力预约；一旦执行即不再算预约。 */
-function isQueuedReservation(snapshot: RunSnapshot): boolean {
-  return Boolean(snapshot.relayTrigger && snapshot.status === 'queued' && !snapshot.turnStartedAt)
-}
 
 function sortCandidates(candidates: RunSnapshot[]): RunSnapshot[] {
   return candidates.sort((left, right) =>
@@ -573,7 +611,7 @@ function sortCandidates(candidates: RunSnapshot[]): RunSnapshot[] {
 /** 通知资格：后台只读、终态且非 interrupted、有 terminalTransitionId、未暂停、未失效。 */
 export function isSubagentNotificationEligible(snapshot: RunSnapshot): boolean {
   return Boolean(
-    snapshot.dispatch?.execution === 'background_read_only' &&
+    isDetachedSubagentDispatch(snapshot.dispatch) &&
     snapshot.terminalTransitionId &&
     isTerminalRunStatus(snapshot.status) &&
     snapshot.status !== 'interrupted' &&

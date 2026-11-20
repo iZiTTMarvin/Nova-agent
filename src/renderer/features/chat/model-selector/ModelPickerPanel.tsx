@@ -123,7 +123,8 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({ onClose }) =
       onClose()
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+      event.preventDefault()
       if (flyOpenRef.current) {
         flyOpenRef.current = false
         setFlyOpen(false)

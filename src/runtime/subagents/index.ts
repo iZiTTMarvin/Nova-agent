@@ -77,3 +77,5 @@ export {
   type SubagentPresetCommandErrorCode,
   type SubagentPresetViewEntry
 } from './presetStore'
+
+export { isDetachedSubagentDispatch, isRecoverableChildRun } from './subagentRecovery'

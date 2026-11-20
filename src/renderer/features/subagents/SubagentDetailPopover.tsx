@@ -207,7 +207,9 @@ export const SubagentDetailPopover: React.FC<SubagentDetailPopoverProps> = (prop
   useEffect(() => {
     if (!anchor) return
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onClose()
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      event.preventDefault()
+      onClose()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)

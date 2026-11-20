@@ -6,7 +6,7 @@
  */
 import { USER_CANCELLED_TOOL_RESULT } from '../../../shared/session/toolCancellation'
 
-export type ToolOutcome = 'running' | 'success' | 'failed' | 'incomplete'
+export type ToolOutcome = 'running' | 'success' | 'failed' | 'incomplete' | 'unknown'
 
 interface OutcomeSource {
   status: 'running' | 'success' | 'error'
@@ -25,6 +25,7 @@ function looksCancelled(result: string | undefined): boolean {
 export function resolveToolOutcome(source: OutcomeSource): ToolOutcome {
   if (source.status === 'running') return 'running'
   if (source.status === 'success') return 'success'
+  if (source.result === '工具执行被中断') return 'unknown'
   return looksCancelled(source.result) ? 'incomplete' : 'failed'
 }
 
@@ -53,7 +54,9 @@ export function getToolOutcomeLabel(toolName: string, outcome: ToolOutcome): str
     case 'failed':
       return `${verb}失败`
     case 'incomplete':
-      return '未完成'
+      return '已停止'
+    case 'unknown':
+      return '状态未知'
   }
 }
 
@@ -69,7 +72,7 @@ export function countToolOutcomes(blocks: ReadonlyArray<OutcomeSource>): ToolOut
     const outcome = resolveToolOutcome(block)
     if (outcome === 'running') counts.running += 1
     else if (outcome === 'failed') counts.failed += 1
-    else if (outcome === 'incomplete') counts.incomplete += 1
+    else if (outcome === 'incomplete' || outcome === 'unknown') counts.incomplete += 1
   }
   return counts
 }

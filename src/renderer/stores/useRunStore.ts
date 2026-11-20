@@ -1,3 +1,4 @@
+import { isUnstartedRelayReservation } from '../../shared/run/canResume'
 import { create } from 'zustand'
 import type { RunSnapshot, PendingInteraction } from '../../shared/run/types'
 import { isTerminalRunStatus } from '../../shared/run/types'
@@ -42,13 +43,6 @@ export function arePendingPlanReviewsEqual(a: PendingPlanReview | null, b: Pendi
 
 export function selectPendingPlanReview(snapshot: RunSnapshot | null): PendingPlanReview | null {
   return projectPendingPlanReview(snapshot)
-}
-
-export function getRunInterruptionNotice(snapshot: RunSnapshot | null): string | null {
-  if (snapshot?.status !== 'interrupted') return null
-  const reason = snapshot.terminalReason ?? ''
-  if (reason.startsWith('cancel_execution') || reason.startsWith('force_terminate')) return null
-  return '任务意外中断，可直接继续发送消息。'
 }
 
 export interface WaitingSessionBadge {
@@ -134,7 +128,7 @@ export function selectSessionSnapshot(state: RunViewState, sessionId: string | n
 
 export function selectSessionIsRunning(state: RunViewState, sessionId: string | null): boolean {
   const snapshot = selectSessionSnapshot(state, sessionId)
-  return snapshot !== null && !isTerminalRunStatus(snapshot.status)
+  return snapshot !== null && !isTerminalRunStatus(snapshot.status) && !isUnstartedRelayReservation(snapshot)
 }
 
 const CANCEL_GRACE_MS = 8_000
@@ -240,6 +234,10 @@ export const useRunStore = create<RunViewState>((set, get) => ({
       try {
         const result = await window.api.invoke('run:get-snapshot', { sessionId })
         if (get().pullTokenBySessionId[sessionId] !== token) return
+        const effective = result?.latestEffectiveRun
+        if (effective?.sessionId === sessionId && effective.runId !== result.snapshot?.runId) {
+          get().handleSnapshotEvent(effective, { sequence: effective.sequence, type: 'snapshot_pull', at: Date.now() })
+        }
         const snapshot = result?.snapshot ?? null
         if (snapshot) {
           if (snapshot.sessionId !== sessionId) throw new Error('快照会话身份不匹配')
@@ -305,7 +303,7 @@ export const useRunStore = create<RunViewState>((set, get) => ({
       if (latest?.runId === snapshot.runId && chat.currentSessionId === snapshot.sessionId) {
         if (enteredTerminal && isTerminalRunStatus(latest.status)) {
           await chat.handleRunTerminal(snapshot)
-        } else if (!isTerminalRunStatus(latest.status)) {
+        } else if (!isTerminalRunStatus(latest.status) && !isUnstartedRelayReservation(latest)) {
           chat.handleRunActive(latest)
         }
       }

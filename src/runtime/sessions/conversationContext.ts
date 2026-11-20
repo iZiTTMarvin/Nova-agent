@@ -1,3 +1,4 @@
+import { runtimeInputId } from '../../shared/session/types'
 /**
  * contextBuilder — 从 session 历史恢复模型可用的对话上下文
  *
@@ -207,7 +208,7 @@ export function projectAssistantWithReasoningReplay(
     out.push({
       role: 'user',
       content: block.content,
-      origin: archiveOrigin(msg.id, Math.max(0, block.afterStep), block.notificationId),
+      origin: archiveOrigin(msg.id, Math.max(0, block.afterStep), runtimeInputId(block)),
       contextInstruction: true
     })
   }
@@ -391,7 +392,7 @@ export function buildConversationContext(
         context.push({
           role: 'user',
           content: block.content,
-          origin: archiveOrigin(msg.id, Math.max(0, block.afterStep), block.notificationId),
+          origin: archiveOrigin(msg.id, Math.max(0, block.afterStep), runtimeInputId(block)),
           contextInstruction: true
         })
       }

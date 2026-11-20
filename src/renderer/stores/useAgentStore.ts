@@ -1,3 +1,4 @@
+import type { IpcCommands } from '../../shared/ipc/types'
 import { create } from 'zustand'
 import type { PermissionDecision } from '../../shared/permissions/types'
 import type { PendingPermissionRequest } from './types'
@@ -10,6 +11,7 @@ export interface AgentState {
   pendingAskQuestion: AskQuestionRequest | null
   isSubmittingAskQuestion: boolean
   askQuestionError: string | null
+  resumeTurn: (command: IpcCommands['resume-turn']['params']) => Promise<IpcCommands['resume-turn']['result']>
   cancelExecution: (runId?: string) => Promise<void>
   handlePermissionRequest: (request: PendingPermissionRequest) => void
   respondPermissionRequest: (decision: PermissionDecision) => Promise<void>
@@ -74,6 +76,8 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   pendingAskQuestion: null,
   isSubmittingAskQuestion: false,
   askQuestionError: null,
+
+  resumeTurn: command => window.api.invoke('resume-turn', command),
 
   cancelExecution: async targetRunId => {
     const { useRunStore, selectSessionSnapshot } = await import('./useRunStore')

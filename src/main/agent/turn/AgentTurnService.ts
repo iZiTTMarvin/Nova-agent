@@ -1,3 +1,6 @@
+import { canResumeSession, hasPendingRunInteraction, selectLatestEffectiveRunOnActiveBranch } from '../../../shared/run/canResume'
+import { getSubagentLifecycleCoordinator } from '../../services/SubagentLifecycleHost'
+import { attachTurnInputReceiver, buildRecoveryInputs } from './turnRecoveryInputs'
 import { slashRejectionText } from '../../../shared/commands/slashRejection'
 /**
  * Agent turn 生命周期：SEND_MESSAGE 主链（preflight → persist → start/resume → execute → cleanup）
@@ -14,6 +17,7 @@ import {
 import { writerLeaseRegistry } from '../../../runtime/workspace'
 import {
   AgentTurnExecutor,
+  agentRoute,
   applyAgentEventToRun,
   resolveAgentTurnRoute
 } from '../../../runtime/agent/turn'
@@ -73,8 +77,7 @@ import {
 import {
   accumulateStreamEvent,
   disposeTurnStreams,
-  forwardEventToRenderer,
-  persistRuntimeInputFact
+  forwardEventToRenderer
 } from '../events'
 import {
   prepareAgentRuntime,
@@ -182,12 +185,14 @@ export function ensureTerminalHooksRegistered(): void {
 
 export interface SendAgentMessageUserParams extends UserMessageSubmission {
   internalRelay?: never
+  internalResume?: never
 }
 
 /** 内部接力入场：接管已持久化的 queued 接力预约；不是用户新授权。 */
 export interface SendAgentMessageRelayParams {
   sessionId: string
   internalRelay: { readonly relayRunId: string }
+  internalResume?: never
   content?: never
   userMessageId?: never
   images?: never
@@ -210,9 +215,22 @@ export interface SendAgentMessageLearningDeliveryParams {
   images?: never
   branch?: never
   internalRelay?: never
+  internalResume?: never
+}
+
+interface SendAgentMessageResumeParams {
+  sessionId: string
+  internalResume: { readonly fromRunId: string }
+  internalRelay?: never
+  content?: never
+  userMessageId?: never
+  images?: never
+  branch?: never
+  trustedLearningDelivery?: never
 }
 
 export type SendAgentMessageParams =
+  | SendAgentMessageResumeParams
   | SendAgentMessageUserParams
   | SendAgentMessageRelayParams
   | SendAgentMessageLearningDeliveryParams
@@ -229,9 +247,223 @@ export interface SendAgentMessageDeps {
   getImageStore: () => ImageStore
 }
 
-/**
- * 一次用户 turn 的完整生命周期（原 SEND_MESSAGE handler 主体）。
- */
+function createTurnSubagentHost(
+  session: SessionData,
+  getParentTools: () => Pick<ReturnType<typeof prepareAgentRuntime>, 'toolRegistry' | 'toolAuthorizationPolicy'>,
+  { getMainWindow, getImageStore }: SendAgentMessageDeps
+): SubagentExecutionHost {
+  const sessionStore = getSessionStore()
+  const runCoordinator = getRunCoordinator()
+  const executionRegistry = getRunExecutionRegistry()
+  const projectPath = session.workspaceRoot
+  const capturedSessionsDir = sessionStore.getSessionsDir()
+  const deliveryCoordinator = getSubagentDeliveryCoordinator()
+  const capturedPermissionMode = session.permissionMode
+  return new SubagentExecutionHost({
+    sessionStore,
+    runCoordinator,
+    turnExecutor: new AgentTurnExecutor(runCoordinator, executionRegistry),
+    scheduler: getSubagentScheduler(),
+    isShuttingDown: isSubagentsShuttingDown,
+    isRunExecutionActive: (runId) => executionRegistry.get(runId) !== null,
+    hasSessionExecutionHandle: (sessionId) =>
+      executionRegistry.listActiveRunIds().some(
+        (runId) => runCoordinator.getSnapshot(runId)?.sessionId === sessionId
+      ),
+    hostHasArchiveRead: () => getParentTools().toolRegistry.getTool('archive_read') !== undefined,
+    loadProfile: (profileId) => getSubAgentSpec(profileId, projectPath),
+    resolveExecutionTarget: (input) => {
+      const registry = loadLlmRegistry(app.getPath('userData'))
+      if (!registry) throw new Error('子代理模型不可用：尚未配置模型注册表')
+      if ('header' in input) {
+        return resolveChildModelFromHeader(registry, input.header).header
+      }
+      return resolveChildModelFromProfile(registry, input.profile, {
+        ...(input.modelOverride ? { modelOverride: input.modelOverride } : {}),
+        ...(input.reasoningEffort !== undefined ? { reasoningEffortOverride: input.reasoningEffort } : {})
+      }).header
+    },
+    prepareTurn: (input) => {
+      const childPromptCacheKey =
+        sessionStore.ensureCacheRoutingKey(input.childSession.id) ?? undefined
+      const registry = loadLlmRegistry(app.getPath('userData'))
+      if (!registry) throw new Error('子代理模型不可用：尚未配置模型注册表')
+      const { toolAuthorizationPolicy, toolRegistry } = getParentTools()
+      return prepareSubagentRuntime({
+        ...input,
+        registry,
+        // 工具授权 overlay 随父会话继承，子代理能力只能收窄
+        toolAuthorizationPolicy,
+        resolveTool: (name) => toolRegistry.getTool(name),
+        sessionStore,
+        sessionsDir: capturedSessionsDir,
+        readState: getReadStateForSession(input.childSession.id),
+        resolveImageUrl: (url) => resolveToDataUrl(getImageStore(), url),
+        ...(childPromptCacheKey ? { promptCacheKey: childPromptCacheKey } : {})
+      })
+    },
+    onEvent: (event, context) => {
+      forwardAgentEvent(event, {
+        runId: context.runId,
+        executionGeneration: context.executionGeneration,
+        sessionId: context.childSessionId,
+        parentSessionId: context.parentSessionId,
+        mode: context.mode,
+        permissionMode: capturedPermissionMode,
+        workspaceRoot: context.workspaceRoot,
+        sessionsDir: capturedSessionsDir,
+        eventBus: context.agentLoop.getEventBus(),
+        getMainWindow,
+        continuationParentId: context.continuation?.parentMessageId
+      })
+    },
+    onExecutionStarted: (context) => {
+      if (context.continuation) {
+        const { source, content } = context.continuation
+        const inputs = buildRecoveryInputs(source,
+          getSubagentLifecycleCoordinator().listRecoverableChildrenForParent(context.childSessionId, source.runId),
+          true
+        ).map(input => input.inputKind === 'turn_aborted'
+          ? { ...input, content: `<turn_aborted>\n${content}\n</turn_aborted>` }
+          : input)
+        attachTurnInputReceiver(context.agentLoop, inputs, deliveryCoordinator, {
+          sessionId: context.childSessionId,
+          mode: context.mode,
+          permissionMode: capturedPermissionMode,
+          workspaceRoot: context.workspaceRoot,
+          sessionsDir: capturedSessionsDir,
+          eventBus: context.agentLoop.getEventBus(),
+          getMainWindow,
+          getRunRefs: () => context
+        })
+      }
+      agentLoopsByRunId.set(context.runId, context.agentLoop)
+      context.agentLoop.setAskQuestionHandler(createAskQuestionHandler({
+        sessionId: context.childSessionId,
+        getRunRefs: () => context,
+        runCoordinator,
+        pending: pendingAskQuestions,
+        eventBus: context.agentLoop.getEventBus()
+      }))
+    },
+    onExecutionSettled: (context) => {
+      agentLoopsByRunId.delete(context.runId)
+      dismissPendingAskQuestionsForRun(context.runId)
+      disposeTurnStreams(context.runId, context.executionGeneration)
+      writerLeaseRegistry.release(context.resourceOwnerRunId)
+    },
+    onUnregistered: (context) => {
+      deliveryCoordinator.noteExecutionSettled(context.runId)
+    },
+    getMainWindow,
+    refreshAvailableSessions: () => {
+      getWorkspaceService().refreshAvailableSessions()
+    }
+  })
+}
+
+export async function resumeSubagent(
+  command: IpcCommands['subagent:interact']['params'],
+  deps: SendAgentMessageDeps
+): Promise<IpcCommands['subagent:interact']['result']> {
+  const sessionStore = getSessionStore()
+  const parent = sessionStore.load(command.parentSessionId)
+  if (!parent) return { kind: 'rejected', code: 'not_found', message: '找不到父会话' }
+  const runCoordinator = getRunCoordinator()
+  const prepareParentTools = () => {
+    const dispatch = runCoordinator.getSnapshot(command.resumeRunId)?.dispatch
+    const root = dispatch && sessionStore.load(dispatch.topParentSessionId)
+    const child = sessionStore.load(command.childSessionId)
+    const registry = loadLlmRegistry(app.getPath('userData'))
+    if (!root || !registry || child?.kind !== 'subagent' || !child.subagent.header) {
+      throw new Error('子任务的父会话或冻结模型配置已不可用')
+    }
+    const { modelConfig } = resolveChildModelFromHeader(registry, child.subagent.header)
+    const prepared = prepareAgentRuntime({
+      session: root,
+      sessionStore,
+      sessionId: root.id,
+      projectPath: root.workspaceRoot,
+      sessionsDir: sessionStore.getSessionsDir(),
+      novaSettings: loadNovaSettings(),
+      modelClient: createModelClient(modelConfig),
+      modelConfig,
+      getImageStore: deps.getImageStore,
+      readState: getReadStateForSession(root.id),
+      pendingAskQuestions,
+      runCoordinator,
+      getCodeContextQueryPort: () => getCodeContextQueryPort(root.workspaceRoot)
+    })
+    prepared.agentLoop.dispose()
+    return { toolAuthorizationPolicy: prepared.toolAuthorizationPolicy, toolRegistry: prepared.toolRegistry }
+  }
+  let parentTools: ReturnType<typeof prepareParentTools> | undefined
+  try {
+    const host = createTurnSubagentHost(parent, () => parentTools ??= prepareParentTools(), deps)
+    return await host.resumeDirect(command)
+  } catch (error) {
+    return { kind: 'rejected', code: 'start_failed', message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+export function resumeTurn(
+  command: IpcCommands['resume-turn']['params'],
+  deps: SendAgentMessageDeps
+): Promise<IpcCommands['resume-turn']['result']> | IpcCommands['resume-turn']['result'] {
+  const { sessionId, expectedLastRunId } = command
+  const store = getSessionStore()
+  const session = store.load(sessionId)
+  const reject = (
+    code: Extract<IpcCommands['resume-turn']['result'], { kind: 'rejected' }>['code'],
+    message: string
+  ) => ({ kind: 'rejected' as const, code, message })
+  if (!session || session.kind === 'subagent') return reject('not_found', '找不到主会话')
+  if (isSubagentsShuttingDown() || store.getControlIntent(sessionId) || isSessionTurnInProgress(sessionId)) {
+    return reject('busy', '会话正在运行或停止，请稍后再试')
+  }
+  const coordinator = getRunCoordinator()
+  const runs = coordinator.listSnapshotsForSession(sessionId)
+  const latest = selectLatestEffectiveRunOnActiveBranch(runs,
+    new Set(getSessionActiveMessages(session).map(message => message.id)))
+  if ((latest?.runId ?? null) !== expectedLastRunId) {
+    return reject('stale_run', '会话分支或轮次已变化，请重试')
+  }
+  if (runs.some(hasPendingRunInteraction) || coordinator.listWaitingSessions().some(
+    ({ runId }) => coordinator.getSnapshot(runId)?.dispatch?.topParentSessionId === sessionId
+  )) {
+    return reject('pending_interaction', '请先处理待确认的交互')
+  }
+  const delivery = getSubagentDeliveryCoordinator()
+  const hasUndelivered = delivery.hasUndeliveredCompletedResults(sessionId)
+  if (!canResumeSession({
+    sessionMode: session.mode,
+    latestEffectiveRunOnActiveBranch: latest,
+    hasUndeliveredCompletedSubagents: hasUndelivered,
+    hasPendingGoalConfirmation: false
+  })) return reject('not_resumable', '当前分支没有可继续的工作')
+  if (!resolveSessionModelConfig(session) && (session.modelOverride || !deps.getModelClient())) {
+    return reject('model_unavailable', '当前会话模型不可用，请检查模型配置')
+  }
+
+  try {
+    if (hasUndelivered && (!latest || (latest.status === 'completed' && !latest.incompleteReason))) {
+      const admission = delivery.admitIdleRelay(sessionId, 'user')
+      if (!admission) return reject('busy', '后台结果暂时无法接纳，请稍后再试')
+      return takeoverRelay(sessionId, admission.relayRunId, deps).then(
+        () => ({ kind: 'accepted' }),
+        error => reject('start_failed', error instanceof Error ? error.message : String(error))
+      )
+    }
+    if (!latest) return reject('not_resumable', '当前分支没有可继续的轮次')
+    return sendAgentMessage({ sessionId, internalResume: { fromRunId: latest.runId } }, deps).then(
+      () => ({ kind: 'accepted' }),
+      error => reject('start_failed', error instanceof Error ? error.message : String(error))
+    )
+  } catch (error) {
+    return reject('start_failed', error instanceof Error ? error.message : String(error))
+  }
+}
+
 export async function sendAgentMessage(
   params: SendAgentMessageParams,
   deps: SendAgentMessageDeps,
@@ -252,26 +484,30 @@ export async function sendAgentMessage(
     throw new Error('Child Session 由父任务的执行服务管理，不能从普通消息入口启动新 turn')
   }
   const branch = params.branch
-  const activePath = branch ? getSessionActiveMessages(session) : []
+  const activePath = getSessionActiveMessages(session)
   const branchIndex = activePath.findIndex(message => message.id === branch?.messageId)
   const branchTarget = activePath[branchIndex]
   const isRegenerate = branch?.kind === 'regenerate'
+  const regenerateUser = isRegenerate
+    ? activePath.slice(0, branchIndex).reverse().find(message => message.role === 'user' && !message.internalSource)
+    : undefined
   if (branch && (
     !branchTarget || branchTarget.role !== (isRegenerate ? 'assistant' : 'user')
-    || (isRegenerate && activePath[branchIndex - 1]?.role !== 'user')
+    || (isRegenerate && !regenerateUser)
   )) {
     throw new Error('目标消息已不在当前分支')
   }
   if (branch && isSessionTurnInProgress(params.sessionId)) {
     throw new Error('生成中，请先停止当前回复')
   }
+  const branchStart = regenerateUser ? activePath.indexOf(regenerateUser) + 1 : branchIndex
   const branchParent = branch ? {
-    parentId: activePath[branchIndex - 1]?.id ?? null,
-    activeCount: branchIndex
+    parentId: activePath[branchStart - 1]?.id ?? null,
+    activeCount: branchStart
   } : undefined
   const invalidateBranch = () => getWorkspaceService().invalidateConversationBranch(
     params.sessionId,
-    new Set(activePath.slice(branchIndex).map(message => message.id))
+    new Set(activePath.slice(branchStart).map(message => message.id))
   )
   const projectPath = session.workspaceRoot
   const trustedDelivery =
@@ -326,7 +562,7 @@ export async function sendAgentMessage(
       params,
       session,
       ensureSkillRegistryForWorkspace(projectPath),
-      isRegenerate ? activePath[branchIndex - 1] : undefined
+      regenerateUser
     )
     if (slashRejection) {
       return { accepted: false, rejection: slashRejection }
@@ -342,7 +578,7 @@ export async function sendAgentMessage(
   // 避免旧工具死等。空 answers → formatAnswers 输出 "User dismissed the question."。
   // 按会话过滤：并发下其它会话正在等待的提问不受影响。
   // 接力不是用户应答：不动挂起的提问，否则接力 turn 会替用户把问题丢掉。
-  if (params.internalRelay === undefined) {
+  if (isPublicUserMessageParams(params) || trustedDelivery) {
     dismissPendingAskQuestionsForSession(params.sessionId)
   }
 
@@ -365,7 +601,7 @@ export async function sendAgentMessage(
     throw new Error('模型未配置，请先在侧边栏底部设置中配置并连接模型。')
   }
 
-  if (isRegenerate && (activePath[branchIndex - 1]?.blocks?.some(block => block.type === 'image') || params.images?.length)) {
+  if (isRegenerate && (regenerateUser?.blocks?.some(block => block.type === 'image') || params.images?.length)) {
     throw new Error('重新生成暂不支持含图片的消息')
   }
 
@@ -459,110 +695,32 @@ export async function sendAgentMessage(
   const loopForRun = prepared.agentLoop
   const { eventBus, modelPool, runRefs, frozenPrompt } = prepared
   const deliveryCoordinator = getSubagentDeliveryCoordinator()
-  const deliveryReceiver = deliveryCoordinator.createActiveTurnReceiver({
+  const previous = !branch && session.mode !== 'learn' && !params.internalRelay
+    ? selectLatestEffectiveRunOnActiveBranch(
+        runCoordinator.listSnapshotsForSession(params.sessionId),
+        new Set(activePath.map(message => message.id))
+      )
+    : null
+  if (params.internalResume && previous?.runId !== params.internalResume.fromRunId) {
+    throw new Error('会话分支或轮次已变化，请重试')
+  }
+  const recoveryInputs = !branch && session.mode !== 'learn'
+    ? buildRecoveryInputs(previous, getSubagentLifecycleCoordinator().listRecoverableChildrenForParent(
+        session.id, previous?.runId ?? null
+      ), params.internalResume !== undefined)
+    : []
+  attachTurnInputReceiver(loopForRun, recoveryInputs, deliveryCoordinator, {
     sessionId: capturedSessionId,
-    runId: () => runRefs.runId,
-    persistence: {
-      persist: (messageId, input) => {
-        return persistRuntimeInputFact(
-          { messageId, input },
-          {
-            mode: capturedMode,
-            permissionMode: capturedPermissionMode,
-            workspaceRoot: capturedWorkspaceRoot,
-            sessionsDir: capturedSessionsDir,
-            eventBus,
-            getMainWindow,
-            runId: runRefs.runId,
-            executionGeneration: runRefs.executionGeneration
-          }
-        )
-      }
-    }
-  })
-  loopForRun.setRuntimeInputReceiver(input => deliveryReceiver.receive(input))
-  const turnExecutor = new AgentTurnExecutor(runCoordinator, executionRegistry)
-  spawnSubagentPort = new SubagentExecutionHost({
-    sessionStore,
-    runCoordinator,
-    turnExecutor,
-    scheduler: getSubagentScheduler(),
-    isShuttingDown: isSubagentsShuttingDown,
-    isRunExecutionActive: (runId) => executionRegistry.get(runId) !== null,
-    hasSessionExecutionHandle: (sessionId) =>
-      executionRegistry.listActiveRunIds().some(
-        (runId) => runCoordinator.getSnapshot(runId)?.sessionId === sessionId
-      ),
-    hostHasArchiveRead: () => prepared.toolRegistry.getTool('archive_read') !== undefined,
-    loadProfile: (profileId) => getSubAgentSpec(profileId, projectPath),
-    resolveExecutionTarget: (input) => {
-      const registry = loadLlmRegistry(app.getPath('userData'))
-      if (!registry) throw new Error('子代理模型不可用：尚未配置模型注册表')
-      if ('header' in input) {
-        return resolveChildModelFromHeader(registry, input.header).header
-      }
-      return resolveChildModelFromProfile(registry, input.profile, {
-        ...(input.modelOverride ? { modelOverride: input.modelOverride } : {}),
-        ...(input.reasoningEffort !== undefined ? { reasoningEffortOverride: input.reasoningEffort } : {})
-      }).header
-    },
-    prepareTurn: (input) => {
-      const childPromptCacheKey =
-        sessionStore.ensureCacheRoutingKey(input.childSession.id) ?? undefined
-      const registry = loadLlmRegistry(app.getPath('userData'))
-      if (!registry) throw new Error('子代理模型不可用：尚未配置模型注册表')
-      const childPrepared = prepareSubagentRuntime({
-        ...input,
-        registry,
-        // 工具授权 overlay 随父会话继承，子代理能力只能收窄
-        toolAuthorizationPolicy: prepared.toolAuthorizationPolicy,
-        resolveTool: (name) => prepared.toolRegistry.getTool(name),
-        sessionStore,
-        sessionsDir,
-        readState: getReadStateForSession(input.childSession.id),
-        resolveImageUrl: (url) => resolveToDataUrl(getImageStore(), url),
-        ...(childPromptCacheKey ? { promptCacheKey: childPromptCacheKey } : {})
-      })
-      return childPrepared
-    },
-    onEvent: (event, context) => {
-      forwardAgentEvent(event, {
-        runId: context.runId,
-        executionGeneration: context.executionGeneration,
-        sessionId: context.childSessionId,
-        parentSessionId: context.parentSessionId,
-        mode: context.mode,
-        permissionMode: capturedPermissionMode,
-        workspaceRoot: context.workspaceRoot,
-        sessionsDir: capturedSessionsDir,
-        eventBus: context.agentLoop.getEventBus(),
-        getMainWindow
-      })
-    },
-    onExecutionStarted: (context) => {
-      agentLoopsByRunId.set(context.runId, context.agentLoop)
-      context.agentLoop.setAskQuestionHandler(createAskQuestionHandler({
-        sessionId: context.childSessionId,
-        getRunRefs: () => context,
-        runCoordinator,
-        pending: pendingAskQuestions,
-        eventBus: context.agentLoop.getEventBus()
-      }))
-    },
-    onExecutionSettled: (context) => {
-      agentLoopsByRunId.delete(context.runId)
-      dismissPendingAskQuestionsForRun(context.runId)
-      disposeTurnStreams(context.runId, context.executionGeneration)
-      writerLeaseRegistry.release(context.resourceOwnerRunId)
-    },
-    onUnregistered: (context) => {
-      deliveryCoordinator.noteExecutionSettled(context.runId)
-    },
+    mode: capturedMode,
+    permissionMode: capturedPermissionMode,
+    workspaceRoot: capturedWorkspaceRoot,
+    sessionsDir: capturedSessionsDir,
+    eventBus,
     getMainWindow,
-    refreshAvailableSessions: () => {
-      getWorkspaceService().refreshAvailableSessions()
-    }
+    getRunRefs: () => runRefs
   })
+  const turnExecutor = new AgentTurnExecutor(runCoordinator, executionRegistry)
+  spawnSubagentPort = createTurnSubagentHost(session, () => prepared, deps)
   if (session.frozenSystemPrompt !== frozenPrompt || capturedSnapshot) {
     session.frozenSystemPrompt = frozenPrompt
     sessionStore.save(session)
@@ -588,8 +746,10 @@ export async function sendAgentMessage(
     // 冻结批次正文已作为 runtime_input 随接力消息落盘，turn 只需要内部指令
     turnUserMessageId = relayTrigger.receiveMessageId
     sendContent = RELAY_TASK_INSTRUCTION
+  } else if (params.internalResume) {
+    sendContent = ''
   } else if (isRegenerate) {
-    const parentUser = activePath[branchIndex - 1]!
+    const parentUser = regenerateUser!
     turnUserMessageId = parentUser.id
     sendContent = extractTextFromSerializableContent(parentUser.content)
   } else if (params.images && params.images.length > 0) {
@@ -639,7 +799,7 @@ export async function sendAgentMessage(
   }
 
   // Turn 路由：在 startRun 和用户消息落盘前确定实际执行类型
-  const turnRoute = resolveAgentTurnRoute({
+  const turnRoute = params.internalResume ? agentRoute() : resolveAgentTurnRoute({
     content: sendContent,
     mode: session.mode,
     skillRegistry: prepared.skillRegistry,
@@ -740,7 +900,7 @@ export async function sendAgentMessage(
     if (branch) getWorkspaceService().conversationBranchChanged(params.sessionId)
     else if (wasDraft || capturedSnapshot) getWorkspaceService().refreshAvailableSessions()
   }
-  if (!turnUserMessageId) {
+  if (!turnUserMessageId && !params.internalResume) {
     throw new Error('轮次执行缺少持久化用户消息坐标')
   }
 
@@ -769,7 +929,8 @@ export async function sendAgentMessage(
       sessionsDir: capturedSessionsDir,
       eventBus,
       getMainWindow,
-      stallMark
+      stallMark,
+      ...(params.internalResume && session.currentLeafId ? { continuationParentId: session.currentLeafId } : {})
     })
   })
 
@@ -808,6 +969,7 @@ export async function sendAgentMessage(
       // 再由 markRunning 完成「先持久再执行」的 queued → running。
       ...(relayRunId ? { runId: relayRunId } : {}),
       userMessageId: turnUserMessageId,
+      ...(params.internalResume ? { continueFromHistory: true } : {}),
       // 学习投递与原生命令的任务文本不同于落盘原文：记录实际输入，恢复时逐字复现。
       ...((trustedDelivery && trustedDelivery.modelInput !== trustedDelivery.displayText) ||
         (turnRoute.kind === 'agent' && turnRoute.dispatch.kind === 'command')
@@ -927,6 +1089,7 @@ function handleEntryLock(params: SendAgentMessageParams): boolean {
   if (action.kind === 'proceed') return false
   // 接力预约不进 steering queue：保持 queued 预约，等当前 turn 结束后由 finally 重新触发接管
   if (params.internalRelay !== undefined) return true
+  if (params.internalResume) throw new Error('会话正在运行，请稍后再试')
   if ('trustedLearningDelivery' in params && params.trustedLearningDelivery) {
     enqueueSteeringMessage(params.sessionId, {
       sessionId: params.sessionId,
@@ -1050,7 +1213,9 @@ export function configureIdleRelay(deps: SendAgentMessageDeps): void {
  */
 function fireIdleRelay(sessionId: string): void {
   // 退出流程关闭新接力接纳；已持久预约留给下次启动接管，不随进程退出硬跑
-  if (isSubagentsShuttingDown()) return
+  if (isSubagentsShuttingDown() || !idleRelayDeps) return
+  const latest = getRunCoordinator().listSnapshotsForSession(sessionId).filter(run => !run.relayTrigger || run.turnStartedAt).at(-1)
+  if (latest && latest.status !== 'completed') return
   // 活跃 turn 的接收边界自会交付，turn finally 会再检查；此处直接返回避免同一通知双触发
   if (isSessionTurnInProgress(sessionId)) return
   let admission: SubagentRelayAdmission | null
@@ -1061,40 +1226,26 @@ function fireIdleRelay(sessionId: string): void {
     return
   }
   if (!admission) return
-  takeoverRelay(sessionId, admission.relayRunId)
+  void takeoverRelay(sessionId, admission.relayRunId, idleRelayDeps).catch(error => {
+    console.error('[AgentTurnService] 空闲接力执行失败:', error)
+  })
 }
 
-function takeoverRelay(sessionId: string, relayRunId: string): void {
-  if (relayTakeovers.has(relayRunId)) return
-  const deps = idleRelayDeps
-  if (!deps) return
+function takeoverRelay(sessionId: string, relayRunId: string, deps: SendAgentMessageDeps | null): Promise<void> {
+  const existing = relayTakeovers.get(relayRunId)
+  if (existing) return existing
+  if (!deps) return Promise.resolve()
   const takeover = sendAgentMessage({ sessionId, internalRelay: { relayRunId } }, deps)
-    .catch((error) => {
-      console.error(`[AgentTurnService] 空闲接力执行失败 session=${sessionId} run=${relayRunId}:`, error)
-      try {
-        getSubagentDeliveryCoordinator().settleRelayReservation(
-          relayRunId, 'failed', error instanceof Error ? error.message : String(error)
-        )
-      } catch (settleError) {
-        console.error('[AgentTurnService] 接力预约结算失败:', settleError)
-      }
-    })
     .then(() => undefined)
-    .finally(() => {
-      if (relayTakeovers.get(relayRunId) === takeover) relayTakeovers.delete(relayRunId)
+    .catch(error => {
+      getSubagentDeliveryCoordinator().settleRelayReservation(
+        relayRunId, 'failed', error instanceof Error ? error.message : String(error)
+      )
+      throw error
     })
+    .finally(() => relayTakeovers.delete(relayRunId))
   relayTakeovers.set(relayRunId, takeover)
-}
-
-/** 启动接管：对账后仍有效的预约与 pending 通知所在会话逐个触发接力（模型缺失等失败在接管内结算）。 */
-export function resumeIdleRelaysAfterStartup(): void {
-  try {
-    for (const sessionId of getSubagentDeliveryCoordinator().listSessionsAwaitingRelay()) {
-      fireIdleRelay(sessionId)
-    }
-  } catch (error) {
-    console.error('[AgentTurnService] 启动接力恢复失败:', error)
-  }
+  return takeover
 }
 
 /** 把 steering 队列项还原为 sendAgentMessage 入参（结构一致，仅做类型收窄）。 */
@@ -1151,6 +1302,7 @@ interface ForwardAgentEventContext {
   readonly sessionsDir: string
   readonly eventBus: ReturnType<AgentLoop['getEventBus']>
   readonly getMainWindow: () => BrowserWindow | null
+  readonly continuationParentId?: string
   readonly stallMark?: (eventType: string) => void
 }
 
@@ -1205,6 +1357,7 @@ function forwardAgentEvent(
     eventBus: context.eventBus,
     getMainWindow: context.getMainWindow,
     runId: context.runId,
-    executionGeneration: context.executionGeneration
+    executionGeneration: context.executionGeneration,
+    continuationParentId: context.continuationParentId
   })
 }

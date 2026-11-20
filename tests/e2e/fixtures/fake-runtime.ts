@@ -33,6 +33,7 @@ export type FakeTurn =
   | {
       kind: 'error'
       status: number
+      retryAfterSeconds?: number
       body?: JsonObject
     }
   | {
@@ -278,7 +279,10 @@ export class FakeRuntime {
     const turn = override ?? lane?.turns.shift() ?? this.turns.shift() ?? { kind: 'text', text: 'NOVA_E2E_DEFAULT' }
 
     if (turn.kind === 'error') {
-      res.writeHead(turn.status, { 'content-type': 'application/json' })
+      res.writeHead(turn.status, {
+        'content-type': 'application/json',
+        ...(turn.retryAfterSeconds === undefined ? {} : { 'retry-after': String(turn.retryAfterSeconds) })
+      })
       res.end(
         JSON.stringify(
           turn.body ?? {

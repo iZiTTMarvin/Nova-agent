@@ -1,3 +1,4 @@
+import type { ResumeSubagentCommand, ResumeSubagentResult } from '../../../shared/subagents/recovery'
 import type { BrowserWindow } from 'electron'
 import {
   SubagentExecutionService,
@@ -60,6 +61,10 @@ export class SubagentExecutionHost implements SpawnSubagentPort {
         }
       }
     })
+  }
+
+  resumeDirect(command: ResumeSubagentCommand): Promise<ResumeSubagentResult> {
+    return this.service.resumeDirect(command)
   }
 
   spawn(

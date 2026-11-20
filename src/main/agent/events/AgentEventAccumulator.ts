@@ -2,7 +2,7 @@ import type { AgentEvent } from '../../../runtime/agent'
 import { readManifest } from '../../../runtime/checkpoints/manifest'
 import type { SessionMessageAppend, AppendMessageResult } from '../../../runtime/sessions/types'
 import { projectAssistantFieldsFromBlocks, MESSAGE_SCHEMA_VERSION_BLOCKS_SOURCE } from '../../../runtime/sessions/messageProjection'
-import { decodeRuntimeInputBlock, type MessageBlock, type RuntimeInputBlock, type UserDeliveryFacts } from '../../../shared/session/types'
+import { decodeRuntimeInputBlock, runtimeInputId, type MessageBlock, type RuntimeInputBlock, type UserDeliveryFacts } from '../../../shared/session/types'
 import { appendTerminalErrorToBlocks, formatTerminalErrorMessage } from '../../../shared/session/terminalErrorBlocks'
 import { retainCommittedBlocksForRetry } from '../../../shared/session/retainCommittedBlocksForRetry'
 import { getSessionStore } from '../../services/SessionStoreHost'
@@ -16,7 +16,7 @@ export const activeStreams = new Map<string, StreamAccumulator>()
 
 export interface RuntimeInputCommitReceipt {
   status: 'committed' | 'already_committed'
-  notificationId: string
+  inputId: string
   runId: string
   messageId: string
 }
@@ -31,6 +31,7 @@ function bindRuntimeInputSource(
   runId: string,
   sessionId: string
 ): void {
+  if (input.inputKind !== 'subagent_notification') return
   const coordinator = getRunCoordinator()
   const source = coordinator.getSnapshot(input.sourceRunId)
   if (!source) throw new Error(`runtime_input source run not found: ${input.sourceRunId}`)
@@ -58,37 +59,38 @@ export function persistRuntimeInputFact(
   const stream = resolveStreamForEvent(command.messageId, ctx)
   if (!stream) throw new Error('runtime_input has no matching active stream')
   const input = decodeRuntimeInputBlock(command.input)
+  const inputId = runtimeInputId(input)
   const durableDraft = getRunCoordinator().getSnapshot(ctx.runId)?.turnDraft
   const durableInputs = durableDraft?.messageId === command.messageId
     ? durableDraft.blocks.filter((block): block is RuntimeInputBlock => block.type === 'runtime_input')
     : []
-  const durableExisting = durableInputs.find(block => block.notificationId === input.notificationId)
+  const durableExisting = durableInputs.find(block => runtimeInputId(block) === inputId)
   if (durableExisting) {
     if (JSON.stringify(durableExisting) !== JSON.stringify(input)) {
-      throw new Error('runtime_input conflicts with committed notification')
+      throw new Error('runtime_input conflicts with committed input')
     }
     bindRuntimeInputSource(input, ctx.runId, stream.sessionId)
-    if (!stream.blocks.some(block => block.type === 'runtime_input' && block.notificationId === input.notificationId)) {
+    if (!stream.blocks.some(block => block.type === 'runtime_input' && runtimeInputId(block) === inputId)) {
       stream.blocks = [...stream.blocks, structuredClone(durableExisting)]
     }
     return {
       status: 'already_committed',
-      notificationId: input.notificationId,
+      inputId,
       runId: ctx.runId,
       messageId: command.messageId
     }
   }
   if (durableInputs.some(durable =>
-    !stream.blocks.some(block => block.type === 'runtime_input' && block.notificationId === durable.notificationId))) {
+    !stream.blocks.some(block => block.type === 'runtime_input' && runtimeInputId(block) === runtimeInputId(durable)))) {
     throw new Error('active stream is missing committed runtime input')
   }
   const existing = stream.blocks.find(
     (block): block is RuntimeInputBlock =>
-      block.type === 'runtime_input' && block.notificationId === input.notificationId
+      block.type === 'runtime_input' && runtimeInputId(block) === inputId
   )
   if (existing) {
     if (JSON.stringify(existing) !== JSON.stringify(input)) {
-      throw new Error('runtime_input conflicts with committed notification')
+      throw new Error('runtime_input conflicts with committed input')
     }
   }
 
@@ -119,14 +121,14 @@ export function persistRuntimeInputFact(
     stream.userDelivery
   )
   const persisted = committed?.turnDraft?.blocks.some(
-    block => block.type === 'runtime_input' && block.notificationId === input.notificationId
+    block => block.type === 'runtime_input' && runtimeInputId(block) === inputId
   )
   if (!persisted) throw new Error('runtime_input persistence was not confirmed')
   bindRuntimeInputSource(input, ctx.runId, stream.sessionId)
   stream.blocks = nextBlocks
   return {
     status: 'committed',
-    notificationId: input.notificationId,
+    inputId,
     runId: ctx.runId,
     messageId: command.messageId
   }
@@ -244,6 +246,9 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
         messageId: event.messageId,
         turnStartedAt: snapStarted ?? Date.now()
       })
+      if (ctx.continuationParentId) {
+        persistTurnDraft(ctx.runId, event.messageId, [], false, ctx.executionGeneration, undefined, ctx.continuationParentId)
+      }
       break
     }
     case 'thinking_delta': {
@@ -632,7 +637,8 @@ function persistTurnDraft(
   blocks: MessageBlock[],
   finalized = false,
   executionGeneration?: number,
-  userDelivery?: UserDeliveryFacts
+  userDelivery?: UserDeliveryFacts,
+  continuationParentId?: string
 ): import('../../../shared/run/types').RunSnapshot | null {
   if (!runId) return null
   const coord = getRunCoordinator()
@@ -649,6 +655,7 @@ function persistTurnDraft(
   return coord.upsertTurnDraft(runId, {
     messageId,
     blocks,
+    continuationParentId,
     userDelivery: userDelivery ?? activeStreams.get(messageId)?.userDelivery,
     finalized
   })

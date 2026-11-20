@@ -1,3 +1,4 @@
+import type { ResumeSubagentCommand, ResumeSubagentResult } from '../subagents/recovery'
 /**
  * IPC 命令和事件的类型定义
  * 保证 renderer → main 命令和 main → renderer 事件的端到端类型安全
@@ -245,6 +246,17 @@ export interface IpcCommands {
     }
     result: LearningCommandReceipt
   }
+  'resume-turn': {
+    params: { sessionId: string; expectedLastRunId: string | null }
+    result:
+      | { kind: 'accepted' }
+      | {
+          kind: 'rejected'
+          code: 'invalid_request' | 'not_found' | 'busy' | 'stale_run' | 'not_resumable' | 'pending_interaction' | 'model_unavailable' | 'start_failed'
+          message: string
+        }
+  }
+  'subagent:interact': { params: ResumeSubagentCommand; result: ResumeSubagentResult }
   'send-message': {
     params: UserMessageSubmission
     /**
@@ -267,6 +279,7 @@ export interface IpcCommands {
     params: { sessionId: string; runId?: string }
     result: {
       snapshot: RunSnapshot | null
+      latestEffectiveRun?: RunSnapshot | null
       /** 同会话其他仍在等待的交互数（侧边栏徽标用全局 list-waiting） */
       waitingSessions: Array<{ sessionId: string; runId: string; pendingCount: number }>
     }

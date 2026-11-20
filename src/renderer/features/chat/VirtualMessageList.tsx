@@ -31,6 +31,8 @@ export interface VirtualMessageListProps {
   currentGeneratingMessageId: string | null
   currentMode: Mode
   currentSessionId: string | null
+  resumableErrorMessageId?: string
+  onResume?: () => void
   onRegenerate: (messageId: string) => void | Promise<void>
   onSwitchBranch: (targetMessageId: string) => void | Promise<void>
   onEditResend: (messageId: string, newContent: string) => Promise<boolean>
@@ -89,6 +91,7 @@ function renderMessageRow(
       currentMode={currentMode}
       currentSessionId={currentSessionId}
       onRegenerate={onRegenerate}
+      onResume={props.resumableErrorMessageId === msg.id && !isGenerating ? props.onResume : undefined}
       regenerateBlocked={regenerateBlocked}
       onSwitchBranch={onSwitchBranch}
       onEditResend={onEditResend}

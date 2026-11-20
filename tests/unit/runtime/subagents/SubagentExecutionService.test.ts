@@ -2209,7 +2209,7 @@ describe('SubagentExecutionService', () => {
           followupCmd(child.id, { resumeRunId: 'run-not-inter' }),
           { invocationRef: ref() }
         )
-      ).rejects.toThrow('只能恢复 interrupted 状态的子 run（当前 completed）')
+      ).rejects.toThrow('只能恢复中断或因停止被取消的子 run（当前 completed）')
     })
 
     it('指定 run 有活跃执行句柄时拒绝', async () => {
@@ -2318,6 +2318,46 @@ describe('SubagentExecutionService', () => {
       expect(second.childRunId).toBe(newRunId)
       const snap = coordinator.getSnapshot(newRunId)
       expect(snap?.status).toBe('completed')
+    })
+
+    it('直连恢复被连带停止的子任务，确认未提交工具后在原会话接纳一次', async () => {
+      const child = createTargetChild()
+      const sourceId = 'stopped-child'
+      sessionStore.appendMessageFast(parentSessionId, {
+        role: 'user', id: 'parent-input', content: '检查工作区', timestamp: 1
+      })
+      coordinator.startRun({
+        kind: 'agent', runId: sourceId, sessionId: child.id, workspaceId: workspace,
+        dispatch: {
+          version: 1, callKind: 'task', execution: 'sync', parentSessionId, parentRunId: 'run-parent',
+          parentMessageId: 'msg-parent', originUserMessageId: 'parent-input', topParentSessionId: parentSessionId
+        }
+      })
+      coordinator.markRunning(sourceId, 'stopped-message')
+      coordinator.recordToolPhase(sourceId, 'read-finished', 'read', 'committed', { idempotent: true })
+      coordinator.recordToolPhase(sourceId, 'write-uncertain', 'write', 'executing', { idempotent: false })
+      coordinator.updateDeliveryBinding(sourceId, { invalidatedReason: 'control_intent:stop:run-parent' })
+      coordinator.commitTerminal({ runId: sourceId, status: 'cancelled' })
+      const { service, prepareTurn } = createService()
+      const request = { kind: 'resume' as const, parentSessionId, childSessionId: child.id, resumeRunId: sourceId }
+
+      expect(await service.resumeDirect(request)).toEqual({
+        kind: 'needs_confirmation', uncertainTools: [{ toolName: 'write', target: 'write-uncertain' }]
+      })
+      expect(coordinator.listSnapshotsForSession(child.id)).toHaveLength(1)
+      expect(prepareTurn).not.toHaveBeenCalled()
+
+      const result = await service.resumeDirect({ ...request, acknowledgeUncertainTools: true })
+      expect(result.kind).toBe('accepted')
+      if (result.kind !== 'accepted') throw new Error('子任务恢复未接纳')
+      await vi.waitFor(() => expect(coordinator.getSnapshot(result.runId)?.status).toBe('completed'))
+      const resumed = coordinator.getSnapshot(result.runId)!
+      expect(resumed.sessionId).toBe(child.id)
+      expect(resumed.dispatch).toMatchObject({ callKind: 'direct_resume', sourceChildRunId: sourceId, execution: 'sync' })
+      expect(resumed.deliveryBinding?.invalidatedReason).toBeUndefined()
+      expect(resumed.toolCommits ?? []).toEqual([])
+      expect(sessionStore.load(parentSessionId)?.messages.map(message => message.id)).toEqual(['parent-input'])
+      expect(await service.resumeDirect(request)).toMatchObject({ kind: 'rejected', code: 'stale_run' })
     })
 
     it('普通 followup（无 resumeRunId）行为完全不变：新 run 不带 sourceChildRunId', async () => {

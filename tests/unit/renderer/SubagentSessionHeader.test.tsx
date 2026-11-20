@@ -57,7 +57,7 @@ function makeInterruptedProjection(overrides: Partial<SubagentActivityProjection
     parentToolCallId: 'parent-tool-call',
     taskLabel: 'was interrupted',
     profile: session.subagent.profile,
-    status: 'interrupted',
+    status: 'interrupted', canResume: true,
     sequence: 3,
     startedAt: 1,
     artifactCount: 0,
@@ -71,7 +71,8 @@ describe('SubagentSessionHeader', () => {
     resetAgentStoreForTests()
     useSubagentProjectionStore.getState().resetForTests()
     mockInvoke.mockReset()
-    mockInvoke.mockResolvedValue({ accepted: true })
+    mockInvoke.mockImplementation(async (channel) => channel === 'subagent:interact'
+      ? { kind: 'accepted', runId: 'new-run' } : [])
   })
 
   it('展示持久化原始任务，并将返回与停止路由到正确 owner', () => {
@@ -124,7 +125,7 @@ describe('SubagentSessionHeader', () => {
     renderer.unmount()
   })
 
-  it('点击继续按钮调用 send-message 且参数含稳定 userMessageId 与两个 id', async () => {
+  it('点击继续按钮直接恢复指定子会话轮次', async () => {
     vi.useFakeTimers()
     try {
       const selectSession = vi.fn().mockResolvedValue(undefined)
@@ -146,68 +147,49 @@ describe('SubagentSessionHeader', () => {
         await vi.advanceTimersByTimeAsync(0)
       })
 
-      expect(mockInvoke).toHaveBeenCalledWith('send-message', expect.objectContaining({
-        sessionId: 'parent-session',
-        userMessageId: expect.stringContaining('msg_resume_interrupted-run')
-      }))
+      expect(mockInvoke).toHaveBeenCalledWith('subagent:interact', {
+        kind: 'resume',
+        parentSessionId: 'parent-session',
+        childSessionId: session.id,
+        resumeRunId: 'interrupted-run'
+      })
       renderer.unmount()
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('submitting → waiting 状态流转；投影出现 resumedFromRunId 后显示 started', async () => {
-    vi.useFakeTimers()
-    try {
-      let resolveDeferred!: (value: { accepted: boolean }) => void
-      const deferred = new Promise<{ accepted: boolean }>(resolve => { resolveDeferred = resolve })
-      mockInvoke.mockReturnValueOnce(deferred)
-      const selectSession = vi.fn().mockResolvedValue(undefined)
-      useChatStore.setState({
-        sessions: [session],
-        currentSessionId: session.id,
-        selectSession
-      })
-      const interrupted = makeInterruptedProjection()
-      useSubagentProjectionStore.getState().hydrateParent('parent-session', [interrupted])
-
-      const renderer = renderDom(<SubagentSessionHeader />)
-      const resumeBtn = Array.from(renderer.container.querySelectorAll('button'))
-        .find(b => b.textContent?.includes('继续此子任务'))
-      expect(resumeBtn).toBeDefined()
-
-      await act(async () => {
-        resumeBtn!.click()
-        await vi.advanceTimersByTimeAsync(0)
-      })
-      expect(renderer.container.textContent).toContain('提交中…')
-
-      await act(async () => {
-        resolveDeferred({ accepted: true })
-        await vi.advanceTimersByTimeAsync(0)
-      })
-      expect(renderer.container.textContent).toContain('已提交，等待父会话处理')
-
-      act(() => {
-        useSubagentProjectionStore.getState().hydrateParent('parent-session', [{
-          ...interrupted,
-          childRunId: 'resumed-run-id',
-          status: 'running',
-          resumedFromRunId: 'interrupted-run'
-        }])
-      })
-
-      expect(renderer.container.textContent).toContain('已开始')
-      renderer.unmount()
-    } finally {
-      vi.useRealTimers()
+  it('未确认工具先展示清单，用户确认后才提交带确认的恢复', async () => {
+    mockInvoke.mockResolvedValueOnce({
+      kind: 'needs_confirmation',
+      uncertainTools: [{ toolName: 'write', target: 'target.txt' }]
+    }).mockResolvedValueOnce({ kind: 'accepted', runId: 'resumed-run' })
+      .mockResolvedValueOnce([makeInterruptedProjection()])
+    useChatStore.setState({ sessions: [session], currentSessionId: session.id })
+    useSubagentProjectionStore.getState().hydrateParent('parent-session', [makeInterruptedProjection()])
+    const renderer = renderDom(<SubagentSessionHeader />)
+    const click = async (label: string) => {
+      const button = Array.from(renderer.container.querySelectorAll('button'))
+        .find(item => item.textContent?.includes(label))
+      expect(button).toBeDefined()
+      await act(async () => button!.click())
     }
+    await click('继续此子任务')
+    expect(renderer.container.textContent).toContain('write · target.txt')
+    expect(mockInvoke).toHaveBeenCalledTimes(1)
+    await click('确认并继续此子任务')
+    expect(mockInvoke).toHaveBeenCalledWith('subagent:interact', expect.objectContaining({
+      acknowledgeUncertainTools: true,
+      resumeRunId: 'interrupted-run'
+    }))
+    expect(renderer.container.textContent).toContain('子任务已接纳')
+    renderer.unmount()
   })
 
   it('拒绝时显示 failed 并可重试', async () => {
     vi.useFakeTimers()
     try {
-      mockInvoke.mockResolvedValue({ accepted: false, rejection: { reason: 'agent_not_allowed', skillName: 'resume', suggestions: [] } })
+      mockInvoke.mockResolvedValue({ kind: 'rejected', code: 'model_unavailable', message: '冻结模型不可用' })
       const selectSession = vi.fn().mockResolvedValue(undefined)
       useChatStore.setState({
         sessions: [session],
@@ -226,7 +208,7 @@ describe('SubagentSessionHeader', () => {
         await vi.advanceTimersByTimeAsync(0)
       })
 
-      expect(renderer.container.textContent).toContain('父会话拒绝接收')
+      expect(renderer.container.textContent).toContain('冻结模型不可用')
       renderer.unmount()
     } finally {
       vi.useRealTimers()

@@ -99,53 +99,104 @@ export interface ImageBlock {
   mimeType: string
 }
 
-export const RUNTIME_INPUT_VERSION = 1
+export const RUNTIME_INPUT_VERSION = 2
 
-/** 已被父回合持久接收的运行时输入；正文与位置首次提交后不得重算。 */
-export interface RuntimeInputBlock {
-  type: 'runtime_input'
-  version: 1
-  inputKind: 'subagent_notification'
-  notificationId: string
-  sourceRunId: string
-  /** -1 表示首次请求前；其余值表示插入在该完整 assistant/tool 子轮之后。 */
-  afterStep: number
-  /** 同一接收位置内的冻结顺序。 */
-  order: number
-  content: string
+export type PersistedQueueImageRef = Pick<ImageBlock, 'fileName' | 'dataUrl' | 'mimeType'>
+
+interface RuntimeInputPosition {
+  readonly type: 'runtime_input'
+  readonly afterStep: number
+  readonly order: number
+  readonly content: string
 }
 
-/** 持久化边界的失败关闭 decoder。 */
+export interface SubagentNotificationInput extends RuntimeInputPosition {
+  // v1 历史会话与 v2 使用相同字段；待历史会话迁移完成后可移除 v1。
+  readonly version: 1 | 2
+  readonly inputKind: 'subagent_notification'
+  readonly notificationId: string
+  readonly sourceRunId: string
+}
+
+export type RuntimeInputBlock =
+  | SubagentNotificationInput
+  | (RuntimeInputPosition & {
+      readonly version: 2
+      readonly inputKind: 'user_steering'
+      readonly submissionId: string
+      readonly actor: 'user' | 'parent_agent'
+      readonly imageRefs?: readonly PersistedQueueImageRef[]
+    })
+  | (RuntimeInputPosition & {
+      readonly version: 2
+      readonly inputKind: 'turn_aborted' | 'interrupted_subagents' | 'goal_steering'
+      readonly entryId: string
+    })
+
+export function runtimeInputId(block: RuntimeInputBlock): string {
+  if (block.inputKind === 'subagent_notification') return block.notificationId
+  if (block.inputKind === 'user_steering') return block.submissionId
+  return block.entryId
+}
+
+function requireInputString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(`runtime_input: "${field}" must be a non-empty string`)
+  }
+  return value
+}
+
 export function decodeRuntimeInputBlock(raw: unknown): RuntimeInputBlock {
   if (!raw || typeof raw !== 'object') throw new Error('runtime_input: not an object')
-  const value = raw as Record<string, unknown>
-  if (value.type !== 'runtime_input') throw new Error('runtime_input: invalid type')
-  if (value.version !== RUNTIME_INPUT_VERSION) {
-    throw new Error(`runtime_input: unsupported version ${String(value.version)}`)
+  const { type, version, inputKind, afterStep, order, content, ...fields } = raw as Record<string, unknown>
+  if (type !== 'runtime_input') throw new Error('runtime_input: invalid type')
+  if (version !== 1 && version !== RUNTIME_INPUT_VERSION) {
+    throw new Error(`runtime_input: unsupported version ${String(version)}`)
   }
-  if (value.inputKind !== 'subagent_notification') {
-    throw new Error(`runtime_input: invalid inputKind ${String(value.inputKind)}`)
-  }
-  for (const key of ['notificationId', 'sourceRunId', 'content'] as const) {
-    if (typeof value[key] !== 'string' || value[key].trim() === '') {
-      throw new Error(`runtime_input: "${key}" must be a non-empty string`)
-    }
-  }
-  if (!Number.isSafeInteger(value.afterStep) || Number(value.afterStep) < -1) {
+  if (typeof afterStep !== 'number' || !Number.isSafeInteger(afterStep) || afterStep < -1) {
     throw new Error('runtime_input: "afterStep" must be an integer greater than or equal to -1')
   }
-  if (!Number.isSafeInteger(value.order) || Number(value.order) < 0) {
+  if (typeof order !== 'number' || !Number.isSafeInteger(order) || order < 0) {
     throw new Error('runtime_input: "order" must be a non-negative integer')
   }
+  if (typeof content !== 'string') throw new Error('runtime_input: invalid content')
+  const position = { type, afterStep, order, content } as const
+  if (inputKind === 'subagent_notification') {
+    return {
+      ...position, version, inputKind, content: requireInputString(content, 'content'),
+      notificationId: requireInputString(fields.notificationId, 'notificationId'),
+      sourceRunId: requireInputString(fields.sourceRunId, 'sourceRunId')
+    }
+  }
+  if (version === 2) {
+    if (inputKind === 'turn_aborted' || inputKind === 'interrupted_subagents' || inputKind === 'goal_steering') {
+      return { ...position, version, inputKind, content: requireInputString(content, 'content'), entryId: requireInputString(fields.entryId, 'entryId') }
+    }
+    if (inputKind === 'user_steering') {
+      const { actor, imageRefs } = fields
+      if (actor !== 'user' && actor !== 'parent_agent') throw new Error('runtime_input: invalid actor')
+      if (imageRefs !== undefined && !Array.isArray(imageRefs)) throw new Error('runtime_input: invalid imageRefs')
+      if (!content.trim() && !imageRefs?.length) throw new Error('runtime_input: empty user steering')
+      return {
+        ...position, version, inputKind, actor,
+        submissionId: requireInputString(fields.submissionId, 'submissionId'),
+        ...(imageRefs ? { imageRefs: imageRefs.map(decodeQueueImageRef) } : {})
+      }
+    }
+  }
+  throw new Error(`runtime_input: invalid inputKind ${String(inputKind)}`)
+}
+
+function decodeQueueImageRef(raw: unknown): PersistedQueueImageRef {
+  if (!raw || typeof raw !== 'object') throw new Error('runtime_input: invalid image reference')
+  const { dataUrl, fileName, mimeType } = raw as Record<string, unknown>
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('nova-image://')) {
+    throw new Error('runtime_input: invalid image reference URL')
+  }
   return {
-    type: 'runtime_input',
-    version: 1,
-    inputKind: 'subagent_notification',
-    notificationId: value.notificationId as string,
-    sourceRunId: value.sourceRunId as string,
-    afterStep: value.afterStep as number,
-    order: value.order as number,
-    content: value.content as string
+    dataUrl,
+    fileName: requireInputString(fileName, 'fileName'),
+    mimeType: requireInputString(mimeType, 'mimeType')
   }
 }
 

@@ -39,8 +39,8 @@ export function recoverSessionTurnDrafts(
     const draft = snapshot.turnDraft
     if (!isTerminalRunStatus(snapshot.status) || !draft) continue
     if (draft.messageId !== snapshot.messageId) throw new Error('中断记录身份不一致，原始草稿已保留')
-    const userMessageId = draft.userDelivery?.userMessageId ?? resolveFallbackUserMessageId(sessionId, store)
-    if (!userMessageId) {
+    const anchorId = draft.continuationParentId ?? draft.userDelivery?.userMessageId ?? resolveFallbackUserMessageId(sessionId, store)
+    if (!anchorId) {
       // 坐标永久缺失时重试无意义：丢弃孤儿草稿解除会话阻断，避免每次打开/发送都报错
       console.warn(
         `[turnDraftRecovery] 草稿缺少用户消息坐标且无法定位锚点，丢弃孤儿草稿 session=${sessionId} run=${snapshot.runId}`
@@ -78,7 +78,7 @@ export function recoverSessionTurnDrafts(
       turnStartedAt: snapshot.turnStartedAt ?? snapshot.createdAt,
       turnEndedAt: draft.updatedAt,
       interrupted: true
-    }, userMessageId)
+    }, anchorId, draft.continuationParentId !== undefined)
     coordinator.clearTurnDraft(snapshot.runId)
   }
 }

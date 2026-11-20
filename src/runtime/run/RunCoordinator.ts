@@ -693,6 +693,7 @@ export class RunCoordinator {
     draft: {
       messageId: string
       attemptId?: string
+      continuationParentId?: string
       blocks: import('../../shared/session/types').MessageBlock[]
       userDelivery?: import('../../shared/session/types').UserDeliveryFacts
       finalized?: boolean
@@ -701,8 +702,11 @@ export class RunCoordinator {
     const snap = this.requireMutable(runId)
     if (!snap) return null
     const now = Date.now()
+    const continuationParentId = draft.continuationParentId ??
+      (snap.turnDraft?.messageId === draft.messageId ? snap.turnDraft.continuationParentId : undefined)
     snap.turnDraft = {
       messageId: draft.messageId,
+      ...(continuationParentId ? { continuationParentId } : {}),
       ...(draft.userDelivery ? { userDelivery: structuredClone(draft.userDelivery) } : {}),
       attemptId: draft.attemptId ?? snap.currentAttempt?.attemptId ?? 'default',
       blocks: structuredClone(draft.blocks),
