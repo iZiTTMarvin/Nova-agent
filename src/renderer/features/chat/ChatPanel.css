@@ -129,6 +129,13 @@
   position: relative;
   /* 显式提供不透明实色底，确保 Chromium 将滚动合成层标为 contents_opaque 并开启 DirectWrite ClearType */
   background-color: var(--surface-glass);
+  animation: chat-messages-enter 160ms var(--ease-out-expo) backwards;
+}
+
+@keyframes chat-messages-enter {
+  from {
+    opacity: 0;
+  }
 }
 
 /*
@@ -1761,6 +1768,7 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
   .ask-question-tool-card__glyph--running {
     animation: none;
   }
+  .chat-messages,
   .chat-session-breadcrumb__panel,
   .context-popover,
   .chat-scroll-to-bottom,

@@ -517,7 +517,7 @@
   display: flex;
   align-items: center;
   border-radius: 6px;
-  transition: background-color var(--transition-fast);
+  transition: background-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .sidebar-session-row:hover,

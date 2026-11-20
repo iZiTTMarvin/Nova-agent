@@ -24,7 +24,7 @@ interface StatusLayoutState {
 
 const IDLE_STATUS_LAYOUT: StatusLayoutState = { sessionId: null, expanded: false, motion: false }
 
-function shouldAnimateStatusShift(): boolean {
+function shouldAnimateWorkspaceMotion(): boolean {
   if (typeof window === 'undefined') return false
   if (document.documentElement.dataset.paneDragging === 'true') return false
   return !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
@@ -50,6 +50,9 @@ export function BrowserWorkspaceBody(): ReactNode {
   const [statusLayout, setStatusLayout] = useState<StatusLayoutState>(IDLE_STATUS_LAYOUT)
   const statusLayoutRef = useRef<StatusLayoutState>(IDLE_STATUS_LAYOUT)
   const motionTimerRef = useRef<number | null>(null)
+  const mainRef = useRef<HTMLDivElement>(null)
+  const sessionMotionRef = useRef<Animation | null>(null)
+  const previousSessionIdRef = useRef<string | null | undefined>(undefined)
 
   const clearMotionTimer = useCallback(() => {
     if (motionTimerRef.current !== null) {
@@ -58,7 +61,38 @@ export function BrowserWorkspaceBody(): ReactNode {
     }
   }, [])
 
-  useEffect(() => clearMotionTimer, [clearMotionTimer])
+  useEffect(() => () => {
+    clearMotionTimer()
+    sessionMotionRef.current?.cancel()
+  }, [clearMotionTimer])
+
+  // 会话主区只在真实切换时淡入；快速连切从当前帧接续，首屏与减少动态不播放。
+  useLayoutEffect(() => {
+    const previousSessionId = previousSessionIdRef.current
+    previousSessionIdRef.current = currentSessionId
+    if (previousSessionId === undefined || previousSessionId === null || previousSessionId === currentSessionId) return
+
+    const main = mainRef.current
+    if (!main) return
+    const initialFrame: Keyframe = { opacity: 0, transform: 'translateY(4px)' }
+    if (sessionMotionRef.current) {
+      const currentStyle = window.getComputedStyle(main)
+      initialFrame.opacity = Number(currentStyle.opacity)
+      initialFrame.transform = currentStyle.transform
+      sessionMotionRef.current.cancel()
+      sessionMotionRef.current = null
+    }
+    if (!shouldAnimateWorkspaceMotion()) return
+
+    const animation = main.animate(
+      [initialFrame, { opacity: 1, transform: 'translateY(0)' }],
+      { duration: 220, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }
+    )
+    sessionMotionRef.current = animation
+    animation.onfinish = () => {
+      if (sessionMotionRef.current === animation) sessionMotionRef.current = null
+    }
+  }, [currentSessionId])
 
   useLayoutEffect(() => {
     if (!showChatStatus || !currentSessionId) {
@@ -73,7 +107,7 @@ export function BrowserWorkspaceBody(): ReactNode {
     if (prev.sessionId === sessionId && prev.expanded === expanded) return
     clearMotionTimer()
     // 仅同会话内切换开合才启动避让过渡；切会话或首帧落位直接到位不晃动。
-    const animate = prev.sessionId === sessionId && shouldAnimateStatusShift()
+    const animate = prev.sessionId === sessionId && shouldAnimateWorkspaceMotion()
     const next: StatusLayoutState = { sessionId, expanded, motion: animate }
     statusLayoutRef.current = next
     setStatusLayout(next)
@@ -91,7 +125,7 @@ export function BrowserWorkspaceBody(): ReactNode {
 
   return (
     <div className="app-workspace__body">
-      <div className="app-workspace__main">
+      <div ref={mainRef} className="app-workspace__main">
         <GlassSessionHeader statusSlotRef={setStatusSlot} />
         <div className="app-workspace__stage">
           {isLearnSurface && currentSessionId ? (

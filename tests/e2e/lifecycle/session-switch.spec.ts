@@ -3,7 +3,7 @@ import { isTerminalRunStatus } from '../../../src/shared/run/types'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 
-test('消息输入内 Ctrl+N 新建会话，两个会话的草稿各自恢复', async ({ nova }) => {
+test('消息输入内 Ctrl+N 新建会话，主区轻量过渡且两个会话的草稿各自恢复', async ({ nova }) => {
   const input = nova.page.getByLabel('消息输入')
   const first = (await nova.getWorkspace()).currentSessionId
   if (!first) throw new Error('first session id missing')
@@ -13,6 +13,10 @@ test('消息输入内 Ctrl+N 新建会话，两个会话的草稿各自恢复', 
   await input.fill('第一个会话的草稿')
   await input.press('Control+n')
 
+  await nova.page.waitForFunction(() => {
+    const main = document.querySelector('.app-workspace__main')
+    return main?.getAnimations().some(animation => animation.effect?.getTiming().duration === 220) ?? false
+  })
   await expect.poll(async () => (await nova.getWorkspace()).currentSessionId).not.toBe(first)
   const second = (await nova.getWorkspace()).currentSessionId
   await expect(input).toHaveText('')
@@ -21,6 +25,10 @@ test('消息输入内 Ctrl+N 新建会话，两个会话的草稿各自恢复', 
   await expect(input).toHaveText('第一个会话的草稿')
   await nova.selectSession(second!)
   await expect(input).toHaveText('第二个会话的草稿')
+
+  await nova.page.emulateMedia({ reducedMotion: 'reduce' })
+  await nova.selectSession(first)
+  expect(await nova.page.locator('.app-workspace__main').evaluate(main => main.getAnimations().length)).toBe(0)
   expect(nova.pageErrors).toEqual([])
 })
 
