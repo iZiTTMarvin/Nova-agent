@@ -460,32 +460,16 @@
   }
 }
 
-/* 调整宽度手柄 */
+/* 调整宽度手柄：命中区 10px，视觉交给卡片原有左缘的高亮，不再自己画线 */
 .sidebar-shell__resize-handle {
   position: absolute;
   top: 0;
   right: 0;
-  width: 6px;
+  width: 10px;
   height: 100%;
   cursor: col-resize;
+  touch-action: none;
   z-index: 2;
-}
-
-.sidebar-shell__resize-handle::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  width: 2px;
-  transform: translateX(-50%);
-  background-color: transparent;
-  transition: background-color var(--transition-fast);
-}
-
-.sidebar-shell__resize-handle:hover::after,
-.sidebar-shell__resize-handle:active::after {
-  background-color: var(--accent-primary);
 }
 
 /* 状态色点与呼吸光效 */

@@ -47,7 +47,7 @@ export const ModelSelector: React.FC = () => {
       label="选择模型与思考强度"
       placement="above"
       alignment="end"
-      width="min(292px, calc(100vw - 40px))"
+      width="min(300px, calc(100vw - 40px))"
       hasAutoFocus={false}
       hasLightDismiss={false}
       hasEscapeDismiss={false}

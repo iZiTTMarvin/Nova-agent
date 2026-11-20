@@ -17,8 +17,8 @@ type Phase = 'idle' | 'active' | 'fading'
 const FADE_OUT_ANIMATION = 'border-beam-fade-out'
 
 /**
- * 宿主卡片内沿的流光覆盖层。宿主需 position: relative 并设置 border-radius，
- * 覆盖层继承其圆角；idle 时不渲染任何节点，也没有动画与观察器。
+ * 宿主卡片外框的流光覆盖层。宿主需 position: relative 并设置 border-radius，
+ * 边框宽度经 --beam-host-border-width 暴露；idle 时不渲染任何节点，也没有动画与观察器。
  */
 export function BorderBeam({ active = true, color = 'colorful', strength = 0.95, className }: BorderBeamProps) {
   const rootRef = useRef<HTMLDivElement>(null)

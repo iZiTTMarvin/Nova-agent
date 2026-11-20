@@ -49,6 +49,10 @@
   --border-strong: light-dark(rgba(0, 0, 0, 0.12), #26262b); /* 浮层与弹窗边框 */
   --border-cream: var(--border-subtle);
   --border-warm: var(--border-subtle);
+
+  /* 分栏高亮：悬停/拖拽时在卡片原有左缘描边上叠一层光，不新增缝 */
+  --seam-line: light-dark(rgba(0, 0, 0, 0.085), rgba(255, 255, 255, 0.22));
+  --seam-glow: light-dark(rgba(0, 0, 0, 0.02), rgba(255, 255, 255, 0.05));
   /* composer 呼吸描边：跟着强调色走；lo/hi 为呼吸两档。深色强调色是纯白，峰值压到暗边档才不显白框 */
   --composer-breath-lo: light-dark(
     color-mix(in srgb, var(--accent-purple) 26%, transparent),
@@ -169,16 +173,12 @@
     inset 0 1px 0 light-dark(transparent, rgba(255, 255, 255, 0.08));
   --shadow-composer:
     0 4px 20px light-dark(rgba(0, 0, 0, 0.035), rgba(0, 0, 0, 0.40)),
-    inset 0 0 0 1px var(--border-subtle),
     inset 0 1px 0 light-dark(transparent, rgba(255, 255, 255, 0.05));
   --shadow-composer-hover:
     0 4px 24px light-dark(rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.55)),
-    inset 0 0 0 1px var(--border-strong),
     inset 0 1px 0 light-dark(transparent, rgba(255, 255, 255, 0.07));
   --shadow-composer-focus:
     0 4px 24px light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.65)),
-    inset 0 0 0 1px light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.12)),
-    0 0 0 1px light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.12)),
     inset 0 1px 0 light-dark(transparent, rgba(255, 255, 255, 0.08));
 
   /* 缓动曲线与过渡周期 */

@@ -1,5 +1,5 @@
 /**
- * 模型选择弹窗内容 — 搜索胶囊 + 服务商组件 + 扁平模型列表 + 底部思考强度。
+ * 模型选择弹窗内容 — 搜索圆钮 + 服务商选择条 + 扁平模型列表 + 底部思考强度。
  *
  * 浏览/搜索/二级列表均为弹窗本地视图态，挂载即重置；模型与强度的写入仍归
  * 各自 store Owner。选中模型不关弹窗，便于顺势调整强度。
@@ -14,13 +14,25 @@ import {
   listSelectableModels,
   type ActiveModelRef
 } from '../../../../shared/config/llmRegistry'
-import { resolveSupportsVision } from '../../../../shared/config/types'
+import { resolveContextWindow, resolveSupportsVision } from '../../../../shared/config/types'
 import { CheckSmallIcon, ChevronIcon, CloseIcon, SearchIcon, SettingsIcon } from '../../../components/Icons'
 import { ReasoningEffortSection } from '../ReasoningEffortPanel'
 import { highlightSplit, matchScore } from './modelSearch'
 
 const FLYOUT_WIDTH = 208
 const FLYOUT_GAP = 14
+
+// 服务商圆点取 providerId 哈希色相，免维护品牌色表
+const providerHue = (providerId: string): number => {
+  let hash = 0
+  for (let i = 0; i < providerId.length; i++) hash = (hash * 31 + providerId.charCodeAt(i)) % 360
+  return hash
+}
+
+const formatContextWindow = (tokens: number): string => {
+  if (tokens >= 1_000_000) return `${Math.round(tokens / 100_000) / 10}M`
+  return `${Math.round(tokens / 1000)}K`
+}
 
 interface ModelPickerPanelProps {
   onClose: () => void
@@ -37,13 +49,16 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({ onClose }) =
   const currentRef: ActiveModelRef | null = activeModelRef ?? llmRegistry?.activeModel ?? null
   const groups = useMemo(() => (llmRegistry ? groupSelectableModels(llmRegistry) : []), [llmRegistry])
   const selectable = useMemo(() => (llmRegistry ? listSelectableModels(llmRegistry) : []), [llmRegistry])
-  const visionByRef = useMemo(() => {
-    const map = new Map<string, boolean>()
+  const metaByRef = useMemo(() => {
+    const map = new Map<string, { vision: boolean; context: string }>()
     if (!llmRegistry) return map
     for (const item of selectable) {
       const provider = findProvider(llmRegistry, item.providerId)
       const entry = provider ? findModelEntry(provider, item.modelEntryId) : undefined
-      map.set(`${item.providerId}:${item.modelEntryId}`, entry ? resolveSupportsVision(entry.modelId, entry.supportsVision) : false)
+      map.set(`${item.providerId}:${item.modelEntryId}`, {
+        vision: entry ? resolveSupportsVision(entry.modelId, entry.supportsVision) : false,
+        context: entry ? formatContextWindow(resolveContextWindow(entry.modelId, entry.contextWindow)) : ''
+      })
     }
     return map
   }, [llmRegistry, selectable])
@@ -59,6 +74,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({ onClose }) =
   const rootRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const blurTimer = useRef<number | null>(null)
+  const scrollTimers = useRef(new Map<HTMLElement, number>())
   // dismiss  handler 只订阅一次，连按 Esc 时靠 ref 读最新层级，避免旧闭包吞掉第二次按键
   const flyOpenRef = useRef(flyOpen)
   const searchOpenRef = useRef(searchOpen)
@@ -85,6 +101,19 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({ onClose }) =
 
   useEffect(() => () => {
     if (blurTimer.current !== null) window.clearTimeout(blurTimer.current)
+    for (const timer of scrollTimers.current.values()) window.clearTimeout(timer)
+  }, [])
+
+  // 滚动条只在滚动时显形：滚动挂类、静止 700ms 后摘除
+  const flashScrollbar = useCallback((event: React.UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget
+    el.classList.add('ms-scroll--active')
+    const prev = scrollTimers.current.get(el)
+    if (prev !== undefined) window.clearTimeout(prev)
+    scrollTimers.current.set(
+      el,
+      window.setTimeout(() => el.classList.remove('ms-scroll--active'), 700)
+    )
   }, [])
 
   // 弹窗自管 dismiss：外部点击关闭；Esc 先收二级列表、再收搜索、最后关弹窗。
@@ -161,7 +190,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({ onClose }) =
 
   return (
     <div className="ms-panel" data-model-selector ref={rootRef}>
-      <div className="ms-header">
+      <div className={`ms-header${searchOpen ? ' ms-header--searching' : ''}`}>
         <div
           className={`ms-search${searchOpen ? ' ms-search--open' : ''}`}
           title="搜索模型"
@@ -220,15 +249,23 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({ onClose }) =
             setFlyOpen(next)
           }}
         >
-          <span className="ms-chip__dot">{searching ? '全' : (browseProvider?.providerName[0] ?? '?').toUpperCase()}</span>
+          <span
+            className="ms-chip__dot"
+            style={searching ? undefined : ({ '--pv-h': providerHue(browse) } as React.CSSProperties)}
+          >
+            {searching ? '全' : (browseProvider?.providerName[0] ?? '?').toUpperCase()}
+          </span>
           <span className="ms-chip__name">{searching ? '全部服务商' : browseProvider?.providerName ?? ''}</span>
-          <ChevronIcon size={10} direction="right" aria-hidden="true" />
+          <span className="ms-chip__chev">
+            <ChevronIcon size={10} direction="right" aria-hidden="true" />
+          </span>
         </button>
         {flyOpen && (
           <div
             className={`ms-fly${flyPlacement === 'left' ? ' ms-fly--flip' : ''}${flyPlacement === 'inside' ? ' ms-fly--inside' : ''}`}
             role="listbox"
             aria-label="服务商"
+            onScroll={flashScrollbar}
           >
             <div className="ms-fly__title">服务商</div>
             {groups.map(group => (
@@ -246,17 +283,24 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({ onClose }) =
                   collapseSearch()
                 }}
               >
+                <span className="ms-row__check"><CheckSmallIcon size={13} aria-hidden="true" /></span>
+                <span
+                  className="ms-fly__dot"
+                  style={{ '--pv-h': providerHue(group.providerId) } as React.CSSProperties}
+                >
+                  {group.providerName[0]?.toUpperCase()}
+                </span>
                 <span className="ms-row__name">{group.providerName}</span>
                 <span className="ms-row__meta">{group.models.length} 个模型</span>
-                <span className="ms-row__check"><CheckSmallIcon size={13} aria-hidden="true" /></span>
               </button>
             ))}
           </div>
         )}
       </div>
-      <div className="ms-list" role="listbox" aria-label="模型" onKeyDown={handleListKeyDown}>
+      <div className="ms-list" role="listbox" aria-label="模型" onKeyDown={handleListKeyDown} onScroll={flashScrollbar}>
         {rows.map(item => {
           const isCurrent = currentRef?.providerId === item.providerId && currentRef?.modelEntryId === item.modelEntryId
+          const meta = metaByRef.get(`${item.providerId}:${item.modelEntryId}`)
           return (
             <button
               type="button"
@@ -266,10 +310,10 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({ onClose }) =
               aria-selected={isCurrent}
               onClick={() => void handleSelectModel({ providerId: item.providerId, modelEntryId: item.modelEntryId })}
             >
-              <span className="ms-row__name">{renderName(item.displayName)}</span>
-              {visionByRef.get(`${item.providerId}:${item.modelEntryId}`) && <span className="ms-badge">视觉</span>}
-              {searching && <span className="ms-row__meta">{item.providerName}</span>}
               <span className="ms-row__check"><CheckSmallIcon size={13} aria-hidden="true" /></span>
+              <span className="ms-row__name">{renderName(item.displayName)}</span>
+              <span className="ms-row__meta">{searching ? item.providerName : meta?.context ?? ''}</span>
+              {meta?.vision && <span className="ms-badge">视觉</span>}
             </button>
           )
         })}

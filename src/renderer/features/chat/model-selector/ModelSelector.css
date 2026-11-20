@@ -1,5 +1,5 @@
 /*
- * 模型选择弹窗：搜索胶囊与服务商组件共享一行弹性宽度，互不遮挡；
+ * 模型选择弹窗：搜索圆钮与服务商选择条共享一行弹性宽度；搜索展开时选择条收缩成圆点让位。
  * 服务商二级列表默认右弹、贴边左翻。表面/边框/投影由 Popover 容器承担。
  */
 .model-selector__anchor {
@@ -22,7 +22,7 @@
 }
 
 .ms-panel {
-  padding: 8px;
+  padding: 6px 8px 8px;
 }
 
 .ms-header {
@@ -30,10 +30,12 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 2px 8px;
+  padding: 0 2px 9px;
+  border-bottom: 1px solid var(--border-item);
+  margin-bottom: 5px;
 }
 
-/* 搜索胶囊：点击右扩；width 100% 配合 flex-shrink 给服务商组件让位 */
+/* 搜索圆钮：点击右扩；width 100% 配合 flex-shrink 给服务商组件让位 */
 .ms-search {
   display: flex;
   align-items: center;
@@ -49,7 +51,7 @@
   color: var(--text-muted);
   cursor: pointer;
   overflow: hidden;
-  transition: width 280ms var(--ease-out-expo), border-color 180ms, background-color 180ms;
+  transition: width 240ms var(--ease-out-expo), border-color 180ms, background-color 180ms;
 }
 
 .ms-search:hover {
@@ -110,16 +112,17 @@
   color: var(--text-primary);
 }
 
-/* 服务商组件：hover/展开向左伸长显名，限宽截断 */
+/* 服务商选择条：默认完整展开占满整行剩余宽度；搜索展开时收缩成圆点让位 */
 .ms-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-  margin-left: auto;
+  flex: 1 1 auto;
+  min-width: 32px;
   height: 32px;
-  padding: 0 9px;
-  border-radius: 999px;
+  padding: 0 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  border-radius: 10px;
   border: 1px solid var(--border-strong);
   background: var(--surface-glass);
   color: var(--text-secondary);
@@ -132,42 +135,58 @@
   background: var(--surface-hover);
 }
 
-.ms-chip__dot {
+.ms-chip__dot,
+.ms-fly__dot {
   display: grid;
   place-items: center;
   width: 16px;
   height: 16px;
   flex-shrink: 0;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
-  color: var(--text-primary);
+  background: hsl(var(--pv-h, 215) 65% 55% / 0.2);
+  color: light-dark(hsl(var(--pv-h, 215) 55% 32%), hsl(var(--pv-h, 215) 75% 72%));
   font-size: 11px;
   font-weight: 500;
 }
 
-.ms-chip__name {
-  max-width: 0;
-  opacity: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  font-size: 11px;
-  transition: max-width 260ms var(--ease-out-expo), opacity 200ms;
+.ms-chip--all .ms-chip__dot {
+  background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
+  color: var(--text-primary);
 }
 
-.ms-chip:hover .ms-chip__name,
-.ms-chip[aria-expanded='true'] .ms-chip__name,
-.ms-chip--all .ms-chip__name {
-  max-width: 118px;
+.ms-chip__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 200px;
   opacity: 1;
+  margin-left: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+  font-size: 12px;
+  transition: max-width 240ms var(--ease-out-expo), opacity 200ms, margin-left 240ms var(--ease-out-expo);
+}
+
+.ms-chip__chev {
+  display: inline-flex;
+  flex-shrink: 0;
+  max-width: 10px;
+  opacity: 0.7;
+  margin-left: 4px;
+  overflow: hidden;
+  transition: max-width 240ms var(--ease-out-expo), opacity 200ms, margin-left 240ms var(--ease-out-expo);
+}
+
+.ms-header--searching .ms-chip__name,
+.ms-header--searching .ms-chip__chev {
+  max-width: 0;
+  opacity: 0;
+  margin-left: 0;
 }
 
 .ms-chip--all {
   color: var(--text-primary);
-}
-
-.ms-chip > svg {
-  flex-shrink: 0;
-  opacity: 0.7;
 }
 
 .ms-fly {
@@ -218,16 +237,28 @@
   letter-spacing: 0.04em;
 }
 
+/*
+ * 滚动条仅在滚动时显形：JS 滚动时挂 ms-scroll--active、静止后摘除。
+ * 起帧必须是同色 0 alpha 而非 transparent（透明黑）：否则 scrollbar-color
+ * 向浅灰插值时会途经深色系，短过渡里呈现为「先黑后灰」。0 alpha 起帧不可见，
+ * 此处写死 text-muted 的 RGB 分量无 token 漂移风险。webkit 伪元素路径为瞬时显隐兜底。
+ */
 .ms-list {
   max-height: 252px;
   overflow-y: auto;
-  padding: 2px;
+  padding: 2px 0;
   scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--text-muted) 40%, transparent) transparent;
+  scrollbar-color: light-dark(rgb(113 113 122 / 0), rgb(142 142 150 / 0)) transparent;
+  transition: scrollbar-color var(--transition-normal);
 }
 
 .ms-fly {
   scrollbar-width: thin;
+  scrollbar-color: light-dark(rgb(113 113 122 / 0), rgb(142 142 150 / 0)) transparent;
+  transition: scrollbar-color var(--transition-normal);
+}
+
+.ms-scroll--active {
   scrollbar-color: color-mix(in srgb, var(--text-muted) 40%, transparent) transparent;
 }
 
@@ -243,12 +274,17 @@
 
 .ms-list::-webkit-scrollbar-thumb,
 .ms-fly::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
+  background: transparent;
   border-radius: 8px;
 }
 
-.ms-list::-webkit-scrollbar-thumb:hover,
-.ms-fly::-webkit-scrollbar-thumb:hover {
+.ms-list.ms-scroll--active::-webkit-scrollbar-thumb,
+.ms-fly.ms-scroll--active::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 40%, transparent);
+}
+
+.ms-list.ms-scroll--active::-webkit-scrollbar-thumb:hover,
+.ms-fly.ms-scroll--active::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
 }
 
@@ -257,12 +293,12 @@
   align-items: center;
   gap: 7px;
   width: 100%;
-  padding: 8px 9px;
+  padding: 9px 8px;
   border: 0;
   border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   text-align: left;
   cursor: pointer;
   transition: background-color 130ms, color 130ms;
@@ -276,6 +312,7 @@
 }
 
 .ms-row__name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -363,7 +400,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ms-search,
+  .ms-list,
   .ms-chip__name,
+  .ms-chip__chev,
   .ms-fly {
     transition: none;
     animation: none;

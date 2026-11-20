@@ -1,8 +1,8 @@
 /*
- * 边框流光：贴在宿主卡片内沿的覆盖层，由三层叠成——
+ * 边框流光：与宿主卡片外框共用边界，由三层叠成——
  * ::after 描边亮线、::before 向内渗光、.border-beam__bloom 模糊柔光。
  *
- * 宿主需 position: relative 并设置 border-radius；覆盖层继承宿主圆角，且不接收指针事件。
+ * 宿主需 position: relative 并设置 border-radius；边框宽度经 --beam-host-border-width 暴露给覆盖层。
  * 深浅色只写一份：浅色为默认值，深色在文末的样式查询里整体覆盖，
  * 查询依据是随 color-scheme 求值的 --beam-scheme，因此"跟随系统"同样生效。
  */
@@ -59,7 +59,7 @@
     radial-gradient(ellipse 47px 43px at 100% 27.1%, color-mix(in srgb, var(--beam-c9) var(--beam-inner-alpha), transparent), transparent);
 
   position: absolute;
-  inset: 0;
+  inset: calc(-1 * var(--beam-host-border-width, 0px));
   z-index: 1;
   border-radius: inherit;
   isolation: isolate;

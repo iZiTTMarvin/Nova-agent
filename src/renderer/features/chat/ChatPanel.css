@@ -131,6 +131,32 @@
   background-color: var(--surface-glass);
 }
 
+/*
+ * 主聊天滚动条只在鼠标悬于消息区时显形，移往 composer/侧栏等处保持隐藏。
+ * scrollbar-color 可插值淡入淡出；webkit 伪元素不吃 transition，走瞬时显隐兜底。
+ */
+.chat-messages {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  transition: scrollbar-color var(--transition-normal);
+}
+
+.chat-messages:hover {
+  scrollbar-color: var(--border-subtle) transparent;
+}
+
+.chat-messages::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+.chat-messages:hover::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+}
+
+.chat-messages::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
 @media (min-width: 768px) {
   .chat-messages {
     padding-inline: 24px;

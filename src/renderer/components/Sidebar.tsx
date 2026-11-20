@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react'
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { useChatStore } from '../stores/useChatStore'
 import { useSettingsStore } from '../stores/useSettingsStore'
@@ -1385,6 +1385,30 @@ export const Sidebar: React.FC = () => {
     isResizing ? 'sidebar-shell--resizing' : ''
   ].filter(Boolean).join(' ')
 
+  /*
+   * 分栏光缝的状态只写 documentElement 一个属性：CSS 负责 120ms 的生长动画，
+   * React 不参与逐帧。折叠态下不保留 hover，避免手柄卸载后光缝仍亮着。
+   */
+  const seamHoverRef = useRef(false)
+  const syncSeam = useCallback(() => {
+    const root = document.documentElement
+    if (!sidebarCollapsed && isResizing) {
+      root.dataset.sidebarSeam = 'drag'
+    } else if (!sidebarCollapsed && seamHoverRef.current) {
+      root.dataset.sidebarSeam = 'hover'
+    } else {
+      delete root.dataset.sidebarSeam
+    }
+  }, [isResizing, sidebarCollapsed])
+
+  useEffect(() => {
+    syncSeam()
+  }, [syncSeam])
+
+  useEffect(() => () => {
+    delete document.documentElement.dataset.sidebarSeam
+  }, [])
+
   return (
     <div
       ref={shellRef}
@@ -1413,6 +1437,14 @@ export const Sidebar: React.FC = () => {
           className="sidebar-shell__resize-handle"
           onMouseDown={onResizeMouseDown}
           onDoubleClick={onResizeDoubleClick}
+          onMouseEnter={() => {
+            seamHoverRef.current = true
+            syncSeam()
+          }}
+          onMouseLeave={() => {
+            seamHoverRef.current = false
+            syncSeam()
+          }}
           role="separator"
           aria-orientation="vertical"
           aria-label="调整会话导航宽度（双击恢复默认宽度，拖拽中按 Escape 还原）"

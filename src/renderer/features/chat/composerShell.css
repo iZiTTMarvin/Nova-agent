@@ -92,10 +92,11 @@
 
 /* composer 卡片与子会话只读提示：表面/边框/投影全部走主题变量，深浅色一致 */
 .chat-composer-box {
+  --beam-host-border-width: 0.5px;
   position: relative;
   z-index: 2;
   background-color: var(--bg-card);
-  border: 0.5px solid var(--border-subtle);
+  border: var(--beam-host-border-width) solid var(--border-subtle);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-composer);
   pointer-events: auto;

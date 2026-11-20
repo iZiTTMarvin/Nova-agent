@@ -76,14 +76,14 @@
   letter-spacing: 0.02em;
 }
 
-/* 玻璃顶行会话头：底部分隔线与右侧 Inspector 顶栏齐平贯通，纵向分界线通顶 */
+/* 会话头与消息区共用实色底，不画分界；内容不会透到顶栏 */
 .glass-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   height: 40px;
   padding: 0 10px 0 12px;
-  border-bottom: 1px solid var(--border-subtle);
+  background-color: var(--surface-glass);
   flex-shrink: 0;
   user-select: none;
 }
