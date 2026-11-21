@@ -68,6 +68,22 @@ async function quitAppWithoutCancelling(app: ElectronApplication): Promise<void>
   await new Promise(resolve => setTimeout(resolve, 1_000))
 }
 
+async function killApp(app: ElectronApplication): Promise<void> {
+  const proc = app.process()
+  const closed = app.waitForEvent('close')
+  if (process.platform === 'win32') {
+    try {
+      await promisify(execFile)('taskkill', ['/pid', String(proc.pid), '/T', '/F'])
+    } catch (error) {
+      // 子进程可能已自行退出，确认主进程仍会被强制终止。
+      if (proc.exitCode === null && proc.signalCode === null && !proc.kill('SIGKILL')) throw error
+    }
+  } else {
+    proc.kill('SIGKILL')
+  }
+  await closed
+}
+
 async function relaunchSameProfile(
   testInfo: Parameters<typeof launchNova>[0],
   nova: NovaHarness
@@ -100,18 +116,19 @@ test('强杀后启动只恢复本地记录，继续按钮开新轮次且不新�
   await expect(nova.page.locator('.tool-trace-row').filter({ hasText: 'interrupt-target.txt' }))
     .toBeVisible()
 
-  const proc = nova.app.process()
-  const closed = nova.app.waitForEvent('close')
-  if (process.platform === 'win32') {
-    await promisify(execFile)('taskkill', ['/pid', String(proc.pid), '/T', '/F'])
-  } else {
-    proc.kill('SIGKILL')
-  }
-  await closed
+  const input = nova.page.getByLabel('消息输入')
+  await input.fill('重启后仍要处理')
+  await input.press('Enter')
+  await expect(nova.page.getByTestId('input-queue-steering')).toContainText('重启后仍要处理')
+
+  await killApp(nova.app)
 
   const resumed = await relaunchSameProfile(testInfo, nova)
   try {
     await resumed.selectSession(sessionId)
+
+    await expect(resumed.page.getByText('上次运行中断，待发送消息已暂停')).toBeVisible()
+    await expect(resumed.page.getByTestId('input-queue-steering')).toContainText('重启后仍要处理')
 
     await expect(resumed.page.getByText('上次运行已中断', { exact: true })).toBeVisible()
     const resume = resumed.page.getByRole('button', { name: '继续执行' })
@@ -163,6 +180,14 @@ test('强杀后启动只恢复本地记录，继续按钮开新轮次且不新�
     await resumed.waitUntilIdle()
     expect((await resumed.getRunSnapshot(sessionId))?.status).toBe('completed')
 
+    await expect(resumed.page.getByText('上次运行中断，待发送消息已暂停')).toBeVisible()
+    expect(resumed.provider.requests).toHaveLength(3)
+    resumed.provider.enqueue({ kind: 'text', text: 'RECOVERED_QUEUE_SENT' })
+    await resumed.page.getByRole('button', { name: '继续发送' }).click()
+    await expect(resumed.page.getByText('RECOVERED_QUEUE_SENT', { exact: true })).toBeVisible()
+    await expect(resumed.page.getByTestId('input-queue-steering')).toHaveCount(0)
+    expect(JSON.stringify(resumed.provider.requests[3].body.messages)).toContain('重启后仍要处理')
+
     expect(resumed.pageErrors).toEqual([])
   } finally {
     await resumed.cleanup()
@@ -190,6 +215,15 @@ test('挂起权限请求在重启对账后收敛为已取消，不残留「等�
   await expect.poll(async () => (await nova.getRunSnapshot(sessionId))?.status)
     .toBe('waiting_user')
   await expect(nova.page.locator('.inline-perm')).toBeVisible()
+
+  const input = nova.page.getByLabel('消息输入')
+  await input.fill('先处理其他工作')
+  await input.press('Enter')
+  await expect(nova.page.getByText(/请先处理权限或计划审批/)).toBeVisible()
+  await expect(input).toHaveText('先处理其他工作')
+  await expect(nova.page.locator('.inline-perm')).toBeVisible()
+  await expect(nova.page.getByTestId('input-queue-steering')).toHaveCount(0)
+  await input.fill('')
 
   // 当前会话处于等待视图时，「等待你处理」徽标只出现在其他会话行；
   // 先切到新会话，确认等待中的旧会话带徽标，退出后必须消失
@@ -329,4 +363,55 @@ test('已提交工具后服务暂不可用，错误卡可原地继续并保留�
   expect(await readFile(path.join(nova.workspacePath, 'before-503.txt'), 'utf8')).toBe('preserved')
   const history = await nova.invoke('load-session-messages', { sessionId: previous.sessionId, limit: 50 })
   expect(history.messages.filter(message => message.role === 'user' && !message.internalSource)).toHaveLength(1)
+})
+
+
+test('重启按会话事实清理两个已接纳但尚未删队列的崩溃窗口', async ({ nova }, testInfo) => {
+  const { currentSessionId: sessionId } = await nova.createSession('default')
+  if (!sessionId) throw new Error('session id missing')
+  nova.provider.enqueue(
+    { kind: 'hold', id: 'window-before-steer', text: 'STARTED' },
+    { kind: 'hold', id: 'window-after-steer', text: 'STEERED' },
+    { kind: 'hold', id: 'window-queue-accepted', text: 'QUEUED' }
+  )
+  await nova.sendPrompt('开始验证')
+  await nova.provider.waitForRequestCount(1)
+  const input = nova.page.getByLabel('消息输入')
+  await input.fill('已经落盘的引导')
+  await input.press('Enter')
+  await expect(nova.page.getByTestId('input-queue-steering')).toBeVisible()
+  await input.fill('已经接纳的排队消息')
+  await input.press('Control+Enter')
+  await expect(nova.page.getByTestId('input-queue-queued')).toBeVisible()
+  const queueFile = path.join(nova.profileRoot, 'userData', 'sessions', sessionId, 'input-queue.json')
+  const document = JSON.parse(await readFile(queueFile, 'utf8')) as {
+    items: { mode: string; status: string; content: string }[]
+  }
+  expect(document.items.map(item => [item.mode, item.status])).toEqual([['steer', 'pending'], ['queue', 'pending']])
+
+  nova.provider.release('window-before-steer')
+  await nova.provider.waitForRequestCount(2)
+  await expect(nova.page.getByTestId('user-steering-message')).toHaveText('已经落盘的引导')
+  nova.provider.release('window-after-steer')
+  await nova.provider.waitForRequestCount(3)
+  await expect(nova.page.getByTestId('input-queue-queued')).toHaveCount(0)
+  await killApp(nova.app)
+
+  // 恢复重命名前的队列内容，保留真实运行留下的引导块和用户消息。
+  document.items[1].status = 'sending'
+  await writeFile(queueFile, JSON.stringify(document), 'utf8')
+  const resumed = await relaunchSameProfile(testInfo, nova)
+  try {
+    await resumed.selectSession(sessionId)
+    const result = await resumed.invoke('input-queue:command', { sessionId, action: 'list' })
+    expect(result).toMatchObject({ kind: 'view', view: { items: [], paused: null } })
+    const history = await resumed.invoke('load-session-messages', { sessionId, limit: 50 })
+    expect(history.messages.filter(message => message.role === 'user' && message.content === '已经接纳的排队消息')).toHaveLength(1)
+    expect(history.messages.flatMap(message => message.blocks ?? []).filter(block =>
+      block.type === 'runtime_input' && block.inputKind === 'user_steering' && block.content === '已经落盘的引导'
+    )).toHaveLength(1)
+    expect(resumed.provider.requests).toHaveLength(3)
+  } finally {
+    await resumed.cleanup()
+  }
 })

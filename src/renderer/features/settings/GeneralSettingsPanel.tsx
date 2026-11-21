@@ -30,6 +30,7 @@ import {
   INSTALL_APP_UPDATE,
 } from '../../../shared/ipc/channels'
 import { SettingsCard, SettingsCardRow, SettingsGlassPanel, SettingsPage, SettingsSegmented, SettingsSelect } from './settingsKit'
+import { isInputQueueMode } from '../../../shared/session/inputQueue'
 import type { NovaSettingsDto } from '../../../shared/settings/types'
 import type { Mode } from '../../../shared/session/types'
 import type { AppUpdateSnapshot } from '../../../shared/update'
@@ -155,6 +156,7 @@ export const GeneralSettingsPanel: React.FC = () => {
     try {
       const next = await window.api.invoke('settings:set', { [key]: value } as Partial<NovaSettingsDto>)
       setSettings(next)
+      if (key === 'runningEnterAction') useSettingsStore.getState().setRunningEnterAction(next.runningEnterAction)
       setSaved(true)
       window.setTimeout(() => setSaved(false), 1500)
     } catch (err) {
@@ -332,6 +334,21 @@ export const GeneralSettingsPanel: React.FC = () => {
           </SettingsCard>
 
           <SettingsCard title="界面与交互">
+            <SettingsCardRow
+              label="运行中按 Enter"
+              description="Ctrl / ⌘ + Enter 使用另一种发送方式。"
+              control={(
+                <SettingsSegmented
+                  label="运行中按 Enter"
+                  value={settings.runningEnterAction}
+                  onChange={value => { if (!saving && isInputQueueMode(value)) void update('runningEnterAction', value) }}
+                  options={[
+                    { value: 'steer', label: '同轮引导', isDisabled: saving },
+                    { value: 'queue', label: '加入排队', isDisabled: saving }
+                  ]}
+                />
+              )}
+            />
             <SettingsCardRow
               label="主题外观"
               control={

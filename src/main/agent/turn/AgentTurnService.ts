@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { canResumeSession, hasPendingRunInteraction, selectLatestEffectiveRunOnActiveBranch } from '../../../shared/run/canResume'
 import { getSubagentLifecycleCoordinator } from '../../services/SubagentLifecycleHost'
 import { attachTurnInputReceiver, buildRecoveryInputs } from './turnRecoveryInputs'
@@ -35,7 +36,7 @@ import type {
   SerializableContentBlock
 } from '../../../runtime/sessions/types'
 import type { SkillRegistry } from '../../../runtime/skills/SkillRegistry'
-import type { IpcCommands, SteeringQueueCommand, SteeringQueueItem, UserMessageSubmission } from '../../../shared/ipc/types'
+import type { IpcCommands, InputQueueCommand, InputQueueCommandResult, InputQueueSubmission, InputQueueSubmitResult, UserMessageSubmission } from '../../../shared/ipc/types'
 import type { SkillSlashRejection } from '../../../shared/skills/types'
 import {
   parseNativeCommand,
@@ -91,16 +92,13 @@ import {
   dismissPendingAskQuestionsForRun
 } from '../interaction/askQuestionWaiters'
 import { planReviewWaiters } from '../interaction/planReviewWaiters'
-import {
-  enqueueSteeringMessage,
-  editSteeringMessage,
-  listSteeringQueue,
-  rejectSteeringHead,
-  removeSteeringMessage,
-  startSteeringHead,
-  type SteeringMessage
-} from './SteeringQueue'
-import { resolveEntryLockAction } from './entryLock'
+import { enqueueLearningHandoff, takeLearningHandoff } from './LearningHandoffQueue'
+import { getSessionInputQueue, pauseSessionInputQueue, readSessionInputFacts } from '../../services/SessionInputQueueHost'
+import type { RuntimeInputSteerPort } from '../../../runtime/agent/turn/RuntimeInputSteerPort'
+import { projectInputQueueItem } from '../../../runtime/agent/turn/SessionInputQueueStore'
+import { parseSlashCommand } from '../../../runtime/skills/parseSlashCommand'
+import type { PersistedQueueImageRef } from '../../../shared/session/types'
+import type { RunSnapshot } from '../../../shared/run/types'
 import { SubagentExecutionHost } from '../subagents'
 import {
   resolveChildModelFromHeader,
@@ -177,7 +175,7 @@ export function ensureTerminalHooksRegistered(): void {
       })
     })
     // 注册空闲接力回调
-    setIdleRelayCallback((sessionId) => fireIdleRelay(sessionId))
+    setIdleRelayCallback((sessionId) => { if (idleRelayDeps) dispatchNextTurn(sessionId, idleRelayDeps) })
   } catch {
     // RunCoordinator 尚未初始化时跳过；registerHandlers 会先 init
   }
@@ -283,7 +281,16 @@ function createTurnSubagentHost(
         ...(input.reasoningEffort !== undefined ? { reasoningEffortOverride: input.reasoningEffort } : {})
       }).header
     },
+    steerRuntimeInput: submitSubagentSteering,
     prepareTurn: (input) => {
+      const recovery = input.continuation
+      const inputs = recovery ? buildRecoveryInputs(
+        recovery.source,
+        getSubagentLifecycleCoordinator().listRecoverableChildrenForParent(input.childSession.id, recovery.source.runId),
+        true
+      ).map(block => block.inputKind === 'turn_aborted'
+        ? { ...block, content: `<turn_aborted>\n${recovery.content}\n</turn_aborted>` }
+        : block) : []
       const childPromptCacheKey =
         sessionStore.ensureCacheRoutingKey(input.childSession.id) ?? undefined
       const registry = loadLlmRegistry(app.getPath('userData'))
@@ -297,6 +304,7 @@ function createTurnSubagentHost(
         resolveTool: (name) => toolRegistry.getTool(name),
         sessionStore,
         sessionsDir: capturedSessionsDir,
+        runtimeInputs: { getMainWindow, getRunRefs: () => input.runRefs, inputs },
         readState: getReadStateForSession(input.childSession.id),
         resolveImageUrl: (url) => resolveToDataUrl(getImageStore(), url),
         ...(childPromptCacheKey ? { promptCacheKey: childPromptCacheKey } : {})
@@ -318,25 +326,6 @@ function createTurnSubagentHost(
       })
     },
     onExecutionStarted: (context) => {
-      if (context.continuation) {
-        const { source, content } = context.continuation
-        const inputs = buildRecoveryInputs(source,
-          getSubagentLifecycleCoordinator().listRecoverableChildrenForParent(context.childSessionId, source.runId),
-          true
-        ).map(input => input.inputKind === 'turn_aborted'
-          ? { ...input, content: `<turn_aborted>\n${content}\n</turn_aborted>` }
-          : input)
-        attachTurnInputReceiver(context.agentLoop, inputs, deliveryCoordinator, {
-          sessionId: context.childSessionId,
-          mode: context.mode,
-          permissionMode: capturedPermissionMode,
-          workspaceRoot: context.workspaceRoot,
-          sessionsDir: capturedSessionsDir,
-          eventBus: context.agentLoop.getEventBus(),
-          getMainWindow,
-          getRunRefs: () => context
-        })
-      }
       agentLoopsByRunId.set(context.runId, context.agentLoop)
       context.agentLoop.setAskQuestionHandler(createAskQuestionHandler({
         sessionId: context.childSessionId,
@@ -347,6 +336,8 @@ function createTurnSubagentHost(
       }))
     },
     onExecutionSettled: (context) => {
+      const status = runCoordinator.getSnapshot(context.runId)?.status
+      if (status === 'failed') pauseSessionInputQueue(context.childSessionId, 'run_failed')
       agentLoopsByRunId.delete(context.runId)
       dismissPendingAskQuestionsForRun(context.runId)
       disposeTurnStreams(context.runId, context.executionGeneration)
@@ -467,7 +458,7 @@ export function resumeTurn(
 export async function sendAgentMessage(
   params: SendAgentMessageParams,
   deps: SendAgentMessageDeps,
-  onStarted?: () => void
+  onUserMessagePersisted?: () => void
 ): Promise<IpcCommands['send-message']['result']> {
   const { getMainWindow, getModelClient, getImageStore } = deps
 
@@ -569,17 +560,13 @@ export async function sendAgentMessage(
     }
   }
 
-  // 并发模型：不同会话可同时跑，同一会话同时最多一个 turn。
-  // 该会话已有占用 turn 的 run 时，按占用者决定处理方式：编排运行中直接拒绝并回运行态信号，
-  // 其余情况推入 steering queue 等当前 turn 结束后处理；其它会话不受影响。
-  if (handleEntryLock(params)) return { accepted: true }
-
-  // guardFollowup：用户在提问面板打开时发送新消息 → 自动 dismiss 本会话挂起的 askQuestion 请求，
-  // 避免旧工具死等。空 answers → formatAnswers 输出 "User dismissed the question."。
-  // 按会话过滤：并发下其它会话正在等待的提问不受影响。
-  // 接力不是用户应答：不动挂起的提问，否则接力 turn 会替用户把问题丢掉。
-  if (isPublicUserMessageParams(params) || trustedDelivery) {
-    dismissPendingAskQuestionsForSession(params.sessionId)
+  try {
+    if (handleEntryLock(params, deps, onUserMessagePersisted !== undefined)) {
+      return isPublicUserMessageParams(params) ? { accepted: true, queued: true } : { accepted: true }
+    }
+  } catch (error) {
+    if (!isPublicUserMessageParams(params) || params.branch || onUserMessagePersisted) throw error
+    return { accepted: false, queueError: error instanceof Error ? error.message : String(error) }
   }
 
   if (nativeCommand?.command.execution === 'local' && isPublicUserMessageParams(params)) {
@@ -590,6 +577,7 @@ export async function sendAgentMessage(
       branchParent,
       ...(params.userMessageId !== undefined ? { userMessageId: params.userMessageId } : {})
     })
+    if (result.accepted) onUserMessagePersisted?.()
     if (branch) getWorkspaceService().conversationBranchChanged(params.sessionId)
     return result
   }
@@ -631,13 +619,6 @@ export async function sendAgentMessage(
 
   // 仅提前取得协调器；所有会抛错的装配和输入准备完成后才创建 run。
   const executionRegistry = getRunExecutionRegistry()
-
-  // 关键段复查（TOCTOU 防御）：入口锁在第一次检查后到这里隔着
-  // prepareAgentRuntime / appendMessageFast 等多个 await，drain 出队的 turn 和用户新消息
-  // 可能同时通过入口检查。在装配 / 持久化 / startRun 前再查一次：若该 session 期间已被
-  // 另一个 turn 占用，按同一套入口锁规则处理后直接返回，绝不产生同会话双 run。
-  // 此处位于 try/finally 之前，return 不会触发任何清理副作用。
-  if (handleEntryLock(params)) return { accepted: true }
 
   // 真实用户入场取代未执行的接力预约：预约消息已在历史中（接收事实不重复投递），
   // 用户的新 turn 本身就会接管这些通知。
@@ -718,7 +699,7 @@ export async function sendAgentMessage(
     eventBus,
     getMainWindow,
     getRunRefs: () => runRefs
-  })
+  }, url => resolveToDataUrl(getImageStore(), url))
   const turnExecutor = new AgentTurnExecutor(runCoordinator, executionRegistry)
   spawnSubagentPort = createTurnSubagentHost(session, () => prepared, deps)
   if (session.frozenSystemPrompt !== frozenPrompt || capturedSnapshot) {
@@ -840,6 +821,7 @@ export async function sendAgentMessage(
     const wasDraft = sessionStore.isDraft(params.sessionId)
     if (branch) invalidateBranch()
     const userAppend = sessionStore.appendMessageFast(params.sessionId, userMessage, branchParent)
+    if (userAppend.ok) onUserMessagePersisted?.()
     if (userAppend.ok && userAppend.status === 'already_exists') {
       // 崩溃窗口：append 返回 already_exists 但 turn 未建 run 时，
       // 按是否已绑定到既有 run 来决定是否跳过执行
@@ -976,7 +958,6 @@ export async function sendAgentMessage(
         ? { recordDeliveredInput: true }
         : {}),
       onStarted: (context) => {
-        onStarted?.()
         if (isRegenerate && branchParent) {
           invalidateBranch()
           sessionStore.setCurrentLeaf(params.sessionId, branchParent.parentId)
@@ -1015,15 +996,12 @@ export async function sendAgentMessage(
     } else {
       loopForRun.dispose()
     }
-    // 同会话排队消息：当前 turn 终态后，取出队首发起新 turn（递归，FIFO）
-    const status = runCoordinator.getSnapshot(runRefs.runId)?.status
-    const dequeued = (status === 'completed' || status === 'failed')
-      && drainSteeringQueue(params.sessionId, deps)
-    // 真实用户排队输入优先：steering queue 出队后才检查空闲接力。
-    // 仅本轮正常结束（incomplete 也算收敛）才自动接力；失败/中断/取消后只等用户继续。
-    if (!dequeued && runCoordinator.getSnapshot(runRefs.runId)?.status === 'completed') {
-      fireIdleRelay(params.sessionId)
-    }
+    const snapshot = runCoordinator.getSnapshot(runRefs.runId)
+    if (snapshot?.status === 'failed') pauseSessionInputQueue(params.sessionId, 'run_failed')
+    else if (snapshot?.status === 'interrupted') pauseSessionInputQueue(params.sessionId, 'run_interrupted')
+    if (snapshot?.status === 'completed') dispatchNextTurn(params.sessionId, deps)
+    else if (snapshot?.status === 'failed' && session.mode === 'learn') drainLearningHandoff(params.sessionId, deps)
+
   }
   if (trustedDelivery) {
     const progress = (await import('../../learning/LearningDbHost')).getLearningProgressOrNull()
@@ -1073,37 +1051,19 @@ function preflightSlashRejection(
   return route.kind === 'slash_rejected' ? route.rejection : null
 }
 
-/**
- * 应用会话入口锁，返回 true 表示本次调用已被处理、调用方必须直接 return。
- *
- * 决策规则在 entryLock.ts（纯函数），本函数只负责执行副作用：
- * 排队、或向 renderer 发运行态信号。
- */
-function handleEntryLock(params: SendAgentMessageParams): boolean {
-  const action = resolveEntryLockAction({
-    turnInProgress: isSessionTurnInProgress(
-      params.sessionId,
-      params.internalRelay !== undefined ? { excludeRunId: params.internalRelay.relayRunId } : undefined
-    )
-  })
-  if (action.kind === 'proceed') return false
-  // 接力预约不进 steering queue：保持 queued 预约，等当前 turn 结束后由 finally 重新触发接管
-  if (params.internalRelay !== undefined) return true
-  if (params.internalResume) throw new Error('会话正在运行，请稍后再试')
+function handleEntryLock(
+  params: SendAgentMessageParams, deps: SendAgentMessageDeps, startingQueuedInput: boolean
+): boolean {
+  if (!isSessionTurnInProgress(params.sessionId, params.internalRelay
+    ? { excludeRunId: params.internalRelay.relayRunId }
+    : undefined)) return false
+  if (params.internalRelay) return true
+  if (params.internalResume || startingQueuedInput || params.branch) throw new Error('会话正在运行，请稍后再试')
   if ('trustedLearningDelivery' in params && params.trustedLearningDelivery) {
-    enqueueSteeringMessage(params.sessionId, {
-      sessionId: params.sessionId,
-      content: params.trustedLearningDelivery.displayText,
-      userMessageId: params.trustedLearningDelivery.userMessageId,
-      learningHandoff: {
-        kind: 'delivery',
-        commandId: params.trustedLearningDelivery.commandId,
-        modelInput: params.trustedLearningDelivery.modelInput,
-        snapshotHash: params.trustedLearningDelivery.snapshotHash
-      }
-    })
+    enqueueLearningHandoff(params)
   } else if (isPublicUserMessageParams(params)) {
-    enqueueSteeringMessage(params.sessionId, params)
+    const submissionId = params.userMessageId ?? randomUUID()
+    queueActiveInput({ ...params, submissionId, mode: params.mode ?? 'queue' }, deps, params.userMessageId)
   }
   return true
 }
@@ -1120,78 +1080,245 @@ function retireIdleLoopForSession(sessionId: string): void {
   if (loop) retireIdleLoopIfMatch(sessionId, loop)
 }
 
-function validateQueuedInput(message: SteeringMessage): void {
-  if (!message.content.trim() && !message.images?.length) throw new Error('请输入消息或添加图片')
-  const session = getSessionStore().loadMetadata(message.sessionId)
+function validateQueuedInput(input: InputQueueSubmission) {
+  if (!input.content.trim() && !input.images?.length) throw new Error('请输入消息或添加图片')
+  const session = getSessionStore().loadMetadata(input.sessionId)
   if (!session || session.kind !== 'primary' || session.mode === 'learn') throw new Error('当前会话无法排队发送消息')
-  const rejection = preflightSlashRejection(
-    message, session, ensureSkillRegistryForWorkspace(session.workspaceRoot)
-  )
-  if (rejection) throw new Error(slashRejectionText(rejection))
-  if (message.images?.length) {
+  if (isSubagentsShuttingDown() || getSessionStore().getControlIntent(input.sessionId)) {
+    throw new Error('会话正在停止或切换分支，请稍后再试')
+  }
+  if (input.images?.length) {
     const config = resolveSessionModelConfig(session) ?? loadModelConfig(app.getPath('userData'))
     if (!resolveSupportsVision(config?.modelId ?? '', config?.supportsVision)) {
       throw new Error('当前模型不支持图片输入')
     }
   }
+  return session
 }
 
-export function handleSteeringQueueCommand(command: SteeringQueueCommand, deps: SendAgentMessageDeps): SteeringQueueItem[] {
+function activeRunForQueue(sessionId: string): RunSnapshot {
+  const run = getRunCoordinator().getSnapshotForSession(sessionId)
+  if (!run || isTerminalRunStatus(run.status) || run.status === 'cancelling') {
+    throw new Error('会话正在停止或切换分支，请稍后再试')
+  }
+  return run
+}
+
+function validateSteering(
+  content: string, session: Pick<SessionData, 'mode' | 'workspaceRoot'>, run?: RunSnapshot | null
+): void {
+  if (parseNativeCommand(content) || parseSlashCommand(content, ensureSkillRegistryForWorkspace(session.workspaceRoot), session.mode).matched) {
+    throw new Error('命令或技能需等待本轮结束后执行，请切换为排队发送')
+  }
+  if (run?.pendingInteractions.some(i =>
+    i.type !== 'askQuestion' && (i.status === 'pending' || i.status === 'submitting'))) {
+    throw new Error('请先处理权限或计划审批，或将消息加入排队')
+  }
+}
+
+function queueActiveInput(input: InputQueueSubmission, deps: SendAgentMessageDeps, userMessageId?: string): InputQueueSubmitResult {
+  const { sessionId, submissionId } = input
+  const session = validateQueuedInput(input)
+  const queue = getSessionInputQueue()
+  const existing = queue.list(sessionId).find(item => item.submissionId === submissionId)
+  if (existing) return { kind: 'queued', item: projectInputQueueItem(existing) }
+  const facts = readSessionInputFacts(sessionId)
+  if (facts?.steeringIds.has(submissionId) || (userMessageId && facts?.messageIds.has(userMessageId))) {
+    return { kind: 'consumed' }
+  }
+
+  const run = activeRunForQueue(sessionId)
+  if ((input.expectedRunId !== undefined && input.expectedRunId !== run.runId) ||
+      (input.expectedGeneration !== undefined && input.expectedGeneration !== run.executionGeneration)) {
+    throw new Error('运行轮次已变化，请重试')
+  }
+  const waiting = run.pendingInteractions.filter(i => i.status === 'pending' || i.status === 'submitting')
+  const answeringQuestion = waiting.length > 0 && waiting.every(i => i.type === 'askQuestion') && !queue.view(sessionId).paused
+  const mode = answeringQuestion ? 'steer' : input.mode
+  if (mode === 'steer') validateSteering(input.content, session, run)
+  else {
+    const rejection = preflightSlashRejection(input, session, ensureSkillRegistryForWorkspace(session.workspaceRoot))
+    if (rejection) throw new Error(slashRejectionText(rejection))
+  }
+
+  const imageRefs: PersistedQueueImageRef[] = []
+  const images = input.images?.length ? deps.getImageStore() : undefined
+  let item: ReturnType<typeof queue.submit>
+  try {
+    if (images) for (const image of input.images ?? []) {
+      imageRefs.push({ fileName: image.fileName, mimeType: image.mimeType, dataUrl: images.copyForInputQueue(sessionId, image.data) })
+    }
+    item = queue.submit({
+      sessionId, submissionId, userMessageId, content: input.content, mode,
+      expectedRunId: run.runId, ...(imageRefs.length ? { imageRefs } : {})
+    })
+  } catch (error) {
+    for (const ref of imageRefs) images?.discardQueuedCopy(sessionId, ref.dataUrl)
+    throw error
+  }
+  if (answeringQuestion) {
+    try { dismissPendingAskQuestionsForSession(sessionId, getRunCoordinator()) } catch (error) {
+      console.error('[AgentTurnService] 引导已入队，关闭提问失败:', error)
+    }
+  }
+  return { kind: 'queued', item: projectInputQueueItem(item) }
+}
+
+const submitSubagentSteering: RuntimeInputSteerPort = input => {
+  const run = activeRunForQueue(input.sessionId)
+  if (run.sessionId !== input.sessionId || run.runId !== input.runId ||
+      run.executionGeneration !== input.executionGeneration ||
+      !getRunCoordinator().isExecutionCurrent(input.runId, input.executionGeneration) ||
+      getSessionStore().getControlIntent(input.sessionId)) {
+    throw new Error('子任务轮次已变化，请重试')
+  }
+  if (!input.content.trim()) throw new Error('请输入引导内容')
+  if (readSessionInputFacts(input.sessionId)?.steeringIds.has(input.submissionId)) return
+  getSessionInputQueue().submit({
+    sessionId: input.sessionId, content: input.content, submissionId: input.submissionId,
+    actor: input.actor, mode: 'steer', expectedRunId: input.runId
+  })
+}
+
+export async function submitInputQueue(input: InputQueueSubmission, deps: SendAgentMessageDeps): Promise<InputQueueSubmitResult> {
+  try {
+    const userMessageId = `msg_${input.submissionId}_user`
+    if (isSessionTurnInProgress(input.sessionId)) return queueActiveInput(input, deps, userMessageId)
+    validateQueuedInput(input)
+    const { sessionId, content, images } = input
+    const existing = getSessionInputQueue().list(sessionId).find(item => item.submissionId === input.submissionId)
+    if (existing) return { kind: 'queued', item: projectInputQueueItem(existing) }
+    const facts = readSessionInputFacts(sessionId)
+    if (facts?.steeringIds.has(input.submissionId) || facts?.messageIds.has(userMessageId)) return { kind: 'consumed' }
+    return await new Promise<InputQueueSubmitResult>((resolve, reject) => {
+      void sendAgentMessage({ sessionId, content, images, userMessageId }, deps, () => {
+        resolve({ kind: 'started' })
+        refreshQueuedUserMessage(sessionId)
+      })
+        .then(result => resolve(result.accepted ? { kind: 'started' } : { kind: 'rejected', message: 'queueError' in result ? result.queueError : slashRejectionText(result.rejection) }))
+        .catch(error => {
+          console.error('[AgentTurnService] 排队输入启动失败:', error)
+          reject(error)
+        })
+    })
+  } catch (error) {
+    return { kind: 'rejected', message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+export function handleInputQueueCommand(command: InputQueueCommand, deps: SendAgentMessageDeps): InputQueueCommandResult {
   const { sessionId } = command
+  const queue = getSessionInputQueue()
+  const session = getSessionStore().loadMetadata(sessionId)
+  if (!session || session.kind !== 'primary' || session.mode === 'learn') throw new Error('当前会话无法排队发送消息')
   switch (command.action) {
-    case 'enqueue': {
-      const message = { sessionId, content: command.content.trim(), images: command.images }
-      validateQueuedInput(message)
-      enqueueSteeringMessage(sessionId, message)
-      const status = getRunCoordinator().getSnapshotForSession(sessionId)?.status
-      if (status !== 'cancelled' && status !== 'interrupted') drainSteeringQueue(sessionId, deps)
+    case 'take_for_edit': {
+      const item = queue.takeForEdit(sessionId, command.id)
+      return item ? { kind: 'edit', item } : { kind: 'rejected', code: 'already_consumed' }
+    }
+    case 'set_mode': {
+      const item = queue.list(sessionId).find(item => item.id === command.id)
+      const active = command.mode === 'steer' && isSessionTurnInProgress(sessionId)
+        ? activeRunForQueue(sessionId) : null
+      if (command.mode === 'steer' && item) validateSteering(item.content, session, active)
+      queue.setMode(sessionId, command.id, command.mode)
+      if (active && !queue.view(sessionId).paused) dismissPendingAskQuestionsForSession(sessionId, getRunCoordinator())
+      if (!active && command.mode === 'steer' && !queue.view(sessionId).paused) dispatchNextTurn(sessionId, deps, true)
       break
     }
-    case 'edit':
-      editSteeringMessage(sessionId, command.id, command.content.trim(), validateQueuedInput)
+    case 'remove': queue.remove(sessionId, command.id); break
+    case 'reorder': queue.reorder(sessionId, command.id, command.beforeId); break
+    case 'clear': queue.clear(sessionId); break
+    case 'resume_paused': {
+      if (getSessionStore().getControlIntent(sessionId) || isSubagentsShuttingDown()) {
+        throw new Error('会话正在停止或切换分支，请稍后再试')
+      }
+      const run = isSessionTurnInProgress(sessionId) ? activeRunForQueue(sessionId) : null
+      const facts = readSessionInputFacts(sessionId)
+      if (facts) queue.reconcileAccepted(sessionId, facts)
+      queue.resumePaused(sessionId)
+      if (run) {
+        if (hasPendingRunInteraction(run) && run.pendingInteractions
+          .filter(i => i.status === 'pending' || i.status === 'submitting').every(i => i.type === 'askQuestion') &&
+          queue.listPendingSteer(sessionId).length) dismissPendingAskQuestionsForSession(sessionId, getRunCoordinator())
+      } else {
+        dispatchNextTurn(sessionId, deps, true)
+      }
       break
-    case 'remove':
-      editSteeringMessage(sessionId, command.id, undefined, validateQueuedInput)
-      break
-    case 'send':
-      drainSteeringQueue(sessionId, deps, true)
-      break
+    }
   }
-  return listSteeringQueue(sessionId)
+  return { kind: 'view', view: queue.view(sessionId) }
 }
 
-/** 队首保留到轮次接纳，拒绝后等待用户处理。 */
-function drainSteeringQueue(sessionId: string, deps: SendAgentMessageDeps, explicit = false): boolean {
+function drainLearningHandoff(sessionId: string, deps: SendAgentMessageDeps): boolean {
   if (isSessionTurnInProgress(sessionId)) return false
-  const next = startSteeringHead(sessionId, explicit)
+  const next = takeLearningHandoff(sessionId)
+  if (!next) return false
+  void sendAgentMessage(next, deps).catch(error => console.error('[AgentTurnService] 学习交接失败:', error))
+  return true
+}
+
+function refreshQueuedUserMessage(sessionId: string): void {
+  try {
+    const workspace = getWorkspaceService()
+    if (workspace.getState().currentSessionId === sessionId) workspace.bumpMessagesRevision()
+  } catch (error) {
+    console.error('[AgentTurnService] 刷新已接纳的用户消息失败:', error)
+  }
+}
+
+function drainInputQueue(sessionId: string, deps: SendAgentMessageDeps, explicit: boolean): boolean {
+  const queue = getSessionInputQueue()
+  const head = queue.list(sessionId)[0]
+  if (!head || (head.error && !explicit)) return false
+  const next = queue.markSending(sessionId, head.id)
   if (!next) return false
   let accepted = false
   const accept = () => {
+    if (accepted) return
     accepted = true
-    removeSteeringMessage(sessionId, next.id)
-  }
-  const reject = (reason: string) => {
-    if (next.learningHandoff) accept()
-    else rejectSteeringHead(sessionId, next.id, reason)
-    fireIdleRelay(sessionId)
-  }
-  void sendAgentMessage(fromSteeringMessage(next), deps, () => {
-    accept()
-    if (!next.learningHandoff && getWorkspaceService().getState().currentSessionId === sessionId) {
-      getWorkspaceService().bumpMessagesRevision()
+    try {
+      queue.removeConsumed(sessionId, [next.id])
+    } catch (error) {
+      console.error('[AgentTurnService] 用户消息已落盘，更新队列失败:', error)
     }
-  }).then(result => {
+    refreshQueuedUserMessage(sessionId)
+  }
+  const reject = (message: string) => {
+    queue.revertSending(sessionId, next.id, message)
+    dispatchNextTurn(sessionId, deps)
+  }
+  void sendAgentMessage({
+    sessionId, content: next.content, userMessageId: next.userMessageId,
+    images: next.imageRefs?.map(ref => ({ fileName: ref.fileName, mimeType: ref.mimeType, data: ref.dataUrl }))
+  }, deps, accept).then(result => {
     if (!result.accepted) {
-      reject(slashRejectionText(result.rejection))
-      return
+      reject('queueError' in result ? result.queueError : slashRejectionText(result.rejection))
+    } else {
+      accept()
+      if (result.completion) dispatchNextTurn(sessionId, deps)
     }
-    accept()
-    if (result.completion && !drainSteeringQueue(sessionId, deps)) fireIdleRelay(sessionId)
   }).catch(error => {
     if (!accepted) reject(error instanceof Error ? error.message : String(error))
     else console.error('[AgentTurnService] 队列轮次执行失败:', error)
-  })
+  }).catch(error => console.error('[AgentTurnService] 恢复排队条目失败:', error))
   return true
+}
+
+function dispatchNextTurn(sessionId: string, deps: SendAgentMessageDeps, explicit = false): void {
+  if (isSubagentsShuttingDown() || isSessionTurnInProgress(sessionId) || getSessionStore().getControlIntent(sessionId)) return
+  const run = getRunCoordinator().getSnapshotForSession(sessionId)
+  const latest = run?.relayTrigger && run.turnStartedAt === undefined
+    ? getRunCoordinator().listSnapshotsForSession(sessionId).filter(item => !item.relayTrigger || item.turnStartedAt !== undefined).at(-1)
+    : run
+  const canAutoDispatch = !latest || latest.status === 'completed'
+  if (!explicit && !canAutoDispatch) return
+  try {
+    if (drainInputQueue(sessionId, deps, explicit)) return
+  } catch (error) {
+    console.error('[AgentTurnService] 无法读取或发送排队消息:', error)
+  }
+  if (canAutoDispatch && !drainLearningHandoff(sessionId, deps)) startIdleRelay(sessionId, deps)
 }
 
 /** 接力 turn 的固定内部指令：通知正文已在接力消息的 runtime_input 块中。 */
@@ -1211,13 +1338,7 @@ export function configureIdleRelay(deps: SendAgentMessageDeps): void {
  *
  * 是否接力、接力几次、批次内容由投递协调器的持久预约决定；此处只负责接管。
  */
-function fireIdleRelay(sessionId: string): void {
-  // 退出流程关闭新接力接纳；已持久预约留给下次启动接管，不随进程退出硬跑
-  if (isSubagentsShuttingDown() || !idleRelayDeps) return
-  const latest = getRunCoordinator().listSnapshotsForSession(sessionId).filter(run => !run.relayTrigger || run.turnStartedAt).at(-1)
-  if (latest && latest.status !== 'completed') return
-  // 活跃 turn 的接收边界自会交付，turn finally 会再检查；此处直接返回避免同一通知双触发
-  if (isSessionTurnInProgress(sessionId)) return
+function startIdleRelay(sessionId: string, deps: SendAgentMessageDeps): void {
   let admission: SubagentRelayAdmission | null
   try {
     admission = getSubagentDeliveryCoordinator().admitIdleRelay(sessionId)
@@ -1226,7 +1347,7 @@ function fireIdleRelay(sessionId: string): void {
     return
   }
   if (!admission) return
-  void takeoverRelay(sessionId, admission.relayRunId, idleRelayDeps).catch(error => {
+  void takeoverRelay(sessionId, admission.relayRunId, deps).catch(error => {
     console.error('[AgentTurnService] 空闲接力执行失败:', error)
   })
 }
@@ -1246,28 +1367,6 @@ function takeoverRelay(sessionId: string, relayRunId: string, deps: SendAgentMes
     .finally(() => relayTakeovers.delete(relayRunId))
   relayTakeovers.set(relayRunId, takeover)
   return takeover
-}
-
-/** 把 steering 队列项还原为 sendAgentMessage 入参（结构一致，仅做类型收窄）。 */
-export function fromSteeringMessage(msg: SteeringMessage): SendAgentMessageParams {
-  if (msg.learningHandoff?.kind === 'delivery') {
-    return {
-      sessionId: msg.sessionId,
-      trustedLearningDelivery: {
-        userMessageId: msg.userMessageId ?? '',
-        commandId: msg.learningHandoff.commandId,
-        displayText: msg.content,
-        modelInput: msg.learningHandoff.modelInput,
-        snapshotHash: msg.learningHandoff.snapshotHash
-      }
-    }
-  }
-  return {
-    sessionId: msg.sessionId,
-    content: msg.content,
-    ...(msg.userMessageId !== undefined ? { userMessageId: msg.userMessageId } : {}),
-    ...(msg.images !== undefined ? { images: msg.images } : {})
-  }
 }
 
 /**

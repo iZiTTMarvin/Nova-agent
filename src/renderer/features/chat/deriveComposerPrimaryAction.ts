@@ -1,3 +1,5 @@
+import type { InputQueueMode } from '../../../shared/session/inputQueue'
+
 export type ComposerPrimaryAction =
   | { kind: 'send'; disabled: boolean; loading: boolean; submitMode: 'normal' | 'steer' | 'queue' }
   | { kind: 'stop'; disabled: boolean; loading: boolean; showEscHint: boolean }
@@ -14,11 +16,12 @@ export function deriveComposerPrimaryAction(input: {
   learning: boolean
   pendingInteraction: boolean
   escArmed: boolean
+  runningEnterAction?: InputQueueMode
 }): ComposerPrimaryAction {
   const busy = input.running || input.starting || input.stopping
   if (input.hasContent) {
     return { kind: 'send', disabled: input.stopping || input.learning || input.resuming && !input.running,
-      loading: false, submitMode: busy ? 'queue' : 'normal' }
+      loading: false, submitMode: busy ? (input.runningEnterAction ?? 'steer') : 'normal' }
   }
   if (input.pendingInteraction && !input.stopping) {
     return { kind: 'send', disabled: true, loading: false, submitMode: 'normal' }

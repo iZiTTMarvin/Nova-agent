@@ -110,6 +110,25 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
     }
   },
 
+  handleUserSteering: ({ messageId, sessionId, block }) => {
+    set(state => {
+      if (state.currentSessionId !== sessionId || state.currentGeneratingMessageId !== messageId) return state
+      const idx = state.messageIndexById[messageId]
+      const message = state.messages[idx]
+      if (!message || message.blocks?.some(existing =>
+        existing.type === 'runtime_input' && existing.inputKind === 'user_steering' &&
+        existing.submissionId === block.submissionId)) return state
+      const live = state.liveTurn[messageId]
+      const base = live ? appendLiveBlock(message, live) : message
+      const nextMessages = state.messages.slice()
+      nextMessages[idx] = bumpRevision({ ...base, blocks: [...(base.blocks ?? []), block] })
+      return {
+        ...commitMessageList(state, { nextMessages, nextIndex: state.messageIndexById, skipWindowTrim: true }),
+        liveTurn: removeLiveTurnEntry(state.liveTurn, messageId)
+      }
+    })
+  },
+
   handleAttemptFailed: (messageId: string, _attemptId: string) => {
     set(state => {
       const idx = state.messageIndexById[messageId]

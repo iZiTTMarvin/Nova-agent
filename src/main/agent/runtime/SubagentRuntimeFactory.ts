@@ -35,6 +35,8 @@ import type { ToolAuthorizationPolicy } from '../../../runtime/permissions/Permi
 import type { LlmRegistry } from '../../../shared/config'
 import { resolveChildModelFromHeader } from '../subagents/childModelRouting'
 import { isBrowserToolName } from '../../../shared/browser'
+import { attachTurnInputReceiver } from '../turn/turnRecoveryInputs'
+import { getSubagentDeliveryCoordinator } from '../../services/SubagentDeliveryCoordinatorHost'
 
 const BASE_RULES_MINIMAL = 'Follow tool results and report concisely. You are a subagent; do not ask the parent agent questions.'
 
@@ -46,6 +48,9 @@ export interface PrepareSubagentRuntimeInput extends PrepareSubagentTurnInput {
   readonly readState: ReadState
   readonly promptCacheKey?: string
   readonly resolveImageUrl?: (url: string) => string
+  readonly runtimeInputs?: Pick<Parameters<typeof attachTurnInputReceiver>[3], 'getMainWindow' | 'getRunRefs'> & {
+    readonly inputs: Parameters<typeof attachTurnInputReceiver>[1]
+  }
   /** 父会话的工具授权 overlay；子代理继承，只能收窄。 */
   readonly toolAuthorizationPolicy?: ToolAuthorizationPolicy | null
 }
@@ -144,6 +149,18 @@ export function prepareSubagentRuntime(
   agentLoop.setSessionContext(input.sessionStore, input.childSession.id, { resolveImageUrl: input.resolveImageUrl })
   agentLoop.setReadState(input.readState)
   agentLoop.setArtifactStore(new ArtifactStore(input.sessionsDir))
+  if (input.runtimeInputs) {
+    attachTurnInputReceiver(agentLoop, input.runtimeInputs.inputs, getSubagentDeliveryCoordinator(), {
+      getMainWindow: input.runtimeInputs.getMainWindow,
+      getRunRefs: input.runtimeInputs.getRunRefs,
+      sessionId: input.childSession.id,
+      mode: input.childSession.mode,
+      permissionMode: input.childSession.permissionMode,
+      workspaceRoot: input.childSession.workspaceRoot,
+      sessionsDir: input.sessionsDir,
+      eventBus
+    }, input.resolveImageUrl)
+  }
   for (const skillRoot of input.profile.skillRoots ?? []) {
     agentLoop.addSkillRoot(skillRoot)
   }

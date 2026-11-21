@@ -29,8 +29,9 @@ import {
   CloseIcon
 } from '../../components/Icons'
 import { VirtualMessageList } from './VirtualMessageList'
-import { preSendGate } from './sendOrchestration'
-import { enqueueFollowUp, SteeringQueuePanel } from './SteeringQueuePanel'
+import { InputQueuePanel } from './InputQueuePanel'
+import { submitQueuedInput } from './submitQueuedInput'
+import type { InputQueueItemView } from '../../../shared/session/inputQueue'
 import { ModeSwitch } from '../mode-switch/ModeSwitch'
 import { PermissionModeButton } from '../permissions/PermissionModeButton'
 import { ModelSelector } from './model-selector'
@@ -122,6 +123,7 @@ export const ChatPanel: React.FC = () => {
   const currentProject = useSettingsStore(state => state.currentProject)
   const modelConfig = useSettingsStore(state => state.modelConfig)
   const currentMode = useSettingsStore(state => state.currentMode)
+  const runningEnterAction = useSettingsStore(state => state.runningEnterAction)
   const selectProject = useSettingsStore(state => state.selectProject)
   const composerPrefill = useSettingsStore(state => state.composerPrefill)
   const clearComposerPrefill = useSettingsStore(state => state.clearComposerPrefill)
@@ -144,6 +146,16 @@ export const ChatPanel: React.FC = () => {
   const currentSession = useChatStore(state =>
     state.sessions.find((session) => session.id === state.currentSessionId)
   )
+  const waitingForSubagent = useSubagentProjectionStore(state => {
+    if (!runtimeRunning || !currentSessionId) return
+    for (const runId of state.childRunIdsByParentSessionId[currentSessionId] ?? []) {
+      const child = state.byChildRunId[runId]
+      if (!child.detached && child.execution !== 'background_read_only' &&
+          (child.status === 'running' || child.status === 'waiting_user' || child.status === 'retrying')) {
+        return child.profile.name
+      }
+    }
+  })
   const currentGeneratingMessageId = useChatStore(state => state.currentGeneratingMessageId)
   const [dismissedMemoryNotices, setDismissedMemoryNotices] = useState<ReadonlySet<string>>(() => new Set())
   const memoryCount = (currentSession?.memorySnapshot?.globalCoreCount ?? 0) + (currentSession?.memorySnapshot?.projectCoreCount ?? 0)
@@ -155,7 +167,6 @@ export const ChatPanel: React.FC = () => {
   const switchBranch = useChatStore(state => state.switchBranch)
   const editResend = useChatStore(state => state.editResend)
   const rollbackErrors = useChatStore(state => state.rollbackErrors)
-  // Steering Queue
   const hasMoreMessagesAbove = useChatStore(state => state.hasMoreMessagesAbove)
   const isLoadingOlderMessages = useChatStore(state => state.isLoadingOlderMessages)
   const loadOlderMessages = useChatStore(state => state.loadOlderMessages)
@@ -181,7 +192,6 @@ export const ChatPanel: React.FC = () => {
   )
   const pendingPermissionRequest = useAgentStore(state => state.pendingPermissionRequest)
   const pendingAskQuestion = useAgentStore(state => state.pendingAskQuestion)
-  const dismissAskQuestion = useAgentStore(state => state.dismissAskQuestion)
 
   const isPausedForUserInput =
     !!pendingAskQuestion ||
@@ -753,7 +763,8 @@ export const ChatPanel: React.FC = () => {
     canResume: resumeAvailable,
     learning: currentMode === 'learn',
     pendingInteraction: isPausedForUserInput,
-    escArmed
+    escArmed,
+    runningEnterAction
   })
   const primaryLabel = primaryAction.kind === 'stop'
     ? (cancellingForCurrentSession ? '正在停止' : runtimeRunning ? '中断生成' : '正在启动')
@@ -768,7 +779,11 @@ export const ChatPanel: React.FC = () => {
 
   const queueSubmitting = useRef<string | null>(null)
 
-  const handleSend = async () => {
+  const handleSend = async (alternate = false) => {
+    if (useChatStore.getState().branchForkInProgress) {
+      showToast('正在切换对话分支，请稍后再试')
+      return
+    }
     if (!inputVal.trim() && imageAttachments.length === 0) return
     if (!modelConfig) {
       showToast('请先在设置中配置 LLM 服务商与模型！', 'warning')
@@ -806,22 +821,15 @@ export const ChatPanel: React.FC = () => {
     // 用户主动发送：无论之前是否上滚离开底部，都恢复跟随，让用户看到自己刚发的消息。
     autoScrollModeRef.current = 'stream'
 
-    // askQuestion 面板仍开着时用户发了新消息：先 dismiss 当前提问（resolve 空 answers），
-    // 让旧轮次能正常走到 message_end。否则新消息只会进 steering 队列，而旧轮次被
-    // 未 resolve 的 askQuestion 阻塞、永不到达 message_end → 互等死锁。
-    await preSendGate({ hasPendingAskQuestion: !!pendingAskQuestion, dismissAskQuestion })
-
-    // 提问答复可能已经使旧 run 进入终态，发送前重新读取权威快照。
     const latestSendState = useChatStore.getState()
-    if (latestSendState.currentSessionId !== sendingSessionId) return
     const stillGenerating = selectSessionIsRunning(useRunStore.getState(), sendingSessionId) || latestSendState.sendInFlight
+    const mode = alternate ? (runningEnterAction === 'steer' ? 'queue' : 'steer') : runningEnterAction
 
-    // Steering Queue：Agent 正在运行时，新消息进入挂起队列，turn boundary 自动 dispatch
     if (stillGenerating && sendingSessionId) {
       if (queueSubmitting.current === sendingSessionId) return
       queueSubmitting.current = sendingSessionId
       try {
-        await enqueueFollowUp(sendingSessionId, text, images)
+        await submitQueuedInput(sendingSessionId, text, mode, images)
         // 草稿写入按 sessionId 绑定，切走后也要清掉已确认入队的那一份。
         setInputVal(current => current === inputVal ? '' : current)
         setImageAttachments(current => current === images ? [] : current)
@@ -836,10 +844,16 @@ export const ChatPanel: React.FC = () => {
       return
     }
 
-    // 旧轮次已结束（dismiss 后 message_end 先到）：直接发送，避免消息滞留队列。
-    // sendMessage 返回 false 表示被守卫拦截（如分叉准备窗口、缺工作区），
-    // 此时必须保留草稿，不能让用户刚输入的内容凭空消失。
-    await sendMessage(text, images, { onAccepted: clearAcceptedDraft, onRejected: restoreRejectedDraft })
+    await sendMessage(text, images, { mode, onAccepted: clearAcceptedDraft, onRejected: restoreRejectedDraft })
+  }
+
+  const editQueueItem = (item: InputQueueItemView) => {
+    setInputVal(current => [current, item.content].filter(Boolean).join('\n\n'))
+    setImageAttachments(current => [
+      ...current,
+      ...(item.imageRefs ?? []).map(ref => ({ ...ref, id: crypto.randomUUID(), size: 0 }))
+    ])
+    if (useChatStore.getState().currentSessionId === currentSessionId) composerInputHandleRef.current?.focus()
   }
 
   /**
@@ -857,7 +871,7 @@ export const ChatPanel: React.FC = () => {
     }
     e.preventDefault()
     if (primaryAction.kind === 'resume') void handleResume()
-    else if (primaryAction.kind === 'send' && !primaryAction.disabled) void handleSend()
+    else if (primaryAction.kind === 'send' && !primaryAction.disabled) void handleSend(e.ctrlKey || e.metaKey)
   }
 
   // ── 图片上传交互 ─────────────────────────────────────────
@@ -1173,9 +1187,10 @@ export const ChatPanel: React.FC = () => {
             {/* Agent 恢复 / Hook 状态条：贴近输入框，对齐主流 Agent IDE 的 composer 状态区 */}
             <RecoveryBanner messageId={currentGeneratingMessageId} />
 
-          {currentSessionId && currentSession?.kind === 'primary' && (
-            <SteeringQueuePanel key={currentSessionId} sessionId={currentSessionId} running={isGenerating || cancellingForCurrentSession} />
-          )}
+            {currentSessionId && currentSession?.kind === 'primary' && currentMode !== 'learn' && (
+              <InputQueuePanel key={currentSessionId} sessionId={currentSessionId} running={isGenerating}
+                blocked={cancellingForCurrentSession} waitingFor={waitingForSubagent} onEdit={editQueueItem} />
+            )}
 
             {isEmptyState && <WelcomeHero hasDraft={Boolean(inputVal.trim())} />}
 

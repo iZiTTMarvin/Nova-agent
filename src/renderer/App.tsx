@@ -154,6 +154,11 @@ function App(): React.ReactNode {
     }))
 
     // 监听：Agent 流式工具调用开始（low-freq 元数据，直接 store）
+    const unsubUserSteering = window.api.on('agent:user-steering', gateAgentEvent('user-steering', data => {
+      buffer.flushNow()
+      useChatStore.getState().handleUserSteering(data)
+    }))
+
     const unsubToolCallStart = window.api.on('agent:tool-call-start', gateAgentEvent('tool-call-start', (data) => {
       // 与 tool-call 最终事件同理：text_delta 走 16ms 缓冲而 start 直达 store。
       // 若不先 flush，本应落在 tool 块之前的正文会被追加到 tool 之后的 text 块，
@@ -282,6 +287,7 @@ function App(): React.ReactNode {
       unsubMessageStart()
       unsubThinkingDelta()
       unsubTextDelta()
+      unsubUserSteering()
       unsubToolCallStart()
       unsubToolCallDelta()
       unsubToolCall()

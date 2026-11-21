@@ -2,6 +2,10 @@ import type { AgentLoop } from '../../../runtime/agent'
 import type { SubagentDeliveryCoordinator } from '../../../runtime/subagents'
 import { persistRuntimeInputFact } from '../events'
 import { isRetryableRunFailure } from '../../../shared/run/canResume'
+import { RuntimeInputHub } from '../../../runtime/agent/turn/RuntimeInputHub'
+import { getSessionInputQueue } from '../../services/SessionInputQueueHost'
+import { getRunCoordinator } from '../../services/RunCoordinatorHost'
+import { flushMainDeltaCoalescer } from '../events/mainDeltaCoalescer'
 import type { RunSnapshot } from '../../../shared/run/types'
 import type { RuntimeInputBlock } from '../../../shared/session/types'
 import type { SubagentLifecycleCoordinator } from '../../../runtime/subagents'
@@ -78,31 +82,50 @@ export function attachTurnInputReceiver(
   context: Omit<Parameters<typeof persistRuntimeInputFact>[1], 'runId' | 'executionGeneration'> & {
     sessionId: string
     getRunRefs: () => { runId: string; executionGeneration: number }
-  }
+  },
+  resolveImageUrl?: (url: string) => string
 ): void {
   if (inputs.some(input => input.inputKind === 'interrupted_subagents')) {
     loop.requireToolsForTurn(['task_followup'])
   }
   const { sessionId, getRunRefs, ...eventContext } = context
-  const persist = (messageId: string, input: RuntimeInputBlock) =>
-    persistRuntimeInputFact({ messageId, input }, { ...eventContext, ...getRunRefs() })
+  const persist = (messageId: string, input: RuntimeInputBlock) => {
+    const receipt = persistRuntimeInputFact({ messageId, input }, { ...eventContext, ...getRunRefs() })
+    if (receipt.status === 'committed' && input.inputKind === 'user_steering') {
+      const window = context.getMainWindow()
+      if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+        try {
+          flushMainDeltaCoalescer(window)
+          window.webContents.send('agent:user-steering', { messageId, sessionId, block: input })
+        } catch (error) {
+          console.error('[RuntimeInput] 广播已接纳的引导失败:', error)
+        }
+      }
+    }
+    return receipt
+  }
   const receiver = delivery.createActiveTurnReceiver({
     sessionId,
     runId: () => getRunRefs().runId,
     persistence: { persist }
   })
-  let remainingInputs = inputs
-  loop.setRuntimeInputReceiver(async input => {
-    const recovered = remainingInputs.map(block => {
-      persist(input.messageId, block)
-      return {
-        role: 'user' as const,
-        content: block.content,
-        contextInstruction: true,
-        origin: { messageId: input.messageId, step: 0, runtimeInputId: block.entryId }
+  loop.setRuntimeInputReceiver(new RuntimeInputHub(getSessionInputQueue()).createReceiver({
+    sessionId,
+    isExecutionCurrent: () => {
+      const { runId, executionGeneration } = getRunRefs()
+      const coord = getRunCoordinator()
+      return coord.isExecutionCurrent(runId, executionGeneration) && coord.getSnapshot(runId)?.status !== 'cancelling'
+    },
+    persistence: {
+      persist,
+      nextOrder: ({ messageId, afterStep }) => {
+        const draft = getRunCoordinator().getSnapshot(getRunRefs().runId)?.turnDraft
+        if (draft?.messageId !== messageId) return 0
+        return draft.blocks.reduce((order, block) => block.type === 'runtime_input' && block.afterStep === afterStep
+          ? Math.max(order, block.order + 1) : order, 0)
       }
-    })
-    remainingInputs = []
-    return [...recovered, ...await receiver.receive(input)]
-  })
+    },
+    sources: { recovery: inputs, notifications: receiver.receive },
+    resolveImageUrl
+  }))
 }

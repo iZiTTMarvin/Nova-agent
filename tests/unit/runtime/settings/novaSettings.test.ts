@@ -133,6 +133,16 @@ describe('novaSettings', () => {
     expect(loadNovaSettings().pilotSkillIds).toEqual([globalA])
   })
 
+  it('旧设置默认同轮引导，排队偏好可保存且损坏值回退', () => {
+    const file = join(mockHome, '.nova', 'settings.json')
+    writeFileSync(file, '{}', 'utf8')
+    expect(loadNovaSettings().runningEnterAction).toBe('steer')
+    saveNovaSettings({ runningEnterAction: 'queue' })
+    expect(loadNovaSettings().runningEnterAction).toBe('queue')
+    writeFileSync(file, JSON.stringify({ runningEnterAction: 'invalid' }), 'utf8')
+    expect(loadNovaSettings().runningEnterAction).toBe('steer')
+  })
+
   it('streamSmoothness 默认 smooth，合法值持久化，非法值拒绝且旧文件缺省回落', async () => {
     const { loadNovaSettings, saveNovaSettings, DEFAULT_NOVA_SETTINGS } = await import(
       '../../../../src/runtime/settings/novaSettings'

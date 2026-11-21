@@ -21,12 +21,11 @@ import type { ExtendedMessage } from '../../../src/renderer/stores/types'
  * ChatPanel 接线测试。
  *
  * MessageItem 侧 isPausedForInput 全部就绪，但 ChatPanel 渲染时漏传 →
- * 等待用户决策期间流式动画常驻循环不停 → 卡死。sendOrchestration.test.ts 只验证
- * preSendGate 逻辑，无法捕捉"接线是否真的传了 isPausedForInput"。本文件通过 mock
+ * 等待用户决策期间会暂停流式动画。本文件通过 mock
  * MessageItem 捕获其实际收到的 props，断言 pendingAskQuestion / pendingPermissionRequest
  * 真值性正确流向 isPausedForInput。
  *
- * 这是 MessageItem.test.ts（只测 areEqual）与 sendOrchestration.test.ts（只测 dismiss）之间的
+ * 这是 MessageItem.test.ts 与实际渲染之间的
  * 关键衔接测试，三者互补。
  */
 
@@ -62,7 +61,8 @@ vi.mock('../../../src/renderer/components/Icons', () => ({
 vi.mock('framer-motion', () => import('./_framerMotionMock'))
 
 function defaultInvokeMock(channel: string): unknown {
-  if (channel === 'steering-queue') return Promise.resolve([])
+  if (channel === 'input-queue:command') return Promise.resolve({ kind: 'view', view: { sessionId: 'sess_1', items: [], paused: null } })
+  if (channel === 'input-queue:submit') return Promise.resolve({ kind: 'queued' })
   if (channel === 'send-message') return { accepted: true }
   if (channel === 'settings:get') return { pilotEntryGuideDismissed: true }
   return undefined
@@ -693,9 +693,9 @@ sendInFlight: false})
     await act(async () => {
       editable.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
-    expect(mockInvoke).toHaveBeenCalledWith('steering-queue', {
-      sessionId: 'sess_1', action: 'enqueue', content: '页面标题叫小账本', images: []
-    })
+    expect(mockInvoke).toHaveBeenCalledWith('input-queue:submit', expect.objectContaining({
+      sessionId: 'sess_1', mode: 'steer', content: '页面标题叫小账本', images: []
+    }))
     expect(editable.textContent).not.toContain('页面标题叫小账本')
     renderer.unmount()
   })

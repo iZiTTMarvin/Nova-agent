@@ -32,6 +32,8 @@ export interface SettingsState {
   theme: SettingsTheme
   /** 流式输出节奏（smooth=打字机平滑 / instant=即时显示），持久化设置的 renderer 投影 */
   streamSmoothness: StreamSmoothness
+  runningEnterAction: NovaSettingsDto['runningEnterAction']
+  setRunningEnterAction: (value: NovaSettingsDto['runningEnterAction']) => void
   /** 普通模式领航推荐的持久化投影；null 表示尚未读取。 */
   pilotEntryGuideDismissed: boolean | null
   /** 当前会话的只读用量投影；切换后由持久化快照恢复。 */
@@ -135,6 +137,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   currentProject: null,
   currentMode: 'default',
   theme: (typeof localStorage !== 'undefined' && (localStorage.getItem('nova-settings-theme') as SettingsTheme)) || 'system',
+  runningEnterAction: 'steer',
+  setRunningEnterAction: runningEnterAction => set({ runningEnterAction }),
   streamSmoothness:
     typeof localStorage !== 'undefined' && localStorage.getItem('nova-settings-stream-smoothness') === 'instant'
       ? 'instant'
@@ -181,7 +185,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       try {
         localStorage.setItem('nova-settings-stream-smoothness', settings.streamSmoothness)
       } catch (_) {}
-      set({ streamSmoothness: settings.streamSmoothness })
+      set({ streamSmoothness: settings.streamSmoothness, runningEnterAction: settings.runningEnterAction })
     } catch (err) {
       console.error('读取流式节奏设置失败:', err)
     }

@@ -230,12 +230,13 @@ function buildTimelineUnits(
     }
 
     if (block.type === 'text' && !block.content.trim()) continue
+    if (block.type === 'runtime_input' && block.inputKind !== 'user_steering') continue
 
     timeline.push({
       kind: 'block',
       block,
       index,
-      display: index === answerIndex ? 'persistent' : 'process'
+      display: index === answerIndex || block.type === 'runtime_input' ? 'persistent' : 'process'
     })
     segmentEndBlockIndex.push(index)
   }

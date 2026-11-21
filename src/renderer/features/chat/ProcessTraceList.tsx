@@ -2,6 +2,9 @@
  * L3 过程轨迹列表：map ProcessSegment → ThinkingBlock / ToolTraceRow / 活动组（ToolCallGroup）等。
  */
 import React, { useCallback, useState } from 'react'
+import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat'
+import { Thumbnail } from '@astryxdesign/core/Thumbnail'
+import { MarkdownRenderer } from './MarkdownRenderer'
 import { ThinkingBlock } from './ThinkingBlock'
 import { StreamingTextBlock } from './StreamingTextBlock'
 import { InlineUiScopeProvider, useInlineUiHost } from '../inline-ui/InlineUiScope'
@@ -86,6 +89,25 @@ export const ProcessTraceList: React.FC<ProcessTraceListProps> = React.memo(func
       {segments.map((segment, idx) => {
         if (segment.kind === 'block') {
           const { block, index } = segment
+          if (block.type === 'runtime_input' && block.inputKind === 'user_steering') {
+            return (
+              <ChatMessage sender="user" key={block.submissionId} className="turn-steering-message">
+                <ChatMessageBubble variant="filled" className="chat-msg chat-msg--user">
+                  <div data-testid="user-steering-message">
+                    {block.content && <MarkdownRenderer content={block.content} />}
+                    {!!block.imageRefs?.length && (
+                      <div className="user-message-image-grid">
+                        {block.imageRefs.map(image => (
+                          <Thumbnail key={image.dataUrl} className="user-message-image-grid__item"
+                            src={image.dataUrl} alt={image.fileName} label={image.fileName} style={{ width: '100%' }} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </ChatMessageBubble>
+              </ChatMessage>
+            )
+          }
           if (block.type === 'thinking') {
             return renderThinking({ kind: 'block', block, index }, segmentKey(segment, idx))
           }

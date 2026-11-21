@@ -1500,64 +1500,48 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
    （bg-card / border-cream / shadow-card）；条目用发丝分隔线，
    移除按钮 hover/focus 才显现。turn boundary 自动 dispatch 时逐条消失。
 ────────────────────────────────────────────────────────── */
-.steering-queue {
-  margin: 0 0 8px 0;
-  padding: 6px 10px 4px;
+.input-queue {
+  display: grid;
+  width: 100%;
+  gap: 4px;
+  margin-bottom: 6px;
+  pointer-events: auto;
+  font-size: 12px;
+}
+
+.input-queue__steering,
+.input-queue__queued,
+.input-queue__status {
   border: 1px solid var(--border-cream);
   border-radius: 12px;
   background: var(--bg-card);
-  box-shadow: var(--shadow-card);
-  font-size: 12px;
-  color: var(--text-primary);
 }
 
-.steering-queue__header {
+.input-queue__steering {
+  border-radius: 18px;
+}
+
+.input-queue__steering,
+.input-queue__queued {
+  max-block-size: min(35vh, 220px);
+  overflow-y: auto;
+}
+
+.input-queue__row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 2px 4px 6px;
+  gap: 4px;
+  min-height: 32px;
+  padding: 2px 8px;
 }
 
-.steering-queue__title {
-  font-weight: 500;
-  color: var(--text-secondary);
-  font-size: 12px;
-  letter-spacing: 0.02em;
-}
-
-.steering-queue__hint {
-  flex: 1;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.steering-queue__list {
-  display: flex;
-  flex-direction: column;
+.input-queue__entry + .input-queue__entry {
   border-top: 1px solid var(--border-cream);
 }
 
-.steering-queue__item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 4px;
-  border-radius: 6px;
-}
-
-.steering-queue__entry + .steering-queue__entry {
-  border-top: 1px solid var(--border-cream);
-}
-
-.steering-queue__index {
-  min-width: 14px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
-  text-align: right;
-}
-
-.steering-queue__text {
+.input-queue__text,
+.input-queue__expand {
+  min-width: 0;
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1565,38 +1549,51 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
   color: var(--text-primary);
 }
 
-.steering-queue__remove {
-  width: 24px;
-  height: 24px;
+.input-queue__expand {
   display: flex;
   align-items: center;
-  justify-content: center;
-  border: none;
+  gap: 6px;
+  text-align: left;
   background: transparent;
-  color: var(--text-muted);
-  border-radius: 4px;
+  border: 0;
+  padding: 0;
   cursor: pointer;
-  font-size: 14px;
-  line-height: 1;
-  opacity: 0;
-  transition: opacity 120ms ease;
 }
 
-.steering-queue__item:hover .steering-queue__remove,
-.steering-queue__item:focus-within .steering-queue__remove {
-  opacity: 1;
-}
-
-.steering-queue__remove:hover {
+.input-queue__count {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 9px;
+  color: var(--text-secondary);
   background: var(--surface-hover);
-  color: var(--color-error);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .steering-queue__remove {
-    transition: none;
+.input-queue__note {
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.input-queue__queued > .input-queue__note,
+.input-queue [role="alert"] {
+  padding: 4px 8px;
+}
+
+.turn-steering-message {
+  margin-block: 6px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .input-queue__steering,
+  .turn-steering-message {
+    animation: input-queue-appear 150ms ease-out both;
   }
 }
+
+@keyframes input-queue-appear {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
 
 
 /* ──────────────────────────────────────────────────────────
@@ -1843,21 +1840,4 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
   outline: 2px solid var(--color-brand);
   outline-offset: 2px;
   border-radius: 999px;
-}
-
-.steering-queue__editor {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: end;
-  gap: 8px;
-  padding: 4px 8px 8px;
-}
-
-.steering-queue__entry > [role="alert"] {
-  margin: 2px 8px 8px;
-  white-space: normal;
-}
-
-.steering-queue__attachments {
-  color: var(--text-muted);
 }

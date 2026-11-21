@@ -246,6 +246,7 @@ vi.mock('../../../src/main/services/SkillServiceHost', () => ({
 }))
 
 const sessionStore = {
+  getControlIntent: vi.fn(() => null),
   isDraft: () => false,
   load: vi.fn(() => ({
     id: 'sess-1',
@@ -275,7 +276,7 @@ import {
   sendAgentMessage,
   disposeIdleLoopForSession
 } from '../../../src/main/agent/turn/AgentTurnService'
-import { resetSteeringQueueForTests } from '../../../src/main/agent/turn/SteeringQueue'
+import { resetLearningHandoffsForTests } from '../../../src/main/agent/turn/LearningHandoffQueue'
 import { dismissInteractionsForRuns } from '../../../src/main/agent/interaction/AgentInteractionController'
 
 const deps = {
@@ -298,7 +299,7 @@ beforeEach(() => {
   coordinator.getSnapshotForSession.mockReturnValue(null)
   deliveryCoordinator.admitIdleRelay.mockReturnValue(null)
   deliveryCoordinator.listSessionsAwaitingRelay.mockReturnValue([])
-  resetSteeringQueueForTests()
+  resetLearningHandoffsForTests()
 })
 
 describe('idle loop 接替', () => {

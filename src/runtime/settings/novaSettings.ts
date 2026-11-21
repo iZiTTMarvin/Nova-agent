@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, readFileSync } from 'fs'
 import { isAbsolute, join } from 'path'
 import { homedir } from 'os'
 import { atomicWriteFileSync } from '../storage/atomicFile'
+import { isInputQueueMode } from '../../shared/session/inputQueue'
 import type { Mode, PermissionMode } from '../../shared/session/types'
 import type { NovaSettingsDto } from '../../shared/settings/types'
 import type { ThirdPartySkillSources } from '../../shared/skills/types'
@@ -29,6 +30,7 @@ const CURRENT_SETTINGS_VERSION = 4
 export const DEFAULT_NOVA_SETTINGS: NovaSettings = {
   thirdPartySkillSources: { agents: false, claude: false },
   defaultMode: 'default',
+  runningEnterAction: 'steer',
   pilotSkillIds: [],
   pilotSkillGuideSeen: false,
   pilotEntryGuideDismissed: false,
@@ -117,6 +119,11 @@ function migrateAndFill(raw: unknown): NovaSettings {
     result.defaultPermissionMode = 'auto'
   } else if (migratedAutoMode) {
     result.defaultPermissionMode = 'auto'
+  }
+  if (isInputQueueMode(obj.runningEnterAction)) {
+    result.runningEnterAction = obj.runningEnterAction
+  } else if (obj.runningEnterAction !== undefined) {
+    console.warn('[novaSettings] runningEnterAction 无效，使用默认值')
   }
   if (typeof obj.defaultShell === 'string') {
     result.defaultShell = obj.defaultShell
@@ -255,6 +262,9 @@ function validatePatch(patch: Partial<NovaSettings>): string[] {
     if (!value || typeof value.agents !== 'boolean' || typeof value.claude !== 'boolean') {
       errors.push('thirdPartySkillSources 必须包含布尔值 agents 与 claude')
     }
+  }
+  if (patch.runningEnterAction !== undefined && !isInputQueueMode(patch.runningEnterAction)) {
+    errors.push('runningEnterAction 必须是 steer 或 queue')
   }
   if ('defaultMode' in patch && patch.defaultMode !== undefined) {
     if (!['plan', 'default', 'pilot'].includes(patch.defaultMode)) {

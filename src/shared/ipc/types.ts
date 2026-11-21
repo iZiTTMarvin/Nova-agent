@@ -149,6 +149,8 @@ import {
 } from './channels'
 import type { SubagentActivityProjection } from '../subagents'
 import type { NativeCommandCompletion, NativeCommandRejection } from '../commands'
+import type { InputQueueItemView, InputQueueMode, SessionInputQueueView } from '../session/inputQueue'
+import type { INPUT_QUEUE_SUBMIT, INPUT_QUEUE_COMMAND, INPUT_QUEUE_CHANGED } from './channels'
 
 /**
  * 渲染端恢复状态（runtime RecoveryState 的 UI 子集）。
@@ -166,24 +168,34 @@ export type UserMessageSubmission = {
   sessionId: string
   content: string
   userMessageId?: string
+  mode?: InputQueueMode
   images?: Array<{ fileName: string; data: string; mimeType: string }>
   branch?: { kind: 'edit' | 'regenerate'; messageId: string }
 }
 
-export type SteeringQueueItem = {
-  id: string
-  content: string
-  imageNames: string[]
-  sending: boolean
-  error?: string
+export type InputQueueSubmission = Pick<UserMessageSubmission, 'sessionId' | 'content' | 'images'> & {
+  submissionId: string
+  mode: InputQueueMode
+  expectedRunId?: string
+  expectedGeneration?: number
 }
 
-export type SteeringQueueCommand = { sessionId: string } & (
-  | { action: 'list' | 'send' }
-  | { action: 'enqueue'; content: string; images?: UserMessageSubmission['images'] }
-  | { action: 'edit'; id: string; content: string }
-  | { action: 'remove'; id: string }
+export type InputQueueCommand = { sessionId: string } & (
+  | { action: 'list' | 'resume_paused' | 'clear' }
+  | { action: 'set_mode'; id: string; mode: InputQueueMode }
+  | { action: 'take_for_edit' | 'remove'; id: string }
+  | { action: 'reorder'; id: string; beforeId: string | null }
 )
+
+export type InputQueueSubmitResult =
+  | { kind: 'started' | 'consumed' }
+  | { kind: 'queued'; item: InputQueueItemView }
+  | { kind: 'rejected'; message: string }
+
+export type InputQueueCommandResult =
+  | { kind: 'view'; view: SessionInputQueueView }
+  | { kind: 'edit'; item: InputQueueItemView }
+  | { kind: 'rejected'; code: 'already_consumed' }
 
 export interface IpcCommands {
   ping: {
@@ -264,10 +276,12 @@ export interface IpcCommands {
      * renderer 回滚乐观消息、恢复草稿并展示 rejection。
      */
     result:
-      | { accepted: true; completion?: NativeCommandCompletion }
+      | { accepted: true; completion?: NativeCommandCompletion; queued?: true }
       | { accepted: false; rejection: SkillSlashRejection | NativeCommandRejection }
+      | { accepted: false; queueError: string }
   }
-  'steering-queue': { params: SteeringQueueCommand; result: SteeringQueueItem[] }
+  [INPUT_QUEUE_SUBMIT]: { params: InputQueueSubmission; result: InputQueueSubmitResult }
+  [INPUT_QUEUE_COMMAND]: { params: InputQueueCommand; result: InputQueueCommandResult }
   'cancel-execution': {
     /** 精确取消指定 run tree；缺少身份时拒绝，不推断当前执行。 */
     params: { runId: string }
@@ -813,9 +827,14 @@ export interface AgentToolProcessHandle {
 }
 
 export interface IpcEvents {
-  'steering-queue:changed': { sessionId: string; items: SteeringQueueItem[] }
+  [INPUT_QUEUE_CHANGED]: SessionInputQueueView
   'agent:message-start': {
     messageId: string
+  }
+  'agent:user-steering': {
+    messageId: string
+    sessionId: string
+    block: Extract<import('../session/types').RuntimeInputBlock, { inputKind: 'user_steering' }>
   }
   'agent:text-delta': {
     messageId: string

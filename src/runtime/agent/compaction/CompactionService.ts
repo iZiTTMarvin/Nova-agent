@@ -685,7 +685,7 @@ export class CompactionService {
       ...projectedOld
     ]
     const sourceMessages = parts.oldMessages.map(message => {
-      const raw = message.role === 'user' && !message.contextInstruction && message.origin
+      const raw = message.role === 'user' && !message.contextInstruction && message.origin && !message.origin.runtimeInputId
         ? archivedUsers.get(message.origin.messageId)
         : undefined
       return raw ? { ...message, content: extractTextFromSerializableContent(raw.content) } : message

@@ -10,7 +10,8 @@ import {
   setDefaultLearningProgress,
   type LearningProgress
 } from '../../../../src/runtime/learning/progress/LearningProgress'
-import { sendAgentMessage, fromSteeringMessage } from '../../../../src/main/agent/turn/AgentTurnService'
+import { sendAgentMessage } from '../../../../src/main/agent/turn/AgentTurnService'
+import { enqueueLearningHandoff, takeLearningHandoff } from '../../../../src/main/agent/turn/LearningHandoffQueue'
 import { isToolVisibleInMode } from '../../../../src/shared/session/toolVisibility'
 import { createLearningAssessTool } from '../../../../src/runtime/tools/learning_assess'
 import { createReadState } from '../../../../src/runtime/tools/editTool'
@@ -101,23 +102,17 @@ describe('learn 会话入口与工具门禁', () => {
   })
 
   it('学习交接出队后仍是受信任投递，展示短句与模型指令各自还原', () => {
-    const restored = fromSteeringMessage({
-      sessionId: 'sess',
-      content: '给点提示',
+    const trustedLearningDelivery = {
       userMessageId: 'msg-1',
-      learningHandoff: { kind: 'delivery', commandId: 'cmd-1', modelInput: '[学习提示] 读 learning_context', snapshotHash: null }
-    })
-    expect('content' in restored).toBe(false)
-    expect('trustedLearningDelivery' in restored).toBe(true)
-    if ('trustedLearningDelivery' in restored) {
-      expect(restored.trustedLearningDelivery).toEqual({
-        userMessageId: 'msg-1',
-        commandId: 'cmd-1',
-        displayText: '给点提示',
-        modelInput: '[学习提示] 读 learning_context',
-        snapshotHash: null
-      })
+      commandId: 'cmd-1',
+      displayText: '给点提示',
+      modelInput: '[学习提示] 读 learning_context',
+      snapshotHash: null
     }
+    enqueueLearningHandoff({ sessionId: 'sess', trustedLearningDelivery })
+    expect(takeLearningHandoff('sess')).toEqual({ sessionId: 'sess', trustedLearningDelivery })
+    expect(takeLearningHandoff('sess')).toBeUndefined()
+
   })
 
   it('同时带公开正文和受信任字段时不能启动 learn turn', async () => {

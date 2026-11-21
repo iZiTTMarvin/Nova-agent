@@ -17,7 +17,8 @@ import {
   dismissPendingAskQuestionsForRun
 } from './askQuestionWaiters'
 import { planReviewWaiters } from './planReviewWaiters'
-import { cancelInternalSteeringMessages } from '../turn/SteeringQueue'
+import { clearLearningHandoffs } from '../turn/LearningHandoffQueue'
+import { pauseSessionInputQueue } from '../../services/SessionInputQueueHost'
 import { getSubagentLifecycleCoordinator } from '../../services/SubagentLifecycleHost'
 
 /** 校验 IPC 请求指向的 durable interaction，返回不匹配原因。 */
@@ -116,7 +117,8 @@ export function dismissInteractionsForRuns(targetRunIds: readonly string[]): voi
       generation === target.executionGeneration
     ) {
       disposeIdleLoopForSession(target.sessionId)
-      cancelInternalSteeringMessages(target.sessionId)
+      clearLearningHandoffs(target.sessionId)
+      pauseSessionInputQueue(target.sessionId, 'user_stopped')
     }
     markActiveStreamsCancelled(targetRunId)
     dismissPendingAskQuestionsForRun(targetRunId, generation)

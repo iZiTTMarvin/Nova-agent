@@ -227,10 +227,8 @@ import {
 import { SkillRegistry } from '../../../src/runtime/skills/SkillRegistry'
 import { createSkillId } from '../../../src/shared/skills/identity'
 import { loadNovaSettings } from '../../../src/runtime/settings/novaSettings'
-import {
-  hasSteeringMessage,
-  resetSteeringQueueForTests
-} from '../../../src/main/agent/turn/SteeringQueue'
+import { resetLearningHandoffsForTests } from '../../../src/main/agent/turn/LearningHandoffQueue'
+import { getSessionInputQueue } from '../../../src/main/services/SessionInputQueueHost'
 
 const roots: string[] = []
 
@@ -276,6 +274,7 @@ function makeSession(
 }
 
 const sessionStore = {
+  getControlIntent: vi.fn(() => null),
   isDraft: () => false,
   load: vi.fn(() => makeSession()),
   loadMetadata: vi.fn(() => makeSession()),
@@ -302,7 +301,7 @@ beforeEach(() => {
   eventPipeline.listeners.length = 0
   registryHolder.current = null
   preparedRuntimeInputs.length = 0
-  resetSteeringQueueForTests()
+  resetLearningHandoffsForTests()
   turnGate.inProgress = false
   defaultSnapshot.status = 'running'
   codeGraphHost.getQueryPort.mockReturnValue(codeGraphHost.port)
@@ -628,7 +627,7 @@ describe('sendAgentMessage 内部接力入场', () => {
     const result = await sendAgentMessage({ sessionId: 'sess-1', internalRelay: { relayRunId } }, deps)
 
     expect(result).toEqual({ accepted: true })
-    expect(hasSteeringMessage('sess-1')).toBe(false)
+    expect(getSessionInputQueue().list('sess-1')).toEqual([])
     expect(snapshotTable.entries.get(relayRunId).status).toBe('queued')
     expect(stubAgentLoop.sendMessage).not.toHaveBeenCalled()
   })

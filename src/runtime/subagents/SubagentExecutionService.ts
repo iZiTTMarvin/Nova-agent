@@ -62,6 +62,7 @@ import {
   SubagentScheduleRejectedError,
   type SubagentScheduler
 } from './SubagentScheduler'
+import type { RuntimeInputSteerPort } from '../agent/turn/RuntimeInputSteerPort'
 
 export interface PrepareSubagentTurnInput {
   readonly profile: SubagentProfileSnapshot
@@ -72,6 +73,8 @@ export interface PrepareSubagentTurnInput {
   readonly childSession: SubagentSessionData
   readonly parentRunId: string
   readonly rootRunId: string
+  readonly runRefs: Readonly<AgentTurnRunRefs>
+  readonly continuation?: SubagentEventContext['continuation']
 }
 
 /**
@@ -108,6 +111,7 @@ export interface SubagentExecutionServiceDeps {
   readonly turnExecutor: AgentTurnExecutor
   readonly loadProfile: (profileId: string) => unknown
   readonly prepareTurn: (input: PrepareSubagentTurnInput) => PreparedSubagentTurn
+  readonly steerRuntimeInput?: RuntimeInputSteerPort
   /** 派生前校验 registry 并为新 child 解析、冻结 header；不得返回凭据。 */
   readonly resolveExecutionTarget: (
     input:
@@ -932,6 +936,18 @@ export class SubagentExecutionService implements SpawnSubagentPort {
   ): Promise<SubagentExecutionResult> {
     const isBackground = isDetachedSubagentDispatch(plan.dispatch)
     const abortSignal = isBackground ? undefined : context.abortSignal
+    const runRefs: AgentTurnRunRefs = {
+      runId: identity.spawnRunId,
+      resourceOwnerRunId: isBackground ? identity.spawnRunId : rootRunId,
+      executionGeneration: 0
+    }
+
+    const recoverySnapshots = [resumeSource, recoverySnapshot].filter((run): run is RunSnapshot => !!run)
+    const task = plan.recoveryNote ? `${plan.task}\n用户补充：${plan.recoveryNote}` : plan.task
+    const executionTask = recoverySnapshots.length ? buildRecoveryTask(task, recoverySnapshots) : task
+    const continuation = plan.dispatch?.callKind === 'direct_resume' && resumeSource && childSession.currentLeafId
+      ? { parentMessageId: childSession.currentLeafId, source: resumeSource, content: executionTask }
+      : undefined
 
     let prepared: PreparedSubagentTurn
     try {
@@ -952,7 +968,9 @@ export class SubagentExecutionService implements SpawnSubagentPort {
         ...(context.invocationRef ? { invocationRef: context.invocationRef } : {}),
         childSession,
         parentRunId: plan.parentRunId,
-        rootRunId
+        rootRunId,
+        runRefs,
+        continuation
       })
     } catch (error) {
       this.commitWithoutExecution(
@@ -965,11 +983,6 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       return this.projectResult(childSession, identity.spawnRunId, 'host')
     }
 
-    const runRefs: AgentTurnRunRefs = {
-      runId: identity.spawnRunId,
-      resourceOwnerRunId: isBackground ? identity.spawnRunId : rootRunId,
-      executionGeneration: 0
-    }
     const executionUserMessage = [...getSessionActiveMessages(childSession)]
       .reverse()
       .find(message =>
@@ -979,12 +992,6 @@ export class SubagentExecutionService implements SpawnSubagentPort {
     if (!executionUserMessage) {
       throw new Error(`子代理执行任务缺少持久化用户消息: ${childSession.id}`)
     }
-    const recoverySnapshots = [resumeSource, recoverySnapshot].filter((run): run is RunSnapshot => !!run)
-    const task = plan.recoveryNote ? `${plan.task}\n用户补充：${plan.recoveryNote}` : plan.task
-    const executionTask = recoverySnapshots.length ? buildRecoveryTask(task, recoverySnapshots) : task
-    const continuation = plan.dispatch?.callKind === 'direct_resume' && resumeSource && childSession.currentLeafId
-      ? { parentMessageId: childSession.currentLeafId, source: resumeSource, content: executionTask }
-      : undefined
     const eventContext = (): SubagentEventContext => ({
       ...runRefs,
       parentRunId: plan.parentRunId,

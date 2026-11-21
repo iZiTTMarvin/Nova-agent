@@ -12,6 +12,9 @@ export const DEV_MAIN_LOOP_LAG_RESET = 'dev:main-loop-lag-reset' as const
 export const RESUME_TURN = 'resume-turn' as const
 export const SUBAGENT_INTERACT = 'subagent:interact' as const
 export const SEND_MESSAGE = 'send-message' as const
+export const INPUT_QUEUE_SUBMIT = 'input-queue:submit' as const
+export const INPUT_QUEUE_COMMAND = 'input-queue:command' as const
+export const INPUT_QUEUE_CHANGED = 'input-queue:changed' as const
 /** Skill 管理 IPC（renderer → main） */
 export const SKILL_LIST = 'skill:list' as const
 export const SKILL_GET = 'skill:get' as const

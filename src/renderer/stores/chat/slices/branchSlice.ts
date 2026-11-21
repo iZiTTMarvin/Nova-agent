@@ -27,7 +27,7 @@ export const createBranchSlice: ChatSliceCreator<BranchSliceState> = (set, get) 
     }))
     try {
       const result = await window.api.invoke('send-message', { sessionId, branch, content })
-      if (!result.accepted) throw new Error(slashRejectionText(result.rejection))
+      if (!result.accepted) throw new Error('queueError' in result ? result.queueError : slashRejectionText(result.rejection))
       return true
     } catch (error) {
       if (isCurrent()) set(state => setRollbackErrorPatch(state, branch.messageId, error instanceof Error ? error.message : String(error)))

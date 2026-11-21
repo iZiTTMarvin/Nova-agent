@@ -11,7 +11,8 @@ describe('输入区主按钮', () => {
   it.each([
     [{}, { kind: 'send', disabled: true }],
     [{ hasContent: true }, { kind: 'send', disabled: false, submitMode: 'normal' }],
-    [{ hasContent: true, running: true }, { kind: 'send', disabled: false, submitMode: 'queue' }],
+    [{ hasContent: true, running: true }, { kind: 'send', disabled: false, submitMode: 'steer' }],
+    [{ hasContent: true, running: true, runningEnterAction: 'queue' as const }, { kind: 'send', disabled: false, submitMode: 'queue' }],
     [{ running: true, escArmed: true }, { kind: 'stop', disabled: false, showEscHint: true }],
     [{ starting: true }, { kind: 'stop', loading: true }],
     [{ stopping: true }, { kind: 'stop', disabled: true, loading: true }],

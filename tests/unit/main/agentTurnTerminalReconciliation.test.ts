@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll } from 'vitest'
 /**
  * AgentTurnService 终态对账行为级测试。
  * 真实执行 sendAgentMessage，用 stub AgentLoop 返回结构化 outcome，
@@ -167,11 +171,8 @@ import {
   sendAgentMessage,
   configureIdleRelay
 } from '../../../src/main/agent/turn/AgentTurnService'
-import {
-  enqueueSteeringMessage,
-  hasSteeringMessage,
-  resetSteeringQueueForTests
-} from '../../../src/main/agent/turn/SteeringQueue'
+import { resetLearningHandoffsForTests } from '../../../src/main/agent/turn/LearningHandoffQueue'
+import { getSessionInputQueue } from '../../../src/main/services/SessionInputQueueHost'
 
 function makeSession(mode: 'default' | 'pilot' = 'default') {
   return {
@@ -188,6 +189,7 @@ function makeSession(mode: 'default' | 'pilot' = 'default') {
 }
 
 const sessionStore = {
+  getControlIntent: vi.fn(() => null),
   isDraft: () => false,
   load: vi.fn(() => makeSession()),
   save: vi.fn(),
@@ -206,8 +208,11 @@ const deps = {
   getImageStore: () => ({ read: vi.fn() } as any)
 }
 
+const sessionsDir = mkdtempSync(join(tmpdir(), 'nova-input-terminal-'))
+afterAll(() => rmSync(sessionsDir, { recursive: true, force: true }))
 beforeEach(() => {
   vi.clearAllMocks()
+  sessionStore.getSessionsDir.mockReturnValue(sessionsDir)
   snapHolder.current = {
     runId: 'run-agent', kind: 'agent', status: 'running',
     sessionId: 'sess-1', workspaceId: '/tmp/ws'
@@ -220,7 +225,7 @@ beforeEach(() => {
   stubAgentLoop.sendMessage.mockResolvedValue({ status: 'completed' })
   deliveryCoordinator.admitIdleRelay.mockReturnValue(null)
   deliveryCoordinator.listSessionsAwaitingRelay.mockReturnValue([])
-  resetSteeringQueueForTests()
+  resetLearningHandoffsForTests()
 })
 
 describe('agent/pilot run 按 outcome 提交终态', () => {
@@ -362,6 +367,22 @@ describe('空闲接力在 turn 正常收敛后才接管', () => {
     expect(deliveryCoordinator.admitIdleRelay).not.toHaveBeenCalled()
   })
 
+  it('轮次失败会暂停队列，保留两种输入且不自动出队', async () => {
+    const queue = getSessionInputQueue()
+    const sessionId = 'sess-1'
+    queue.submit({ sessionId, content: '下一轮', submissionId: 'queued', mode: 'queue' })
+    queue.submit({ sessionId, content: '同轮补充', submissionId: 'steered', mode: 'steer' })
+    snapHolder.current = { ...snapHolder.current!, status: 'failed' }
+    stubAgentLoop.sendMessage.mockResolvedValue({ status: 'failed', error: 'provider error' })
+    await sendAgentMessage({ sessionId, content: '初始消息' }, deps)
+    expect(queue.view(sessionId)).toMatchObject({
+      paused: { reason: 'run_failed' },
+      items: [{ mode: 'queue', status: 'pending' }, { mode: 'steer', status: 'pending' }]
+    })
+    expect(stubAgentLoop.sendMessage).toHaveBeenCalledTimes(1)
+    queue.clear(sessionId)
+  })
+
   it('同会话排队的用户消息优先：当前 turn 不抢先接纳接力', async () => {
     admitRelay()
     configureIdleRelay(deps)
@@ -369,7 +390,7 @@ describe('空闲接力在 turn 正常收敛后才接管', () => {
       runId: 'run-agent', kind: 'agent', status: 'completed',
       sessionId: 'sess-1', workspaceId: '/tmp/ws'
     }
-    enqueueSteeringMessage(sessionId, { sessionId, content: '排队消息' })
+    getSessionInputQueue().submit({ sessionId, content: '排队消息', submissionId: 'followup', mode: 'queue' })
 
     await sendAgentMessage({ sessionId, content: '你好' }, deps)
     await vi.waitFor(() =>
@@ -377,7 +398,7 @@ describe('空闲接力在 turn 正常收敛后才接管', () => {
     )
 
     // 排队消息先出队执行：接纳发生在那之后，当前 turn 没有抢先接力
-    expect(hasSteeringMessage(sessionId)).toBe(false)
+    expect(getSessionInputQueue().list(sessionId)).toEqual([])
     const sendOrders = stubAgentLoop.sendMessage.mock.invocationCallOrder
     expect(sendOrders.length).toBeGreaterThanOrEqual(2)
     expect(deliveryCoordinator.admitIdleRelay.mock.invocationCallOrder[0])

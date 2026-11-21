@@ -3,7 +3,7 @@
  * 这里的 submitVisualizationMessage 是开发对话的默认实现：运行中排队，空闲时直接发送。
  */
 import { useChatStore } from '../../stores/useChatStore'
-import { enqueueFollowUp } from '../chat/SteeringQueuePanel'
+import { submitQueuedInput } from '../chat/submitQueuedInput'
 import { selectSessionIsRunning, useRunStore } from '../../stores/useRunStore'
 
 const MAX_REPORTED_ERRORS = 5
@@ -48,8 +48,8 @@ export const submitVisualizationMessage: VisualizationMessageSubmitter = async t
     if (!selectSessionIsRunning(useRunStore.getState(), sessionId) && !chat.sendInFlight) {
       if (await chat.sendMessage(text)) return { status: 'sent' }
     }
-    await enqueueFollowUp(sessionId, text)
-    return { status: 'queued' }
+    const outcome = await submitQueuedInput(sessionId, text, 'queue')
+    return { status: outcome === 'queued' ? 'queued' : 'sent' }
   } catch (error) {
     return { status: 'blocked', notice: error instanceof Error ? error.message : String(error) }
   }

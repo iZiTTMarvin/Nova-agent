@@ -46,7 +46,8 @@ import {
   isSessionTurnInProgress
 } from '../agent/state'
 import { reloadSkillsForWorkspace } from './SkillServiceHost'
-import { clearSteeringQueue } from '../agent/turn/SteeringQueue'
+import { clearLearningHandoffs } from '../agent/turn/LearningHandoffQueue'
+import { pauseSessionInputQueue } from './SessionInputQueueHost'
 import { planReviewWaiters } from '../agent/interaction/planReviewWaiters'
 import { buildSessionContextBreakdown } from './SessionContextView'
 import { readPlanDocumentInWorkspace } from '../../runtime/plans'
@@ -499,7 +500,7 @@ export class WorkspaceService {
       clearSessionWhitelist(id)
       deleteReadStateForSession(id)
       this.deps.disposeIdleLoopForSession(id)
-      clearSteeringQueue(id)
+      clearLearningHandoffs(id)
     }
     // 意图随父元数据删除而消失；幂等清除防御「父会话删除失败但意图已读旧值」的边角
     store.clearControlIntent(sessionId, deleteIntent.operationId)
@@ -918,6 +919,7 @@ export class WorkspaceService {
 
   invalidateConversationBranch(sessionId: string, discardedIds: ReadonlySet<string>): void {
     this.deps.invalidateBranchDelivery?.(sessionId, discardedIds)
+    pauseSessionInputQueue(sessionId, 'branch_changed', this.deps.getSessionStore())
   }
 
   /** 对话分支改变后，清除只属于旧历史的运行上下文。 */

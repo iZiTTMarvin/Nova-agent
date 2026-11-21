@@ -5,9 +5,10 @@
  */
 import type { StateCreator } from 'zustand'
 import type { Session } from '../../../shared/session/types'
+import type { InputQueueMode } from '../../../shared/session/inputQueue'
 import type { DiffEntry, DiffReviewStatus } from '../../../shared/diff/types'
 import type { HookEvent } from '../../../shared/agent/types'
-import type { RendererRecoveryState, AgentToolProcessHandle } from '../../../shared/ipc/types'
+import type { RendererRecoveryState, AgentToolProcessHandle, IpcEvents } from '../../../shared/ipc/types'
 import type { ImageAttachment } from '../../lib/image-attachments'
 import type {
   ExtendedMessage,
@@ -78,6 +79,7 @@ export interface StreamSliceState {
    * 某次模型 attempt 失败：丢掉末尾未完成输出，保留已完成工具轮次。
    */
   handleAttemptFailed: (messageId: string, attemptId: string) => void
+  handleUserSteering: (data: IpcEvents['agent:user-steering']) => void
   /**
    * @deprecated 自引入 streamDeltaBuffer + applyStreamDeltas 批量路径后，
    * 生产代码已不再直接调用此 handler。保留仅为向后兼容与单元测试。
@@ -188,6 +190,7 @@ export interface SendSliceState {
     content: string,
     images?: ImageAttachment[],
     options?: {
+      mode?: InputQueueMode
       onAccepted?: () => void
       /** 主进程在接纳前拒绝时恢复草稿 */
       onRejected?: (text: string) => void

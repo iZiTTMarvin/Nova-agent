@@ -83,6 +83,7 @@ export const createSendSlice: ChatSliceCreator<SendSliceState> = (set, get) => (
         sessionId: activeSessionId,
         content,
         userMessageId: userMsg.id,
+        ...(options?.mode ? { mode: options.mode } : {}),
         images: images?.map(img => ({
           fileName: img.fileName,
           data: img.dataUrl,
@@ -90,6 +91,16 @@ export const createSendSlice: ChatSliceCreator<SendSliceState> = (set, get) => (
         }))
       })
       if (!isCurrentRequest()) return true
+      if (result.accepted && result.queued) {
+        set(state => ({
+          ...commitMessageList(state, {
+            nextMessages: state.messages.filter(message => message.id !== userMsg.id),
+            skipWindowTrim: true
+          }),
+          sendInFlight: false
+        }))
+        return true
+      }
       if (!result.accepted) {
         set(state => ({
           ...commitMessageList(state, {
@@ -100,7 +111,8 @@ export const createSendSlice: ChatSliceCreator<SendSliceState> = (set, get) => (
           activeAgentSessionId: null
         }))
         options?.onRejected?.(content)
-        await get().handleError('msg_err_' + Date.now(), slashRejectionText(result.rejection), { skipReconcile: true })
+        await get().handleError('msg_err_' + Date.now(),
+          'queueError' in result ? result.queueError : slashRejectionText(result.rejection), { skipReconcile: true })
         return true
       }
       if (result.completion) {

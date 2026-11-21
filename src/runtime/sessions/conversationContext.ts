@@ -109,6 +109,25 @@ function archiveOrigin(messageId: string, step: number, runtimeInputId?: string)
   return { messageId, step, ...(runtimeInputId ? { runtimeInputId } : {}) }
 }
 
+export function projectRuntimeInput(
+  block: RuntimeInputBlock, messageId: string, resolveImageUrl?: (url: string) => string
+): ChatMessage {
+  const origin = archiveOrigin(messageId, Math.max(0, block.afterStep), runtimeInputId(block))
+  if (block.inputKind !== 'user_steering') {
+    return { role: 'user', content: block.content, origin, contextInstruction: true }
+  }
+  const content: ChatMessage['content'] = block.imageRefs?.length
+    ? [
+        { type: 'text', text: block.content },
+        ...block.imageRefs.map(ref => ({
+          type: 'image_url' as const,
+          image_url: { url: resolveImageUrl ? resolveImageUrl(ref.dataUrl) : ref.dataUrl }
+        }))
+      ]
+    : block.content
+  return { role: 'user', content, origin }
+}
+
 /** 从指定档案坐标起保留消息；坐标不存在时返回空数组。 */
 export function sliceMessagesFromOrigin(
   messages: ChatMessage[],
@@ -183,7 +202,8 @@ function projectAssistantFlattened(msg: SessionMessage): ChatMessage[] {
 export function projectAssistantWithReasoningReplay(
   msg: SessionMessage,
   reasoningReplay: 'none' | 'tool-call-history' | 'all-history',
-  currentProviderId?: string
+  currentProviderId?: string,
+  resolveImageUrl?: (url: string) => string
 ): ChatMessage[] {
   const blocks = msg.blocks
   if (!blocks || blocks.length === 0) {
@@ -203,15 +223,6 @@ export function projectAssistantWithReasoningReplay(
     block: Extract<MessageBlock, { type: 'tool' }>
     tc: SessionToolCall | undefined
   }> = []
-
-  const pushRuntimeInput = (block: RuntimeInputBlock): void => {
-    out.push({
-      role: 'user',
-      content: block.content,
-      origin: archiveOrigin(msg.id, Math.max(0, block.afterStep), runtimeInputId(block)),
-      contextInstruction: true
-    })
-  }
 
   const attachReasoning = (assistant: ChatMessage, hasToolCalls: boolean): void => {
     // reasoningReplay === 'none'：仍拆子轮，但不附着 reasoning
@@ -322,7 +333,7 @@ export function projectAssistantWithReasoningReplay(
     } else if (block.type === 'runtime_input') {
       if (pendingTools.length > 0) flushToolSubTurn()
       else flushFinalAssistant()
-      pushRuntimeInput(block)
+      out.push(projectRuntimeInput(block, msg.id, resolveImageUrl))
     }
     // image 块不进入模型侧 assistant 投影
   }
@@ -367,7 +378,7 @@ export function buildConversationContext(
       // 有 blocks 时一律按子轮拆分（与运行时路径对齐）；reasoning 附着仍受 replay + 来源门控
       if (msg.blocks && msg.blocks.length > 0) {
         context.push(
-          ...projectAssistantWithReasoningReplay(msg, replayMode, currentProviderId)
+          ...projectAssistantWithReasoningReplay(msg, replayMode, currentProviderId, resolveImageUrl)
         )
       } else {
         context.push(...projectAssistantFlattened(msg))
@@ -389,12 +400,7 @@ export function buildConversationContext(
     if (msg.internalSource === 'runtime_input') {
       for (const block of msg.blocks ?? []) {
         if (block.type !== 'runtime_input') continue
-        context.push({
-          role: 'user',
-          content: block.content,
-          origin: archiveOrigin(msg.id, Math.max(0, block.afterStep), runtimeInputId(block)),
-          contextInstruction: true
-        })
+        context.push(projectRuntimeInput(block, msg.id, resolveImageUrl))
       }
       continue
     }

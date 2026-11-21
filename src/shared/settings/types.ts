@@ -72,6 +72,7 @@ export interface NovaSettingsDto {
   // ── PRD §5.6 新增：通用偏好 ──
   /** 默认运行模式（新建会话时使用） */
   defaultMode: Mode
+  runningEnterAction: import('../session/inputQueue').InputQueueMode
   /** 允许在领航中手动调用的现有 Skill 身份。 */
   pilotSkillIds: string[]
   /** 领航 Skill 选择提示是否已展示。 */
