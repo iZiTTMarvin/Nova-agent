@@ -39,7 +39,6 @@ export function createWorkspaceSyncSlice(
       const patch: Partial<ChatState> = {
         sessions: next.availableSessions,
         currentSessionId: next.currentSessionId,
-        currentSubagentTask: sessionChanged ? null : prev.currentSubagentTask,
         lastMessagesRevision: next.messagesRevision
       }
 
@@ -180,7 +179,6 @@ export function createWorkspaceSyncSlice(
             )
             return {
               ...commitMessageList(state, { nextMessages: messages, skipWindowTrim: true }),
-              currentSubagentTask: detail.kind === 'subagent' ? detail.subagentTask ?? null : null,
               hasMoreMessagesAbove: detail.hasMoreMessagesAbove ?? false,
               oldestLoadedMessageId: messages[0]?.id ?? null,
               isLoadingOlderMessages: false,

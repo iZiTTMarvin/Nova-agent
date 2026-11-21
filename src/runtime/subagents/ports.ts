@@ -3,6 +3,7 @@ import type {
   SpawnSubagentCommand,
   SubagentExecutionResult
 } from '../../shared/subagents'
+import type { SubagentSteerCommand, TaskSteerOutcome } from '../../shared/subagents/interaction'
 import type { ToolInvocationRef } from '../tools/types'
 
 export interface SpawnSubagentContext {
@@ -15,6 +16,8 @@ export interface SpawnSubagentContext {
 
 /** Stable consumer port for task and skill_fork child executions. */
 export interface SpawnSubagentPort {
+  steerActiveChild?(command: SubagentSteerCommand): TaskSteerOutcome
+
   spawn(
     command: SpawnSubagentCommand,
     context?: SpawnSubagentContext

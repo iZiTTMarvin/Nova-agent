@@ -68,7 +68,7 @@ describe('对话表面：消息结构走 Astryx ChatMessage/ChatMessageBubble', 
   it('内部接力消息走 ChatMessage sender="system"，不伪装为用户气泡', () => {
     expect(messageItemSource).toContain("msg.internalSource === 'runtime_input'")
     expect(messageItemSource).toMatch(/<ChatMessage\s+sender="system"/)
-    expect(messageItemSource).toContain('chat-msg--relay-event')
+    expect(messageItemSource).toContain('<SubagentReportRow')
   })
 })
 

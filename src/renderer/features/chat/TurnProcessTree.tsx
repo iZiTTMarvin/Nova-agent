@@ -4,6 +4,7 @@
  * 两层折叠：「已工作 X 分 X 秒」折叠头收起整段过程；过程内两段说话之间的思考与工具调用
  * 再收成活动组。最终结论文案不在折叠区内，始终外露。
  */
+import { isBackgroundSubagentExecution } from '../../../shared/run/types'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronIcon } from '../../components/Icons'
 import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion'
@@ -104,7 +105,7 @@ export const TurnProcessTree: React.FC<TurnProcessTreeProps> = React.memo(functi
         const childRunId = state.childRunIdByParentToolCallId[block.toolCallId]
         if (childRunId) {
           const projection = state.byChildRunId[childRunId]
-          if (projection && (projection.execution === 'background_read_only' || projection.detached) && isSubagentActive(projection.status)) {
+          if (projection && (isBackgroundSubagentExecution(projection.execution) || projection.detached) && isSubagentActive(projection.status)) {
             count++
           }
         }

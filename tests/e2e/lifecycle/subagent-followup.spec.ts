@@ -111,7 +111,7 @@ async function dispatchProbeUntilRoundLimit(nova: NovaHarness): Promise<ProbeRun
     {
       kind: 'tool',
       name: 'task',
-      arguments: { subagent_type: PRESET_ID, task: INITIAL_TASK },
+      arguments: { subagent_type: PRESET_ID, task: INITIAL_TASK, background: false },
       callId: 'call_e2e_probe_task'
     },
     {
@@ -147,7 +147,7 @@ async function followupToCompletion(nova: NovaHarness, probe: ProbeRun): Promise
     {
       kind: 'tool',
       name: 'task_followup',
-      arguments: { child_session_id: probe.childSessionId, task: FOLLOWUP_TASK },
+      arguments: { child_session_id: probe.childSessionId, task: FOLLOWUP_TASK, background: false },
       callId: 'call_e2e_probe_followup'
     },
     { kind: 'text', text: CHILD_FINAL_REPORT },
@@ -183,7 +183,7 @@ test('撞轮数上限后 followup 带着历史续跑，两个 run 的投影状�
     .getByRole('button', { name: `子代理 ${PRESET_NAME}` })
     .filter({ hasText: ROUND_LIMIT_NOTICE })
   await expect(birthRow).toBeVisible()
-  await expect(birthRow).toContainText('已完成')
+  await expect(birthRow).toHaveAttribute('aria-label', /已完成/)
   await expect(birthRow).not.toContainText(CHILD_FINAL_REPORT)
 
   await followupToCompletion(nova, probe)
@@ -231,15 +231,15 @@ test('撞轮数上限后 followup 带着历史续跑，两个 run 的投影状�
   await expect(birthRow).toContainText(ROUND_LIMIT_NOTICE)
   await expect(birthRow).not.toContainText(CHILD_FINAL_REPORT)
   await expandTurnProcess(nova, PARENT_TEXT_AFTER_FOLLOWUP)
-  const followupRow = nova.page
-    .getByRole('button', { name: `子代理 ${PRESET_NAME}` })
-    .filter({ hasText: CHILD_FINAL_REPORT })
-  await expect(followupRow).toBeVisible()
-  await expect(followupRow).toContainText('已完成')
-  await expect(followupRow).not.toContainText(ROUND_LIMIT_NOTICE)
+  const followupRow = nova.page.getByRole('button', { name: new RegExp(`主代理 → ${PRESET_NAME}`) })
+  await expect(followupRow).toContainText(FOLLOWUP_TASK)
+  await followupRow.click()
+  const inspector = nova.page.getByRole('region', { name: '子代理详情' })
+  await expect(inspector.locator('[data-focused="true"]')).toContainText(FOLLOWUP_TASK)
+  await expect(inspector).toContainText(CHILD_FINAL_REPORT)
 })
 
-test('活动行详情弹窗展示子会话跨 run 的连续历史', async ({ nova }) => {
+test('活动行打开侧栏并展示子会话跨轮次的连续历史', async ({ nova }) => {
   const probe = await dispatchProbeUntilRoundLimit(nova)
   await followupToCompletion(nova, probe)
 
@@ -262,9 +262,10 @@ test('活动行详情弹窗展示子会话跨 run 的连续历史', async ({ nov
   await row.click()
 
   // 弹窗按子会话展示连续历史：出生 run 的工具调用 + 续跑 run 的最终报告
-  const popover = nova.page.getByRole('dialog', { name: `${PRESET_NAME} 工作流详情` })
+  const popover = nova.page.getByRole('region', { name: '子代理详情' })
   await expect(popover).toBeVisible()
-  await expect(popover.getByText('ls', { exact: true })).toBeVisible()
+  await expect(popover).toContainText(INITIAL_TASK)
+  await expect(popover).toContainText(FOLLOWUP_TASK)
   await expect(popover).toContainText(CHILD_FINAL_REPORT)
 
   await popover.getByRole('button', { name: '关闭详情' }).click()
@@ -279,7 +280,7 @@ test('父会话停止级联取消进行中的 followup', async ({ nova }) => {
     {
       kind: 'tool',
       name: 'task_followup',
-      arguments: { child_session_id: probe.childSessionId, task: FOLLOWUP_TASK },
+      arguments: { child_session_id: probe.childSessionId, task: FOLLOWUP_TASK, background: false },
       callId: 'call_e2e_probe_followup_cancel'
     },
     { kind: 'hold', id: 'followup-cascade-hold', text: 'SHOULD_NOT_RENDER' }
@@ -342,9 +343,9 @@ test('renderer reload 后子代理活动行经 IPC 重新水合且无重复', as
   await expandTurnProcess(nova, PARENT_TEXT_AFTER_LIMIT)
   await expandTurnProcess(nova, PARENT_TEXT_AFTER_FOLLOWUP)
   const rows = nova.page.getByRole('button', { name: `子代理 ${PRESET_NAME}` })
-  await expect(rows).toHaveCount(2)
+  await expect(rows).toHaveCount(1)
   await expect(rows.filter({ hasText: ROUND_LIMIT_NOTICE })).toHaveCount(1)
-  await expect(rows.filter({ hasText: CHILD_FINAL_REPORT })).toHaveCount(1)
+  await expect(nova.page.getByRole('button', { name: new RegExp(`主代理 → ${PRESET_NAME}`) })).toHaveCount(1)
   await expect(nova.page.getByText('正在工作')).toHaveCount(0)
   await expect(nova.page.getByText('等待开始')).toHaveCount(0)
 

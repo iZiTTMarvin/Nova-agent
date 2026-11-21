@@ -2,7 +2,7 @@
  * 写者租约接入工具的单测：edit / write 在租约被其它 run 持有时返回 WORKSPACE_CONFLICT。
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdirSync, writeFileSync, rmSync } from 'fs'
+import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'fs'
 import { join } from 'path'
 import { editTool, createReadState } from '../../../../src/runtime/tools/editTool'
 import { readTool } from '../../../../src/runtime/tools/readTool'
@@ -40,8 +40,13 @@ describe('写者租约接入 edit / write', () => {
     }
   }
 
+  function lock(path: string, ownerRunId: string) {
+    return writerLeaseRegistry.acquire({ scope: { kind: 'path', workspaceRoot: TMP, targetPath: join(TMP, path) },
+      ownerRunId, treeRootRunId: ownerRunId })
+  }
+
   it('write：同一 run 持有租约后写通过（幂等）', async () => {
-    await writerLeaseRegistry.acquire(TMP, 'runA')
+    await lock('ok.txt', 'runA')
     const result = await writeTool.execute(
       { path: 'ok.txt', content: 'hello' },
       createContext('runA')
@@ -52,7 +57,7 @@ describe('写者租约接入 edit / write', () => {
   it('write：同一 run 持有租约后另一 run 写会等待（验证接入路径不抛错）', async () => {
     // runA 持有租约，runB 的写会进入等待队列；此处不等待超时，
     // 只验证：runA 写通过 + runB 的写 Promise 处于 pending（未 reject、未 resolve）
-    await writerLeaseRegistry.acquire(TMP, 'runA')
+    await lock('blocked.txt', 'runA')
     const aResult = await writeTool.execute(
       { path: 'ok.txt', content: 'hello' },
       createContext('runA')
@@ -77,7 +82,7 @@ describe('写者租约接入 edit / write', () => {
   it('edit：同一 run 持有租约后编辑通过', async () => {
     writeFileSync(join(TMP, 'e.ts'), 'original\n')
     await readTool.execute({ path: 'e.ts' }, createContext('runA'))
-    await writerLeaseRegistry.acquire(TMP, 'runA')
+    await lock('e.ts', 'runA')
     const result = await editTool.execute(
       { filePath: 'e.ts', edits: [{ oldText: 'original', newText: 'changed' }] },
       createContext('runA')
@@ -92,7 +97,7 @@ describe('写者租约接入 edit / write', () => {
       'run-parent',
       createReadState()
     )
-    await writerLeaseRegistry.acquire(TMP, 'run-parent')
+    await lock('shared.txt', 'run-parent')
     expect((await writeTool.execute(
       { path: 'shared.txt', content: 'from parent' },
       parent
@@ -109,6 +114,21 @@ describe('写者租约接入 edit / write', () => {
     ])
     expect(settled).not.toBe('timeout')
     expect(settled).toEqual(expect.objectContaining({ success: true }))
+  })
+
+  it('后台写子代理越界时保留原文件，父代理不能写入预留范围', async () => {
+    const outside = join(TMP, 'outside.txt')
+    const inside = join(TMP, 'owned.txt')
+    writeFileSync(outside, 'intact')
+    expect(writerLeaseRegistry.reserve({
+      workspaceRoot: TMP, ownerRunId: 'child', treeRootRunId: 'parent', paths: [inside]
+    })).toEqual([])
+    const result = await writeTool.execute({ path: 'outside.txt', content: 'changed' },
+      { ...createContext('child'), treeRootRunId: 'parent', writeScope: [inside] })
+    expect(result.output).toContain('out_of_scope')
+    expect(readFileSync(outside, 'utf8')).toBe('intact')
+    const blocked = await writeTool.execute({ path: 'owned.txt', content: 'changed' }, createContext('parent'))
+    expect(blocked.output).toContain('scope_reserved')
   })
 
   it('无 runId / workspaceRoot 时放行（向后兼容）', async () => {

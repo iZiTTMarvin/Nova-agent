@@ -65,6 +65,21 @@ describe('batch_task tool', () => {
     }))
   })
 
+  it('后台批次先检查全部写集，目录与子文件重叠时整批拒绝', async () => {
+    const spawn = vi.fn<SpawnSubagentPort['spawn']>()
+    const tool = createBatchTaskTool({
+      getSpawnSubagentPort: () => ({ spawn, followup: vi.fn() }),
+      loadProfile: () => ({ id: 'code', name: 'code', description: 'write', allowedTools: ['write'], prompt: 'write' })
+    })
+    const result = await tool.execute({ background: true, items: [
+      { itemId: 'folder', profileId: 'code', task: 'edit folder', write_scope: ['src'] },
+      { itemId: 'file', profileId: 'code', task: 'edit file', write_scope: ['src/file.ts'] }
+    ] }, { ...context(), workspaceRoot: process.cwd(), workingDir: process.cwd() })
+    expect(result.output).toContain('scope_reserved')
+    expect(result.output).toContain('src')
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
   it.each(['incomplete', 'interrupted'] as const)('子项为 %s 时批次不报告成功', async (status) => {
     const profile = {
       id: 'review',

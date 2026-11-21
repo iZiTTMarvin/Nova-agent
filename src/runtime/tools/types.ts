@@ -36,6 +36,8 @@ export interface ToolInvocationRef {
 export interface ExecutionIdentity {
   readonly runId: string
   readonly resourceOwnerRunId: string
+  readonly treeRootRunId?: string
+  readonly writeScope?: readonly string[]
 }
 
 /**
@@ -82,6 +84,8 @@ export interface ToolContext {
   runId?: string
   /** root run 的 workspace ownership group；writer lease 只使用此身份。 */
   resourceOwnerRunId?: string
+  readonly treeRootRunId?: string
+  readonly writeScope?: readonly string[]
   /**
    * 文件读取状态（read state）：记录"模型已 read 过哪些文件以及当时的内容/mtime"。
    * edit / write 工具的"先读后改"校验依赖此状态。

@@ -8,7 +8,7 @@
  * 在 final answer / 停止 / 重启之间，不用 sleep 掩盖竞态。
  */
 import { exec } from 'node:child_process'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   LOAD_SESSION_MESSAGES,
@@ -117,6 +117,13 @@ async function expandTurnProcess(nova: NovaHarness, turnText: string): Promise<v
   await turn.getByRole('button', { name: /已工作/ }).click()
 }
 
+async function openStatus(nova: NovaHarness): Promise<void> {
+  const capsule = nova.page.locator('.session-status__topbar-capsule')
+  await expect(capsule).toBeVisible()
+  if (await capsule.getAttribute('aria-expanded') !== 'true') await capsule.click()
+  await expect(capsule).toHaveAttribute('aria-expanded', 'true')
+}
+
 interface BgDispatch {
   readonly parentSessionId: string
   readonly childSessionId: string
@@ -134,7 +141,7 @@ async function dispatchBackgroundChild(
     {
       kind: 'tool',
       name: 'task',
-      arguments: { subagent_type: preset.id, task: 'NOVA_E2E_BG_TASK 检查根目录', background: true },
+      arguments: { subagent_type: preset.id, task: 'NOVA_E2E_BG_TASK 检查根目录' },
       callId: 'call_bg_spawn'
     },
     { kind: 'text', text: PARENT_TEXT_AFTER_SPAWN }
@@ -212,10 +219,12 @@ test('后台接纳立即归还父执行权；父结束后空闲接力自动送�
   const midRun = await runSnapshot(nova, dispatch.childSessionId, dispatch.childRunId)
   expect(['running', 'queued']).toContain(midRun?.status ?? '')
 
+  await openStatus(nova)
   await nova.page.getByRole('button', { name: `查看${preset.name}子会话` }).click()
-  const childDetail = nova.page.getByRole('region', { name: `${preset.name} 工作流详情` })
+  const childDetail = nova.page.getByRole('region', { name: '子代理详情' })
   await expect(childDetail).toBeVisible()
-  await expect(childDetail).toContainText('工具调用')
+  await expect(childDetail).toContainText('NOVA_E2E_BG_TASK')
+  await expect(childDetail.getByRole('button', { name: '停止', exact: true })).toBeVisible()
   await expect(nova.page.locator('.chat-workspace .session-status')).toHaveAttribute('data-expanded', 'false')
   expect((await nova.getWorkspace()).currentSessionId).toBe(dispatch.parentSessionId)
   await childDetail.getByRole('button', { name: '关闭详情' }).click()
@@ -223,10 +232,8 @@ test('后台接纳立即归还父执行权；父结束后空闲接力自动送�
 
   await expandTurnProcess(nova, PARENT_TEXT_AFTER_SPAWN)
   const row = nova.page.getByRole('button', { name: `子代理 ${preset.name}` })
-  await expect(row).toContainText('正在工作')
+  await expect(row).toHaveAttribute('aria-label', /正在工作|等待开始/)
   await expect(row).not.toContainText('已完成')
-  // 父空闲但 child 活跃：行内保留停止入口
-  await expect(nova.page.getByRole('button', { name: '停止后台任务' })).toBeVisible()
   expect(nova.provider.requests).toHaveLength(3)
 
   // 释放屏障：child 完成 → 空闲接力自动开父 turn 消费通知
@@ -244,6 +251,8 @@ test('后台接纳立即归还父执行权；父结束后空闲接力自动送�
   )
   expect(done?.status).toBe('completed')
   expect(done?.summary ?? '').toContain(CHILD_REPORT)
+  await nova.page.getByRole('button', { name: new RegExp(`${preset.name} → 主代理`) }).click()
+  await expect(childDetail.locator('[data-focused="true"]')).toContainText(CHILD_REPORT)
 
   // 通知不重复投递：无第 5 次请求
   await nova.waitUntilIdle()
@@ -294,7 +303,7 @@ test('task_wait 显式等待返回 waiting_user；父界面交互入口批准后
   // 子代理活动行显示等待授权，权限条锚定到对应行并展示待授权路径
   await expandTurnProcess(nova, PARENT_TEXT_AFTER_WAIT)
   const row = nova.page.getByRole('button', { name: `子代理 ${preset.name}` })
-  await expect(row).toContainText('等待授权')
+  await expect(row).toHaveAttribute('aria-label', /等待授权/)
   const permBar = nova.page.locator('.subagent-activity-row__permission')
   await expect(permBar).toBeVisible()
   await expect(permBar).toContainText('external-note.txt')
@@ -319,7 +328,8 @@ test('单独停止后台子任务后可直连恢复，结果恰好回传一次',
   const dispatch = await dispatchBackgroundChild(nova, preset, 'bg-stop-hold')
 
   await expandTurnProcess(nova, PARENT_TEXT_AFTER_SPAWN)
-  const stop = nova.page.getByRole('button', { name: '停止后台任务' })
+  await nova.page.getByRole('button', { name: `子代理 ${preset.name}` }).click()
+  const stop = nova.page.getByRole('region', { name: '子代理详情' }).getByRole('button', { name: '停止', exact: true })
   await expect(stop).toBeVisible()
   // 连点：第二次点击可能因状态翻转落空，不得造成重复取消或报错
   await Promise.allSettled([stop.click(), stop.click()])
@@ -334,10 +344,10 @@ test('单独停止后台子任务后可直连恢复，结果恰好回传一次',
   // 面板已在点击停止前展开，保持展开状态验证行状态翻转
   const row = nova.page.getByRole('button', { name: `子代理 ${preset.name}` })
   await expect(row).toContainText('已取消')
-  await expect(nova.page.getByRole('button', { name: '停止后台任务' })).toHaveCount(0)
+  await expect(stop).toHaveCount(0)
   // 取消前的工具记录与接纳表头保留
   const taskBlock = toolBlocks(await loadMessages(nova, dispatch.parentSessionId), 'task')
-  expect(taskBlock[0]!.result ?? '').toContain(`会话 ${dispatch.childSessionId}`)
+  expect(JSON.parse(taskBlock[0]!.result ?? '{}')).toMatchObject({ childSessionId: dispatch.childSessionId, status: 'accepted' })
 
   // reload 后行状态保持、无重复行；被停止的通知不触发接力
   await nova.page.reload()
@@ -350,7 +360,8 @@ test('单独停止后台子任务后可直连恢复，结果恰好回传一次',
   const resumedAnswer = 'NOVA_E2E_DIRECT_RELAY_ANSWER'
   nova.provider.enqueueLane(preset.marker, { kind: 'text', text: resumedReport })
   nova.provider.enqueue({ kind: 'text', text: resumedAnswer })
-  await nova.page.getByRole('button', { name: '继续此子任务' }).click()
+  await nova.page.getByRole('button', { name: `子代理 ${preset.name}` }).click()
+  await nova.page.getByRole('region', { name: '子代理详情' }).getByRole('button', { name: '原地续跑' }).click()
   await expect(nova.page.getByText(resumedAnswer, { exact: false })).toBeVisible()
   const projections = await listProjections(nova, dispatch.parentSessionId)
   const resumed = projections.find(projection => projection.resumedFromRunId === dispatch.childRunId)
@@ -404,6 +415,138 @@ test('真实进程重启后已保存的完成通知不丢失、不重复投递',
   } finally {
     await resumed.cleanup()
   }
+})
+
+test('后台写任务并行写各自范围；侧栏引导、追问与全部停止走实际运行链路', async ({ nova }) => {
+  const parentSessionId = await currentSessionId(nova)
+  await nova.invoke(WORKSPACE_SET_PERMISSION_MODE, { sessionId: parentSessionId, permissionMode: 'full_access' })
+  const first = bgPreset('write-a', 'NOVA_WRITE_LANE_A', ['write'])
+  const second = bgPreset('write-b', 'NOVA_WRITE_LANE_B', ['write'])
+  await createPreset(nova, first.spec)
+  await createPreset(nova, second.spec)
+
+  await writeFile(path.join(nova.workspacePath, 'outside.txt'), 'keep me', 'utf8')
+  nova.provider.enqueue(
+    { kind: 'tool', name: 'task', arguments: { subagent_type: first.id, task: '写入 first.txt', write_scope: ['first.txt'] }, callId: 'call_write_a' },
+    { kind: 'tool', name: 'task', arguments: { subagent_type: second.id, task: '写入 second.txt', write_scope: ['second.txt'] }, callId: 'call_write_b' },
+    { kind: 'tool', name: 'task', arguments: { subagent_type: second.id, task: '也修改 first.txt', write_scope: ['first.txt'] }, callId: 'call_write_overlap' },
+    { kind: 'text', text: 'NOVA_WRITERS_PARENT_DONE' }
+  )
+  nova.provider.enqueueLane(first.marker,
+    { kind: 'tool', name: 'write', arguments: { path: 'first.txt', content: 'first content' }, callId: 'call_first_file' },
+    { kind: 'tool', name: 'write', arguments: { path: 'outside.txt', content: 'overwrite' }, callId: 'call_outside_scope' },
+    { kind: 'hold', id: 'writer-a-hold', text: 'NOVA_WRITER_ORIGINAL' },
+    { kind: 'text', text: 'NOVA_WRITER_STEERED' },
+    { kind: 'text', text: 'NOVA_WRITER_FOLLOWUP' }
+  )
+  nova.provider.enqueueLane(second.marker,
+    { kind: 'tool', name: 'write', arguments: { path: 'second.txt', content: 'second content' }, callId: 'call_second_file' },
+    { kind: 'hold', id: 'writer-b-hold', text: 'NOVA_WRITER_B_PENDING' }
+  )
+  await nova.sendPrompt('分派两个不重叠的文件写入')
+  await nova.waitUntilIdle()
+  await nova.provider.waitForRequestCount(9, 15_000)
+  const projections = await listProjections(nova, parentSessionId)
+  expect(projections).toHaveLength(2)
+  expect(projections.map(item => item.execution)).toEqual(['background_write', 'background_write'])
+  const firstChild = projections.find(item => item.profile.profileId === first.id)!
+  const secondChild = projections.find(item => item.profile.profileId === second.id)!
+  const parentTools = toolBlocks(await loadMessages(nova, parentSessionId), 'task')
+  expect(parentTools.find(block => block.toolCallId === 'call_write_overlap')?.result).toContain('scope_reserved')
+  expect(await readFile(path.join(nova.workspacePath, 'first.txt'), 'utf8')).toBe('first content')
+  expect(await readFile(path.join(nova.workspacePath, 'second.txt'), 'utf8')).toBe('second content')
+  expect(await readFile(path.join(nova.workspacePath, 'outside.txt'), 'utf8')).toBe('keep me')
+
+  await openStatus(nova)
+  await nova.page.getByRole('button', { name: `查看${first.name}子会话` }).click()
+  const inspector = nova.page.getByRole('region', { name: '子代理详情' })
+  const childInput = inspector.getByLabel('子代理输入')
+  await childInput.fill('只汇报 first.txt 的改动')
+  await inspector.getByRole('button', { name: second.name, exact: true }).click()
+  await expect(childInput).toHaveValue('')
+  await childInput.fill('第二个子任务的草稿')
+  await inspector.getByRole('button', { name: first.name, exact: true }).click()
+  await expect(childInput).toHaveValue('只汇报 first.txt 的改动')
+  await childInput.press('Control+Enter')
+  await expect(childInput).toHaveValue('')
+  nova.provider.enqueue({ kind: 'text', text: 'NOVA_WRITER_RELAY_ONE' })
+  nova.provider.release('writer-a-hold')
+  await expect(nova.page.getByText('NOVA_WRITER_RELAY_ONE', { exact: true })).toBeVisible()
+  await expect(inspector).toContainText('只汇报 first.txt 的改动')
+  await expect(inspector).toContainText('NOVA_WRITER_STEERED')
+
+  nova.provider.enqueue({ kind: 'text', text: 'NOVA_WRITER_RELAY_TWO' })
+  await childInput.fill('再核对 first.txt')
+  await childInput.press('Enter')
+  await expect(nova.page.getByText('NOVA_WRITER_RELAY_TWO', { exact: true })).toBeVisible()
+  await expect(inspector).toContainText('NOVA_WRITER_FOLLOWUP')
+
+  await inspector.getByRole('button', { name: second.name, exact: true }).click()
+  await expect(childInput).toHaveValue('第二个子任务的草稿')
+  await inspector.getByRole('button', { name: '关闭详情' }).click()
+  await openStatus(nova)
+  await nova.page.getByRole('button', { name: '全部停止', exact: true }).click()
+  await expect(nova.page.getByRole('button', { name: '确认全部停止' })).toBeVisible()
+  expect((await runSnapshot(nova, secondChild.childSessionId, secondChild.childRunId))?.status).toBe('running')
+  await nova.page.getByRole('button', { name: '确认全部停止' }).click()
+  await expect.poll(async () => (await runSnapshot(nova, secondChild.childSessionId, secondChild.childRunId))?.status).toBe('cancelled')
+  const final = await listProjections(nova, parentSessionId)
+  expect(final.filter(item => item.childSessionId === firstChild.childSessionId)).toHaveLength(2)
+  expect(nova.pageErrors).toEqual([])
+})
+
+test('父代理通过 task_steer 引导后台只读任务，通讯行定位到注入内容', async ({ nova }) => {
+  const preset = bgPreset('steer', 'NOVA_STEER_READER_LANE', ['ls'])
+  const dispatch = await dispatchBackgroundChild(nova, preset, 'steer-target-hold')
+  const instruction = '只核对根目录中的测试文件'
+  const parentReply = 'NOVA_PARENT_STEERED_CHILD'
+  nova.provider.enqueue(
+    { kind: 'tool', name: 'task_steer', arguments: { child_session_id: dispatch.childSessionId, instruction }, callId: 'call_parent_steer' },
+    { kind: 'text', text: parentReply }
+  )
+  await nova.sendPrompt('给刚才的子任务补充检查要求')
+  await nova.waitUntilIdle()
+  const [steer] = toolBlocks(await loadMessages(nova, dispatch.parentSessionId), 'task_steer')
+  expect(JSON.parse(steer.result ?? '{}')).toMatchObject({ status: 'steered', childRunId: dispatch.childRunId })
+  nova.provider.enqueueLane(preset.marker, { kind: 'text', text: 'NOVA_READER_STEERED_RESULT' })
+  nova.provider.enqueue({ kind: 'text', text: 'NOVA_READER_RELAYED_RESULT' })
+  nova.provider.release('steer-target-hold')
+  await expect(nova.page.getByText('NOVA_READER_RELAYED_RESULT', { exact: true })).toBeVisible()
+  await expandTurnProcess(nova, parentReply)
+  await nova.page.getByRole('button', { name: new RegExp(`主代理 → ${preset.name}`) }).click()
+  const inspector = nova.page.getByRole('region', { name: '子代理详情' })
+  await expect(inspector.locator('[data-focused="true"]')).toContainText(instruction)
+  await expect(inspector.locator('[data-focused="true"] time')).toHaveAttribute('title', '来自主代理')
+})
+
+test('等待同步子代理时可把主输入队列中的引导转交给它', async ({ nova }) => {
+  const preset = bgPreset('transfer', 'NOVA_TRANSFER_LANE', ['ls'])
+  const parentSessionId = await currentSessionId(nova)
+  await createPreset(nova, preset.spec)
+  nova.provider.enqueue(
+    { kind: 'tool', name: 'task', arguments: { subagent_type: preset.id, task: '查看目录', background: false }, callId: 'call_transfer_task' },
+    { kind: 'text', text: 'NOVA_PARENT_AFTER_TRANSFER' }
+  )
+  nova.provider.enqueueLane(preset.marker,
+    { kind: 'hold', id: 'transfer-hold', text: 'NOVA_CHILD_BEFORE_TRANSFER' },
+    { kind: 'text', text: 'NOVA_CHILD_AFTER_TRANSFER' }
+  )
+  await nova.sendPrompt('调用同步子代理查看目录')
+  await nova.provider.waitForRequestCount(2)
+  const input = nova.page.getByLabel('消息输入')
+  const instruction = '只查看锁文件'
+  await input.fill(instruction)
+  await input.press('Enter')
+  const steering = nova.page.getByTestId('input-queue-steering')
+  await steering.getByRole('button', { name: `发给 ${preset.name}` }).click()
+  await expect(steering).toHaveCount(0)
+  nova.provider.release('transfer-hold')
+  await expect(nova.page.getByText('NOVA_PARENT_AFTER_TRANSFER', { exact: true })).toBeVisible()
+  const [child] = await listProjections(nova, parentSessionId)
+  const steerInputs = (messages: Message[]) => messages.flatMap(message => message.blocks ?? [])
+    .filter(block => block.type === 'runtime_input' && block.inputKind === 'user_steering')
+  expect(steerInputs(await loadMessages(nova, parentSessionId))).toEqual([])
+  expect(steerInputs(await loadMessages(nova, child.childSessionId))).toMatchObject([{ content: instruction, actor: 'user' }])
 })
 
 test('崩溃中断的同步 batch 一成一中断；重启精确结算不借用其他 run 输出', async ({ nova }, testInfo) => {
@@ -484,7 +627,7 @@ test('崩溃中断的同步子代理精确结算，冻结模型失效时直连�
   nova.provider.enqueue({
     kind: 'tool',
     name: 'task',
-    arguments: { subagent_type: preset.id, task: 'NOVA_E2E_RESUME_TASK 检查根目录' },
+    arguments: { subagent_type: preset.id, task: 'NOVA_E2E_RESUME_TASK 检查根目录', background: false },
     callId: 'call_sync_task'
   })
   nova.provider.enqueueLane(preset.marker, { kind: 'hold', id: 'resume-crash-hold', text: 'SHOULD_NOT_FINISH' })
@@ -518,7 +661,9 @@ test('崩溃中断的同步子代理精确结算，冻结模型失效时直连�
       toolDialect: 'native'
     })
 
-    await crashed.page.getByRole('button', { name: '继续此子任务' }).first().click()
+    await openStatus(crashed)
+    await crashed.page.getByRole('button', { name: `查看${preset.name}子会话` }).click()
+    await crashed.page.getByRole('region', { name: '子代理详情' }).getByRole('button', { name: '原地续跑' }).click()
     await expect(crashed.page.getByText(/不可用|冻结模型/).last()).toBeVisible()
     expect(crashed.provider.requests).toHaveLength(2)
     expect((await crashed.getRunSnapshot(parentSessionId))?.status).toBe('interrupted')

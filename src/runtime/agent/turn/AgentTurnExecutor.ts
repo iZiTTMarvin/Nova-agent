@@ -95,6 +95,8 @@ export interface AgentTurnExecutorInput {
   readonly profile?: SubagentProfileSnapshot
   readonly runId?: string
   readonly resourceOwnerRunId?: string
+  readonly treeRootRunId?: string
+  readonly writeScope?: readonly string[]
   readonly resourceOwnerGeneration?: number
   readonly runRefs?: AgentTurnRunRefs
   readonly userMessageId?: string
@@ -170,7 +172,9 @@ export class AgentTurnExecutor {
 
       input.agentLoop.setExecutionIdentity({
         runId: context.runId,
-        resourceOwnerRunId: context.resourceOwnerRunId
+        resourceOwnerRunId: context.resourceOwnerRunId,
+        ...(input.treeRootRunId ? { treeRootRunId: input.treeRootRunId } : {}),
+        ...(input.writeScope ? { writeScope: input.writeScope } : {})
       })
       input.agentLoop.setExecutionFence(() => {
         if (

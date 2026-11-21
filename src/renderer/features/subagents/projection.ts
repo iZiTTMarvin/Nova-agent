@@ -254,17 +254,13 @@ export function isSubagentActive(status: SubagentActivityProjection['status']): 
   )
 }
 
-/** 查询当前父会话下正在执行的后台子任务 */
-export function selectActiveBackgroundSubagentsByParentSessionId(
-  state: SubagentProjectionState,
-  parentSessionId: string | null
-): SubagentActivityProjection[] {
+export function selectLatestSubagentsForParent(state: SubagentProjectionState, parentSessionId: string | null): SubagentActivityProjection[] {
   if (!parentSessionId) return []
-  const childRunIds = state.childRunIdsByParentSessionId[parentSessionId] ?? []
-  return childRunIds
-    .map((id) => state.byChildRunId[id])
-    .filter((p): p is SubagentActivityProjection =>
-      Boolean(p && (p.execution === 'background_read_only' || p.detached) && isSubagentActive(p.status))
-    )
+  const latest = new Map<string, SubagentActivityProjection>()
+  for (const id of state.childRunIdsByParentSessionId[parentSessionId] ?? []) {
+    const item = state.byChildRunId[id]
+    if (item && (item.startedAt ?? 0) >= (latest.get(item.childSessionId)?.startedAt ?? 0)) latest.set(item.childSessionId, item)
+  }
+  return [...latest.values()]
 }
 

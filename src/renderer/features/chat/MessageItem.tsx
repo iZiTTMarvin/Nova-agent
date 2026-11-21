@@ -1,3 +1,4 @@
+import { SubagentReportRow } from '../subagents/SubagentCommunicationRow'
 import { useRunStore } from '../../stores/useRunStore'
 /**
  * MessageItem — 单条消息渲染组件
@@ -377,23 +378,11 @@ function MessageItemInner({
   )
 
   if (isInternalInput) {
-    const runtimeInputBlocks = (msg.blocks ?? []).filter(
-      (b): b is Extract<RendererMessageBlock, { type: 'runtime_input' }> => b.type === 'runtime_input'
-    )
-    const count = runtimeInputBlocks.length
-    const label =
-      count > 1
-        ? `后台子任务已完成（共 ${count} 项），结果已自动同步到上下文`
-        : '后台子任务已完成，结果已自动同步到上下文'
-
     return (
       <ChatMessage sender="system">
-        <div className="chat-msg chat-msg--relay-event" role="status" aria-label={label}>
-          <span className="chat-msg__relay-event-pill">
-            <span className="chat-msg__relay-event-dot" aria-hidden="true" />
-            <span className="chat-msg__relay-event-text">{label}</span>
-          </span>
-        </div>
+        {(msg.blocks ?? []).map(block => block.type === 'runtime_input' && block.inputKind === 'subagent_notification'
+          ? <SubagentReportRow key={block.notificationId} block={block} sessionId={msg.sessionId} />
+          : null)}
       </ChatMessage>
     )
   }

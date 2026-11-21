@@ -81,6 +81,8 @@ export interface ToolBatchExecutionOptions {
   runId?: string
   /** root run 的 workspace ownership group，writer lease 只读取此字段。 */
   resourceOwnerRunId?: string
+  treeRootRunId?: string
+  writeScope?: readonly string[]
   /** 工作区根，透传给 ToolContext 供写者租约按工作区分桶 */
   workspaceRoot?: string
   mode: Mode
@@ -258,6 +260,8 @@ function buildToolContext(
     workingDir: options.workingDir,
     ...(options.workspaceRoot ? { workspaceRoot: options.workspaceRoot } : {}),
     ...(options.runId ? { runId: options.runId } : {}),
+    ...(options.treeRootRunId ? { treeRootRunId: options.treeRootRunId } : {}),
+    ...(options.writeScope ? { writeScope: options.writeScope } : {}),
     ...(options.resourceOwnerRunId
       ? { resourceOwnerRunId: options.resourceOwnerRunId }
       : {}),

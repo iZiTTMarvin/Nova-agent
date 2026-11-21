@@ -21,6 +21,7 @@ export function projectSubagentAcceptanceResult(input: {
     childSessionId: input.childSession.id,
     childRunId: input.runSnapshot.runId,
     status: 'accepted',
+    execution: input.runSnapshot.dispatch?.execution,
     summary: '后台子任务已持久接纳，等待执行名额；结果将以后台通知交付',
     artifactIds: [],
     startedAt: input.runSnapshot.turnStartedAt ?? input.runSnapshot.createdAt,

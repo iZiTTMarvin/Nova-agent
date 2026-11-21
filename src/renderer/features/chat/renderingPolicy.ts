@@ -55,6 +55,7 @@ const STANDALONE_PROCESS_TOOL_NAMES = new Set([
   'askQuestion',
   'task',
   'task_followup',
+  'task_steer',
   'batch_task'
 ])
 

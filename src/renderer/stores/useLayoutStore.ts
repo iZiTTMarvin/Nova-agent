@@ -35,6 +35,7 @@ export type PlanTarget = {
 export type SubagentTarget = {
   parentSessionId: string
   childSessionId: string
+  focusMessageId?: string
 }
 
 type DetailReturnState = {

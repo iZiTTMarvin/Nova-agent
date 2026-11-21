@@ -20,7 +20,7 @@ function setupExploreE2E() {
           name: 'task',
           arguments: JSON.stringify({
             subagent_type: 'explore',
-            task: 'find TODOs'
+            task: 'find TODOs', background: false
           })
         }
       },

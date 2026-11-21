@@ -85,15 +85,16 @@ export class SubagentDeliveryCoordinator {
     pending.add(snapshot.runId)
     const drain = this.drains.get(sessionId)
     if (drain) drain.recheck = true
-    // 空闲接力：微任务逃出 terminal hook 派发栈，避免在 commitTerminal 内同步重入协调器
-    if (this.acceptLiveCallbacks && !drain && !this.deps.isRunExecutionActive(snapshot.runId)) {
-      queueMicrotask(() => this.deps.onIdleRelayAvailable?.(sessionId))
-    }
   }
 
   noteExecutionSettled(runId: string): void {
     const snapshot = this.deps.runCoordinator.getSnapshot(runId)
-    if (snapshot) this.noteTerminal(snapshot)
+    if (!snapshot || !isSubagentNotificationEligible(snapshot) || !snapshot.dispatch) return
+    this.noteTerminal(snapshot)
+    const sessionId = snapshot.dispatch.parentSessionId
+    if (this.acceptLiveCallbacks && !this.drains.has(sessionId) && !this.deps.isRunExecutionActive(runId)) {
+      queueMicrotask(() => this.deps.onIdleRelayAvailable?.(sessionId))
+    }
   }
 
   createActiveTurnReceiver(input: {
@@ -161,14 +162,13 @@ export class SubagentDeliveryCoordinator {
     // 会话存在控制意图（停止/分支失效化/删除）时冻结接力入场：
     // 意图窗口内接纳的预约会逃出冻结集合，也无法再被失效化覆盖
     if (this.deps.sessionStore.getControlIntent(sessionId)) return null
+    const session = this.deps.sessionStore.load(sessionId)
+    if (session?.kind !== 'primary' || session.mode === 'learn') return null
     const live = this.findLiveReservation(sessionId)
     if (live) return this.materializeReservation(live)
     const requested = triggerMode === 'user' ? this.listUndeliveredCompletedResults(sessionId) : null
     const candidates = this.selectRelayCandidates(sessionId).filter(run => !requested || requested.has(run.runId))
     if (candidates.length === 0) return null
-    const session = this.deps.sessionStore.load(sessionId)
-    if (!session) return null
-
     const originUserMessageId =
       candidates[0].dispatch!.originUserMessageId ?? candidates[0].dispatch!.parentMessageId
     // 预算从已持久 trigger 派生：同一发起用户消息链上最多 MAX_RELAY_TURNS_PER_CHAIN 次接力
@@ -608,7 +608,7 @@ function sortCandidates(candidates: RunSnapshot[]): RunSnapshot[] {
   )
 }
 
-/** 通知资格：后台只读、终态且非 interrupted、有 terminalTransitionId、未暂停、未失效。 */
+/** 通知资格：后台执行、终态且非 interrupted、有 terminalTransitionId、未暂停、未失效。 */
 export function isSubagentNotificationEligible(snapshot: RunSnapshot): boolean {
   return Boolean(
     isDetachedSubagentDispatch(snapshot.dispatch) &&
@@ -634,8 +634,13 @@ function buildBatch(
     const heading = [
       '[后台子任务通知]',
       `notification_id: ${notificationId}`,
+      `child_session_id: ${snapshot.sessionId}`,
       `child_run_id: ${snapshot.runId}`,
       `status: ${statusLabel(projected.status)}${describeIncompleteReason(projected.incompleteReason)}`,
+      ...(projected.status === 'failed' || projected.status === 'cancelled'
+        ? [`reason: ${(projected.failure?.message ?? snapshot.terminalReason ?? projected.summary).slice(0, 400)}`,
+          '如需修正，用 task_followup 向该子会话补充指令，或改由你处理。']
+        : []),
       'summary:'
     ].join('\n')
     const truncation = '\n[摘要已截断；使用 subagent_read 读取完整结果]'

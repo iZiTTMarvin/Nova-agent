@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { encodeModelFailureError, type ModelFailureKind } from '../../../../src/shared/model/failureKinds'
 import { canResumeSession, selectLatestEffectiveRunOnActiveBranch } from '../../../../src/shared/run/canResume'
-import type { RunSnapshot } from '../../../../src/shared/run/types'
+import { decodeSubagentRunDispatch, isBackgroundSubagentExecution, type RunSnapshot } from '../../../../src/shared/run/types'
 
 function run(overrides: Partial<RunSnapshot> = {}): RunSnapshot {
   return {
@@ -21,6 +21,25 @@ function canResume(latest: RunSnapshot, overrides: Partial<Parameters<typeof can
     ...overrides
   })
 }
+
+describe('子代理派遣持久契约', () => {
+  const dispatch = { version: 1, callKind: 'task', parentSessionId: 'parent', parentRunId: 'run',
+    parentMessageId: 'message', topParentSessionId: 'parent' }
+  it.each(['sync', 'background_read_only'])('兼容历史 %s 派遣记录', execution => {
+    expect(decodeSubagentRunDispatch({ ...dispatch, execution })).toMatchObject({ execution })
+    expect(isBackgroundSubagentExecution(decodeSubagentRunDispatch({ ...dispatch, execution })?.execution))
+      .toBe(execution !== 'sync')
+  })
+  it('冻结后台写入范围并拒绝损坏的执行类型或范围', () => {
+    const value = { ...dispatch, execution: 'background_write', writeScope: ['src/one.ts'] }
+    expect(decodeSubagentRunDispatch(value)).toMatchObject(value)
+    expect(isBackgroundSubagentExecution(decodeSubagentRunDispatch(value)?.execution)).toBe(true)
+    expect(() => decodeSubagentRunDispatch({ ...value, execution: 'unknown' })).toThrow('execution')
+    for (const writeScope of [undefined, [], [null], [' '], 'src']) {
+      expect(() => decodeSubagentRunDispatch({ ...value, writeScope })).toThrow('writeScope')
+    }
+  })
+})
 
 describe('会话续跑资格', () => {
   it.each([

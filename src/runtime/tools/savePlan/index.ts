@@ -239,66 +239,63 @@ export const savePlanTool: ToolExecutor = {
     const planDirectory = validatedDirectory.path
 
     try {
-      return await withFileMutationQueue(planDirectory, async () => {
-        assertSideEffectAllowed(context, '保存计划')
-        const conflict = await acquireWriterLeaseOrConflict({
-          runId: context.resourceOwnerRunId ?? context.runId,
-          workspaceRoot: context.workspaceRoot ?? context.workingDir,
-          abortSignal: context.abortSignal
-        })
-        if (conflict) return conflict
-
-        await prepareSafePlanDirectory(context.workingDir, planDirectory)
-        assertSideEffectAllowed(context, '保存计划')
-
-        const activePath =
-          session.activePlan?.title === title
-            ? resolveActivePlanPath(context, planDirectory, session.activePlan.path)
-            : null
+      const activePath = session.activePlan?.title === title
+        ? resolveActivePlanPath(context, planDirectory, session.activePlan.path)
+        : null
+      for (;;) {
         const absolutePath = activePath ?? chooseNewPlanPath(planDirectory, title, new Date())
-        await rejectLinkIfPresent(absolutePath, '计划文件')
+        const conflict = await acquireWriterLeaseOrConflict(context, absolutePath)
+        if (conflict) return conflict
+        const writtenPlan = await withFileMutationQueue(planDirectory, async () => {
+          assertSideEffectAllowed(context, '保存计划')
+          await prepareSafePlanDirectory(context.workingDir, planDirectory)
+          assertSideEffectAllowed(context, '保存计划')
+          if (!activePath && existsSync(absolutePath)) return null
+          await rejectLinkIfPresent(absolutePath, '计划文件')
 
-        const isNewFile = !existsSync(absolutePath)
-        if (context.checkpointManager) {
-          assertSideEffectAllowed(context, 'checkpoint backup')
-          context.checkpointManager.backupBeforeWrite(absolutePath, isNewFile)
-        }
+          const isNewFile = !existsSync(absolutePath)
+          if (context.checkpointManager) {
+            assertSideEffectAllowed(context, 'checkpoint backup')
+            context.checkpointManager.backupBeforeWrite(absolutePath, isNewFile)
+          }
 
-        const normalizedContent = `${content}\n`
-        await writePlanAtomically(
-          context.workingDir,
-          planDirectory,
-          absolutePath,
-          normalizedContent
-        )
-        assertSideEffectAllowed(context, '保存计划')
+          const normalizedContent = `${content}\n`
+          await writePlanAtomically(
+            context.workingDir,
+            planDirectory,
+            absolutePath,
+            normalizedContent
+          )
+          assertSideEffectAllowed(context, '保存计划')
 
-        const written = await stat(absolutePath)
-        context.readState.set(absolutePath, {
-          content: normalizedContent.replace(/\r\n/g, '\n'),
-          timestamp: written.mtimeMs
+          const written = await stat(absolutePath)
+          context.readState.set(absolutePath, {
+            content: normalizedContent.replace(/\r\n/g, '\n'),
+            timestamp: written.mtimeMs
+          })
+
+          const relativePath = `${PLAN_RELATIVE_DIR}/${basename(absolutePath)}`
+          const updatedAt = Date.now()
+          const updated = context.sessionStore!.updateActivePlan(context.sessionId!, {
+            path: relativePath,
+            title,
+            updatedAt
+          })
+          if (!updated) {
+            throw new Error('计划已写入，但 active plan 元数据更新失败')
+          }
+
+          return {
+            success: true,
+            output:
+              `计划已保存到 "${relativePath}"，并登记为当前会话的 active plan。` +
+              (isAgentSwitchableMode(session.mode)
+                ? '请立即调用 switch_mode(mode: default) 发起计划审阅，不要先结束本轮。'
+                : '')
+          }
         })
-
-        const relativePath = `${PLAN_RELATIVE_DIR}/${basename(absolutePath)}`
-        const updatedAt = Date.now()
-        const updated = context.sessionStore!.updateActivePlan(context.sessionId!, {
-          path: relativePath,
-          title,
-          updatedAt
-        })
-        if (!updated) {
-          throw new Error('计划已写入，但 active plan 元数据更新失败')
-        }
-
-        return {
-          success: true,
-          output:
-            `计划已保存到 "${relativePath}"，并登记为当前会话的 active plan。` +
-            (isAgentSwitchableMode(session.mode)
-              ? '请立即调用 switch_mode(mode: default) 发起计划审阅，不要先结束本轮。'
-              : '')
-        }
-      })
+        if (writtenPlan) return writtenPlan
+      }
     } catch (error) {
       return {
         success: false,

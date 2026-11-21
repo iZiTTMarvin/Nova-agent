@@ -1,4 +1,5 @@
 import { canResumeSession, isRetryableRunFailure, selectLatestEffectiveRunOnActiveBranch } from '../../../shared/run/canResume'
+import { isBackgroundSubagentExecution } from '../../../shared/run/types'
 import { useSubagentProjectionStore } from '../subagents/projection'
 import { deriveComposerPrimaryAction } from './deriveComposerPrimaryAction'
 import { ComposerActionIcon } from './ComposerActionIcon'
@@ -83,7 +84,6 @@ import { WelcomeHero } from './WelcomeHero'
 import { ChatContentWidthHandle } from './ChatContentWidthHandle'
 import './composerShell.css'
 import './ChatPanel.css'
-const SubagentSessionHeader = lazy(() => import('../subagents/SubagentSessionHeader').then(m => ({ default: m.SubagentSessionHeader })))
 import { retainDevComposerDrafts, useDevComposerDraft, useDevComposerAttachments } from './devComposerDraft'
 
 /** ChatPanel — 主聊天控制面板 */
@@ -142,20 +142,22 @@ export const ChatPanel: React.FC = () => {
   const currentSessionId = useChatStore(state => state.currentSessionId)
   const runtimeRunning = useRunStore(state => selectSessionIsRunning(state, currentSessionId))
   const isGenerating = runtimeRunning || sendInFlight
-  const currentSubagentTask = useChatStore(state => state.currentSubagentTask)
   const currentSession = useChatStore(state =>
     state.sessions.find((session) => session.id === state.currentSessionId)
   )
-  const waitingForSubagent = useSubagentProjectionStore(state => {
+  const parentRunId = useRunStore(state => currentSessionId ? state.activeRunIdBySessionId[currentSessionId] : undefined)
+  const waitingForSubagentRunId = useSubagentProjectionStore(state => {
     if (!runtimeRunning || !currentSessionId) return
     for (const runId of state.childRunIdsByParentSessionId[currentSessionId] ?? []) {
       const child = state.byChildRunId[runId]
-      if (!child.detached && child.execution !== 'background_read_only' &&
+      if (child.parentRunId === parentRunId && !child.detached && !isBackgroundSubagentExecution(child.execution) &&
           (child.status === 'running' || child.status === 'waiting_user' || child.status === 'retrying')) {
-        return child.profile.name
+        return child.childRunId
       }
     }
   })
+  const waitingForSubagent = useSubagentProjectionStore(state => waitingForSubagentRunId
+    ? state.byChildRunId[waitingForSubagentRunId] : undefined)
   const currentGeneratingMessageId = useChatStore(state => state.currentGeneratingMessageId)
   const [dismissedMemoryNotices, setDismissedMemoryNotices] = useState<ReadonlySet<string>>(() => new Set())
   const memoryCount = (currentSession?.memorySnapshot?.globalCoreCount ?? 0) + (currentSession?.memorySnapshot?.projectCoreCount ?? 0)
@@ -1032,9 +1034,6 @@ export const ChatPanel: React.FC = () => {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {currentSession?.kind === 'subagent' ? (
-        <Suspense fallback={null}><SubagentSessionHeader originalTask={currentSubagentTask} /></Suspense>
-      ) : null}
       {/* 拖拽高亮遮罩 */}
       {isDragOver && (
         <div className="chat-panel__drag-overlay">
@@ -1194,15 +1193,7 @@ export const ChatPanel: React.FC = () => {
 
             {isEmptyState && <WelcomeHero hasDraft={Boolean(inputVal.trim())} />}
 
-            {/* Child Session 是 durable 执行记录；继续/恢复必须回到统一子代理执行服务。 */}
-            {currentSession?.kind === 'subagent' ? (
-              <div
-                className="chat-subagent-note w-full px-4 py-3 text-sm"
-                role="note"
-              >
-                子会话为只读执行记录。请从父会话的子任务行继续、授权或重试。
-              </div>
-            ) : planReviewForCurrentSession ? (
+            {currentSession?.kind === 'subagent' ? null : planReviewForCurrentSession ? (
               /* 计划审批 dock：替换输入区（同 ZCode 形态），审批期间不再排队输入 */
               <div className="plan-approval-dock w-full">
                 <PlanApprovalCard review={planReviewForCurrentSession} />

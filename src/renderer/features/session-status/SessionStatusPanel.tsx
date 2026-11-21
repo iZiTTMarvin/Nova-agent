@@ -4,11 +4,13 @@ import { createPortal } from 'react-dom'
 import { shallow } from 'zustand/shallow'
 import type { ActivePlanDocument } from '../../../shared/workspace/types'
 import { CheckIcon, ChevronIcon, FileIcon, PlanIcon } from '../../components/Icons'
+import { useSettingsStore } from '../../stores/useSettingsStore'
+import { SubagentDiffCard } from '../subagents/SubagentDiffCard'
 import { presentSubagentStatus, summarizeActiveSubagents } from '../subagents/statusPresentation'
 import { useChatStore } from '../../stores/useChatStore'
 import { useLayoutStore } from '../../stores/useLayoutStore'
 import { selectSessionTodoState, useTodoStore } from '../todo/useTodoStore'
-import { useSubagentProjectionStore, selectActiveBackgroundSubagentsByParentSessionId } from '../subagents/projection'
+import { useSubagentProjectionStore, isSubagentActive, selectLatestSubagentsForParent } from '../subagents/projection'
 import { StatusSprite } from './StatusSprite'
 import { findStatusPlan, STATUS_WIDE_MIN_WIDTH } from './statusModel'
 import { useSessionChanges } from './useSessionChanges'
@@ -51,7 +53,36 @@ export function SessionStatusPanel({
   const closeInspector = useLayoutStore(state => state.closeInspector)
 
   const todoState = useTodoStore(state => selectSessionTodoState(state, sessionId))
-  const background = useSubagentProjectionStore(state => selectActiveBackgroundSubagentsByParentSessionId(state, sessionId), shallow)
+  const subagents = useSubagentProjectionStore(state => selectLatestSubagentsForParent(state, sessionId), shallow)
+  const visibleSubagents = useMemo(() => subagents.filter(agent => isSubagentActive(agent.status) || agent.canResume || agent.status === 'interrupted'), [subagents])
+  const withChanges = useMemo(() => subagents.filter(agent => agent.fileChanges?.length), [subagents])
+  const activeSubagents = visibleSubagents.filter(agent => isSubagentActive(agent.status) && agent.status !== 'cancelling')
+  const [showSubagentDiff, setShowSubagentDiff] = useState(false)
+  const [confirmStop, setConfirmStop] = useState(false)
+  const [stoppingSubagents, setStoppingSubagents] = useState(false)
+  const [stopError, setStopError] = useState<string>()
+  useEffect(() => {
+    setConfirmStop(false)
+    setShowSubagentDiff(false)
+    setStopError(undefined)
+  }, [sessionId])
+  useEffect(() => {
+    if (!confirmStop) return
+    const timer = window.setTimeout(() => setConfirmStop(false), 2000)
+    return () => window.clearTimeout(timer)
+  }, [confirmStop])
+  const stopSubagents = async () => {
+    setStopError(undefined)
+    setStoppingSubagents(true)
+    try {
+      const result = await window.api.invoke('subagent:stop-all', { parentSessionId: sessionId, confirmedWrites: confirmStop })
+      setConfirmStop(result.requiresConfirmation)
+    } catch (error) {
+      setStopError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setStoppingSubagents(false)
+    }
+  }
   const savedPlan = useChatStore(state => findStatusPlan(state.messages, sessionId), shallow)
   const { turns, failedIds, retryLoad } = useSessionChanges(sessionId)
   const hasMore = useChatStore(state => state.hasMoreMessagesAbove)
@@ -72,18 +103,18 @@ export function SessionStatusPanel({
   const completed = todoState?.completed ?? 0
   const complete = total > 0 && todoState!.todos.every(todo => todo.status === 'completed')
   const selectedTurn = turns[0]
-  const hasContent = total > 0 || !!plan || turns.length > 0 || background.length > 0 || failedIds.length > 0 || !!planError
+  const hasContent = total > 0 || !!plan || turns.length > 0 || (visibleSubagents.length > 0 || withChanges.length > 0) || failedIds.length > 0 || !!planError
   const expanded = surface === 'inspector' || (wantsExpanded && wide && !inspectorOpen && (hasContent || manualEmptyOpen))
   const tiny = surface !== 'inspector' && (!wide || inspectorOpen)
   const visible = surface === 'inspector' || hasContent || manualEmptyOpen
   // 空会话手动收起期间保持 DOM 挂载直至动画播完，动画结束后彻底卸载。
   const renderCard = visible || (surface === 'rail' && statusMotion)
-  const hasOtherSections = !!plan || !!planError || !!selectedTurn || failedIds.length > 0 || background.length > 0
-  const backgroundSummary = summarizeActiveSubagents(background.map(agent => agent.status))
+  const hasOtherSections = !!plan || !!planError || !!selectedTurn || failedIds.length > 0 || (visibleSubagents.length > 0 || withChanges.length > 0)
+  const backgroundSummary = summarizeActiveSubagents(visibleSubagents.map(agent => agent.status))
   const headline = total > 0
     ? '任务进度'
-    : background.length > 0
-      ? '后台任务'
+    : visibleSubagents.length > 0
+      ? '子代理'
       : selectedTurn
         ? '本轮改动'
         : plan
@@ -157,8 +188,8 @@ export function SessionStatusPanel({
     plan?.updatedAt,
     turns[0]?.messageId,
     turns[0]?.cache ? [turns[0].added, turns[0].removed] : null,
-    background.map(agent => [agent.childRunId, agent.status])
-  ]), [todoState, plan?.updatedAt, turns, background])
+    subagents.map(agent => [agent.childRunId, agent.status])
+  ]), [todoState, plan?.updatedAt, turns, subagents])
 
   const previousUpdate = useRef(updateKey)
   useEffect(() => {
@@ -393,29 +424,35 @@ export function SessionStatusPanel({
           {loadingOlder ? '读取更早记录…' : '查看更早改动'}
         </button>
       )}
-      {background.length > 0 && (
-        <section className="session-status__section" aria-label="后台任务">
+      {(visibleSubagents.length > 0 || withChanges.length > 0) && (
+        <section className="session-status__section" aria-label="子代理">
           <div className="session-status__section-title">
-            <span>后台</span>
+            <span>子代理</span>
             <span>{backgroundSummary.text}</span>
+            {withChanges.length > 0 && <button type="button" className="session-status__subagent-action"
+              aria-expanded={showSubagentDiff} onClick={() => setShowSubagentDiff(!showSubagentDiff)}>汇总 Diff</button>}
+            {activeSubagents.length > 0 && <button type="button" className="session-status__subagent-action" disabled={stoppingSubagents}
+              onClick={() => void stopSubagents()}>{confirmStop ? '确认全部停止' : '全部停止'}</button>}
           </div>
-          {background.map(agent => (
-            <button
-              key={agent.childRunId}
-              type="button"
-              className="session-status__link session-status__agent"
-              onClick={() => openSubagent({ parentSessionId: sessionId, childSessionId: agent.childSessionId })}
-              aria-label={`查看${agent.profile.name}子会话，${presentSubagentStatus(agent.status).label}`}
-            >
-              <span
-                className={`session-status__agent-dot session-status__agent-dot--${presentSubagentStatus(agent.status).tone}`}
-              />
-              <span>
-                {agent.profile.name}
-                <small>{agent.taskLabel}</small>
-              </span>
-              <ChevronIcon size={13} direction="right" />
-            </button>
+          {stopError && <p className="session-status__error" role="alert">{stopError}</p>}
+          {visibleSubagents.map(agent => (
+            <div key={agent.childRunId} className="session-status__subagent-row">
+              <button type="button" className="session-status__link session-status__agent"
+                onClick={() => openSubagent({ parentSessionId: sessionId, childSessionId: agent.childSessionId })}
+                aria-label={`查看${agent.profile.name}子会话，${presentSubagentStatus(agent.status).label}`}>
+                <span className={`session-status__agent-dot session-status__agent-dot--${presentSubagentStatus(agent.status).tone}`} />
+                <span>{agent.profile.name}<small>{agent.taskLabel}</small></span>
+                <ChevronIcon size={13} direction="right" />
+              </button>
+              <button className="session-status__subagent-action" type="button" aria-label={`提及 ${agent.profile.name}`}
+                onClick={() => useSettingsStore.getState().requestComposerPrefill(`@${agent.profile.name} `)}>@提及</button>
+            </div>
+          ))}
+          {showSubagentDiff && withChanges.map(agent => (
+            <div key={agent.childSessionId}>
+              <span>{agent.profile.name}</span>
+              <SubagentDiffCard projection={agent} />
+            </div>
           ))}
         </section>
       )}
@@ -460,7 +497,8 @@ export function SessionStatusPanel({
           title={toggleLabel}
         >
           <StatusSprite complete={complete} />
-          {hasContent && <span className="session-status__topbar-text">{headline}</span>}
+          {hasContent && <span className="session-status__topbar-text">状态追踪</span>}
+          {visibleSubagents.length > 0 && <span className="session-status__count">{visibleSubagents.length} 子代理</span>}
           {total > 0 && (
             <span className="session-status__count" data-complete={complete}>
               {completed}/{total}

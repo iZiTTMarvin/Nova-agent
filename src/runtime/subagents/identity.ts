@@ -94,7 +94,7 @@ import type { BatchSubagentItem } from '../../shared/subagents'
  */
 export function computeBatchItemDigest(items: readonly BatchSubagentItem[]): string {
   return createHash('sha256')
-    .update(items.map(e => `${e.itemId}\0${e.profileId}\0${e.task}`).join('\0'))
+    .update(items.map(e => `${e.itemId}\0${e.profileId}\0${e.task}${e.writeScope ? `\0${JSON.stringify(e.writeScope)}` : ''}`).join('\0'))
     .digest('hex')
     .slice(0, 8)
 }

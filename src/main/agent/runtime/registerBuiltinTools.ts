@@ -22,6 +22,7 @@ import { askQuestionTool } from '../../../runtime/tools/askQuestionTool'
 import { createInvokeSkillTool } from '../../../runtime/tools/invokeSkillTool'
 import { createTaskTool } from '../../../runtime/tools/task'
 import { createTaskFollowupTool } from '../../../runtime/tools/task_followup'
+import { createTaskSteerTool } from '../../../runtime/tools/task_steer'
 import { createTaskWaitTool } from '../../../runtime/tools/task_wait'
 import { subagentReadTool } from '../../../runtime/tools/subagentRead'
 import { createBatchTaskTool } from '../../../runtime/tools/batch_task'
@@ -178,6 +179,7 @@ export function registerBuiltinTools(
       getSpawnSubagentPort: deps.getSpawnSubagentPort ?? (() => undefined)
     })
   )
+  toolRegistry.register(createTaskSteerTool(deps.getSpawnSubagentPort ?? (() => undefined)))
   toolRegistry.register(
     createTaskWaitTool({
       getRunCoordinator: () => {

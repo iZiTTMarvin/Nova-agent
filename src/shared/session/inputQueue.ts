@@ -1,5 +1,11 @@
 import type { PersistedQueueImageRef } from './types'
 
+export interface InputQueueImage {
+  fileName: string
+  data: string
+  mimeType: string
+}
+
 export type InputQueueMode = 'steer' | 'queue'
 export type InputQueuePauseReason = 'user_stopped' | 'run_interrupted' | 'run_failed' | 'branch_changed'
 

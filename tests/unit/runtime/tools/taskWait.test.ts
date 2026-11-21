@@ -81,6 +81,7 @@ function setupChild(
       parentRunId,
       parentMessageId: `msg-parent-${spawnKey}`,
       execution,
+      ...(execution === 'background_write' ? { writeScope: ['test.ts'] } : {}),
       topParentSessionId: parentSessionId,
       originUserMessageId: `user-${spawnKey}`
     }
@@ -428,7 +429,7 @@ describe('task_wait all_unfinished 与空集合', () => {
     expect(payload.targets).toEqual([])
   })
 
-  it('all_unfinished 只选择 background_read_only 且未终态的 run；sync 与终态被排除', async () => {
+  it('all_unfinished 接纳后台读写任务并排除同步和终态任务', async () => {
     const store = new SessionStore(root)
     const coordinator = new RunCoordinator({ store: new RunStore({ runsRoot: join(root, 'runs') }) })
     const parent = store.create(resolve(root, 'workspace'))
@@ -438,6 +439,9 @@ describe('task_wait all_unfinished 与空集合', () => {
     coordinator.markRunning(parentRun.runId, 'msg-parent')
 
     const bg = setupChild(store, coordinator, parent.id, parentRun.runId, 'bg')
+    const writer = setupChild(store, coordinator, parent.id, parentRun.runId, 'writer', {
+      execution: 'background_write'
+    })
     const bgDone = setupChild(store, coordinator, parent.id, parentRun.runId, 'bg-done')
     coordinator.commitTerminal({ runId: bgDone.runId, status: 'completed' })
     const sync = setupChild(store, coordinator, parent.id, parentRun.runId, 'sync', { execution: 'sync' })
@@ -452,6 +456,7 @@ describe('task_wait all_unfinished 与空集合', () => {
     expect(payload.reason).toBe('timeout')
     const runIds = payload.targets.map(t => t.runId)
     expect(runIds).toContain(bg.runId)
+    expect(runIds).toContain(writer.runId)
     expect(runIds).not.toContain(bgDone.runId)
     expect(runIds).not.toContain(sync.runId)
   })

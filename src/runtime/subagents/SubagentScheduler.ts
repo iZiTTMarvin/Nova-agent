@@ -78,14 +78,15 @@ export class SubagentScheduler {
     }
   }
 
+  hasRequest(runId: string): boolean {
+    return this.activeByRun.has(runId) || this.queue.some(waiter => waiter.input.runId === runId)
+  }
+
   acquire(input: AcquireSubagentPermitInput): Promise<SubagentPermitResult> {
     if (input.abortSignal?.aborted) {
       return Promise.resolve(this.reject('aborted', '子代理请求已取消', false))
     }
-    if (
-      this.activeByRun.has(input.runId) ||
-      this.queue.some((waiter) => waiter.input.runId === input.runId)
-    ) {
+    if (this.hasRequest(input.runId)) {
       return Promise.resolve(
         this.reject('run_active', `child run ${input.runId} 已持有或正在等待执行名额`, false)
       )

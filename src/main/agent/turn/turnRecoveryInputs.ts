@@ -77,7 +77,7 @@ export function buildRecoveryInputs(
 
 export function attachTurnInputReceiver(
   loop: AgentLoop,
-  inputs: readonly RecoveryInput[],
+  inputs: readonly RuntimeInputBlock[],
   delivery: SubagentDeliveryCoordinator,
   context: Omit<Parameters<typeof persistRuntimeInputFact>[1], 'runId' | 'executionGeneration'> & {
     sessionId: string

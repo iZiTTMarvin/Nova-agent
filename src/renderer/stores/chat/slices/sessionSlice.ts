@@ -3,9 +3,9 @@ import type { ChatSliceCreator, SessionSliceState } from '../types'
 
 export function initialSessionState(): Pick<
   SessionSliceState,
-  'sessions' | 'currentSessionId' | 'currentSubagentTask'
+  'sessions' | 'currentSessionId'
 > {
-  return { sessions: [], currentSessionId: null, currentSubagentTask: null }
+  return { sessions: [], currentSessionId: null }
 }
 
 /**

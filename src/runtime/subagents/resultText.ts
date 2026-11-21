@@ -17,6 +17,10 @@ export function buildSubagentToolResult(
   header: string,
   result: SubagentExecutionResult
 ): ToolResult {
+  if (result.status === 'accepted') {
+    const { childSessionId, childRunId, status, execution } = result
+    return { success: true, output: JSON.stringify({ childSessionId, childRunId, status, execution }) }
+  }
   const output = `${header}\n${result.summary}`
   if (result.status === 'completed') {
     return { success: true, output }

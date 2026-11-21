@@ -29,6 +29,8 @@ afterEach(() => {
 
 interface SourceOptions {
   readonly summary?: string
+  readonly backgroundWrite?: boolean
+  readonly failure?: string
   readonly originUserMessageId?: string
 }
 
@@ -63,12 +65,12 @@ interface Harness {
   reboot(options?: DeliveryOptions): Rebooted
 }
 
-function createHarness(): Harness {
+function createHarness(mode: 'default' | 'learn' = 'default'): Harness {
   const root = mkdtempSync(join(tmpdir(), 'nova-delivery-'))
   roots.push(root)
   const runsRoot = join(root, 'runs')
   const sessionStore = new SessionStore(root)
-  const parent = sessionStore.create(root)
+  const parent = sessionStore.create(root, mode)
   const coordinator = new RunCoordinator({ store: new RunStore({ runsRoot }) })
   const parentRun = coordinator.startRun({
     kind: 'agent', runId: 'parent-active', workspaceId: root, sessionId: parent.id
@@ -96,7 +98,8 @@ function createHarness(): Harness {
         parentSessionId: parent.id,
         parentRunId: parentRun.runId,
         parentMessageId: 'parent-message',
-        execution: 'background_read_only',
+        execution: options.backgroundWrite ? 'background_write' : 'background_read_only',
+        ...(options.backgroundWrite ? { writeScope: ['out.ts'] } : {}),
         topParentSessionId: parent.id,
         originUserMessageId: options.originUserMessageId ?? 'user-message'
       }
@@ -110,7 +113,8 @@ function createHarness(): Harness {
     })
     coordinator.commitTerminal({
       runId,
-      status: 'completed',
+      status: options.failure ? 'failed' : 'completed',
+      ...(options.failure ? { reason: options.failure } : {}),
       terminalTransitionId: `terminal-${index}`
     })
     return runId
@@ -275,6 +279,18 @@ function relayMessages(sessionStore: SessionStore, sessionId: string) {
 }
 
 describe('SubagentDeliveryCoordinator 活跃 turn 接收', () => {
+  it('后台写任务失败时交付子会话身份、原因与追问指引', async () => {
+    const fixture = createHarness()
+    const runId = fixture.addSource(1, { backgroundWrite: true, failure: '无法完成写入' })
+    fixture.note(runId)
+    await fixture.receiver.receive({ messageId: 'parent-message', afterStep: 1 })
+    expect(fixture.persisted).toHaveLength(1)
+    const content = fixture.persisted[0].content
+    expect(content).toContain(`child_session_id: ${fixture.coordinator.getSnapshot(runId)?.sessionId}`)
+    expect(content).toContain('无法完成写入')
+    expect(content).toContain('task_followup')
+  })
+
   it('终态先到但执行句柄未释放时不交付，注销后在同一持久事实链接收', async () => {
     const fixture = createHarness()
     const runId = fixture.addSource(1)
@@ -403,6 +419,14 @@ describe('SubagentDeliveryCoordinator 活跃 turn 接收', () => {
 })
 
 describe('SubagentDeliveryCoordinator 空闲接力接纳', () => {
+  it('学习会话保留后台写入结果，普通接力保持关闭', () => {
+    const fixture = createHarness('learn')
+    const runId = fixture.addSource(1, { backgroundWrite: true })
+    fixture.note(runId)
+    expect(fixture.delivery.admitIdleRelay(fixture.parent.id)).toBeNull()
+    expect(fixture.delivery.hasUndeliveredCompletedResults(fixture.parent.id)).toBe(true)
+  })
+
   it('同一会话重复接纳复用同一预约，重启后仍复用', () => {
     const fixture = createHarness()
     const runId = fixture.addSource(1)

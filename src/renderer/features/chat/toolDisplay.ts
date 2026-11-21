@@ -27,6 +27,8 @@ export function getToolDisplayName(toolName: string): string {
       return '调度子代理 (task)'
     case 'task_followup':
       return '继续既有子代理 (task_followup)'
+    case 'task_steer':
+      return '引导子代理 (task_steer)'
     case 'task_wait':
       return '等待子任务 (task_wait)'
     case 'subagent_read':

@@ -533,6 +533,15 @@
   color: var(--text-primary);
 }
 
+.session-status__subagent-row { display: flex; align-items: center; gap: 4px; }
+.session-status__subagent-row > .session-status__agent { flex: 1; min-width: 0; }
+.session-status__subagent-action {
+  flex: 0 0 auto; padding: 4px; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--text-secondary); font-size: 12px; cursor: pointer;
+}
+.session-status__subagent-action:hover { background: var(--bg-sand); }
+.session-status__subagent-action:disabled { opacity: 0.5; cursor: default; }
+
 .session-status__agent-dot {
   width: 6px;
   height: 6px;

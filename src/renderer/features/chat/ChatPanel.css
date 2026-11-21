@@ -320,39 +320,6 @@ html[data-pane-dragging='true'] .chat-workspace :is(
   padding: 4px 0;
 }
 
-/* 子代理接力系统事件行：居中、轻量、羊皮纸色调药丸 */
-.chat-msg--relay-event {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  width: 100%;
-  padding: 8px 0;
-  user-select: none;
-}
-
-.chat-msg__relay-event-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 12px;
-  border-radius: 999px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  background: var(--surface-muted);
-  border: 1px solid var(--border-subtle);
-  line-height: 1.5;
-  letter-spacing: 0.01em;
-}
-
-.chat-msg__relay-event-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background-color: var(--color-brand);
-  opacity: 0.8;
-  flex-shrink: 0;
-}
-
 /* ── 过程轨与正文间距：工具行之间紧凑，与 Markdown 文字之间留白 ── */
 .chat-msg--assistant .markdown-body + .tool-trace-row,
 .chat-msg--assistant .markdown-body + .tool-call-group,
@@ -1325,15 +1292,6 @@ button.code-index-status-chip:hover {
 /* ──────────────────────────────────────────────────────────
    Composer 区域 + AskQuestion Dock
    ────────────────────────────────────────────────────────── */
-.chat-subagent-note {
-  background-color: var(--bg-card);
-  border: 1px solid var(--border-cream);
-  border-radius: 16px;
-  color: var(--text-secondary);
-  box-shadow: var(--shadow-whisper);
-  pointer-events: auto;
-}
-
 /*
  * 底栏左右两组各自不换行：放不下时整组落到第二行，不会出现参差折行；
  * 宽度逐级收窄时先收起文字只留图标，发送/停止按钮始终保留完整命中区。

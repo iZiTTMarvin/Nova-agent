@@ -160,6 +160,22 @@ export class SessionInputQueueStore {
     return projectInputQueueItem(item)
   }
 
+  transferSteering<T>(sessionId: string, id: string, deliver: (item: PersistedInputQueueItem) => T | undefined): T | undefined {
+    const doc = this.read(sessionId)
+    const item = doc.items.find(entry => entry.id === id && entry.mode === 'steer' && entry.status === 'pending')
+    if (!item || doc.paused) return
+    const items = doc.items.filter(entry => entry !== item)
+    this.commit({ ...doc, items, paused: items.length ? doc.paused : null })
+    let result: T | undefined
+    try {
+      result = deliver(item)
+    } finally {
+      if (result === undefined) this.commit(doc)
+    }
+    if (result !== undefined) this.discardImages?.(sessionId, item.imageRefs ?? [])
+    return result
+  }
+
   remove(sessionId: string, id: string): void {
     this.discard(sessionId, item => item.id === id)
   }

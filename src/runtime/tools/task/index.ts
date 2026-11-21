@@ -1,4 +1,6 @@
 import { REASONING_EFFORT_VALUES, isReasoningEffort, type ReasoningEffort } from '../../../shared/config'
+import { isSubagentWriteScope } from '../../../shared/run/types'
+import { WORKSPACE_CONFLICT_PREFIX } from '../../workspace'
 import { BUILTIN_SUBAGENT_IDS } from '../../../shared/subagents/presetIdentity'
 import { SUBAGENT_WALL_CLOCK_TIMEOUT_MS, type SpawnSubagentPort } from '../../subagents'
 import { buildSubagentToolResult } from '../../subagents/resultText'
@@ -31,7 +33,7 @@ export interface TaskToolDeps {
 export function createTaskTool(deps: TaskToolDeps): ToolExecutor {
   return {
     name: 'task',
-    description: 'Launch a subagent to complete a subtask. Subagents run in a clean context and return results as a summary. Prefer explore/code/review for specialized tasks; general-purpose is only for mixed tasks that do not fit pure exploration/coding/review. Use critic to challenge a proposed plan and inspector for independent verification.',
+    description: 'Launch a subagent asynchronously by default. Continue unrelated work immediately. Use task_wait only if the next step truly depends on the result. Assign non-overlapping write_scope paths and ask each writer to list changed files. Review its changes and diff before integrating and verifying. Prefer explore/code/review for specialized tasks; general-purpose is only for mixed tasks that do not fit pure exploration/coding/review. Use critic to challenge a proposed plan and inspector for independent verification.',
     parameters: {
       type: 'object',
       properties: {
@@ -39,8 +41,10 @@ export function createTaskTool(deps: TaskToolDeps): ToolExecutor {
         task: { type: 'string', description: 'The subtask description' },
         background: {
           type: 'boolean',
-          description: 'Optional background execution: returns an acceptance handle immediately and continues the parent task; results arrive later as a background notification. Background tasks are forced read-only and may not write to the workspace'
+          default: true,
+          description: 'Return an acceptance handle immediately. Set false only for a short task that blocks the next step.'
         },
+        write_scope: { type: 'array', minItems: 1, items: { type: 'string' }, description: 'Required for an asynchronous writer. Workspace-relative paths to files or directories.' },
         model: {
           type: 'object',
           description: 'Optional canonical model override; changes only model routing, not the profile prompt/tools/permissions/isolation',
@@ -63,7 +67,7 @@ export function createTaskTool(deps: TaskToolDeps): ToolExecutor {
     executionMode: 'sequential',
     async execute(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
       const extraKeys = Object.keys(args).filter(
-        key => !['subagent_type', 'task', 'background', 'model', 'reasoningEffort'].includes(key)
+        key => !['subagent_type', 'task', 'background', 'write_scope', 'model', 'reasoningEffort'].includes(key)
       )
       if (extraKeys.length > 0) {
         return failure(`未知字段：${extraKeys.join(', ')}`)
@@ -71,7 +75,9 @@ export function createTaskTool(deps: TaskToolDeps): ToolExecutor {
       if (args.background !== undefined && typeof args.background !== 'boolean') {
         return failure('background 必须是布尔值')
       }
-      const background = args.background === true
+      const background = args.background !== false
+      const writeScope = args.write_scope
+      if (writeScope !== undefined && !isSubagentWriteScope(writeScope)) return failure('write_scope 必须是非空路径数组')
       const profileId = String(args.subagent_type ?? '').trim()
       const task = String(args.task ?? '').trim()
       if (!profileId) return failure('子代理类型不能为空')
@@ -115,7 +121,8 @@ export function createTaskTool(deps: TaskToolDeps): ToolExecutor {
               profileId === BUILTIN_SUBAGENT_IDS.critic
                 ? 'readonly'
                 : 'shared',
-            ...(background ? { background: true } : {}),
+            background,
+            ...(isSubagentWriteScope(writeScope) ? { writeScope } : {}),
             timeoutMs: SUBAGENT_WALL_CLOCK_TIMEOUT_MS,
             ...(modelOverride ? { modelOverride } : {}),
             ...(reasoningEffort !== undefined ? { reasoningEffort } : {})
@@ -131,7 +138,8 @@ export function createTaskTool(deps: TaskToolDeps): ToolExecutor {
           spawnResult
         )
       } catch (error) {
-        return failure(error instanceof Error ? error.message : String(error))
+        const message = error instanceof Error ? error.message : String(error)
+        return message.startsWith(WORKSPACE_CONFLICT_PREFIX) ? { success: false, output: message, error: message } : failure(message)
       }
     }
   }

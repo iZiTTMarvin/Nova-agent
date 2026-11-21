@@ -1,8 +1,10 @@
+import type { SubagentInteractCommand, SubagentSteerCommand } from '../../../shared/subagents/interaction'
 import type { ResumeSubagentCommand, ResumeSubagentResult } from '../../../shared/subagents/recovery'
 import type { BrowserWindow } from 'electron'
 import {
   SubagentExecutionService,
   type SpawnSubagentContext,
+  type SubagentFollowupImage,
   type SpawnSubagentPort,
   type SubagentExecutionServiceDeps
 } from '../../../runtime/subagents'
@@ -61,6 +63,14 @@ export class SubagentExecutionHost implements SpawnSubagentPort {
         }
       }
     })
+  }
+
+  steerActiveChild(command: SubagentSteerCommand) {
+    return this.service.steerActiveChild(command)
+  }
+
+  followupDirect(command: Extract<SubagentInteractCommand, { kind: 'followup' }>, images: readonly SubagentFollowupImage[]) {
+    return this.service.followupDirect(command, images)
   }
 
   resumeDirect(command: ResumeSubagentCommand): Promise<ResumeSubagentResult> {

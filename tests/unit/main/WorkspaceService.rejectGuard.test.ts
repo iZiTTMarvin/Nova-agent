@@ -61,7 +61,7 @@ describe('WorkspaceService 拒绝改动忙碌守卫', () => {
   async function acquireLease(root: string): Promise<string> {
     const runId = `run-${runIds.length + 1}`
     runIds.push(runId)
-    await writerLeaseRegistry.acquire(root, runId)
+    await writerLeaseRegistry.acquire({ scope: { kind: 'path', workspaceRoot: root, targetPath: root }, ownerRunId: runId, treeRootRunId: runId })
     return runId
   }
 

@@ -69,6 +69,8 @@ export function getToolTraceAction(toolName: string): string {
       return 'Task'
     case 'task_followup':
       return 'Followup'
+    case 'task_steer':
+      return 'Steer'
     case 'task_wait':
       return 'Wait'
     case 'subagent_read':

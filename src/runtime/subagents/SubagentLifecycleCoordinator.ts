@@ -1,5 +1,5 @@
 import { getSessionActiveMessages } from '../sessions/tree'
-import { isDetachedSubagentDispatch, isRecoverableChildRun, listUncertainSubagentTools } from './subagentRecovery'
+import { isDetachedSubagentDispatch, isRecoverableChildRun, listUncertainSubagentTools, resolveSubagentRunOwnership } from './subagentRecovery'
 import type { UncertainSubagentTool } from '../../shared/subagents/recovery'
 import { createHash } from 'crypto'
 import type { RunCoordinator } from '../run/RunCoordinator'
@@ -84,6 +84,9 @@ export class SubagentLifecycleCoordinator {
   }
 
   getRootRunId(runId: string): string {
+    if (this.runCoordinator.getSnapshot(runId)?.dispatch) {
+      return resolveSubagentRunOwnership(runId, id => this.runCoordinator.getSnapshot(id)).treeRootRunId
+    }
     const child = this.sessionStore.listInternal().find(session =>
       session.kind === 'subagent' && session.subagent.lineage.spawnRunId === runId)
     return child?.kind === 'subagent' ? child.subagent.lineage.rootRunId : runId
@@ -187,11 +190,14 @@ export class SubagentLifecycleCoordinator {
         const result = abortResults.get(candidate)
         const current = this.runCoordinator.getSnapshot(candidate)
         writerLeaseRegistry.release(candidate)
-        const rootOwnerRunId = rootOwnerByRun.get(candidate)
+        const rootOwnerRunId = current?.dispatch
+          ? resolveSubagentRunOwnership(candidate, id => this.runCoordinator.getSnapshot(id)).resourceOwnerRunId
+          : rootOwnerByRun.get(candidate)
         if (rootOwnerRunId && current && !isDetachedSubagentDispatch(current.dispatch)) {
           writerLeaseRegistry.release(rootOwnerRunId)
         }
         if (!current || isTerminalRunStatus(current.status)) {
+          writerLeaseRegistry.releaseReservation(candidate)
           if (current?.status === 'cancelled') cancelledRunIds.push(candidate)
           continue
         }
@@ -209,6 +215,7 @@ export class SubagentLifecycleCoordinator {
           this.runCoordinator.commitTerminal({ runId: candidate, status: 'cancelled', reason })
           cancelledRunIds.push(candidate)
         }
+        writerLeaseRegistry.releaseReservation(candidate)
       } catch (error) {
         errors.push(error)
       } finally {
@@ -575,6 +582,7 @@ export class SubagentLifecycleCoordinator {
         if (committed) interrupted.push(committed)
       }
       writerLeaseRegistry.release(snapshot.runId)
+      writerLeaseRegistry.releaseReservation(snapshot.runId)
       const rootOwnerRunId = rootOwnerByRun.get(snapshot.runId)
       if (
         rootOwnerRunId &&

@@ -1,4 +1,4 @@
-import { isDetachedSubagentDispatch, isRecoverableChildRun } from '../../../runtime/subagents'
+import { deriveFollowupUserMessageId, isDetachedSubagentDispatch, isRecoverableChildRun } from '../../../runtime/subagents'
 import type { UndeliveredSubagentResult } from '../../../shared/subagents/recovery'
 import type { RunCoordinator } from '../../../runtime/run'
 import type { SessionStore } from '../../../runtime/sessions'
@@ -229,7 +229,19 @@ export class SubagentProjectionService {
     const undeliveredResult = snapshot && (options.reads
       ? options.reads.undeliveredByParent.get(lineage.parentSessionId)?.get(snapshot.runId)
       : this.deps.listUndeliveredResults?.(lineage.parentSessionId).get(snapshot.runId))
+    const dispatch = snapshot?.dispatch
+    const instructionMessageId = dispatch?.callKind === 'task_followup' && dispatch.parentToolCallId
+      ? deriveFollowupUserMessageId(createFollowupSpawnIdentity({
+          parentRunId: dispatch.parentRunId, parentMessageId: dispatch.parentMessageId,
+          parentToolCallId: dispatch.parentToolCallId, previousChildSessionId: session.id
+        }).spawnKey)
+      : dispatch?.callKind === 'direct_followup' && snapshot ? deriveFollowupUserMessageId(snapshot.runId)
+        : snapshot?.turnDraft?.userDelivery?.userMessageId
     const base = {
+      ...(dispatch ? { parentRunId: dispatch.parentRunId } : {}),
+      ...(snapshot?.messageId ? { resultMessageId: snapshot.messageId } : {}),
+      ...(instructionMessageId ? { instructionMessageId } : {}),
+      ...(dispatch ? { instructionActor: dispatch.callKind === 'direct_followup' ? 'user' as const : 'parent_agent' as const } : {}),
       ...(snapshot?.dispatch?.callKind === 'direct_resume' ? { detached: true as const } : {}),
       ...(undeliveredResult ? { undeliveredResult } : {}),
       childSessionId: session.id,

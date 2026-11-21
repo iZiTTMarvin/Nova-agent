@@ -1,4 +1,4 @@
-import type { RunSnapshot, SubagentRunDispatch } from '../../shared/run/types'
+import { isBackgroundSubagentExecution, type RunSnapshot, type SubagentRunDispatch } from '../../shared/run/types'
 import type { UncertainSubagentTool } from '../../shared/subagents/recovery'
 import type { SessionData } from '../sessions/types'
 
@@ -25,6 +25,23 @@ export function listUncertainSubagentTools(
   })
 }
 
+export function resolveSubagentRunOwnership(
+  runId: string,
+  getRun: (runId: string) => RunSnapshot | null
+): { treeRootRunId: string; resourceOwnerRunId: string } {
+  let root = runId
+  let owner: string | undefined
+  const visited = new Set<string>()
+  while (!visited.has(root)) {
+    visited.add(root)
+    const dispatch = getRun(root)?.dispatch
+    if (!dispatch) break
+    if (isDetachedSubagentDispatch(dispatch)) owner ??= root
+    root = dispatch.parentRunId
+  }
+  return { treeRootRunId: root, resourceOwnerRunId: owner ?? root }
+}
+
 export function isDetachedSubagentDispatch(dispatch: SubagentRunDispatch | undefined): boolean {
-  return dispatch?.execution === 'background_read_only' || dispatch?.callKind === 'direct_resume'
+  return isBackgroundSubagentExecution(dispatch?.execution) || dispatch?.callKind === 'direct_resume'
 }

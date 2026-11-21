@@ -1,0 +1,29 @@
+.subagent-inspector { display: flex; flex-direction: column; flex: 1; min-height: 0; font-size: 13px; }
+.subagent-inspector__header, .subagent-inspector__input { display: flex; align-items: center; gap: 8px; }
+.subagent-inspector__header { padding: 8px 12px; border-bottom: 0.5px solid var(--border-cream); }
+.subagent-inspector__header nav { display: flex; gap: 4px; overflow-x: auto; flex: 1; }
+.subagent-inspector__header nav button {
+  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  padding: 4px 8px; border: 0; border-radius: var(--radius-sm); color: var(--text-secondary);
+  background: transparent; font-size: 12px; cursor: pointer;
+}
+.subagent-inspector__header nav button:hover,
+.subagent-inspector__header nav button[aria-pressed="true"] { background: var(--bg-sand); color: var(--text-primary); }
+.subagent-inspector__timeline { flex: 1; min-height: 0; overflow: auto; padding: 12px; }
+.subagent-inspector__timeline > * + * { margin-top: 12px; }
+.subagent-inspector__message { min-width: 0; overflow-wrap: anywhere; }
+.subagent-inspector__instruction { display: flex; flex-direction: column; align-items: flex-end; margin-block: 8px; }
+.subagent-inspector__bubble { max-width: 92%; align-self: flex-end; padding: 8px 12px; border-radius: var(--radius-md); background: var(--bg-sand); }
+.subagent-inspector__bubble p:first-child { margin-top: 0; }
+.subagent-inspector__bubble p:last-child { margin-bottom: 0; }
+.subagent-inspector__timeline img { max-width: 100%; object-fit: contain; }
+.subagent-inspector__timeline time { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.subagent-inspector__timeline [data-focused="true"] { outline: 1px solid var(--color-brand); outline-offset: 2px; border-radius: var(--radius-sm); }
+.subagent-inspector__composer { padding: 8px 12px; border-top: 0.5px solid var(--border-cream); }
+.subagent-inspector__input { align-items: flex-end; }
+.subagent-inspector__input textarea {
+  flex: 1; min-width: 0; min-height: 40px; max-height: 144px; resize: vertical; padding: 8px;
+  border: 0.5px solid var(--border-cream); border-radius: var(--radius-sm);
+  background: var(--bg-card); color: var(--text-primary); font: inherit;
+}
+.subagent-inspector__confirmation { margin-bottom: 8px; }

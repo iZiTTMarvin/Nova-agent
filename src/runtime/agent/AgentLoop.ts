@@ -535,6 +535,8 @@ export class AgentLoop {
   setExecutionIdentity(identity: ExecutionIdentity): void {
     this.ctx.runId = identity.runId
     this.ctx.resourceOwnerRunId = identity.resourceOwnerRunId
+    this.ctx.treeRootRunId = identity.treeRootRunId
+    this.ctx.writeScope = identity.writeScope
   }
 
   /** 绑定工作区根（与 workingDir 同义，专门给写者租约按工作区分桶）。 */
@@ -934,6 +936,8 @@ export class AgentLoop {
         workingDir: this.ctx.workingDir ?? process.cwd(),
         runId: this.ctx.runId ?? undefined,
         resourceOwnerRunId: this.ctx.resourceOwnerRunId ?? undefined,
+        treeRootRunId: this.ctx.treeRootRunId,
+        writeScope: this.ctx.writeScope,
         workspaceRoot: this.ctx.workspaceRoot ?? undefined,
         mode: this.ctx.mode,
         shellPath: this.ctx.shellPath,

@@ -230,7 +230,7 @@ function buildTimelineUnits(
     }
 
     if (block.type === 'text' && !block.content.trim()) continue
-    if (block.type === 'runtime_input' && block.inputKind !== 'user_steering') continue
+    if (block.type === 'runtime_input' && block.inputKind !== 'user_steering' && block.inputKind !== 'subagent_notification') continue
 
     timeline.push({
       kind: 'block',

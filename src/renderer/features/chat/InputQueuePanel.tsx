@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import { IconButton } from '@astryxdesign/core/IconButton'
 import { INPUT_QUEUE_CHANGED, INPUT_QUEUE_COMMAND } from '../../../shared/ipc/channels'
+import type { SubagentActivityProjection } from '../../../shared/subagents'
 import type { InputQueueCommand } from '../../../shared/ipc/types'
 import type { InputQueueItemView, InputQueuePauseReason, SessionInputQueueView } from '../../../shared/session/inputQueue'
 
@@ -18,7 +19,7 @@ export function InputQueuePanel({ sessionId, running, blocked, waitingFor, onEdi
   sessionId: string
   running: boolean
   blocked: boolean
-  waitingFor?: string
+  waitingFor?: SubagentActivityProjection
   onEdit: (item: InputQueueItemView) => void
 }) {
   const [view, setView] = useState<SessionInputQueueView | null>(null)
@@ -53,6 +54,24 @@ export function InputQueuePanel({ sessionId, running, blocked, waitingFor, onEdi
     }
   }
 
+  const [transferring, setTransferring] = useState(false)
+  const transfer = async (queueItemId: string) => {
+    if (!waitingFor || transferring) return
+    setTransferring(true)
+    setError(null)
+    try {
+      const result = await window.api.invoke('subagent:interact', {
+        kind: 'steer', parentSessionId: sessionId, childSessionId: waitingFor.childSessionId,
+        expectedRunId: waitingFor.childRunId, queueItemId, content: ''
+      })
+      if (result.kind === 'rejected') setError(result.message)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setTransferring(false)
+    }
+  }
+
   const steering = view?.items.filter(item => item.mode === 'steer') ?? []
   const queued = view?.items.filter(item => item.mode === 'queue') ?? []
   const head = steering[0]
@@ -73,7 +92,10 @@ export function InputQueuePanel({ sessionId, running, blocked, waitingFor, onEdi
               <span className="input-queue__count">+{steering.length - 1}</span>
             </button>
           ) : <span className="input-queue__text" title={text}>{text}</span>}
-          {item === head && waitingFor && !paused && <span className="input-queue__note">等待 {waitingFor} 返回</span>}
+          {steer && waitingFor && !paused && (
+            <Button variant="ghost" size="sm" label={`发给 ${waitingFor.profile.name}`} isDisabled={disabled || blocked || transferring}
+              onClick={() => void transfer(item.id)} />
+          )}
           {index !== undefined && queued.length > 1 && (
             <>
               <IconButton label="上移" icon={<span aria-hidden="true">↑</span>} variant="ghost" size="sm"

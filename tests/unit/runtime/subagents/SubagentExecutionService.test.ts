@@ -688,7 +688,8 @@ describe('SubagentExecutionService', () => {
     expect(fence()).toBe(true)
     expect(prepared.agentLoop.setExecutionIdentity).toHaveBeenCalledWith({
       runId: accepted.childRunId,
-      resourceOwnerRunId: accepted.childRunId
+      resourceOwnerRunId: accepted.childRunId,
+      treeRootRunId: 'run-parent'
     })
 
     release()
@@ -703,24 +704,27 @@ describe('SubagentExecutionService', () => {
     }).status).toBe('completed')
   })
 
-  it('后台派遣对可写 profile 强制只读生效上限并按后台接纳', async () => {
-    const background = command({
-      background: true,
-      profileId: 'code',
-      isolation: 'shared'
-    })
-    const { service, prepareTurn } = createService()
-
-    // background 即只读契约：执行装配按 readonly 生效，而非拒绝接纳
-    const accepted = await service.spawn(background, { invocationRef: invocationRef() })
-    expect(accepted.status).toBe('accepted')
+  it('后台写任务先校验范围，再接纳并预留路径直至终态', async () => {
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const scheduler = new SubagentScheduler()
+    const { service, prepareTurn } = createService({ wait, scheduler })
+    const background = command({ background: true, profileId: 'code', isolation: 'shared' })
+    await expect(service.spawn(background, { invocationRef: invocationRef() })).rejects.toThrow(/write_scope/)
+    expect(sessionStore.listInternal().filter(item => item.kind === 'subagent')).toHaveLength(0)
+    const accepted = await service.spawn({ ...background, writeScope: ['out'] }, { invocationRef: invocationRef() })
+    expect(accepted).toMatchObject({ status: 'accepted', execution: 'background_write' })
+    expect(writerLeaseRegistry.holder(workspace)).toBe(accepted.childRunId)
     await vi.waitFor(() => expect(prepareTurn).toHaveBeenCalledTimes(1))
-    expect(prepareTurn.mock.calls[0]?.[0]).toEqual(
-      expect.objectContaining({ isolation: 'readonly' })
-    )
-    expect(coordinator.getSnapshot(accepted.childRunId)).toEqual(expect.objectContaining({
-      dispatch: expect.objectContaining({ execution: 'background_read_only' })
-    }))
+    expect(prepareTurn.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ isolation: 'shared' }))
+    expect(coordinator.getSnapshot(accepted.childRunId)?.dispatch?.writeScope).toEqual(['out'])
+    const replay = createService({ scheduler })
+    await expect(replay.service.spawn({ ...background, writeScope: ['out'] }, { invocationRef: invocationRef() }))
+      .rejects.toThrow(/执行名额/)
+    expect(writerLeaseRegistry.holder(workspace)).toBe(accepted.childRunId)
+    expect(coordinator.getSnapshot(accepted.childRunId)?.status).toBe('running')
+    release()
+    await vi.waitFor(() => expect(writerLeaseRegistry.holder(workspace)).toBeNull())
   })
 
   it('可写 profile 使用 readonly isolation 时生效上限为只读，允许后台接纳', async () => {
@@ -963,7 +967,7 @@ describe('SubagentExecutionService', () => {
     await vi.waitFor(() => expect(coordinator.getSnapshot(accepted.childRunId)?.status).toBe('completed'))
   })
 
-  it('终态已提交但收尾未完成时 Registry 句柄仍在；空 Registry 代表完成唤醒已发出', async () => {
+  it('终态已提交但收尾未完成时仍保留执行句柄', async () => {
     // 受控清理屏障：onExecutionSettled 完成前执行段不得 settled
     let releaseCleanup!: () => void
     const cleanupGate = new Promise<void>((resolve) => { releaseCleanup = resolve })
@@ -1039,7 +1043,7 @@ describe('SubagentExecutionService', () => {
   })
 
   it('后台 child 的提问/拒权清理只释放自身，不会抢走父 writer lease', async () => {
-    await expect(writerLeaseRegistry.acquire(workspace, 'run-parent')).resolves.toEqual({ ok: true })
+    await expect(writerLeaseRegistry.acquire({ scope: { kind: 'path', workspaceRoot: workspace, targetPath: workspace }, ownerRunId: 'run-parent', treeRootRunId: 'run-parent' })).resolves.toEqual({ ok: true })
     let release!: () => void
     const wait = new Promise<void>((resolveWait) => { release = resolveWait })
     const { service, registry } = createService({
@@ -1723,6 +1727,30 @@ describe('SubagentExecutionService', () => {
       expect(result.status).toBe('completed')
       expect(coordinator.getSnapshot(identity.spawnRunId)?.status).toBe('completed')
       expect(coordinator.getSnapshot(birth.childRunId)?.status).toBe('completed')
+    })
+
+    it('侧栏追问将图片写入同一子会话，并随新轮次发给模型', async () => {
+      sessionStore.appendMessageFast(parentSessionId, {
+        id: 'msg-parent', role: 'user', content: 'inspect', timestamp: 1
+      })
+      const { service, prepareTurn } = createService()
+      const birth = await service.spawn(command(), { invocationRef: invocationRef() })
+      coordinator.commitTerminal({ runId: 'run-parent', status: 'completed' })
+      const dataUrl = `nova-image://${birth.childSessionId}/image.png`
+      const modelUrl = 'data:image/png;base64,AQID'
+      const result = await service.followupDirect({
+        kind: 'followup', parentSessionId, childSessionId: birth.childSessionId,
+        expectedRunId: birth.childRunId, content: '核对截图'
+      }, [{ dataUrl, mimeType: 'image/png', fileName: 'image.png', modelUrl }])
+      if (result.kind !== 'accepted') throw new Error(`追问未接纳: ${JSON.stringify(result)}`)
+      await vi.waitFor(() => expect(coordinator.getSnapshot(result.runId)?.status).toBe('completed'))
+      const child = sessionStore.load(birth.childSessionId)
+      expect(child?.messages.find(message => message.role === 'user' && message.blocks?.some(block => block.type === 'image'))?.blocks).toEqual([
+        { type: 'text', content: '核对截图' }, { type: 'image', dataUrl, fileName: 'image.png', mimeType: 'image/png' }
+      ])
+      expect(prepareTurn.mock.results[1]?.value.agentLoop.sendMessage).toHaveBeenCalledWith([
+        { type: 'text', text: '核对截图' }, { type: 'image_url', image_url: { url: modelUrl } }
+      ], expect.anything(), expect.anything())
     })
 
     it('followup 后既有 subagent metadata 逐字段保持出生记录不变', async () => {

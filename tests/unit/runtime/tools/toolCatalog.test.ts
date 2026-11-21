@@ -106,6 +106,7 @@ describe('Tool Catalog 清洁度', () => {
           name !== 'task' &&
           name !== 'task_followup' &&
           name !== 'task_wait' &&
+          name !== 'task_steer' &&
           name !== 'subagent_read' &&
           name !== 'batch_task'
       )

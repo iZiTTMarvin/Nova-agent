@@ -56,7 +56,6 @@ export async function reconcileFocusedSession(api: ChatStoreApi, sessionId: stri
     )
     return {
       ...commitMessageList(state, { nextMessages: messages, skipWindowTrim: true }),
-      currentSubagentTask: detail.kind === 'subagent' ? detail.subagentTask ?? null : null,
       sessions: upsertSessionSummary(state.sessions, detail),
       ...(hasLive ? { liveTurn: {} } : {})
     }

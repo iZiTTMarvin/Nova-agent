@@ -3,6 +3,7 @@ export {
   SUBAGENT_WALL_CLOCK_TIMEOUT_MS,
   type PreparedSubagentTurn,
   type PrepareSubagentTurnInput,
+  type SubagentFollowupImage,
   type SubagentEventContext,
   type SubagentExecutionLifecycleContext,
   type SubagentExecutionServiceDeps
@@ -10,6 +11,7 @@ export {
 export {
   createSpawnIdentity,
   createFollowupSpawnIdentity,
+  deriveFollowupUserMessageId,
   computeBatchItemDigest,
   deriveBatchItemToolCallId
 } from './identity'

@@ -178,9 +178,9 @@ export class ImageStore {
   }
 
   /** 单独持有队列附件，移除时不会删掉原草稿或历史消息共享的图片。 */
-  copyForInputQueue(sessionId: string, source: string): string {
+  copyForInputQueue(sessionId: string, source: string, sourceSessionId = sessionId): string {
     const resolved = this.resolveUrl(source)
-    if (!resolved || !isSessionImageUrl(source, sessionId)) {
+    if (!resolved || !isSessionImageUrl(source, sourceSessionId)) {
       throw new Error('图片不属于当前会话')
     }
     const bytes = readFileSync(resolved.filePath)

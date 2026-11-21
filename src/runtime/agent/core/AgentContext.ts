@@ -50,6 +50,8 @@ export interface AgentContext {
   runId: string | null
   /** writer lease 的 root ownership group；delegated run 与父级共享。 */
   resourceOwnerRunId: string | null
+  treeRootRunId?: string
+  writeScope?: readonly string[]
   /** 工作区根，与 workingDir 同义；专门给写者租约按工作区分桶用。 */
   workspaceRoot: string | null
   /** 会话信息 */

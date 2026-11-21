@@ -1,3 +1,4 @@
+import { isSubagentWriteScope } from '../run/types'
 import { isReasoningEffort, type ReasoningEffort } from '../config'
 import type { SubagentExecutionFailure, SubagentExecutionResult, SubagentExecutionStatus } from './types'
 
@@ -17,6 +18,7 @@ export interface BatchSubagentItem {
   readonly itemId: string
   readonly profileId: string
   readonly task: string
+  readonly writeScope?: readonly string[]
   readonly model?: BatchSubagentModelOverride
   readonly reasoningEffort?: ReasoningEffort
 }
@@ -65,9 +67,10 @@ export function formatBatchSubagentOutput(
   results: readonly BatchSubagentItemResult[]
 ): BatchSubagentOutputResult {
   const output = JSON.stringify({ results }, null, 2)
-  const hasFailure = results.some(e => e.status !== 'completed')
+  const failures = results.filter(e => e.status !== 'completed' && e.status !== 'accepted')
+  const hasFailure = failures.length > 0
   const error = hasFailure
-    ? `批次部分失败：${results.filter(e => e.status !== 'completed').map(e => `${e.itemId}:${e.status}`).join(', ')}`
+    ? `批次部分失败：${failures.map(e => `${e.itemId}:${e.status}`).join(', ')}`
     : undefined
   return { output, hasFailure, error }
 }
@@ -126,6 +129,11 @@ export function decodeBatchInput(input: unknown): BatchSubagentInput {
       issues.push({ field: `${prefix}.task`, message: `${prefix}.task 长度不能超过 ${BATCH_TASK_MAX_LENGTH}` })
     }
 
+    const writeScope = raw.write_scope
+    if (writeScope !== undefined && !isSubagentWriteScope(writeScope)) {
+      issues.push({ field: `${prefix}.write_scope`, message: `${prefix}.write_scope 必须是非空路径数组` })
+    }
+
     let model: BatchSubagentModelOverride | undefined
     if (raw.model !== undefined) {
       if (!isObject(raw.model)) {
@@ -155,6 +163,7 @@ export function decodeBatchInput(input: unknown): BatchSubagentInput {
         itemId,
         profileId,
         task,
+        ...(isSubagentWriteScope(writeScope) ? { writeScope } : {}),
         ...(model ? { model } : {}),
         ...(reasoningEffort !== undefined ? { reasoningEffort } : {})
       })

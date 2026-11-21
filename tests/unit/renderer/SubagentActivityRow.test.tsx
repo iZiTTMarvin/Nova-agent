@@ -9,7 +9,9 @@ import {
   SubagentToolRow
 } from '../../../src/renderer/features/subagents/SubagentActivityRow'
 import { useSubagentProjectionStore } from '../../../src/renderer/features/subagents/projection'
-import '../../../src/renderer/features/subagents/SubagentDetailPopover'
+import { useLayoutStore } from '../../../src/renderer/stores/useLayoutStore'
+import { SubagentDiffCard } from '../../../src/renderer/features/subagents/SubagentDiffCard'
+import { SubagentInspectorTimeline } from '../../../src/renderer/features/inspector/SubagentInspectorTimeline'
 import {
   resetAgentStoreForTests,
   useAgentStore
@@ -77,7 +79,7 @@ describe('SubagentActivityRow', () => {
     })
   })
 
-  it('运行态：显示当前动作与呼吸微光 class，状态与耗时可见', () => {
+  it('运行态展示当前动作并提供可读状态', () => {
     const renderer = renderDom(
       <SubagentActivityRow
         projection={baseProjection({
@@ -90,10 +92,8 @@ describe('SubagentActivityRow', () => {
     )
     const output = renderer.container.textContent ?? ''
     expect(renderer.container.querySelector('.subagent-activity-row--running')).not.toBeNull()
-    expect(renderer.container.querySelector('.subagent-activity-row__activity--live'))
-      .not.toBeNull()
     expect(output).toContain('Reading src/')
-    expect(output).toContain('正在工作')
+    expect(renderer.container.querySelector('button')?.getAttribute('aria-label')).toContain('正在工作')
     renderer.unmount()
   })
 
@@ -107,35 +107,31 @@ describe('SubagentActivityRow', () => {
     }
     mockInvoke.mockImplementation((channel: string) => Promise.resolve(channel === 'run:get-snapshot'
       ? { snapshot } : { messages: [], hasMore: false }))
-    const renderer = renderDom(<SubagentActivityRow projection={baseProjection({ status: 'running' })} />)
-    act(() => renderer.container.querySelector<HTMLButtonElement>('.subagent-activity-row__trigger')!.click())
+    const renderer = renderDom(<SubagentInspectorTimeline projection={baseProjection({ status: 'running' })} runs={[]} />)
     await flushAsync()
-    await waitFor(() => document.body.querySelector('.subagent-detail-popover') !== null)
-    await flushAsync()
-    expect(document.body.querySelector('.subagent-detail-popover')?.textContent).toContain('index.html')
+    expect(renderer.container.querySelector('.subagent-inspector__timeline')?.textContent).toContain('index.html')
     const historyReads = mockInvoke.mock.calls.filter(([channel]) => channel === 'load-session-messages').length
     act(() => useRunStore.setState({ snapshotsByRunId: { [snapshot.runId]: {
       ...snapshot, sequence: 2, turnDraft: { ...snapshot.turnDraft!, blocks: [
         ...snapshot.turnDraft!.blocks, { type: 'thinking', content: '正在核对表单' }
       ] }
     } } }))
-    expect(document.body.querySelector('.subagent-detail-popover')?.textContent).toContain('正在核对表单')
+    expect(renderer.container.querySelector('.subagent-inspector__timeline')?.textContent).toContain('正在核对表单')
     expect(mockInvoke.mock.calls.filter(([channel]) => channel === 'load-session-messages')).toHaveLength(historyReads)
     renderer.unmount()
   })
 
-  it('完成态：次行翻转为摘要一句话，无微光 class', () => {
+  it('完成态原位展示一句话摘要', () => {
     const renderer = renderDom(
       <SubagentActivityRow projection={baseProjection({ status: 'completed' })} />
     )
     const output = renderer.container.textContent ?? ''
     expect(output).toContain('检查完成')
-    expect(output).toContain('已完成')
-    expect(renderer.container.querySelector('.subagent-activity-row__activity--live')).toBeNull()
+    expect(renderer.container.querySelector('button')?.getAttribute('aria-label')).toContain('已完成')
     renderer.unmount()
   })
 
-  it('失败态：次行展示 failure.message', () => {
+  it('失败态展示具体原因', () => {
     const renderer = renderDom(
       <SubagentActivityRow
         projection={baseProjection({
@@ -157,8 +153,7 @@ describe('SubagentActivityRow', () => {
         })}
       />
     )
-    const parts = Array.from(withEffort.container.querySelectorAll('.subagent-model-part')).map(el => el.textContent)
-    expect(parts).toEqual(['deepseek-v4-flash', 'high'])
+    expect([...withEffort.container.querySelectorAll('.subagent-model-part')].map(part => part.textContent)).toEqual(['deepseek-v4-flash', 'high'])
     expect(withEffort.container.textContent ?? '').not.toContain('·')
     withEffort.unmount()
 
@@ -180,74 +175,13 @@ describe('SubagentActivityRow', () => {
     noModel.unmount()
   })
 
-  it('点击行展开悬浮面板并渲染子会话消息，不触发会话跳转', async () => {
-    const messages = [
-      {
-        id: 'msg-1',
-        sessionId: 'sess-child',
-        role: 'user' as const,
-        content: '请检查',
-        timestamp: 1
-      },
-      {
-        id: 'msg-2',
-        sessionId: 'sess-child',
-        role: 'assistant' as const,
-        content: 'final report text',
-        timestamp: 2,
-        blocks: [
-          {
-            type: 'tool' as const,
-            toolCallId: 'call-1',
-            toolName: 'read',
-            arguments: { path: 'src/a.ts' },
-            status: 'success' as const,
-            result: 'ok'
-          },
-          { type: 'thinking' as const, content: '先看目录结构' },
-          { type: 'text' as const, content: 'final report text' }
-        ]
-      }
-    ]
-    mockInvoke.mockImplementation((channel: string) => {
-      if (channel === 'load-session-messages') {
-        return Promise.resolve({ messages, hasMore: false })
-      }
-      return Promise.resolve(undefined)
+  it('click opens the related child in the inspector', () => {
+    const renderer = renderDom(<SubagentActivityRow projection={baseProjection()} />)
+    act(() => renderer.container.querySelector<HTMLButtonElement>('.subagent-activity-row__trigger')!.click())
+    expect(useLayoutStore.getState().subagentTarget).toEqual({
+      parentSessionId: 'sess-parent', childSessionId: 'sess-child'
     })
-
-    const renderer = renderDom(
-      <SubagentActivityRow
-        projection={baseProjection({ status: 'running', latestActivity: 'Reading src/…' })}
-      />
-    )
-    const trigger = renderer.container.querySelector<HTMLButtonElement>(
-      '.subagent-activity-row__trigger'
-    )
-    expect(trigger).not.toBeNull()
-    act(() => trigger!.click())
-    await flushAsync()
-
-    // 面板 portal 到 body，脱离消息流滚动容器与虚拟行 transform，fixed 定位防裁剪
-    await waitFor(() => document.body.querySelector('.subagent-detail-popover') !== null)
-    await flushAsync()
-    const popover = document.body.querySelector<HTMLElement>('.subagent-detail-popover')
-    expect(popover).not.toBeNull()
-    expect(popover?.style.position).toBe('fixed')
-    const popoverText = document.body.textContent ?? ''
-    expect(popoverText).toContain('final report text')
-    expect(popoverText).toContain('read')
-    expect(popoverText).toContain('先看目录结构')
-    expect(popoverText).toContain('2 个产物')
-    // 面板只读拉取，不触发任何会话切换 IPC
-    const invokedChannels = mockInvoke.mock.calls.map((call) => call[0])
-    expect(invokedChannels).not.toContain('workspace:select-session')
-    expect(invokedChannels).not.toContain('load-session')
-
-    act(() => {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    })
-    expect(document.body.querySelector('.subagent-detail-popover')).toBeNull()
+    act(() => useLayoutStore.getState().closeInspector())
     renderer.unmount()
   })
 
@@ -259,7 +193,7 @@ describe('SubagentActivityRow', () => {
       removedLines: index % 2 === 0 ? 1 : 0
     }))
     const renderer = renderDom(
-      <SubagentActivityRow
+      <SubagentDiffCard
         projection={baseProjection({ status: 'completed', fileChanges })}
       />
     )
@@ -281,7 +215,7 @@ describe('SubagentActivityRow', () => {
   })
 
   it('只读子代理（无 fileChanges）不出现 diff 卡', () => {
-    const renderer = renderDom(<SubagentActivityRow projection={baseProjection()} />)
+    const renderer = renderDom(<SubagentDiffCard projection={baseProjection()} />)
     expect(renderer.container.querySelector('.subagent-diff-card')).toBeNull()
     renderer.unmount()
   })
@@ -314,7 +248,7 @@ describe('SubagentActivityRow', () => {
     })
 
     const renderer = renderDom(
-      <SubagentActivityRow
+      <SubagentDiffCard
         projection={baseProjection({
           status: 'completed',
           fileChanges: [
@@ -384,9 +318,7 @@ describe('SubagentActivityRow', () => {
     )
     const bar = renderer.container.querySelector('.subagent-activity-row__permission')
     expect(bar).not.toBeNull()
-    expect(
-      renderer.container.querySelector('.subagent-activity-row__permission-label')?.textContent
-    ).toContain('子代理')
+    expect(bar).not.toBeNull()
     expect(bar?.textContent ?? '').toContain('运行测试命令')
     expect(bar?.textContent ?? '').toContain('npm test')
 
@@ -447,108 +379,4 @@ describe('SubagentActivityRow', () => {
     renderer.unmount()
   })
 
-  it('interrupted 且为最新 run 时显示继续按钮', () => {
-    const proj = baseProjection({ status: 'interrupted', canResume: true })
-    useSubagentProjectionStore.getState().hydrateParent(proj.parentSessionId, [proj])
-    const renderer = renderDom(<SubagentActivityRow projection={proj} />)
-    expect(renderer.container.textContent).toContain('继续此子任务')
-    renderer.unmount()
-  })
-
-  it('旧 run 被更新的 run 超越后不显示继续按钮', () => {
-    const oldProj = baseProjection({ childRunId: 'old-run', status: 'interrupted', canResume: true })
-    const newProj = baseProjection({ childRunId: 'new-run', status: 'completed' })
-    useSubagentProjectionStore.getState().hydrateParent(oldProj.parentSessionId, [oldProj, newProj])
-    const renderer = renderDom(<SubagentActivityRow projection={oldProj} />)
-    expect(renderer.container.textContent).not.toContain('继续此子任务')
-    renderer.unmount()
-  })
-
-  it('后台子代理运行中显示停止后台任务入口并单独取消该 run；同步子代理不显示', async () => {
-    const background = renderDom(
-      <SubagentActivityRow
-        projection={baseProjection({ status: 'running', execution: 'background_read_only' })}
-      />
-    )
-    const stop = background.container.querySelector<HTMLButtonElement>(
-      '.subagent-activity-row__stop-btn'
-    )
-    expect(stop).not.toBeNull()
-    expect(stop?.textContent).toContain('停止后台任务')
-    act(() => stop!.click())
-    await flushAsync()
-    expect(mockInvoke).toHaveBeenCalledWith('cancel-execution', { runId: 'internal-run-id' })
-    background.unmount()
-
-    const sync = renderDom(
-      <SubagentActivityRow projection={baseProjection({ status: 'running' })} />
-    )
-    expect(sync.container.querySelector('.subagent-activity-row__stop-btn')).toBeNull()
-    sync.unmount()
-  })
-
-  it('接力已预约的完成行显示停止自动接力入口，点击取消接力 run', async () => {
-    const renderer = renderDom(
-      <SubagentActivityRow projection={baseProjection({ pendingRelayRunId: 'run-relay-9' })} />
-    )
-    const stop = renderer.container.querySelector<HTMLButtonElement>(
-      '.subagent-activity-row__stop-btn'
-    )
-    expect(stop?.textContent).toContain('停止自动接力')
-    act(() => stop!.click())
-    await flushAsync()
-    expect(mockInvoke).toHaveBeenCalledWith('cancel-execution', { runId: 'run-relay-9' })
-    renderer.unmount()
-  })
-
-  it('点击继续按钮直接恢复指定子轮次，不展开浮层', async () => {
-    vi.useFakeTimers()
-    try {
-      const proj = baseProjection({ status: 'interrupted', canResume: true, childRunId: 'interrupted-child-run' })
-      useSubagentProjectionStore.getState().hydrateParent(proj.parentSessionId, [proj])
-      const renderer = renderDom(<SubagentActivityRow projection={proj} />)
-      const resumeBtn = renderer.container.querySelector<HTMLButtonElement>('.subagent-activity-row__resume button')
-      expect(resumeBtn).not.toBeNull()
-      expect(resumeBtn?.textContent).toContain('继续此子任务')
-
-      await act(async () => {
-        resumeBtn?.click()
-        await vi.advanceTimersByTimeAsync(0)
-      })
-
-      expect(mockInvoke).toHaveBeenCalledWith('subagent:interact', {
-        kind: 'resume',
-        parentSessionId: proj.parentSessionId,
-        childSessionId: proj.childSessionId,
-        resumeRunId: proj.childRunId
-      })
-      // 行不应展开
-      expect(renderer.container.querySelector('.subagent-detail-popover')).toBeNull()
-      renderer.unmount()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-
-  it('拒绝 → failed 状态流转并可重试', async () => {
-    vi.useFakeTimers()
-    try {
-      mockInvoke.mockResolvedValue({ kind: 'rejected', code: 'model_unavailable', message: '冻结模型不可用' })
-      const proj = baseProjection({ status: 'interrupted', canResume: true })
-      useSubagentProjectionStore.getState().hydrateParent(proj.parentSessionId, [proj])
-      const renderer = renderDom(<SubagentActivityRow projection={proj} />)
-      const resumeBtn = renderer.container.querySelector<HTMLButtonElement>('.subagent-activity-row__resume button')
-
-      await act(async () => {
-        resumeBtn?.click()
-        await vi.advanceTimersByTimeAsync(0)
-      })
-
-      expect(renderer.container.textContent).toContain('冻结模型不可用')
-      renderer.unmount()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
 })

@@ -60,7 +60,7 @@ export function resolveSubagentProfileSnapshot(
   const toolNames = parsed.allowedTools.filter((name) => {
     if (isBrowserToolName(name)) return false
     // 递归编排工具默认全部剥离（含续跑），防子代理再派子代理；仅显式 allowRecursion 放行
-    if ((name === 'task' || name === 'task_followup') && options.allowRecursion !== true) {
+    if ((name === 'task' || name === 'task_followup' || name === 'task_steer' || name === 'batch_task') && options.allowRecursion !== true) {
       return false
     }
     return (

@@ -1,3 +1,4 @@
+import { isBackgroundSubagentExecution } from '../../../shared/run/types'
 import {
   deriveSubagentNotificationId,
   isTerminalRunStatus,
@@ -163,7 +164,7 @@ function isReady(target: TaskWaitTarget | null): target is TaskWaitTarget {
 export function createTaskWaitTool(deps: TaskWaitToolDeps): ToolExecutor {
   return {
     name: 'task_wait',
-    description: 'Wait for background subagents to reach a terminal state or for user input. Provide exactly one of run_ids or all_unfinished.',
+    description: 'Wait for background subagents only when their result blocks the next step. Advance unrelated work first. Keep writers’ scopes disjoint, ask for changed files, and review the diff before integrating. Timeout is a normal result. Provide exactly one of run_ids or all_unfinished.',
     parameters: {
       type: 'object',
       properties: {
@@ -263,7 +264,7 @@ export function createTaskWaitTool(deps: TaskWaitToolDeps): ToolExecutor {
         const seen = new Set<string>()
         const collected: string[] = []
         for (const snap of coordinator.listDispatchSnapshots()) {
-          if (snap.dispatch?.execution !== 'background_read_only') continue
+          if (!isBackgroundSubagentExecution(snap.dispatch?.execution)) continue
           if (isTerminalRunStatus(snap.status)) continue
           if (snap.runId === runId || ancestorRunIds.has(snap.runId)) continue
           const childSession = store.load(snap.sessionId)

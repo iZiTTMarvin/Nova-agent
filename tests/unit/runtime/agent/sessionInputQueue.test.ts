@@ -68,6 +68,17 @@ describe('持久输入队列', () => {
     expect(imageExists(original.url)).toBe(true)
   })
 
+  it('转交失败恢复原条目，成功后主队列不会再接纳同一条', () => {
+    const item = submit('to-child', 'steer')
+    const next = submit('next', 'steer')
+    expect(queue.transferSteering(sessionId, item.id, () => undefined)).toBeUndefined()
+    expect(queue.list(sessionId)).toEqual([item, next])
+    expect(queue.transferSteering(sessionId, item.id, entry =>
+      queue.submit({ ...entry, sessionId: 'child' }))).toMatchObject({ submissionId: item.submissionId })
+    expect(queue.listPendingSteer(sessionId)).toEqual([next])
+    expect(queue.transferSteering(sessionId, item.id, () => { throw new Error('already consumed') })).toBeUndefined()
+  })
+
   it('启动去重覆盖引导已落盘、发送已接纳和发送尚未接纳', () => {
     const accepted = submit('accepted')
     queue.markSending(sessionId, accepted.id)

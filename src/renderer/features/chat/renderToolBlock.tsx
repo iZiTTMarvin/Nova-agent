@@ -16,6 +16,7 @@ import { EvidenceCard } from './EvidenceCard'
 import { ToolTraceRow } from './ToolTraceRow'
 import { isPersistentToolBlock } from './renderingPolicy'
 import type { RendererToolBlock } from '../../stores/types'
+import { SubagentInstructionRow } from '../subagents/SubagentCommunicationRow'
 import { SubagentToolRow } from '../subagents/SubagentActivityRow'
 
 export interface RenderToolBlockContext {
@@ -87,8 +88,12 @@ export function renderToolBlock(
     )
   }
 
-  // task 与 task_followup 都以子代理活动行呈现：同一子会话的每个 run 各占一行
-  if (block.toolName === 'task' || block.toolName === 'task_followup') {
+  if ((block.toolName === 'task_followup' || block.toolName === 'task_steer') && context?.sessionId) {
+    return <SubagentInstructionRow key={block.toolCallId} block={block} sessionId={context.sessionId}
+      fallback={<ToolTraceRow toolCallId={block.toolCallId} name={block.toolName} args={block.arguments}
+        status={block.status} result={block.result} isLiveStreaming={isLive} />} />
+  }
+  if (block.toolName === 'task') {
     return (
       <SubagentToolRow
         key={block.toolCallId}

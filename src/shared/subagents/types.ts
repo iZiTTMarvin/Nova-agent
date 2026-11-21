@@ -147,8 +147,9 @@ export interface SpawnSubagentCommand {
   readonly task: string
   readonly workingDirectory: string
   readonly isolation: 'shared' | 'readonly'
-  /** 后台派遣：立即返回接纳句柄，结果经通知投递；执行强制只读，默认同步。 */
+  /** 后台派遣立即返回接纳句柄，结果经通知投递。 */
   readonly background?: boolean
+  readonly writeScope?: readonly string[]
   readonly timeoutMs?: number
   /** 可选 canonical 模型覆盖；只影响模型路由，不改变 profile prompt/工具/权限/isolation。 */
   readonly modelOverride?: {
@@ -166,6 +167,8 @@ export interface FollowupSubagentCommand {
   readonly parentMessageId: string
   readonly parentToolCallId: string
   readonly task: string
+  readonly background?: boolean
+  readonly writeScope?: readonly string[]
   /** 显式恢复来源；resume_run_id 透传。 */
   readonly resumeRunId?: string
 }
@@ -197,6 +200,7 @@ export interface SubagentExecutionResult {
   readonly childSessionId: string
   readonly childRunId: string
   readonly status: SubagentExecutionStatus
+  readonly execution?: import('../run/types').SubagentRunDispatch['execution']
   readonly summary: string
   readonly artifactIds: readonly string[]
   readonly startedAt: number

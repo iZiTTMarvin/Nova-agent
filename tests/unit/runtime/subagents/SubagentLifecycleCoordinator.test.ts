@@ -181,7 +181,7 @@ describe('SubagentLifecycleCoordinator', () => {
 
   it('单独取消后台 child 不释放父 writer lease', async () => {
     createChild(parentSessionId, 'run-parent', 'run-background-child', 1, 'background_read_only')
-    await writerLeaseRegistry.acquire(workspace, 'run-parent')
+    await writerLeaseRegistry.acquire({ scope: { kind: 'path', workspaceRoot: workspace, targetPath: workspace }, ownerRunId: 'run-parent', treeRootRunId: 'run-parent' })
     const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
 
     const result = await lifecycle.cancelRunTree('run-background-child', 'child_cancel')
@@ -193,7 +193,7 @@ describe('SubagentLifecycleCoordinator', () => {
 
   it('单独取消同步 child 仍释放共享 root writer lease', async () => {
     createChild(parentSessionId, 'run-parent', 'run-sync-child', 1)
-    await writerLeaseRegistry.acquire(workspace, 'run-parent')
+    await writerLeaseRegistry.acquire({ scope: { kind: 'path', workspaceRoot: workspace, targetPath: workspace }, ownerRunId: 'run-parent', treeRootRunId: 'run-parent' })
     const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
 
     await lifecycle.cancelRunTree('run-sync-child', 'sync_child_cancel')
@@ -257,7 +257,7 @@ describe('SubagentLifecycleCoordinator', () => {
 
   it('退出时只把 active child 标记 interrupted，并释放 writer lease', async () => {
     createChild(parentSessionId, 'run-parent', 'run-child', 1)
-    await writerLeaseRegistry.acquire(workspace, 'run-child')
+    await writerLeaseRegistry.acquire({ scope: { kind: 'path', workspaceRoot: workspace, targetPath: workspace }, ownerRunId: 'run-child', treeRootRunId: 'run-child' })
     const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
 
     const interrupted = await lifecycle.interruptActiveChildrenOnShutdown()

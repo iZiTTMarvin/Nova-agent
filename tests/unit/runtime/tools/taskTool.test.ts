@@ -53,7 +53,7 @@ describe('task tool spawn adapter', () => {
     const { tool } = setup()
     expect(tool.name).toBe('task')
     expect(tool.description).toBe(
-      'Launch a subagent to complete a subtask. Subagents run in a clean context and return results as a summary. Prefer explore/code/review for specialized tasks; general-purpose is only for mixed tasks that do not fit pure exploration/coding/review. Use critic to challenge a proposed plan and inspector for independent verification.'
+      'Launch a subagent asynchronously by default. Continue unrelated work immediately. Use task_wait only if the next step truly depends on the result. Assign non-overlapping write_scope paths and ask each writer to list changed files. Review its changes and diff before integrating and verifying. Prefer explore/code/review for specialized tasks; general-purpose is only for mixed tasks that do not fit pure exploration/coding/review. Use critic to challenge a proposed plan and inspector for independent verification.'
     )
     expect(tool.parameters).toEqual({
       type: 'object',
@@ -62,8 +62,10 @@ describe('task tool spawn adapter', () => {
         task: { type: 'string', description: 'The subtask description' },
         background: {
           type: 'boolean',
-          description: 'Optional background execution: returns an acceptance handle immediately and continues the parent task; results arrive later as a background notification. Background tasks are forced read-only and may not write to the workspace'
+          default: true,
+          description: 'Return an acceptance handle immediately. Set false only for a short task that blocks the next step.'
         },
+        write_scope: { type: 'array', minItems: 1, items: { type: 'string' }, description: 'Required for an asynchronous writer. Workspace-relative paths to files or directories.' },
         model: {
           type: 'object',
           description: 'Optional canonical model override; changes only model routing, not the profile prompt/tools/permissions/isolation',
@@ -91,7 +93,7 @@ describe('task tool spawn adapter', () => {
     const executionContext = context()
 
     const output = await tool.execute(
-      { subagent_type: 'explore', task: 'find TODOs' },
+      { subagent_type: 'explore', task: 'find TODOs', background: false },
       executionContext
     )
 
@@ -108,6 +110,7 @@ describe('task tool spawn adapter', () => {
         task: 'find TODOs',
         workingDirectory: process.cwd(),
         isolation: 'readonly',
+        background: false,
         timeoutMs: SUBAGENT_WALL_CLOCK_TIMEOUT_MS
       },
       { invocationRef }
@@ -132,18 +135,18 @@ describe('task tool spawn adapter', () => {
     )
   })
 
-  it('background 参数按布尔透传：true 才进入 spawn 命令，非法类型失败关闭', async () => {
+  it('默认后台接纳，显式 false 走同步，非法类型失败关闭', async () => {
     const { tool, spawn } = setup()
     await tool.execute({ subagent_type: 'explore', task: 'survey' }, context())
-    await tool.execute({ subagent_type: 'explore', task: 'survey', background: true }, context())
+    await tool.execute({ subagent_type: 'explore', task: 'survey', background: false }, context())
     const rejected = await tool.execute(
       { subagent_type: 'explore', task: 'survey', background: 'yes' },
       context()
     )
 
-    expect(spawn.mock.calls[0]?.[0]).not.toHaveProperty('background')
+    expect(spawn.mock.calls[0]?.[0]).toHaveProperty('background', true)
     expect(spawn.mock.calls[1]?.[0]).toEqual(
-      expect.objectContaining({ background: true })
+      expect.objectContaining({ background: false })
     )
     expect(rejected.success).toBe(false)
     expect(rejected.error).toContain('background')

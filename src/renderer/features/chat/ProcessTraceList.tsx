@@ -1,6 +1,7 @@
 /**
  * L3 过程轨迹列表：map ProcessSegment → ThinkingBlock / ToolTraceRow / 活动组（ToolCallGroup）等。
  */
+import { SubagentReportRow } from '../subagents/SubagentCommunicationRow'
 import React, { useCallback, useState } from 'react'
 import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat'
 import { Thumbnail } from '@astryxdesign/core/Thumbnail'
@@ -89,6 +90,9 @@ export const ProcessTraceList: React.FC<ProcessTraceListProps> = React.memo(func
       {segments.map((segment, idx) => {
         if (segment.kind === 'block') {
           const { block, index } = segment
+          if (block.type === 'runtime_input' && block.inputKind === 'subagent_notification' && sessionId) {
+            return <SubagentReportRow key={block.notificationId} block={block} sessionId={sessionId} />
+          }
           if (block.type === 'runtime_input' && block.inputKind === 'user_steering') {
             return (
               <ChatMessage sender="user" key={block.submissionId} className="turn-steering-message">

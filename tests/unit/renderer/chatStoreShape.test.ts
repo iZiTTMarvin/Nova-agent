@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { resetChatStoreForTests, useChatStore } from '../../../src/renderer/stores/useChatStore'
 
 const CHAT_STATE_KEYS = [
-  'sessions', 'currentSessionId', 'currentSubagentTask', 'messages', 'messageIndexById', 'lastMessagesRevision',
+  'sessions', 'currentSessionId', 'messages', 'messageIndexById', 'lastMessagesRevision',
   'branchForkInProgress',
   'currentGeneratingMessageId', 'activeAgentSessionId', 'sendInFlight', 'sendRequestId', 'streamingToolArgs',
   'messageDiffs', 'loadingDiffs', 'loadingDiffPlaceholders',
@@ -34,7 +34,6 @@ describe('chat store shape baseline', () => {
     useChatStore.setState({
       sessions: [{ id: 's1', workspaceRoot: 'w', mode: 'default', createdAt: 1, updatedAt: 1, messageCount: 1 }],
       currentSessionId: 's1',
-      currentSubagentTask: 'delegated work',
       messages: [{ id: 'm1', sessionId: 's1', role: 'assistant', content: 'x', timestamp: 1, _revision: 0 }],
       messageIndexById: { m1: 0 },
       lastMessagesRevision: 99,
@@ -62,7 +61,6 @@ describe('chat store shape baseline', () => {
 
     expect(state.sessions).toEqual([])
     expect(state.currentSessionId).toBeNull()
-    expect(state.currentSubagentTask).toBeNull()
     expect(state.messages).toEqual([])
     expect(state.messageIndexById).toEqual({})
     expect(state.lastMessagesRevision).toBe(0)

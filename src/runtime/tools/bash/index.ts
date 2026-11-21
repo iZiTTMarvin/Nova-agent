@@ -37,7 +37,8 @@ import { StreamOutputSanitizer } from './outputSanitizer'
 import type { BashOperations, BashToolParams } from './types'
 import { resolveToolArg } from '../toolArgResolver'
 import { isDestructiveBashCommand } from './classifyCommand'
-import { acquireWriterLeaseOrConflict } from '../../workspace'
+import { assertSideEffectAllowed } from '../types'
+import { acquireWorkspaceWriteLock } from '../../workspace'
 
 export { getShellConfig } from './shell'
 
@@ -145,273 +146,270 @@ export const bashTool: ToolExecutor = {
     const shellConfig = getShellConfig(context.shellPath)
     const env = getShellEnv(context.binDirs ?? [])
 
-    // 破坏性命令（写文件 / 删文件 / 改 git 等）需获取写者租约，
-    // 避免并发 run 同时改同一工作区；纯读命令不获取，保持并发友好。
-    // 透传 abortSignal：run 取消时立即出队，避免持租者释放后把租约授予已死掉的 run。
     const destructive = isDestructiveBashCommand(command)
-    if (destructive) {
-      const conflict = await acquireWriterLeaseOrConflict({
-        runId: context.resourceOwnerRunId ?? context.runId,
-        workspaceRoot: context.workspaceRoot ?? context.workingDir,
-        abortSignal: context.abortSignal
-      })
-      if (conflict) return conflict
-    }
-
-    // 只读命令只记 mtime/size，避免大仓库每次读最多 1 万文件正文。
-    // 若分类失误仍改了文件，无正文条目走 skipped，不会写成空备份。
-    const beforeSnapshot = context.checkpointManager
-      ? await snapshotWorkspace(context.workingDir, {
-          abortSignal: context.abortSignal,
-          includeContent: destructive
-        })
-      : null
-    // 取消后的执行前快照不完整，且用户已放弃该命令：不再启动进程
-    if (context.abortSignal?.aborted) {
-      return { success: false, output: '', error: '命令已被用户取消' }
-    }
-
-    // 大输出优先落到会话 artifact 目录，便于 ArtifactStore 认领
-    const targetDir = context.artifactStore && context.sessionId
-      ? context.artifactStore.getArtifactsDir(context.sessionId)
-      : undefined
-    const accumulator = new OutputAccumulator({ targetDir })
-
-    // 终止原因追踪
-    let terminationReason: 'timeout' | 'cancelled' | null = null
-    let exitCode: number | null = null
-    const capturedChildRef: { child: ChildProcess | null } = { child: null }
-    let execError: Error | null = null
-
-    // 内部 AbortController：把"用户取消"和"边界强制终止"统一编码为 abort 事件
-    const internalController = new AbortController()
-    const userSignal = context.abortSignal
-
-    if (userSignal) {
-      if (userSignal.aborted) {
-        terminationReason = 'cancelled'
-        internalController.abort()
-      } else {
-        userSignal.addEventListener(
-          'abort',
-          () => {
-            terminationReason = 'cancelled'
-            internalController.abort()
-          },
-          { once: true }
-        )
-      }
-    }
-
-    // 输出喂送可切换：前台阶段进 accumulator；让出后改喂持久会话
-    let feed: (chunk: Buffer) => void = (chunk) => accumulator.append(chunk)
-
-    let yieldTimer: ReturnType<typeof setTimeout> | null = null
-    const yieldPromise = new Promise<'yield'>(resolve => {
-      yieldTimer = setTimeout(() => resolve('yield'), yieldAfterMs)
-    })
-    // 让出后的进程由 registry 与清理路径负责，finally 的兜底杀树守卫据此跳过
-    let yielded = false
-
-    // 选择执行后端
-    const ops: BashOperations = defaultOperations ?? createLocalBashOperations(shellConfig)
-
+    const lock = destructive ? await acquireWorkspaceWriteLock(context) : undefined
+    if (lock?.conflict) return lock.conflict
     try {
-      const execPromise = ops.exec(command, cwd, {
-        onData: (chunk) => feed(chunk),
-        signal: internalController.signal,
-        env,
-        onChild: (cp) => { capturedChildRef.child = cp }
+
+      // 只读命令只记 mtime/size，避免大仓库每次读最多 1 万文件正文。
+      // 若分类失误仍改了文件，无正文条目走 skipped，不会写成空备份。
+      const beforeSnapshot = context.checkpointManager
+        ? await snapshotWorkspace(context.workingDir, {
+            abortSignal: context.abortSignal,
+            includeContent: destructive
+          })
+        : null
+      // 取消后的执行前快照不完整，且用户已放弃该命令：不再启动进程
+      if (context.abortSignal?.aborted) {
+        return { success: false, output: '', error: '命令已被用户取消' }
+      }
+
+      if (destructive) assertSideEffectAllowed(context, 'bash')
+
+      // 大输出优先落到会话 artifact 目录，便于 ArtifactStore 认领
+      const targetDir = context.artifactStore && context.sessionId
+        ? context.artifactStore.getArtifactsDir(context.sessionId)
+        : undefined
+      const accumulator = new OutputAccumulator({ targetDir })
+
+      // 终止原因追踪
+      let terminationReason: 'timeout' | 'cancelled' | null = null
+      let exitCode: number | null = null
+      const capturedChildRef: { child: ChildProcess | null } = { child: null }
+      let execError: Error | null = null
+
+      // 内部 AbortController：把"用户取消"和"边界强制终止"统一编码为 abort 事件
+      const internalController = new AbortController()
+      const userSignal = context.abortSignal
+
+      if (userSignal) {
+        if (userSignal.aborted) {
+          terminationReason = 'cancelled'
+          internalController.abort()
+        } else {
+          userSignal.addEventListener(
+            'abort',
+            () => {
+              terminationReason = 'cancelled'
+              internalController.abort()
+            },
+            { once: true }
+          )
+        }
+      }
+
+      // 输出喂送可切换：前台阶段进 accumulator；让出后改喂持久会话
+      let feed: (chunk: Buffer) => void = (chunk) => accumulator.append(chunk)
+
+      let yieldTimer: ReturnType<typeof setTimeout> | null = null
+      const yieldPromise = new Promise<'yield'>(resolve => {
+        yieldTimer = setTimeout(() => resolve('yield'), yieldAfterMs)
       })
-      // 让出路径在竞速胜出后可能先去做别的 await，原 promise 的拒绝若恰落在
-      // 那个窗口会无人消费；先挂一个中性 catch，派生链各自另行处理。
-      void execPromise.catch(() => {})
+      // 让出后的进程由 registry 与清理路径负责，finally 的兜底杀树守卫据此跳过
+      let yielded = false
 
-      // 与让出边界竞速：先退出走原收尾；到点仍存活则登记为持久会话
-      const outcome = await Promise.race([
-        execPromise.then(r => ({ kind: 'exit' as const, exitCode: r.exitCode })),
-        yieldPromise.then(() => ({ kind: 'yield' as const }))
-      ])
+      // 选择执行后端
+      const ops: BashOperations = defaultOperations ?? createLocalBashOperations(shellConfig)
 
-      if (outcome.kind === 'yield') {
+      try {
+        const execPromise = ops.exec(command, cwd, {
+          onData: (chunk) => feed(chunk),
+          signal: internalController.signal,
+          env,
+          onChild: (cp) => { capturedChildRef.child = cp }
+        })
+        // 让出路径在竞速胜出后可能先去做别的 await，原 promise 的拒绝若恰落在
+        // 那个窗口会无人消费；先挂一个中性 catch，派生链各自另行处理。
+        void execPromise.catch(() => {})
+
+        // 与让出边界竞速：先退出走原收尾；到点仍存活则登记为持久会话
+        const outcome = await Promise.race([
+          execPromise.then(r => ({ kind: 'exit' as const, exitCode: r.exitCode })),
+          yieldPromise.then(() => ({ kind: 'yield' as const }))
+        ])
+
+        if (outcome.kind === 'yield') {
+          if (yieldTimer) {
+            clearTimeout(yieldTimer)
+            yieldTimer = null
+          }
+          const cp = capturedChildRef.child
+
+          if (cp && (cp.exitCode !== null || cp.signalCode !== null)) {
+            // 边界竞态：定时器触发时进程恰好已退出 → 不注册，按 exit 分支同一收尾内联交付
+            const r = await execPromise.catch(() => null)
+            exitCode = r?.exitCode ?? null
+          } else if (internalController.signal.aborted || !persistentShellEnabled || !cp || !context.sessionId || !context.runId) {
+            // 不登记：用户已取消（杀树进行中）/ 开关关闭 / 后端未暴露 child / 缺归属身份——退回边界强制终止
+            if (terminationReason === null) terminationReason = 'timeout'
+            internalController.abort()
+            await execPromise.catch(() => null)
+          } else {
+            // 登记为持久会话。先同步切换喂送目标再收尾 accumulator：
+            // closeTempFile 的 await 窗口内到达的输出进 backlog，绝不丢弃
+            const sanitizer = new StreamOutputSanitizer()
+            let backlog = ''
+            let sessionTarget: ReturnType<typeof processRegistry.register> | null = null
+            feed = (chunk) => {
+              const text = sanitizer.push(chunk)
+              if (sessionTarget) sessionTarget.append(text)
+              else backlog += text
+            }
+            accumulator.finish()
+            const preYieldSnapshot = accumulator.snapshot()
+            const seed = StreamOutputSanitizer.sanitize(preYieldSnapshot.content)
+            // 预让出窗口的溢出文件随之关闭；未认领的残留由启动 GC 按 nova-bash- 前缀清扫
+            await accumulator.closeTempFile()
+
+            try {
+              const handle = processRegistry.register({
+                owner: { sessionId: context.sessionId, runId: context.runId },
+                source: (context.resourceOwnerRunId !== undefined && context.resourceOwnerRunId !== context.runId)
+                  ? 'subagent-run'
+                  : 'main-run',
+                command,
+                workdir: cwd,
+                destructive,
+                seedOutput: seed,
+                killTree: () => killProcessTree(cp),
+                writeStdin: async (data) => { cp.stdin?.write(data) },
+                interrupt: process.platform === 'win32'
+                  ? undefined
+                  : (() => { try { return cp.kill('SIGINT') } catch { return false } }),
+                // 终结前排空净化器滞留的无尾换行行（REPL 提示符），由 registry 在 settle 前入账
+                flushPendingOutput: () => sanitizer.flush(),
+                child: cp,
+                checkpointBaseline: beforeSnapshot
+              })
+
+              sessionTarget = handle
+              if (backlog.length > 0) {
+                handle.append(backlog)
+                backlog = ''
+              }
+              // 执行后端拒绝不证明进程退出；失败路径由 child close 确认。
+              void execPromise.then(r => {
+                if (r.exitCode !== null || cp.exitCode !== null || cp.signalCode !== null) {
+                  handle.settle(r.exitCode)
+                }
+              }).catch(() => {})
+              yielded = true
+
+              try {
+                await recordSessionBoundary(handle.ref, context)
+              } catch (e) {
+                // 记账失败不阻断会话交付；基线保持原值，下次边界重记
+                console.error('bash 会话边界 checkpoint 记账失败:', e)
+              }
+
+              const sessionId = context.sessionId
+              const { page, state, exitCode: sessionExitCode } =
+                processRegistry.readPage(handle.ref, sessionId)
+
+              let output = page.text
+              if (output.length === 0) output = '(尚无输出)'
+              if (page.hasMore) {
+                output += '\n[输出未读完，继续用 shell_session 的 read 动作读取]'
+              }
+              let artifactId: string | undefined
+              if (page.spill) {
+                const claimed = await claimSpillArtifact(page.spill, context)
+                artifactId = claimed.artifactId
+                if (claimed.line) output += `\n${claimed.line}`
+              }
+              // 让出前就已超阈值的输出同样按既有溢出管道认领，全文不因转会话而丢失
+              if (preYieldSnapshot.truncated && preYieldSnapshot.fullOutputPath) {
+                const preClaimed = await claimSpillArtifact(
+                  { path: preYieldSnapshot.fullOutputPath, totalBytes: preYieldSnapshot.totalBytes },
+                  context
+                )
+                artifactId = artifactId ?? preClaimed.artifactId
+                if (preClaimed.line) output += `\n${preClaimed.line}`
+              }
+              output += state === 'running'
+                ? `\n[进程仍在运行 ref: ${handle.ref} —— 用 shell_session 工具的 read 继续观察输出，write 写入输入（自带换行），stop 终止]`
+                : `\n[进程已退出 ref: ${handle.ref}，可用 shell_session read 收取剩余输出]`
+
+              return {
+                success: true,
+                output,
+                processOutcome: state === 'exited'
+                  ? { state, exitCode: sessionExitCode }
+                  : { state },
+                processHandle: { ref: handle.ref, state },
+                ...(state === 'exited' && sessionExitCode !== null ? { exitCode: sessionExitCode } : {}),
+                ...(artifactId ? { artifactId } : {})
+              }
+            } catch (e) {
+              if (!(e instanceof ProcessSessionError)) throw e
+              // 容量超限：明确报错，不静默淘汰已登记的会话；退回边界终止语义收尾
+              terminationReason = 'timeout'
+              internalController.abort()
+              await execPromise.catch(() => null)
+              await recordCheckpoint(beforeSnapshot, context)
+              const { output, artifactId, truncationMeta } = await buildOutputWithArtifact(
+                preYieldSnapshot,
+                context
+              )
+              return {
+                success: false,
+                output,
+                error: e.message,
+                ...(artifactId ? { artifactId } : {}),
+                ...(truncationMeta ? { truncationMeta } : {})
+              }
+            }
+          }
+        } else {
+          exitCode = outcome.exitCode
+        }
+      } catch (err) {
+        // 兜底：exec 后端本身报错（如 spawn ENOENT）
+        execError = err instanceof Error ? err : new Error(String(err))
+      } finally {
         if (yieldTimer) {
           clearTimeout(yieldTimer)
           yieldTimer = null
         }
-        const cp = capturedChildRef.child
-
-        if (cp && (cp.exitCode !== null || cp.signalCode !== null)) {
-          // 边界竞态：定时器触发时进程恰好已退出 → 不注册，按 exit 分支同一收尾内联交付
-          const r = await execPromise.catch(() => null)
-          exitCode = r?.exitCode ?? null
-        } else if (internalController.signal.aborted || !persistentShellEnabled || !cp || !context.sessionId || !context.runId) {
-          // 不登记：用户已取消（杀树进行中）/ 开关关闭 / 后端未暴露 child / 缺归属身份——退回边界强制终止
-          if (terminationReason === null) terminationReason = 'timeout'
-          internalController.abort()
-          await execPromise.catch(() => null)
-        } else {
-          // 登记为持久会话。先同步切换喂送目标再收尾 accumulator：
-          // closeTempFile 的 await 窗口内到达的输出进 backlog，绝不丢弃
-          const sanitizer = new StreamOutputSanitizer()
-          let backlog = ''
-          let sessionTarget: ReturnType<typeof processRegistry.register> | null = null
-          feed = (chunk) => {
-            const text = sanitizer.push(chunk)
-            if (sessionTarget) sessionTarget.append(text)
-            else backlog += text
+        // 兜底杀进程：后端未必响应 abort；让出后的进程归 registry 管，此处不得杀
+        if (!yielded) {
+          const cp = capturedChildRef.child
+          if (cp && cp.exitCode === null && cp.signalCode === null) {
+            void killProcessTree(cp).catch(error => console.error('bash 进程终止失败:', error))
           }
+        }
+      }
+
+      // 区分"exec 后端抛错"和"边界终止/取消"——后者通过 internalController.signal 走 kill 路径，
+      // spawn 自身会因 signal abort 而 reject（错误信息 "The operation was aborted"），
+      // 我们需要把它映射回 terminationReason 对应的用户提示。
+      if (execError) {
+        const aborted = internalController.signal.aborted
+        if (aborted) {
+          // signal abort 路径 → 维持 terminationReason（'timeout' 或 'cancelled'）
+          // exit code 用 null（进程未正常退出）
           accumulator.finish()
-          const preYieldSnapshot = accumulator.snapshot()
-          const seed = StreamOutputSanitizer.sanitize(preYieldSnapshot.content)
-          // 预让出窗口的溢出文件随之关闭；未认领的残留由启动 GC 按 nova-bash- 前缀清扫
+          const snapshot = accumulator.snapshot()
           await accumulator.closeTempFile()
-
-          try {
-            const handle = processRegistry.register({
-              owner: { sessionId: context.sessionId, runId: context.runId },
-              source: (context.resourceOwnerRunId !== undefined && context.resourceOwnerRunId !== context.runId)
-                ? 'subagent-run'
-                : 'main-run',
-              command,
-              workdir: cwd,
-              destructive,
-              seedOutput: seed,
-              killTree: () => killProcessTree(cp),
-              writeStdin: async (data) => { cp.stdin?.write(data) },
-              interrupt: process.platform === 'win32'
-                ? undefined
-                : (() => { try { return cp.kill('SIGINT') } catch { return false } }),
-              // 终结前排空净化器滞留的无尾换行行（REPL 提示符），由 registry 在 settle 前入账
-              flushPendingOutput: () => sanitizer.flush(),
-              child: cp,
-              checkpointBaseline: beforeSnapshot
-            })
-
-            sessionTarget = handle
-            if (backlog.length > 0) {
-              handle.append(backlog)
-              backlog = ''
-            }
-            // 执行后端拒绝不证明进程退出；失败路径由 child close 确认。
-            void execPromise.then(r => {
-              if (r.exitCode !== null || cp.exitCode !== null || cp.signalCode !== null) {
-                handle.settle(r.exitCode)
-              }
-            }).catch(() => {})
-            yielded = true
-
-            try {
-              await recordSessionBoundary(handle.ref, context)
-            } catch (e) {
-              // 记账失败不阻断会话交付；基线保持原值，下次边界重记
-              console.error('bash 会话边界 checkpoint 记账失败:', e)
-            }
-
-            const sessionId = context.sessionId
-            const { page, state, exitCode: sessionExitCode } =
-              processRegistry.readPage(handle.ref, sessionId)
-
-            let output = page.text
-            if (output.length === 0) output = '(尚无输出)'
-            if (page.hasMore) {
-              output += '\n[输出未读完，继续用 shell_session 的 read 动作读取]'
-            }
-            let artifactId: string | undefined
-            if (page.spill) {
-              const claimed = await claimSpillArtifact(page.spill, context)
-              artifactId = claimed.artifactId
-              if (claimed.line) output += `\n${claimed.line}`
-            }
-            // 让出前就已超阈值的输出同样按既有溢出管道认领，全文不因转会话而丢失
-            if (preYieldSnapshot.truncated && preYieldSnapshot.fullOutputPath) {
-              const preClaimed = await claimSpillArtifact(
-                { path: preYieldSnapshot.fullOutputPath, totalBytes: preYieldSnapshot.totalBytes },
-                context
-              )
-              artifactId = artifactId ?? preClaimed.artifactId
-              if (preClaimed.line) output += `\n${preClaimed.line}`
-            }
-            output += state === 'running'
-              ? `\n[进程仍在运行 ref: ${handle.ref} —— 用 shell_session 工具的 read 继续观察输出，write 写入输入（自带换行），stop 终止]`
-              : `\n[进程已退出 ref: ${handle.ref}，可用 shell_session read 收取剩余输出]`
-
-            return {
-              success: true,
-              output,
-              processOutcome: state === 'exited'
-                ? { state, exitCode: sessionExitCode }
-                : { state },
-              processHandle: { ref: handle.ref, state },
-              ...(state === 'exited' && sessionExitCode !== null ? { exitCode: sessionExitCode } : {}),
-              ...(artifactId ? { artifactId } : {})
-            }
-          } catch (e) {
-            if (!(e instanceof ProcessSessionError)) throw e
-            // 容量超限：明确报错，不静默淘汰已登记的会话；退回边界终止语义收尾
-            terminationReason = 'timeout'
-            internalController.abort()
-            await execPromise.catch(() => null)
-            await recordCheckpoint(beforeSnapshot, context)
-            const { output, artifactId, truncationMeta } = await buildOutputWithArtifact(
-              preYieldSnapshot,
-              context
-            )
-            return {
-              success: false,
-              output,
-              error: e.message,
-              ...(artifactId ? { artifactId } : {}),
-              ...(truncationMeta ? { truncationMeta } : {})
-            }
-          }
+          await recordCheckpoint(beforeSnapshot, context)
+          return composeResult(null, terminationReason, yieldAfterMs, snapshot, context)
         }
-      } else {
-        exitCode = outcome.exitCode
-      }
-    } catch (err) {
-      // 兜底：exec 后端本身报错（如 spawn ENOENT）
-      execError = err instanceof Error ? err : new Error(String(err))
-    } finally {
-      if (yieldTimer) {
-        clearTimeout(yieldTimer)
-        yieldTimer = null
-      }
-      // 兜底杀进程：后端未必响应 abort；让出后的进程归 registry 管，此处不得杀
-      if (!yielded) {
-        const cp = capturedChildRef.child
-        if (cp && cp.exitCode === null && cp.signalCode === null) {
-          void killProcessTree(cp).catch(error => console.error('bash 进程终止失败:', error))
-        }
-      }
-    }
-
-    // 区分"exec 后端抛错"和"边界终止/取消"——后者通过 internalController.signal 走 kill 路径，
-    // spawn 自身会因 signal abort 而 reject（错误信息 "The operation was aborted"），
-    // 我们需要把它映射回 terminationReason 对应的用户提示。
-    if (execError) {
-      const aborted = internalController.signal.aborted
-      if (aborted) {
-        // signal abort 路径 → 维持 terminationReason（'timeout' 或 'cancelled'）
-        // exit code 用 null（进程未正常退出）
+        // 非 abort 错误：spawn ENOENT 等
         accumulator.finish()
-        const snapshot = accumulator.snapshot()
-        await accumulator.closeTempFile()
         await recordCheckpoint(beforeSnapshot, context)
-        return composeResult(null, terminationReason, yieldAfterMs, snapshot, context)
+        return { success: false, output: '', error: `命令执行失败: ${execError.message}` }
       }
-      // 非 abort 错误：spawn ENOENT 等
+
       accumulator.finish()
+      const snapshot = accumulator.snapshot()
+      await accumulator.closeTempFile()
+
       await recordCheckpoint(beforeSnapshot, context)
-      return { success: false, output: '', error: `命令执行失败: ${execError.message}` }
+
+      return composeResult(exitCode, terminationReason, yieldAfterMs, snapshot, context)
+    } finally {
+      lock?.release?.()
     }
-
-    accumulator.finish()
-    const snapshot = accumulator.snapshot()
-    await accumulator.closeTempFile()
-
-    await recordCheckpoint(beforeSnapshot, context)
-
-    return composeResult(exitCode, terminationReason, yieldAfterMs, snapshot, context)
   }
 }
 

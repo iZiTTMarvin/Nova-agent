@@ -120,9 +120,9 @@ describe('AgentRuntimeFactory feature-off cache golden', () => {
   // 三种开发模式的最终请求字节基线；bash 描述锚定为常量、系统消息行尾统一 LF，
   // 未改变工具契约时，哈希变化应追查装配参数，不能直接更新期望值。
   it.each([
-    ['default', { toolsHash: '1afdbb5a9b4268eb', systemContentHash: '86b03959390fd10f' }],
+    ['default', { toolsHash: '16de9b99e3ec057a', systemContentHash: 'ae497eab15777bc8' }],
     ['plan', { toolsHash: '9057223a1003a11b', systemContentHash: 'ad4361d1456723a6' }],
-    ['pilot', { toolsHash: '40d5d0e6fa0e35d9', systemContentHash: '41c864d7c371e7f8' }]
+    ['pilot', { toolsHash: 'c06b70a6dda3eb8a', systemContentHash: '6775a4ea42e4adc6' }]
   ] as const)('工具面和首条 system message 符合模式字节基线（%s）', async (mode, expected) => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'nova-code-graph-cache-golden-'))
     roots.push(sessionsDir)
@@ -527,6 +527,7 @@ describe('AgentRuntimeFactory 动态工具披露与恢复', () => {
     const first = prepareCacheRuntime(session, store, sessionsDir, 'native')
     expect(first.frozenPrompt).not.toContain('Tool groups load on demand')
     expect(first.frozenPrompt).toContain('- task')
+    expect(first.frozenPrompt).toContain('- task_steer')
     session.frozenSystemPrompt = first.frozenPrompt
     store.save(session)
     first.agentLoop.dispose()
@@ -537,6 +538,7 @@ describe('AgentRuntimeFactory 动态工具披露与恢复', () => {
     const second = prepareCacheRuntime(secondSession, store, sessionsDir, 'native')
     expect(second.frozenPrompt).toContain('Tool groups load on demand')
     expect(second.frozenPrompt).not.toContain('- task')
+    expect(second.frozenPrompt).not.toContain('- task_steer')
     secondSession.frozenSystemPrompt = second.frozenPrompt
     store.save(secondSession)
     second.agentLoop.dispose()

@@ -6,7 +6,7 @@ export {
   ensureTerminalHooksRegistered,
   disposeIdleLoopForSession,
   configureIdleRelay,
-  resumeSubagent,
+  interactWithSubagent,
   resumeTurn,
   type SendAgentMessageParams,
   type SendAgentMessageUserParams,

@@ -1,3 +1,4 @@
+import { isSessionImageUrl } from '../../../runtime/storage/ImageStore'
 import { randomUUID } from 'node:crypto'
 import { canResumeSession, hasPendingRunInteraction, selectLatestEffectiveRunOnActiveBranch } from '../../../shared/run/canResume'
 import { getSubagentLifecycleCoordinator } from '../../services/SubagentLifecycleHost'
@@ -43,7 +44,7 @@ import {
   type NativeCommandRejection
 } from '../../../shared/commands'
 import { executePlanCommand } from '../commands/executePlanCommand'
-import type { MessageBlock, Mode, PermissionMode } from '../../../shared/session/types'
+import type { MessageBlock, Mode, PermissionMode, RuntimeInputBlock } from '../../../shared/session/types'
 import { isDevelopmentMode } from '../../../shared/session/mode'
 import { resolveLearningDeliveryOutcome } from '../../learning/LearningDelivery'
 import { extractTextFromSerializableContent, generateSessionTitleFromText } from '../../../runtime/sessions/types'
@@ -248,8 +249,9 @@ export interface SendAgentMessageDeps {
 function createTurnSubagentHost(
   session: SessionData,
   getParentTools: () => Pick<ReturnType<typeof prepareAgentRuntime>, 'toolRegistry' | 'toolAuthorizationPolicy'>,
-  { getMainWindow, getImageStore }: SendAgentMessageDeps
+  deps: SendAgentMessageDeps
 ): SubagentExecutionHost {
+  const { getMainWindow, getImageStore } = deps
   const sessionStore = getSessionStore()
   const runCoordinator = getRunCoordinator()
   const executionRegistry = getRunExecutionRegistry()
@@ -281,16 +283,21 @@ function createTurnSubagentHost(
         ...(input.reasoningEffort !== undefined ? { reasoningEffortOverride: input.reasoningEffort } : {})
       }).header
     },
-    steerRuntimeInput: submitSubagentSteering,
+    steerRuntimeInput: input => submitSubagentSteering(input, deps),
     prepareTurn: (input) => {
       const recovery = input.continuation
-      const inputs = recovery ? buildRecoveryInputs(
+      const inputs: RuntimeInputBlock[] = recovery ? buildRecoveryInputs(
         recovery.source,
         getSubagentLifecycleCoordinator().listRecoverableChildrenForParent(input.childSession.id, recovery.source.runId),
         true
       ).map(block => block.inputKind === 'turn_aborted'
         ? { ...block, content: `<turn_aborted>\n${recovery.content}\n</turn_aborted>` }
         : block) : []
+      if (recovery?.note) inputs.push({
+        type: 'runtime_input', version: 2, inputKind: 'user_steering', actor: 'user',
+        submissionId: `resume_${input.runRefs.runId}`, content: recovery.note,
+        afterStep: -1, order: inputs.length
+      })
       const childPromptCacheKey =
         sessionStore.ensureCacheRoutingKey(input.childSession.id) ?? undefined
       const registry = loadLlmRegistry(app.getPath('userData'))
@@ -341,11 +348,9 @@ function createTurnSubagentHost(
       agentLoopsByRunId.delete(context.runId)
       dismissPendingAskQuestionsForRun(context.runId)
       disposeTurnStreams(context.runId, context.executionGeneration)
-      writerLeaseRegistry.release(context.resourceOwnerRunId)
+      if (context.resourceOwnerRunId === context.runId) writerLeaseRegistry.release(context.runId)
     },
-    onUnregistered: (context) => {
-      deliveryCoordinator.noteExecutionSettled(context.runId)
-    },
+    onExecutionFinished: runId => deliveryCoordinator.noteExecutionSettled(runId),
     getMainWindow,
     refreshAvailableSessions: () => {
       getWorkspaceService().refreshAvailableSessions()
@@ -353,7 +358,7 @@ function createTurnSubagentHost(
   })
 }
 
-export async function resumeSubagent(
+export async function interactWithSubagent(
   command: IpcCommands['subagent:interact']['params'],
   deps: SendAgentMessageDeps
 ): Promise<IpcCommands['subagent:interact']['result']> {
@@ -362,7 +367,9 @@ export async function resumeSubagent(
   if (!parent) return { kind: 'rejected', code: 'not_found', message: '找不到父会话' }
   const runCoordinator = getRunCoordinator()
   const prepareParentTools = () => {
-    const dispatch = runCoordinator.getSnapshot(command.resumeRunId)?.dispatch
+    const source = command.kind === 'resume' ? runCoordinator.getSnapshot(command.resumeRunId)
+      : runCoordinator.getSnapshotForSession(command.childSessionId)
+    const dispatch = source?.dispatch
     const root = dispatch && sessionStore.load(dispatch.topParentSessionId)
     const child = sessionStore.load(command.childSessionId)
     const registry = loadLlmRegistry(app.getPath('userData'))
@@ -391,7 +398,42 @@ export async function resumeSubagent(
   let parentTools: ReturnType<typeof prepareParentTools> | undefined
   try {
     const host = createTurnSubagentHost(parent, () => parentTools ??= prepareParentTools(), deps)
-    return await host.resumeDirect(command)
+    if (command.kind === 'resume') return await host.resumeDirect(command)
+    if (command.kind === 'followup') {
+      const images = command.images ?? []
+      if (images.length) {
+        const child = sessionStore.load(command.childSessionId)
+        const registry = loadLlmRegistry(app.getPath('userData'))
+        if (child?.kind !== 'subagent' || child.subagent.lineage.parentSessionId !== parent.id ||
+            !child.subagent.header || !registry) throw new Error('子会话或模型不可用')
+        if (!resolveChildModelFromHeader(registry, child.subagent.header).supportsVision) throw new Error('子任务模型不支持图片输入')
+      }
+      const preparedImages = images.map(({ data, fileName, mimeType }) => {
+        if (!isSessionImageUrl(data, command.childSessionId)) throw new Error('图片不属于该子会话')
+        return { dataUrl: data, fileName, mimeType, modelUrl: resolveToDataUrl(deps.getImageStore(), data, mimeType) }
+      })
+      return await host.followupDirect(command, preparedImages)
+    }
+    const target = { parentSessionId: command.parentSessionId, childSessionId: command.childSessionId,
+      expectedRunId: command.expectedRunId, actor: 'user' as const }
+    if (!command.queueItemId) {
+      return { kind: 'steering', outcome: host.steerActiveChild({ ...target, content: command.content, images: command.images }) }
+    }
+    const childRun = runCoordinator.getSnapshotForSession(command.childSessionId)
+    const parentRun = runCoordinator.getSnapshotForSession(command.parentSessionId)
+    if (!parentRun || isTerminalRunStatus(parentRun.status) || childRun?.dispatch?.execution !== 'sync' ||
+        childRun.dispatch.parentRunId !== parentRun.runId) {
+      return { kind: 'rejected', code: 'stale_run', message: '主代理已不在等待该子任务' }
+    }
+    let failure = '这条引导已被主代理接收或移除'
+    const outcome = getSessionInputQueue().transferSteering(command.parentSessionId, command.queueItemId, item => {
+      const result = host.steerActiveChild({ ...target, content: item.content,
+        submissionId: item.submissionId, imageSourceSessionId: command.parentSessionId,
+        images: item.imageRefs?.map(ref => ({ fileName: ref.fileName, mimeType: ref.mimeType, data: ref.dataUrl })) })
+      if (result.status === 'steered') return result
+      failure = result.status === 'already_finished' ? result.hint : result.reason
+    })
+    return outcome ? { kind: 'steering', outcome } : { kind: 'rejected', code: 'stale_run', message: failure }
   } catch (error) {
     return { kind: 'rejected', code: 'start_failed', message: error instanceof Error ? error.message : String(error) }
   }
@@ -1164,7 +1206,7 @@ function queueActiveInput(input: InputQueueSubmission, deps: SendAgentMessageDep
   return { kind: 'queued', item: projectInputQueueItem(item) }
 }
 
-const submitSubagentSteering: RuntimeInputSteerPort = input => {
+function submitSubagentSteering(input: Parameters<RuntimeInputSteerPort>[0], deps: SendAgentMessageDeps): void {
   const run = activeRunForQueue(input.sessionId)
   if (run.sessionId !== input.sessionId || run.runId !== input.runId ||
       run.executionGeneration !== input.executionGeneration ||
@@ -1172,12 +1214,38 @@ const submitSubagentSteering: RuntimeInputSteerPort = input => {
       getSessionStore().getControlIntent(input.sessionId)) {
     throw new Error('子任务轮次已变化，请重试')
   }
-  if (!input.content.trim()) throw new Error('请输入引导内容')
+  if (!input.content.trim() && !input.images?.length) throw new Error('请输入引导内容')
+  const child = getSessionStore().load(input.sessionId)
+  if (child?.kind !== 'subagent') throw new Error('子会话不可用')
+  validateSteering(input.content, child, run)
   if (readSessionInputFacts(input.sessionId)?.steeringIds.has(input.submissionId)) return
-  getSessionInputQueue().submit({
-    sessionId: input.sessionId, content: input.content, submissionId: input.submissionId,
-    actor: input.actor, mode: 'steer', expectedRunId: input.runId
-  })
+  const queue = getSessionInputQueue()
+  if (queue.list(input.sessionId).some(item => item.submissionId === input.submissionId)) return
+  if (queue.view(input.sessionId).paused) throw new Error('该子任务的输入队列已暂停')
+  const imageRefs: PersistedQueueImageRef[] = []
+  const images = input.images?.length ? deps.getImageStore() : undefined
+  try {
+    if (images) {
+      const registry = loadLlmRegistry(app.getPath('userData'))
+      const config = registry && child.subagent.header && resolveChildModelFromHeader(registry, child.subagent.header).modelConfig
+      if (!config || !resolveSupportsVision(config.modelId, config.supportsVision)) throw new Error('子任务模型不支持图片输入')
+      for (const { fileName, mimeType, data } of input.images ?? []) {
+        imageRefs.push({ fileName, mimeType, dataUrl: images.copyForInputQueue(input.sessionId, data, input.imageSourceSessionId) })
+      }
+    }
+    queue.submit({
+      sessionId: input.sessionId, content: input.content, submissionId: input.submissionId,
+      actor: input.actor, mode: 'steer', expectedRunId: input.runId, ...(imageRefs.length ? { imageRefs } : {})
+    })
+  } catch (error) {
+    for (const ref of imageRefs) images?.discardQueuedCopy(input.sessionId, ref.dataUrl)
+    throw error
+  }
+  if (run.pendingInteractions.some(item => item.type === 'askQuestion' && item.status === 'pending')) {
+    try { dismissPendingAskQuestionsForSession(input.sessionId, getRunCoordinator()) } catch (error) {
+      console.error('[AgentTurnService] 子任务引导已入队，关闭提问失败:', error)
+    }
+  }
 }
 
 export async function submitInputQueue(input: InputQueueSubmission, deps: SendAgentMessageDeps): Promise<InputQueueSubmitResult> {

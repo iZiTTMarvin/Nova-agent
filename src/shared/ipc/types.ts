@@ -1,4 +1,5 @@
-import type { ResumeSubagentCommand, ResumeSubagentResult } from '../subagents/recovery'
+import type { SubagentInteractCommand, SubagentInteractResult } from '../subagents/interaction'
+import type { InputQueueImage } from '../session/inputQueue'
 /**
  * IPC 命令和事件的类型定义
  * 保证 renderer → main 命令和 main → renderer 事件的端到端类型安全
@@ -169,7 +170,7 @@ export type UserMessageSubmission = {
   content: string
   userMessageId?: string
   mode?: InputQueueMode
-  images?: Array<{ fileName: string; data: string; mimeType: string }>
+  images?: InputQueueImage[]
   branch?: { kind: 'edit' | 'regenerate'; messageId: string }
 }
 
@@ -268,7 +269,8 @@ export interface IpcCommands {
           message: string
         }
   }
-  'subagent:interact': { params: ResumeSubagentCommand; result: ResumeSubagentResult }
+  'subagent:interact': { params: SubagentInteractCommand; result: SubagentInteractResult }
+  'subagent:stop-all': { params: { parentSessionId: string; confirmedWrites: boolean }; result: { stopped: number; requiresConfirmation: boolean } }
   'send-message': {
     params: UserMessageSubmission
     /**

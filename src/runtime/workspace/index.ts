@@ -1,18 +1,21 @@
-/**
- * 工作区并发控制子系统：writer lease（单写者多读者）+ 冲突检测辅助。
- */
+/** 工作区路径租约、写集预留与冲突结果。 */
 export {
   writerLeaseRegistry,
   DEFAULT_LEASE_TIMEOUT_MS,
-  type WriterLease,
+  containsWritePath,
+  overlapWritePaths,
+  type WriteLockRequest,
+  type WriteScopeReservation,
   type AcquireResult
 } from './WriterLease'
 export {
   WORKSPACE_CONFLICT_PREFIX,
   isWorkspaceConflictResult,
   workspaceConflictResult,
-  acquireWriterLeaseOrConflict
+  acquireWriterLeaseOrConflict,
+  acquireWorkspaceWriteLock
 } from './conflict'
+export { resolveWriteScope } from './writeScope'
 export {
   BUILD_SKIP_DIRS,
   isPathSkipped,

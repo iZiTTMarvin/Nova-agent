@@ -14,6 +14,7 @@ import {
   INPUT_QUEUE_CHANGED,
   RESUME_TURN,
   SUBAGENT_INTERACT,
+  SUBAGENT_STOP_ALL,
   CANCEL_EXECUTION,
   RESPOND_PERMISSION,
   RESPOND_PLAN_REVIEW,
@@ -28,13 +29,14 @@ import {
   submitInputQueue,
   ensureTerminalHooksRegistered,
   configureIdleRelay,
-  resumeSubagent,
+  interactWithSubagent,
   resumeTurn
 } from '../agent/turn'
 import { getSubagentDeliveryCoordinator } from '../services/SubagentDeliveryCoordinatorHost'
 import { ensureProcessCleanupWired } from '../services/ProcessCleanupHost'
 import {
   cancelExecution,
+  stopAllSubagents,
   respondPermission,
   respondPlanReview,
   respondAskQuestion
@@ -45,6 +47,10 @@ function isMessageImage(value: unknown): value is NonNullable<UserMessageSubmiss
     && 'fileName' in value && typeof value.fileName === 'string'
     && 'data' in value && typeof value.data === 'string'
     && 'mimeType' in value && typeof value.mimeType === 'string'
+}
+
+function isSessionId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]+$/.test(value)
 }
 
 function isQueueRequest(value: unknown): value is Record<string, unknown> & { sessionId: string } {
@@ -119,24 +125,34 @@ export function registerAgentHandler(
   })
 
   handle(SUBAGENT_INTERACT, (_event, params: unknown) => {
-    if (!params || typeof params !== 'object' || !('kind' in params) || params.kind !== 'resume' ||
-        !('parentSessionId' in params) || typeof params.parentSessionId !== 'string' || !params.parentSessionId ||
-        !('childSessionId' in params) || typeof params.childSessionId !== 'string' || !params.childSessionId ||
-        !('resumeRunId' in params) || typeof params.resumeRunId !== 'string' || !params.resumeRunId ||
-        ('note' in params && params.note !== undefined && typeof params.note !== 'string') ||
-        ('acknowledgeUncertainTools' in params && params.acknowledgeUncertainTools !== undefined &&
-          typeof params.acknowledgeUncertainTools !== 'boolean')) {
-      return { kind: 'rejected', code: 'invalid_request', message: '子任务恢复请求不合法' }
+    const invalid = { kind: 'rejected' as const, code: 'invalid_request' as const, message: '子任务请求不合法' }
+    if (!params || typeof params !== 'object') return invalid
+    const { kind, parentSessionId, childSessionId, resumeRunId, note, acknowledgeUncertainTools,
+      content, expectedRunId, queueItemId, images } = params as Record<string, unknown>
+    if (!isSessionId(parentSessionId) || !isSessionId(childSessionId)) return invalid
+    if (kind === 'resume') {
+      if (typeof resumeRunId !== 'string' || !resumeRunId ||
+          (note !== undefined && typeof note !== 'string') ||
+          (acknowledgeUncertainTools !== undefined && typeof acknowledgeUncertainTools !== 'boolean')) return invalid
+      return interactWithSubagent({ kind, parentSessionId, childSessionId, resumeRunId, note, acknowledgeUncertainTools }, deps)
     }
-    return resumeSubagent({
-      kind: 'resume',
-      parentSessionId: params.parentSessionId,
-      childSessionId: params.childSessionId,
-      resumeRunId: params.resumeRunId,
-      ...('note' in params && typeof params.note === 'string' ? { note: params.note } : {}),
-      ...('acknowledgeUncertainTools' in params && typeof params.acknowledgeUncertainTools === 'boolean'
-        ? { acknowledgeUncertainTools: params.acknowledgeUncertainTools } : {})
-    }, deps)
+    if ((kind !== 'steer' && kind !== 'followup') || typeof content !== 'string' ||
+        (expectedRunId !== undefined && (typeof expectedRunId !== 'string' || !expectedRunId))) return invalid
+    if (images !== undefined && (!Array.isArray(images) || !images.every(isMessageImage))) return invalid
+    if (kind === 'followup') {
+      if (!content.trim() && !images?.length) return invalid
+      return interactWithSubagent({ kind, parentSessionId, childSessionId, content: content.trim(), expectedRunId, images }, deps)
+    }
+    if ((queueItemId !== undefined && (typeof queueItemId !== 'string' || !queueItemId)) ||
+        (!queueItemId && !content.trim() && !images?.length)) return invalid
+    return interactWithSubagent({ kind, parentSessionId, childSessionId, content: content.trim(), expectedRunId, queueItemId, images }, deps)
+  })
+
+  handle(SUBAGENT_STOP_ALL, (_event, params: unknown) => {
+    if (!params || typeof params !== 'object' || !('parentSessionId' in params) ||
+        !isSessionId(params.parentSessionId) || !('confirmedWrites' in params) ||
+        typeof params.confirmedWrites !== 'boolean') throw new Error('停止子任务请求不合法')
+    return stopAllSubagents(params.parentSessionId, params.confirmedWrites)
   })
 
   handle(SEND_MESSAGE, async (_event, params: UserMessageSubmission) => {

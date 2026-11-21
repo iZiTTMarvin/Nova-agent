@@ -19,6 +19,7 @@ import {
 import { planReviewWaiters } from './planReviewWaiters'
 import { clearLearningHandoffs } from '../turn/LearningHandoffQueue'
 import { pauseSessionInputQueue } from '../../services/SessionInputQueueHost'
+import { getSessionStore } from '../../services/SessionStoreHost'
 import { getSubagentLifecycleCoordinator } from '../../services/SubagentLifecycleHost'
 
 /** 校验 IPC 请求指向的 durable interaction，返回不匹配原因。 */
@@ -153,6 +154,19 @@ export async function cancelExecution(params: { runId: string }): Promise<{ runI
 
   const snap = coord.getSnapshot(runId)
   return { runId, status: snap?.status ?? beforeCancel.status }
+}
+
+export async function stopAllSubagents(parentSessionId: string, confirmedWrites: boolean) {
+  if (getSessionStore().loadMetadata(parentSessionId)?.kind !== 'primary') throw new Error('找不到主会话')
+  const targets = getRunCoordinator().listDispatchSnapshots().filter(run =>
+    run.dispatch?.parentSessionId === parentSessionId && !isTerminalRunStatus(run.status))
+  if (!confirmedWrites && targets.some(run => run.dispatch?.execution === 'background_write')) {
+    return { stopped: 0, requiresConfirmation: true }
+  }
+  const results = await Promise.allSettled(targets.map(run => cancelExecution({ runId: run.runId })))
+  const errors = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+  if (errors.length) throw new AggregateError(errors, '部分子任务未能停止，请重试')
+  return { stopped: targets.length, requiresConfirmation: false }
 }
 
 export async function respondPermission(params: {
