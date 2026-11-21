@@ -497,7 +497,7 @@ export const SubagentsSettingsPanel: React.FC = () => {
               {!loading && items.length === 0 && (
                 <div className="subagent-empty glass-card">
                   <strong>还没有可用的子代理</strong>
-                  <span>从安全模板开始创建，之后可以继续调整模型和工具。</span>
+                  <span>从模板创建，随时可调整工具与模型</span>
                   <Button label="创建第一个子代理" variant="secondary" size="sm" onClick={beginCreate}>开始创建</Button>
                 </div>
               )}
@@ -563,7 +563,7 @@ export const SubagentsSettingsPanel: React.FC = () => {
           )}
             {route.kind === 'create' && route.step === 1 && (
               <div className="subagent-page">
-                <PageHeader eyebrow="步骤 1 / 2" title="确定用途与身份" subtitle="模板只生成安全初始值，下一步仍可逐项调整。" />
+                <PageHeader eyebrow="步骤 1 / 2" title="确定用途与身份" subtitle="选择初始模板，下一步可调整全部配置" />
                 <SettingsCard>
                   <div className="subagent-form__field">
                     <TextInput
@@ -585,7 +585,7 @@ export const SubagentsSettingsPanel: React.FC = () => {
                   <div className="subagent-form__field">
                     <TextInput
                       label="稳定 ID"
-                      description="预设的唯一标识，创建后保持稳定。"
+                      description="唯一标识，创建后不可修改"
                       value={draft.preset.id}
                       onChange={id => {
                         setDraft(current => ({ ...current, preset: { ...current.preset, id } }))

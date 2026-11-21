@@ -244,6 +244,7 @@ export const CreateSkillDialog: React.FC<CreateSkillDialogProps> = ({
                 aria-pressed={location === 'global'}
                 type="button"
                 className="skill-dialog__template-btn"
+                tooltip="~/.nova/skills"
                 onClick={() => setLocation('global')}
               />
               <Button

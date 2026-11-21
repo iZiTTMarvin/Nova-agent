@@ -30,6 +30,12 @@
   padding-inline: 4px;
 }
 
+.settings-section__title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .settings-section__title-stack h3 {
   margin: 0;
   font-size: 0.78rem;

@@ -124,7 +124,7 @@ export const LlmProviderEditor: React.FC<LlmProviderEditorProps> = ({
                 type={showKey ? 'text' : 'password'}
                 value={draft.apiKey}
                 onChange={value => onChange({ ...draft, apiKey: value })}
-                placeholder="填写后保存即可使用"
+                placeholder="输入 API Key"
                 isDisabled={saving}
                 width="100%"
               />
@@ -155,7 +155,7 @@ export const LlmProviderEditor: React.FC<LlmProviderEditorProps> = ({
                     label="工具调用方式"
                     isLabelHidden
                     options={[
-                      { value: 'auto', label: '自动（推荐）' },
+                      { value: 'auto', label: '自动' },
                       { value: 'native', label: '原生函数调用' },
                       { value: 'xml', label: 'XML 兼容模式' }
                     ]}
@@ -200,7 +200,7 @@ export const LlmProviderEditor: React.FC<LlmProviderEditorProps> = ({
                 />
               ))}
               {draft.models.length === 0 && (
-                <li className="llm-models__empty">还没有模型，获取可用模型或手动添加</li>
+                <li className="llm-models__empty">暂无模型</li>
               )}
             </ul>
 
@@ -211,7 +211,7 @@ export const LlmProviderEditor: React.FC<LlmProviderEditorProps> = ({
                   isLabelHidden
                   value={newModelId}
                   onChange={value => { setNewModelId(value); setNotice(null) }}
-                  placeholder="模型 ID，回车添加"
+                  placeholder="输入模型 ID"
                   isDisabled={saving}
                   hasAutoFocus
                   width="100%"

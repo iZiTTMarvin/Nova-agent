@@ -38,10 +38,10 @@ import { FullAccessConfirmDialog } from '../permissions/FullAccessConfirmDialog'
 import { UpdateReleaseNotes } from '../update/UpdateIndicator'
 import { formatSettingsTime } from './formatDateTime'
 
-const MODE_OPTIONS: { value: Mode; label: string }[] = [
-  { value: 'pilot', label: '领航模式（按任务自适应引导与实证）' },
-  { value: 'default', label: '默认模式（模型自主循环）' },
-  { value: 'plan', label: '计划模式（只读分析）' }
+const MODE_OPTIONS: { value: Mode; label: string; description: string }[] = [
+  { value: 'pilot', label: '领航模式', description: '按任务自适应引导与实证' },
+  { value: 'default', label: '默认模式', description: '模型自主循环执行' },
+  { value: 'plan', label: '计划模式', description: '只读分析与规划' }
 ]
 
 const PERMISSION_OPTIONS: Array<{
@@ -256,11 +256,13 @@ export const GeneralSettingsPanel: React.FC = () => {
           <SettingsCard title="运行与权限">
             <SettingsCardRow
               label="默认运行模式"
+              description={MODE_OPTIONS.find(option => option.value === defaultMode)?.description}
+              helpTip="领航：按任务自适应引导与实证；默认：模型自主循环；计划：只读分析与规划。"
               control={
                 <SettingsSelect
                   label="默认运行模式"
                   isLabelHidden
-                  options={MODE_OPTIONS}
+                  options={MODE_OPTIONS.map(({ value, label }) => ({ value, label }))}
                   value={defaultMode}
                   onChange={value => void update('defaultMode', value as Mode)}
                   isDisabled={saving}
@@ -284,7 +286,7 @@ export const GeneralSettingsPanel: React.FC = () => {
             />
             <SettingsCardRow
               label="默认工作区"
-              description="未指定项目时使用，留空为系统默认路径。"
+              description="未指定项目时的默认目录"
               control={
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span className="glass-chip" title={settings.defaultWorkspacePath ?? '~/.nova/workspace'}>
@@ -366,7 +368,7 @@ export const GeneralSettingsPanel: React.FC = () => {
             />
             <SettingsCardRow
               label="流式输出节奏"
-              description="平滑按打字机节奏均匀输出，即时随网络分块直接显示。"
+              helpTip="平滑：按打字机节奏均匀输出；即时：随网络分块直接显示。"
               control={
                 <SettingsSegmented
                   label="流式输出节奏"
@@ -384,6 +386,7 @@ export const GeneralSettingsPanel: React.FC = () => {
           <SettingsCard title="终端环境">
             <SettingsCardRow
               label="默认 Shell"
+              helpTip="留空使用系统默认终端（cmd / bash / zsh）。"
               control={
                 <TextInput
                   label="默认 Shell"
@@ -394,7 +397,7 @@ export const GeneralSettingsPanel: React.FC = () => {
                   onKeyDown={event => {
                     if (event.key === 'Enter') commitShell()
                   }}
-                  placeholder="系统默认（cmd / bash / zsh）"
+                  placeholder="系统默认"
                   isDisabled={saving}
                   width={260}
                 />
@@ -402,7 +405,7 @@ export const GeneralSettingsPanel: React.FC = () => {
             />
             <SettingsCardRow
               label="持久终端会话"
-              description="长命令执行时保持会话存活，支持后续交互。"
+              description="长命令保持会话存活以支持交互"
               control={
                 <Switch
                   label="持久终端会话"
@@ -418,7 +421,7 @@ export const GeneralSettingsPanel: React.FC = () => {
           <SettingsCard title="桌面通知">
             <SettingsCardRow
               label="任务完成时通知我"
-              description="任务完成或等待你批准时推送系统通知。"
+              description="完成或等待批准时推送系统通知"
               control={
                 <Switch
                   label="任务完成时通知我"

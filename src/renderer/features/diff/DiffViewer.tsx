@@ -163,24 +163,24 @@ const FileDiffPanel: React.FC<{
           {reviewStatus === 'pending' && (
             <>
               <IconButton
-                label="接受改动（标记为已审查）"
+                label="接受改动"
                 icon={<CheckIcon size={13} />}
                 variant="ghost"
                 size="sm"
                 className="diff-action-btn diff-action-btn--accept"
                 onClick={handleAccept}
                 isDisabled={accepting || rejecting}
-                tooltip="接受改动（标记为已审查）"
+                tooltip="接受改动"
               />
               <IconButton
-                label="拒绝改动（恢复原始文件）"
+                label="拒绝并恢复"
                 icon={<UndoIcon size={13} />}
                 variant="ghost"
                 size="sm"
                 className="diff-action-btn diff-action-btn--reject"
                 onClick={handleReject}
                 isDisabled={accepting || rejecting}
-                tooltip="拒绝改动（恢复原始文件）"
+                tooltip="拒绝并恢复"
               />
             </>
           )}
@@ -380,7 +380,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                 className="diff-header-btn"
                 onClick={() => void handleRejectAll()}
                 isDisabled={batching}
-                tooltip={`撤销全部 ${pendingCount} 个待审阅文件（从 checkpoint 恢复原始内容）`}
+                tooltip={`撤销并恢复 ${pendingCount} 个待审文件`}
               >
                 撤销
               </Button>
@@ -393,7 +393,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                 className="diff-header-btn diff-header-btn--primary"
                 onClick={() => void handleAcceptAll()}
                 isDisabled={batching}
-                tooltip={`接受全部 ${pendingCount} 个待审阅文件（标记为已审查）`}
+                tooltip={`接受全部 ${pendingCount} 个待审文件`}
               >
                 接受
               </Button>
@@ -408,7 +408,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             <div className="diff-viewer__skipped">
               <div className="diff-viewer__skipped-header">
                 <span className="diff-viewer__skipped-icon">!</span>
-                <span>以下文件未生成快照（无法回退/拒绝恢复）</span>
+                <span>以下文件未生成快照，无法回退</span>
                 <span className="diff-viewer__skipped-count">{skippedFiles.length} 个</span>
               </div>
               <div className="diff-viewer__skipped-list">

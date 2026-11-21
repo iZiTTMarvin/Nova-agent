@@ -70,13 +70,14 @@ export const WebSearchSettingsPanel: React.FC = () => {
         <SettingsPage>
           <SettingsCard
             title="Tavily 增强搜索"
-            description="默认使用内置免密钥搜索；配置 Tavily 可提升复杂检索与网页抓取质量。"
+            description="可选配置，提升复杂检索与网页抓取质量"
           >
             <div style={{ display: "grid", gap: "10px" }}>
               <TextInput
-                label="Tavily API Key（可选）"
+                label="Tavily API Key"
+                labelTooltip="仅保存在本机配置中。"
                 type="password"
-                placeholder="tvly-xxxxxxxxxxxxxxxx"
+                placeholder="可选，tvly-xxxxxxxxxxxxxxxx"
                 value={draftKey}
                 onChange={value => setDraftKey(value)}
                 onBlur={() => void saveApiKey()}
@@ -84,7 +85,6 @@ export const WebSearchSettingsPanel: React.FC = () => {
                 width="100%"
               />
               <span className="settings-help">
-                Key 仅保存在本机环境中。{" "}
                 <a
                   href="https://app.tavily.com"
                   target="_blank"

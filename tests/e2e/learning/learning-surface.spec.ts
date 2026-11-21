@@ -430,7 +430,7 @@ test.describe('学习表面主路径', () => {
     await expect(pane.getByRole('heading', { name: '模块职责' })).toBeVisible()
     const recentChanges = pane.locator('.learning-outline__changes')
     await recentChanges.locator('summary').click()
-    await expect(recentChanges.getByText('还没有可讲解的改动。先在开发模式改一点代码，再来这里看。')).toBeVisible()
+    await expect(recentChanges.getByText('暂无可讲解的改动，在开发模式修改代码后显示')).toBeVisible()
     await recentChanges.locator('summary').click()
     // 部分推断的主题带 ≈ 标记
     await expect(pane.getByLabel('部分内容是推断').first()).toBeVisible()

@@ -231,7 +231,7 @@ export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ reques
 
       {permissionError && <div className="inline-perm__error" role="alert">{permissionError}</div>}
       {/* 拒绝后果是决策信息，但只作一行安静提示，不与风险原因形成两块同款色块 */}
-      <p className="inline-perm__hint">拒绝后任务会暂停，等待你的下一步指令</p>
+      <p className="inline-perm__hint">拒绝后将暂停任务</p>
 
       {isPathRequest ? (
         <div className="inline-perm__actions">
@@ -366,7 +366,7 @@ export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ reques
             {hasPrefix && (
               <DropdownMenuItem
                 label={`本会话允许（${commandPrefixText}）`}
-                description="本会话内相同命令前缀无需再次确认"
+                description="本会话同前缀命令免确认"
                 isDisabled={!grantSessionId}
                 onClick={() => void rememberSessionAndRespond()}
               />

@@ -201,7 +201,7 @@ export const PilotSettingsPanel: React.FC = () => {
           {staleIds.length > 0 && (
             <SettingsCard
               title="已失效的技能选择"
-              description="以下技能在当前工作区不存在、已被删除或来源已变更。领航模式将不会加载这些技能。"
+              description="原技能已删除或来源变更，不会加载"
               className="pilot-stale-card"
               aside={
                 staleIds.length > 1 ? (
@@ -245,7 +245,8 @@ export const PilotSettingsPanel: React.FC = () => {
 
           <SettingsCard
             title="斜杠可用技能"
-            description="选择可在领航模式中通过 / 手动调用的技能。未选中的技能不会自动触发，也不会出现在领航的斜杠列表中。"
+            description="勾选可在领航模式通过 / 调用的技能"
+            helpTip="未勾选的技能不会自动触发，也不会出现在领航模式的 / 列表中。"
             aside={
               <div className="pilot-settings__card-aside">
                 {skills.length >= 5 && (
@@ -275,9 +276,7 @@ export const PilotSettingsPanel: React.FC = () => {
           >
             {skills.length === 0 ? (
               <div className="pilot-empty-card">
-                <p className="pilot-empty-card__text">
-                  当前工作区未检测到可用技能。你可以前往技能管理页添加自定义或内置技能。
-                </p>
+                <p className="pilot-empty-card__text">当前工作区未检测到可用技能</p>
                 <Button
                   label="选择技能"
                   size="sm"

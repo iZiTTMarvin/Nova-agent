@@ -182,7 +182,7 @@ export const HunkView: React.FC<HunkViewProps> = ({
       ) : diff}
       {preview.omittedLines > 0 && (
         <Button
-          label={`还有 ${preview.omittedLines} 行未显示，点击展开完整 hunk`}
+          label={`展开其余 ${preview.omittedLines} 行`}
           variant="ghost"
           size="sm"
           className="diff-hunk__truncation"
@@ -191,13 +191,13 @@ export const HunkView: React.FC<HunkViewProps> = ({
       )}
       {showFull && preview.totalLines > PREVIEW_HUNK_LINE_LIMIT && (
         <Button
-          label="点击折叠"
+          label="收起"
           variant="ghost"
           size="sm"
           className="diff-hunk__truncation"
           onClick={() => setShowFull(false)}
         >
-          点击折叠
+          收起
         </Button>
       )}
     </div>

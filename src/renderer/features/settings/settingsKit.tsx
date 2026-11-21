@@ -7,8 +7,11 @@ import { Heading } from '@astryxdesign/core/Heading'
 import { Item } from '@astryxdesign/core/Item'
 import { Selector } from '@astryxdesign/core/Selector'
 import { Text } from '@astryxdesign/core/Text'
+import { SettingsHelpTip } from './SettingsHelpTip'
 import './settingsKit.css'
 import './settingsGlass.css'
+
+export { SettingsHelpTip }
 
 /**
  * 设置页统一下拉：Selector 默认把选中项叠在触发器上展开，会盖住触发器和相邻行；
@@ -29,6 +32,7 @@ export function SettingsPage(props: { className?: string; children: ReactNode })
 export function SettingsSection(props: {
   title?: ReactNode
   description?: ReactNode
+  helpTip?: ReactNode
   /** 组级操作簇，右对齐（刷新、新建等） */
   action?: ReactNode
   /** rows（默认）= hairline 行组；bare = 任意块（网格、编辑器、表格） */
@@ -36,13 +40,18 @@ export function SettingsSection(props: {
   className?: string
   children: ReactNode
 }) {
-  const hasHeader = props.title != null || props.description != null || props.action != null
+  const hasHeader = props.title != null || props.description != null || props.helpTip != null || props.action != null
   return (
     <section className={cx('settings-section', props.className)}>
       {hasHeader && (
         <div className="settings-section__header">
           <div className="settings-section__title-stack">
-            {props.title != null && <Heading level={3}>{props.title}</Heading>}
+            {(props.title != null || props.helpTip != null) && (
+              <div className="settings-section__title-row">
+                {props.title != null && <Heading level={3}>{props.title}</Heading>}
+                {props.helpTip != null && <SettingsHelpTip content={props.helpTip} />}
+              </div>
+            )}
             {props.description != null && (
               <Text type="supporting" size="sm" color="secondary">
                 {props.description}
@@ -172,6 +181,7 @@ export function SettingsSegmented<T extends string>(props: {
 export function SettingsCard(props: {
   title?: ReactNode
   description?: ReactNode
+  helpTip?: ReactNode
   /** 标题右侧的状态或操作 */
   aside?: ReactNode
   className?: string
@@ -182,7 +192,12 @@ export function SettingsCard(props: {
       {(props.title != null || props.aside != null) && (
         <header className="settings-card__head">
           <div className="settings-card__heading">
-            {props.title != null && <h4 className="settings-card__title">{props.title}</h4>}
+            {props.title != null && (
+              <div className="settings-card__title-row">
+                <h4 className="settings-card__title">{props.title}</h4>
+                {props.helpTip != null && <SettingsHelpTip content={props.helpTip} />}
+              </div>
+            )}
             {props.description != null && <p className="settings-card__desc">{props.description}</p>}
           </div>
           {props.aside != null && <div className="settings-card__aside">{props.aside}</div>}
@@ -194,11 +209,19 @@ export function SettingsCard(props: {
 }
 
 /** 卡内一行：左文案右控件，行间发丝线 */
-export function SettingsCardRow(props: { label: ReactNode; description?: ReactNode; control: ReactNode }) {
+export function SettingsCardRow(props: {
+  label: ReactNode
+  description?: ReactNode
+  helpTip?: ReactNode
+  control: ReactNode
+}) {
   return (
     <div className="settings-card__row">
       <div className="settings-card__row-text">
-        <span className="settings-card__row-label">{props.label}</span>
+        <div className="settings-card__row-label-wrap">
+          <span className="settings-card__row-label">{props.label}</span>
+          {props.helpTip != null && <SettingsHelpTip content={props.helpTip} />}
+        </div>
         {props.description != null && <span className="settings-card__row-desc">{props.description}</span>}
       </div>
       <div className="settings-card__row-control">{props.control}</div>

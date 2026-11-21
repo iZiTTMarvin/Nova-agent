@@ -140,13 +140,14 @@ export const AskQuestionPanel: React.FC = () => {
                 className={`ask-question-option ${isOptionSelected(option.label) ? 'selected' : ''}`}
               >
                 <CheckboxInput
-                  label={`${option.label}${option.recommended ? ' (Recommended)' : ''}`}
+                  label={option.label}
                   description={option.description}
                   value={isOptionSelected(option.label)}
                   size="sm"
                   className="ask-question-control"
                   onChange={() => toggleOption(option.label)}
                 />
+                {option.recommended && <span className="ask-question-recommended-tag">推荐</span>}
               </div>
             ))
           ) : (
@@ -166,7 +167,7 @@ export const AskQuestionPanel: React.FC = () => {
                   label={option.label}
                   value={option.label}
                   description={option.description}
-                  endContent={option.recommended ? <span className="ask-question-recommended-tag">(Recommended)</span> : undefined}
+                  endContent={option.recommended ? <span className="ask-question-recommended-tag">推荐</span> : undefined}
                 />
               ))}
             </RadioList>

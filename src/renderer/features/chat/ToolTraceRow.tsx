@@ -140,8 +140,8 @@ function ToolTraceDetail({
             <>
               {bashDisplay.truncated && (
                 <div className="tool-trace-row__hint">
-                  输出过长，已省略前 {bashDisplay.omittedChars.toLocaleString()} 个字符（展示末尾{' '}
-                  {bashDisplay.text.length.toLocaleString()} 字）
+                  已省略前 {bashDisplay.omittedChars.toLocaleString()} 字，显示末尾{' '}
+                  {bashDisplay.text.length.toLocaleString()} 字
                 </div>
               )}
               <pre className="tool-trace-row__pre">{bashDisplay.text}</pre>

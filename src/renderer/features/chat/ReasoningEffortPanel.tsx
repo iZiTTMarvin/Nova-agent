@@ -23,7 +23,7 @@ import { resolveReasoningSelection, getReasoningDefault, REASONING_LABELS } from
 /** 档位标签：统一首字母大写英文，跨模型可辨且不随界面语言漂移。 */
 const EFFORT_LABELS = REASONING_LABELS
 
-const EFFORT_INFO_TEXT = '思考强度越高，模型可能推理越充分，等待也越久；具体效果取决于模型。'
+const EFFORT_INFO_TEXT = '强度越高，推理越充分，响应耗时也越长'
 
 type ConcreteEffort = ReasoningEffort
 

@@ -254,6 +254,13 @@ dialog.glass-dialog {
   min-width: 0;
 }
 
+.settings-card__title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .settings-card__title {
   margin: 0;
   color: var(--text-primary);
@@ -297,6 +304,13 @@ dialog.glass-dialog {
 .settings-card__row-text {
   display: grid;
   gap: 2px;
+  min-width: 0;
+}
+
+.settings-card__row-label-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   min-width: 0;
 }
 

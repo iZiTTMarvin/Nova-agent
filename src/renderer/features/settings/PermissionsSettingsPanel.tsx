@@ -155,7 +155,7 @@ export const PermissionsSettingsPanel: React.FC = () => {
         <SettingsPage>
           <SettingsCard
             title="新增规则"
-            description="为工具执行配置默认规则。项目级规则优先于全局设定。"
+            description="项目级规则优先于全局规则"
           >
             <div className="perm-rule-form">
               <SettingsSelect
@@ -205,7 +205,7 @@ export const PermissionsSettingsPanel: React.FC = () => {
                   isLabelHidden
                   value={commandPrefix}
                   onChange={value => setCommandPrefix(value)}
-                  placeholder="命令前缀（可选，如 npm install）"
+                  placeholder="命令前缀，如 npm install"
                   isDisabled={adding}
                 />
               )}
@@ -223,27 +223,28 @@ export const PermissionsSettingsPanel: React.FC = () => {
           </SettingsCard>
 
           <SettingsCard
-            title={`当前生效规则（${rules.length} 条）`}
-            description="在操作授权提示中选择「始终允许」也会自动沉淀为持久化规则。"
+            title="生效规则"
+            helpTip="在授权提示中选择永久允许时，规则也会自动保存在此处。"
             aside={
-              <Button
-                label={loading ? '刷新中…' : '刷新'}
-                variant="ghost"
-                size="sm"
-                onClick={() => void loadRules()}
-                isDisabled={loading}
-              >
-                {loading ? '刷新中…' : '刷新'}
-              </Button>
+              <>
+                <span className="glass-chip">{rules.length} 条</span>
+                <Button
+                  label={loading ? '刷新中…' : '刷新'}
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void loadRules()}
+                  isDisabled={loading}
+                >
+                  {loading ? '刷新中…' : '刷新'}
+                </Button>
+              </>
             }
           >
             {loading && (
               <span className="settings-help">加载中…</span>
             )}
             {!loading && rules.length === 0 && (
-              <span className="settings-help">
-                暂无权限规则。在授权弹窗中选择「始终允许」或通过上方直接添加。
-              </span>
+              <span className="settings-help">暂无持久化规则</span>
             )}
             {!loading &&
               rules.map(rule => {

@@ -31,7 +31,7 @@ export function pilotSkillsToCandidates(
     return [
       {
         name: '选择技能…',
-        description: '领航默认不启用通用技能，从设置中加入后可通过 / 调用',
+        description: '从设置添加领航可用技能',
         kind: 'skill',
         isAction: true,
         action: onOpenSettings
@@ -42,7 +42,7 @@ export function pilotSkillsToCandidates(
     ...normalSkills,
     {
       name: '管理可用技能…',
-      description: '在设置中选择哪些技能可在领航模式中通过 / 调用',
+      description: '管理领航模式的 / 可用技能',
       kind: 'skill',
       isAction: true,
       action: onOpenSettings

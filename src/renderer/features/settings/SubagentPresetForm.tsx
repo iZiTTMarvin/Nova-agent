@@ -115,7 +115,8 @@ export const SubagentPresetForm: React.FC<SubagentPresetFormProps> = ({
           <div className="subagent-form__field">
             <TextInput
               label="稳定 ID"
-              description={idEditable ? '创建前可以调整；创建后不可修改。' : '创建后不可修改，用于覆盖、恢复和显式派遣。'}
+              labelTooltip="用于配置覆盖、会话恢复和显式派遣。"
+              description={idEditable ? '创建后不可修改' : '不可修改'}
               value={draft.preset.id}
               onChange={id => updatePreset({ id })}
               isDisabled={disabled || !idEditable}
@@ -129,7 +130,7 @@ export const SubagentPresetForm: React.FC<SubagentPresetFormProps> = ({
             label="适用场景"
             value={draft.preset.description}
             onChange={description => updatePreset({ description })}
-            placeholder="说明它适合处理哪些任务，以及不应处理什么。"
+            placeholder="说明适用任务与边界"
             isDisabled={disabled}
             width="100%"
           />
@@ -137,7 +138,7 @@ export const SubagentPresetForm: React.FC<SubagentPresetFormProps> = ({
         </div>
         <SettingsCardRow
           label="启用"
-          description="禁用只影响新的派遣，已有子会话仍可恢复。"
+          description="仅影响新派遣，已有子会话可恢复"
           control={
             <Switch
               label="启用子代理"
@@ -151,7 +152,7 @@ export const SubagentPresetForm: React.FC<SubagentPresetFormProps> = ({
         {showLocation && (
           <SettingsCardRow
             label="保存范围"
-            description={draft.location === 'project' ? '仅对当前工作区生效；同 ID 会覆盖全局配置。' : '所有工作区均可使用。'}
+            description={draft.location === 'project' ? '仅当前项目生效，同 ID 覆盖全局' : '对所有工作区生效'}
             control={
               <SettingsSelect
                 label="保存范围"
@@ -172,19 +173,19 @@ export const SubagentPresetForm: React.FC<SubagentPresetFormProps> = ({
         )}
       </SettingsCard>
 
-      <SettingsCard title="模型" description="固定模型只保存稳定引用，不保存凭据。">
+      <SettingsCard title="模型" helpTip="固定模型仅保存配置引用，不存储 API 密钥。">
         <SettingsCardRow
           label="使用模型"
           description={modelValue(draft.preset) === 'default'
             ? `派遣时采用默认模型${registry ? `（当前：${getActiveModelDisplayName(registry) ?? '不可用'}）` : ''}`
-            : '该配置始终使用选中的模型。'}
+            : '固定使用选中模型'}
           control={
             <SettingsSelect
               label="使用模型"
               isLabelHidden
               value={modelValue(draft.preset)}
               options={[
-                { value: 'default', label: '跟随默认模型（派遣时确定）' },
+                { value: 'default', label: '跟随默认模型' },
                 ...selectableModels.map(model => ({
                   value: `${model.providerId}::${model.modelEntryId}`,
                   label: `${model.displayName}（${model.providerName}）`
@@ -221,10 +222,13 @@ export const SubagentPresetForm: React.FC<SubagentPresetFormProps> = ({
         <SettingsCardRow
           label="思考强度"
           description={modelValue(draft.preset) === 'default'
-            ? '跟随默认模型的配置。'
+            ? '跟随默认模型'
             : knownEfforts.length === 1
-              ? '该模型尚未声明可选强度，只能使用自动。'
-              : '仅展示模型注册表明确声明的选项。'}
+              ? '当前模型仅支持自动'
+              : undefined}
+          helpTip={modelValue(draft.preset) !== 'default' && knownEfforts.length > 1
+            ? '选项由当前模型支持的能力范围决定。'
+            : undefined}
           control={
             <SettingsSelect
               label="思考强度"
@@ -250,14 +254,14 @@ export const SubagentPresetForm: React.FC<SubagentPresetFormProps> = ({
           }
         />
         {selectableModels.length === 0 && (
-          <span className="settings-status settings-status--warning">没有可用的固定模型。仍可保存为跟随默认模型，并在模型设置中完成配置。</span>
+          <span className="settings-status settings-status--warning">没有可用的固定模型，可先跟随默认模型</span>
         )}
         {fieldError(fieldErrors.model)}
       </SettingsCard>
 
       <SettingsCard
         title="工具与权限"
-        description="工具来自当前工具目录；其副作用决定子代理的最高权限。"
+        helpTip="所选工具的能力范围决定该子代理的最高权限。"
         aside={
           <>
             <span className="glass-chip">已选 {permission.selectedCount} / {permission.total}</span>
@@ -292,10 +296,10 @@ export const SubagentPresetForm: React.FC<SubagentPresetFormProps> = ({
               width="100%"
             />
             <NumberInput
-              label="上下文窗口（tokens）"
+              label="上下文窗口"
               value={draft.preset.contextWindow ?? null}
               onChange={contextWindow => updatePreset({ contextWindow: contextWindow ?? undefined })}
-              placeholder="使用模型默认值"
+              placeholder="留空用默认值（tokens）"
               min={1}
               hasClear
               isDisabled={disabled}

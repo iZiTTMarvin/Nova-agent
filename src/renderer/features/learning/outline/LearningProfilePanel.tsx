@@ -55,7 +55,7 @@ export function LearningProfilePanel({
         <IconButton label="返回大纲" icon={<ArrowLeftIcon size={14} />} variant="ghost" size="sm" onClick={onBack} />
         <h3>我的学习档案</h3>
       </div>
-      <p className="learning-profile__hint">这里的内容由你填写，所有项目共用。模型不会根据聊天内容改写。</p>
+      <p className="learning-profile__hint">所有项目共用，仅由你手动维护</p>
       <label className="learning-profile__field">
         <span>背景</span>
         <textarea value={background} maxLength={300} rows={3} placeholder="例如：大三，会 Java，没写过前端" onChange={event => setBackground(event.target.value)} />

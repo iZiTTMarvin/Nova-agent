@@ -36,14 +36,14 @@ export function RecentChanges({ sessionId, disabled }: { sessionId: string; disa
     <section className="learning-recent-changes" aria-label="最近的改动">
       <div className="learning-recent-changes__heading">
         <h3>最近的改动</h3>
-        <span>选一条，讲清它为什么这样改</span>
+        <span>选择改动查看讲解</span>
       </div>
       {error ? (
         <p className="learning-recent-changes__empty">暂时读不到改动记录：{error}</p>
       ) : !loaded ? (
         <p className="learning-recent-changes__empty">正在读取改动记录…</p>
       ) : changes.length === 0 ? (
-        <p className="learning-recent-changes__empty">还没有可讲解的改动。先在开发模式改一点代码，再来这里看。</p>
+        <p className="learning-recent-changes__empty">暂无可讲解的改动，在开发模式修改代码后显示</p>
       ) : (
         <div className="learning-recent-changes__list">
           {changes.map(change => {

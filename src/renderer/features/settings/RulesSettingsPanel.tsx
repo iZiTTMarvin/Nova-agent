@@ -291,7 +291,16 @@ export const RulesSettingsPanel: React.FC = () => {
               <strong>
                 {loading ? '加载中…' : scope === 'workspace' ? '这个项目还没有规则文件' : '还没有全局规则文件'}
               </strong>
-              {!loading && <span>{rulesI18n.empty}，点击右上角「新建」开始编写。</span>}
+              {!loading && (
+                <Button
+                  label="新建规则"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void openCreateDialog()}
+                >
+                  新建规则
+                </Button>
+              )}
             </div>
           )}
         </section>
@@ -320,7 +329,7 @@ export const RulesSettingsPanel: React.FC = () => {
                 if (createError) setCreateError(null)
               }}
               placeholder="例如 project-guidelines"
-              description="只需填写文件名，系统会自动添加 .md。"
+              description="自动补全 .md 扩展名"
               hasAutoFocus
               status={createError ? { type: 'error', message: createError } : undefined}
               isDisabled={createSubmitting}

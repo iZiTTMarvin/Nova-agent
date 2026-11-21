@@ -14,7 +14,7 @@ import { CloseIcon, EditIcon, FolderIcon, GlobeIcon } from '../../components/Ico
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { confirmDialog } from '../confirm/confirmDialog'
 import { formatSettingsDateTime } from './formatDateTime'
-import { SettingsCard, SettingsCardRow, SettingsGlassPanel, SettingsPage } from './settingsKit'
+import { SettingsCard, SettingsCardRow, SettingsGlassPanel, SettingsHelpTip, SettingsPage } from './settingsKit'
 import { useSettingsUnsavedGuard } from './settingsUnsavedGuard'
 import { containsSensitiveMemoryText } from '../../../shared/memory/sensitiveText'
 import { getModelDisplayName, resolveBackgroundModelRef } from '../../../shared/config/llmRegistry'
@@ -228,7 +228,7 @@ export const MemorySettingsPanel: React.FC = () => {
   const handleForgetRecord = async (record: MemoryEntryDto) => {
     if (forgettingId !== null) return
     const epoch = requestContext.current.epoch
-    const response = await confirmDialog({ type: 'warning', title: '彻底遗忘记忆', message: '将清除这条记忆及其证据、索引和派生视图。', detail: '已保存的会话记忆快照和整理、迁移备份会一并清除；聊天记录里已出现过的内容不会改动。', buttons: ['取消', '遗忘'], defaultId: 0, cancelId: 0 })
+    const response = await confirmDialog({ type: 'warning', title: '彻底遗忘记忆', message: '将清除这条记忆及其证据、索引和派生视图。', detail: '会话快照与备份将一并清除，不影响历史对话。', buttons: ['取消', '遗忘'], defaultId: 0, cancelId: 0 })
     if (response !== 1) return
     if (epoch !== requestContext.current.epoch) return
     setForgettingId(record.id)
@@ -403,8 +403,8 @@ export const MemorySettingsPanel: React.FC = () => {
     try {
       if (containsSensitiveMemoryText(content)) {
         const response = await confirmDialog({ type: 'warning', title: '记忆中可能含有密钥',
-          message: '保存的内容可能包含密钥、认证信息或私密数据。记忆可能在后续对话中发送给模型。',
-          detail: '只有你确认后才会保存。建议先移除敏感内容。', buttons: ['取消', '仍然保存'], defaultId: 0, cancelId: 0 })
+          message: '内容可能包含密钥或私密数据，后续对话可能发送给模型。',
+          detail: '建议先移除敏感内容后再保存。', buttons: ['取消', '仍然保存'], defaultId: 0, cancelId: 0 })
         if (response !== 1 || epoch !== requestContext.current.epoch) return
       }
       const result = await window.api.invoke('memory:write-file', { scopeKind: recordScope, relPath: selectedPath, content })
@@ -450,7 +450,8 @@ export const MemorySettingsPanel: React.FC = () => {
             <SettingsCard title="记忆行为">
               <SettingsCardRow
                 label="启用跨会话记忆"
-                description="新会话带上核心记忆，并按需检索约定、偏好和经验。关闭后停止采集、学习和检索。"
+                description="新会话载入核心记忆，按需检索约定与偏好"
+                helpTip="关闭后停止记忆采集、学习与检索。"
                 control={
                   <Switch
                     label="启用跨会话记忆"
@@ -465,8 +466,8 @@ export const MemorySettingsPanel: React.FC = () => {
                 label="自动从对话中学习"
                 description={
                   backgroundModelName
-                    ? `默认关闭。开启后后台提炼和整理会调用模型（${backgroundModelName}），可能产生 API 费用。`
-                    : '默认关闭。开启后后台提炼和整理会调用模型，可能产生 API 费用。'
+                    ? `后台提炼与整理将调用模型（${backgroundModelName}），可能产生 API 费用`
+                    : '后台提炼与整理将调用模型，可能产生 API 费用'
                 }
                 control={
                   <Switch
@@ -535,11 +536,9 @@ export const MemorySettingsPanel: React.FC = () => {
 
           <section className="memory-settings-panel__files-section" aria-label="记忆文件">
             <div className="memory-settings-panel__files-heading">
-              <div className="memory-settings-panel__files-copy">
+              <div className="memory-settings-panel__heading-row">
                 <h4 className="memory-settings-panel__section-title">记忆文件</h4>
-                <p className="settings-panel__muted memory-settings-panel__files-hint">
-                  手写内容请写在 notes.md；MEMORY.md 是生成视图，请编辑主题文件。
-                </p>
+                <SettingsHelpTip content="手写记录请写入 notes.md；MEMORY.md 为系统生成的只读视图，修改记忆请编辑主题文件。" />
               </div>
               {currentProject && (
                 <span className="memory-settings-panel__file-count">
@@ -556,7 +555,7 @@ export const MemorySettingsPanel: React.FC = () => {
                 {loading && <p className="settings-panel__muted">正在同步记忆文件…</p>}
                 {!loading && (currentProject || recordScope === 'global') && files.length === 0 && (
                   <p className="settings-panel__muted">
-                    暂无记忆文件。打开目录后可手动创建 notes.md。
+                    暂无记忆文件，可打开目录创建 notes.md
                   </p>
                 )}
                 {!loading && files.length > 0 && (
@@ -568,7 +567,10 @@ export const MemorySettingsPanel: React.FC = () => {
                         className="memory-settings-panel__file-chip"
                         onClick={() => void handleOpenFileEditor(file.relPath)}
                       >
-                        <span className="memory-settings-panel__file-chip-name">{file.relPath}</span>
+                        <span className="memory-settings-panel__file-chip-head">
+                          <span className="memory-settings-panel__file-chip-name">{file.relPath}</span>
+                          {file.readOnly && <span className="memory-settings-panel__readonly-tag">只读</span>}
+                        </span>
                         <span className="memory-settings-panel__file-chip-meta">
                           {formatBytes(file.size)}，{formatSettingsDateTime(file.mtimeMs)}
                         </span>
@@ -586,12 +588,11 @@ export const MemorySettingsPanel: React.FC = () => {
           </section>
 
           <section aria-label="已学习的记忆">
-            <h4 className="memory-settings-panel__section-title">
-              已学习的记忆（{recordScope === 'project' ? '项目' : '全局'}）
-            </h4>
-            <p className="settings-panel__muted memory-settings-panel__records-hint">
-              主题条目可置顶或彻底遗忘；待批准条目不会进入检索和开局快照。
-            </p>
+            <div className="memory-settings-panel__heading-row">
+              <h4 className="memory-settings-panel__section-title">已学习的记忆</h4>
+              <span className="glass-chip">{recordScope === 'project' ? '项目' : '全局'}</span>
+              <SettingsHelpTip content="主题条目可置顶或遗忘；待批准条目暂不进入检索与开局快照。" />
+            </div>
 
             {recordsError && (
               <div className="settings-status settings-status--error">
@@ -692,7 +693,7 @@ export const MemorySettingsPanel: React.FC = () => {
                   type="button"
                   isDisabled={!currentProject || stats?.readOnly}
                   onClick={() => void (async () => {
-                    const response = await confirmDialog({ type: 'warning', title: '清除操作摘要', message: '永久清除当前项目的操作摘要？主题记忆不会受影响。', buttons: ['取消', '清除'], defaultId: 0, cancelId: 0 })
+                    const response = await confirmDialog({ type: 'warning', title: '清除操作摘要', message: '永久清除当前项目的操作摘要？', detail: '不影响已保存的主题记忆。', buttons: ['取消', '清除'], defaultId: 0, cancelId: 0 })
                     if (response !== 1) return
                     try { await window.api.invoke('memory:clear-episodic'); await loadMemoryData(); await refreshPreview() }
                     catch (err) { setError(err instanceof Error ? err.message : '清除摘要失败') }
@@ -776,7 +777,7 @@ export const MemorySettingsPanel: React.FC = () => {
                 编辑记忆文件
               </h3>
               <p className="settings-panel__muted memory-file-dialog__subtitle">
-                手写内容请写在 notes.md。MEMORY.md 只读，请编辑主题文件。
+                手写记录写入 notes.md；只读视图不可编辑
               </p>
             </div>
             <div className="memory-file-dialog__actions">
@@ -813,7 +814,7 @@ export const MemorySettingsPanel: React.FC = () => {
                 {loading && <p className="settings-panel__muted">加载中…</p>}
                 {!loading && currentProject && files.length === 0 && (
                   <p className="settings-panel__muted memory-settings-panel__file-empty">
-                    暂无记忆文件。可点击「打开记忆目录」手动创建 notes.md。
+                    暂无记忆文件，可打开目录创建 notes.md
                   </p>
                 )}
                 {files.map(file => (
@@ -830,6 +831,7 @@ export const MemorySettingsPanel: React.FC = () => {
                   >
                     <span className="memory-settings-panel__file-title-row">
                       <span className="memory-settings-panel__file-title">{file.relPath}</span>
+                      {file.readOnly && <span className="memory-settings-panel__readonly-tag">只读</span>}
                       {selectedPath === file.relPath && isDirty && (
                         <span className="settings-panel__status settings-panel__status--error">
                           未保存
@@ -851,6 +853,9 @@ export const MemorySettingsPanel: React.FC = () => {
                         <span className="memory-settings-panel__editor-path" title={selectedPath}>
                           {selectedPath}
                         </span>
+                        {selectedFile?.readOnly && (
+                          <span className="glass-chip">只读</span>
+                        )}
                         {selectedFile && (
                           <span className="memory-settings-panel__editor-meta">
                             {formatBytes(selectedFile.size)}，{formatSettingsDateTime(selectedFile.mtimeMs)}
@@ -901,7 +906,7 @@ export const MemorySettingsPanel: React.FC = () => {
                 ) : (
                   <div className="memory-settings-panel__editor-empty">
                     <p className="settings-panel__muted settings-panel__muted--center">
-                      {currentProject ? '从左侧选择文件查看或编辑' : '打开项目后可编辑记忆'}
+                      {currentProject ? '选择文件查看或编辑' : '打开项目后可编辑记忆'}
                     </p>
                   </div>
                 )}

@@ -343,11 +343,45 @@
   line-height: 1.25;
 }
 
+.settings-shell__desc-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.settings-help-tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: help;
+  flex-shrink: 0;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.settings-help-tip:hover,
+.settings-help-tip:focus-visible {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+
+.settings-help-tip:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}
+
 .settings-shell__desc {
   font-size: 0.82rem;
   color: var(--text-muted);
   line-height: 1.5;
-  margin: 8px 0 0;
+  margin: 0;
   max-width: 72ch;
 }
 
@@ -1100,6 +1134,34 @@
 }
 
 /* 与设置原语的分组小标签同一观感 */
+.memory-settings-panel__heading-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.memory-settings-panel__heading-row > .memory-settings-panel__section-title {
+  margin-bottom: 0;
+}
+
+.memory-settings-panel__file-chip-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.memory-settings-panel__readonly-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  line-height: 1.5;
+}
+
 .memory-settings-panel__section-title {
   margin: 0 0 8px;
   padding-inline: 4px;

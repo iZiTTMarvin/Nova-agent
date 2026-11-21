@@ -214,7 +214,7 @@ export function BrowserPanel(): ReactNode {
                 variant="ghost"
                 size="sm"
                 isDisabled={!page || page.lifecycle === 'closing'}
-                tooltip="交还后 AI 需重新观察页面才能继续操作"
+                tooltip="交还 AI 控制"
                 onClick={() => void useBrowserStore.getState().releaseFocused()}
               />
             ) : (
@@ -263,7 +263,7 @@ export function BrowserPanel(): ReactNode {
       <div className="browser-panel__stage" data-browser-guest-slot data-testid="browser-guest-slot">
         {!page && !lastError && (
           <div className="browser-panel__empty" data-testid="browser-empty" role="status">
-            <p>输入网址并点击访问</p>
+            <p>在地址栏输入网址</p>
           </div>
         )}
         {loadError && page && !failed && (
@@ -370,7 +370,7 @@ function BrowserLoadError(props: {
         ? '服务器未响应'
         : '无法打开该页面'
   const hint = cert
-    ? '可在系统浏览器中打开此地址继续访问。'
+    ? '可在系统浏览器中打开'
     : unsafePort
       ? '修改地址中的端口后再打开。'
       : connectionRefused

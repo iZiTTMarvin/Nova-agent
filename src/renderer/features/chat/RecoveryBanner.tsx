@@ -92,7 +92,7 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
       return {
         variant: 'retrying' as const,
         title: `正在重试（${recoveryState.attempt}/${recoveryState.maxAttempts}）`,
-        detail: '上次请求没有成功，稍等会自动继续。'
+        detail: undefined
       }
     }
 
@@ -100,7 +100,7 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
       return {
         variant: 'recovering' as const,
         title: '正在压缩上下文',
-        detail: '压缩完成后继续本轮。'
+        detail: undefined
       }
     }
 
@@ -186,7 +186,6 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
               <span className="recovery-banner__title">
                 已切换至备用模型：{modelSwitch.modelId}
               </span>
-              <span className="recovery-banner__detail">原模型暂时不可用，已自动切换。</span>
             </span>
           </motion.div>
         )}

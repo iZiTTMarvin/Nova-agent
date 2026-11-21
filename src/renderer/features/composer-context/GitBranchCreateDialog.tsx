@@ -53,7 +53,7 @@ export const GitBranchCreateDialog: React.FC<GitBranchCreateDialogProps> = ({
         <h3 id="git-branch-create-title" className="git-branch-create__title">
           创建并检出新分支
         </h3>
-        <p className="git-branch-create__desc">基于当前 HEAD 创建新分支，并立即切换过去。</p>
+        <p className="git-branch-create__desc">基于当前 HEAD 创建</p>
 
         <div className="git-branch-create__field">
           <TextInput

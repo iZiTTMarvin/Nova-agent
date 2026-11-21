@@ -64,7 +64,7 @@ describe('浏览器地址栏交互', () => {
     const view = renderDom(<BrowserPanel />)
     try {
       expect(view.container.querySelector('[data-testid="browser-empty"]')?.textContent)
-        .toBe('输入网址并点击访问')
+        .toBe('在地址栏输入网址')
     } finally { view.unmount() }
   })
 

@@ -455,7 +455,7 @@ function MessageItemInner({
                   ? historyLockReason
                   : regenerateBlocked
                     ? '重新生成暂不支持含图片的消息'
-                    : '重新生成此回答（保留原分支）'
+                    : '重新生成'
             }
           />
           {copyButton}
@@ -476,7 +476,7 @@ function MessageItemInner({
           tooltip={
             rollbackError
               ? `无法编辑：${rollbackError}`
-              : historyLockReason ?? '编辑并重发（保留原分支）'
+              : historyLockReason ?? '编辑并重发'
           }
         />
       )}

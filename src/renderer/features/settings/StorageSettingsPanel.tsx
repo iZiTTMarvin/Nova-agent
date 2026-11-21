@@ -148,13 +148,13 @@ export const StorageSettingsPanel: React.FC = () => {
                 清理全部过期快照
               </Button>
               <Button
-                label="立即清理缓存 (GC)"
+                label="清理缓存"
                 variant="secondary"
                 size="sm"
                 onClick={handleRunGc}
                 isDisabled={actionId !== null}
               >
-                立即清理缓存 (GC)
+                清理缓存
               </Button>
             </div>
             {lastResult && lastResult.freedBytes > 0 && (
@@ -171,7 +171,7 @@ export const StorageSettingsPanel: React.FC = () => {
 
           <SettingsCard
             title="会话占用明细"
-            description={sessionRows.length > 0 ? (showAllSessions ? `展示全部 ${sessionRows.length} 个会话` : `当前显示前 10 个会话（共 ${sessionRows.length} 个）`) : "按磁盘空间统计各会话数据。"}
+            description={sessionRows.length > 0 ? (showAllSessions ? `全部 ${sessionRows.length} 个会话` : `前 10 / 共 ${sessionRows.length} 个会话`) : '按磁盘空间统计各会话数据'}
             aside={
               <Button
                 label={loading ? "刷新中…" : "刷新"}
@@ -213,12 +213,12 @@ export const StorageSettingsPanel: React.FC = () => {
                     {sessionRows.length > 10 && (
                       <div style={{ display: "flex", justifyContent: "center", padding: "10px 0 4px" }}>
                         <Button
-                          label={showAllSessions ? "收起会话明细" : `展开剩余 ${sessionRows.length - 10} 个会话`}
+                          label={showAllSessions ? '收起明细' : `展开其余 ${sessionRows.length - 10} 个会话`}
                           variant="ghost"
                           size="sm"
                           onClick={() => setShowAllSessions(!showAllSessions)}
                         >
-                          {showAllSessions ? "收起会话明细" : `展开剩余 ${sessionRows.length - 10} 个会话（共 ${sessionRows.length} 个）`}
+                          {showAllSessions ? '收起明细' : `展开其余 ${sessionRows.length - 10} 个会话`}
                         </Button>
                       </div>
                     )}

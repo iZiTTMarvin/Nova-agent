@@ -61,7 +61,7 @@ test('可从地址栏打开、后退前进刷新停止并关闭，聊天仍可�
     await nova.page.getByTestId('browser-tab').first().getByTestId('browser-tab-close').click()
     await expect(guest).toHaveCount(0)
     await expect(nova.page.getByTestId('browser-panel')).toBeVisible()
-    await expect(nova.page.getByText('输入网址并点击访问')).toBeVisible()
+    await expect(nova.page.getByText('在地址栏输入网址')).toBeVisible()
     await composer.click()
     await expect(composer).toBeFocused()
   } finally {

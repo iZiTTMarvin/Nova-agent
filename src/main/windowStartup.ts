@@ -37,7 +37,7 @@ export function bindWindowStartup(win: BrowserWindow): void {
       const result = await dialog.showMessageBox({
         type: 'error',
         title: 'Nova Agent',
-        message: '界面未能完成启动。可以重新加载，或关闭应用。',
+        message: '界面未能完成启动。',
         detail,
         buttons: ['重新加载', '关闭'],
         defaultId: 0,

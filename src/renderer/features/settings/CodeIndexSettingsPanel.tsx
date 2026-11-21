@@ -138,7 +138,8 @@ export const CodeIndexSettingsPanel: React.FC = () => {
             <SettingsCard title="代码索引">
               <SettingsCardRow
                 label="启用代码索引"
-                description="为当前工作区建立本地符号与依赖索引，帮助 Agent 更快定位代码。索引只保存结构信息，不复制源码。对新建会话生效，不影响正在进行的会话。"
+                description="为当前工作区建立本地索引，对新建会话生效"
+                helpTip="索引只保存结构信息，不复制源码。对新建会话生效，不影响正在进行的会话。"
                 control={
                   <Switch
                     label="启用代码索引"
@@ -194,8 +195,8 @@ function CoverageDetails({ snapshot }: { snapshot: CodeIndexStatusDto }) {
   const skipped = snapshot.coverage.unsupportedFiles + snapshot.coverage.oversizedFiles
   return (
     <details className="code-index-settings-panel__coverage">
-      <summary>
-        已跳过 {skipped} 个文件（暂不支持的语言或文件过大），{snapshot.coverage.parseFailures} 个文件解析失败
+      <summary title="含不支持的语言或过大文件">
+        已跳过 {skipped} 个文件，{snapshot.coverage.parseFailures} 个解析失败
       </summary>
       <dl>
         <div><dt>符合索引条件</dt><dd>{snapshot.coverage.eligibleFiles}</dd></div>

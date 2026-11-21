@@ -16,7 +16,6 @@ export const PlanApprovalPendingRow: React.FC = React.memo(function PlanApproval
         <ShieldCheckIcon size={13} />
       </span>
       <span className="plan-approval-pending__label">等待计划审批</span>
-      <span className="plan-approval-pending__hint">在下方输入区处理</span>
     </div>
   )
 })
@@ -109,7 +108,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = React.memo(func
         <div className={`plan-approval-card__feedback${decision === 'revise' ? ' plan-approval-card__feedback--selected' : ''}`}>
           <textarea
             value={feedback}
-            placeholder="输入你的回答…（填写后提交即为修改计划）"
+            placeholder="输入修改意见…"
             rows={2}
             aria-label="修改计划反馈"
             onFocus={() => setDecision('revise')}

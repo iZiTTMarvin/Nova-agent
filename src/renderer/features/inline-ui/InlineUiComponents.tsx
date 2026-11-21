@@ -402,7 +402,7 @@ function FlashcardView({ node, style }: { node: NodeOf<'flashcard'>; style: CSSP
       style={style}
       disabled={!interactive}
       aria-pressed={flipped}
-      aria-label={flipped ? `答案：${node.back}` : `${node.front}（点击翻面）`}
+      aria-label={flipped ? `答案：${node.back}` : `${node.front}，翻面查看答案`}
       onClick={() => {
         if (interactive) setFlipped(value => !value)
       }}
@@ -410,7 +410,22 @@ function FlashcardView({ node, style }: { node: NodeOf<'flashcard'>; style: CSSP
       <span className="inline-ui__flashcard-inner">
         <span className="inline-ui__flashcard-face inline-ui__flashcard-front" aria-hidden={flipped}>
           <span>{node.front}</span>
-          <span className="inline-ui__flashcard-hint">点击翻面</span>
+          <svg
+            className="inline-ui__flashcard-flip-icon"
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="23 4 23 10 17 10" />
+            <polyline points="1 20 1 14 7 14" />
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+          </svg>
         </span>
         <span className="inline-ui__flashcard-face inline-ui__flashcard-back" aria-hidden={!flipped}>
           <span>{node.back}</span>

@@ -116,7 +116,8 @@
 .rules-empty {
   display: grid;
   place-content: center;
-  gap: 6px;
+  justify-items: center;
+  gap: 10px;
   flex: 1;
   color: var(--text-muted);
   font-size: 0.82rem;

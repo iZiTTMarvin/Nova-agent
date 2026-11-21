@@ -64,7 +64,7 @@ export const WebSearchCard: React.FC<WebSearchCardProps> = ({ output, loading })
               aria-expanded={showAllSources}
               onClick={() => setShowAllSources(previous => !previous)}
             >
-              {showAllSources ? '收起' : `查看完整结果（共 ${sources.length} 条来源）`}
+              {showAllSources ? '收起' : `展开全部 · 共 ${sources.length} 条`}
             </button>
           )}
         </div>

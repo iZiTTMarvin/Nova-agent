@@ -788,12 +788,12 @@ export const ChatPanel: React.FC = () => {
     }
     if (!inputVal.trim() && imageAttachments.length === 0) return
     if (!modelConfig) {
-      showToast('请先在设置中配置 LLM 服务商与模型！', 'warning')
+      showToast('请先配置模型', 'warning')
       useSettingsStore.getState().openLlmSettings()
       return
     }
     if (!currentProject) {
-      showToast('请先在左侧选择或新建一个项目工作区！', 'warning')
+      showToast('请先选择工作区', 'warning')
       selectProject()
       return
     }
@@ -1230,10 +1230,10 @@ export const ChatPanel: React.FC = () => {
                 handleRef={composerInputHandleRef}
                 label="消息输入"
                 placeholder={pendingAskQuestion
-                  ? '请先回答上方问题，再发送新消息（或输入排队）'
+                  ? '回答上方问题，或输入内容排队…'
                   : isGenerating
-                    ? 'Agent 正在运行，输入将进入排队队列...'
-                    : '向 Nova 提问或分配编程任务...'}
+                    ? '运行中，输入内容将加入排队…'
+                    : '向 Nova 提问或描述任务…'}
                 value={inputVal}
                 onChange={handleInputChange}
                 onKeyDown={handleComposerKeyDown}

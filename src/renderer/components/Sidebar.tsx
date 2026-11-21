@@ -834,7 +834,7 @@ const SidebarSessions = React.memo(function SidebarSessions() {
                 className={`sidebar-surface-switch__btn${surface === 'dev' ? ' sidebar-surface-switch__btn--active' : ''}`}
                 aria-pressed={surface === 'dev'}
                 disabled={!currentProject || surface === 'dev'}
-                title="开发（Ctrl+Alt+L 切换开发/学习）"
+                title="开发  Ctrl+Alt+L"
                 onClick={() => void switchToDevSurface()}
               >
                 <CodeIcon size={14} />
@@ -845,7 +845,7 @@ const SidebarSessions = React.memo(function SidebarSessions() {
                 className={`sidebar-surface-switch__btn${surface === 'learn' ? ' sidebar-surface-switch__btn--active' : ''}`}
                 aria-pressed={surface === 'learn'}
                 disabled={!currentProject || surface === 'learn'}
-                title="学习（Ctrl+Alt+L 切换开发/学习）"
+                title="学习  Ctrl+Alt+L"
                 onClick={() => void switchToLearningSurface()}
               >
                 <BookIcon size={14} />

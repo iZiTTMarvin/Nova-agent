@@ -18,7 +18,7 @@ export const ProjectPicker: React.FC = () => {
           size="md"
           className={`project-picker-narrow__btn ${currentProject ? 'project-picker-narrow__btn--active' : ''}`}
           onClick={selectProject}
-          tooltip={currentProject ? `当前项目: ${currentProject}\n点击更换工作区` : '选择本地项目工作区'}
+          tooltip={currentProject ? `当前工作区：${currentProject}` : '选择本地项目工作区'}
         />
         {currentProject && <span className="project-picker-narrow__badge" aria-hidden="true" />}
       </div>

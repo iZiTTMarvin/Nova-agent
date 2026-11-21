@@ -43,7 +43,7 @@ export function LearningEmptyState({
       {children}
       {profile && !profile.onboardingSeen && (
         <div className="learning-empty__profile" aria-label="可选的学习背景">
-          <span>可以告诉我你的基础（只问这一次）</span>
+          <span>选择你的开发基础</span>
           <Button label="我是编程新手" variant="ghost" size="sm" onClick={() => onSelectBackground('编程新手', 'beginner')} />
           <Button label="我会一些编程" variant="ghost" size="sm" onClick={() => onSelectBackground('会一些编程', 'default')} />
           <Button label="我有项目开发基础" variant="ghost" size="sm" onClick={() => onSelectBackground('有项目开发基础', 'experienced')} />

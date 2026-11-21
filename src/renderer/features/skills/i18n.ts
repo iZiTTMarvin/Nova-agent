@@ -25,9 +25,9 @@ export function skillSourceLabel(source: SkillSource): string {
 
 export const skillsI18n = {
   panelTitle: '技能',
-  panelDesc: '技能是可被 / 唤起或由模型调用的指令模板。内置技能随应用分发，也可在本地或项目中自定义。',
+  panelDesc: '管理可通过 / 唤起的技能模板',
   thirdPartyTitle: '共享其他工具的技能',
-  thirdPartyHint: '开启后将直接读取对应目录中的技能，无需复制且随时可关闭。',
+  thirdPartyHint: '直接读取对应目录，不复制原文件',
   thirdPartyUserLabel: (id: string) => `~/${id}/skills`,
   thirdPartyProjectLabel: (id: string) => `项目 ${id}/skills`,
   thirdPartyCount: (n: number) => `${n} 个技能`,
@@ -35,7 +35,7 @@ export const skillsI18n = {
   thirdPartyConfirmTitle: (id: string) => `读取 ${id} 中的技能？`,
   thirdPartyConfirmMessage: (id: string, total: number) =>
     `Nova 将直接读取 ${id}/skills 下的 ${total} 个技能（用户目录与当前项目）。这些技能可能带有可执行脚本，请确认你信任它们的来源。`,
-  thirdPartyConfirmDetail: '只读取，不会复制到 Nova，也不会修改原目录。随时可以关闭。',
+  thirdPartyConfirmDetail: '不复制或修改原目录，随时可关闭。',
   thirdPartyConfirmAction: '开启读取',
   menuLabel: (name: string) => `${name} 的更多操作`,
   menuUse: '在输入框使用',
@@ -61,12 +61,12 @@ export const skillsI18n = {
   delete: '删除',
   builtinNoDelete: '内置技能不可删除',
   createTitle: '新建技能',
-  createNameLabel: '名称（slug）',
+  createNameLabel: '名称',
   createNameHint: '小写字母、数字与连字符，如 my-skill',
   createNameInvalid: '名称格式无效',
   createDescLabel: '描述',
   createDescRequired: '请填写描述',
-  createBodyLabel: '正文（Markdown）',
+  createBodyLabel: '指令正文',
   createTemplateLabel: '模板',
   createTemplates: {
     blank: '空白',
@@ -74,7 +74,7 @@ export const skillsI18n = {
     onboard: 'onboard 向导'
   } as const,
   createLocationLabel: '保存位置',
-  createLocationGlobal: '全局 (~/.nova/skills)',
+  createLocationGlobal: '全局',
   createLocationProject: '当前项目',
   createNeedProject: '请先打开项目工作区',
   createCancel: '取消',
@@ -83,7 +83,7 @@ export const skillsI18n = {
   createSuccess: (name: string) => `技能「${name}」已创建`,
   createTemplateLoadFailed: '加载模板失败',
   importLocationLabel: '导入到',
-  importDropHint: '将 .zip 拖到此处，或点击下方按钮选择文件',
+  importDropHint: '拖入 .zip 文件，或选择文件导入',
   importPickZip: '选择 zip 文件',
   importUrlPlaceholder: 'https://example.com/skill.zip',
   importFromUrl: '从 URL 导入',
@@ -96,7 +96,7 @@ export const skillsI18n = {
 
 export const rulesI18n = {
   panelTitle: '规则',
-  panelDesc: '用于约束 Agent 的行为准则与编码规范，按全局或项目范围生效。',
+  panelDesc: '配置全局与项目行为规则',
   create: '+ 新建',
   empty: '暂无规则文件',
   selectHint: '选择规则文件进行编辑',
@@ -111,7 +111,7 @@ export const rulesI18n = {
 
 export const subagentsI18n = {
   panelTitle: '子代理',
-  panelDesc: '专用于探索、编码与审查等特定任务的独立 Agent，由主 Agent 自动协同调度。',
+  panelDesc: '管理可自动调度的专项子代理',
   create: '+ 新建子代理',
   empty: '暂无子代理',
   builtin: '内置',

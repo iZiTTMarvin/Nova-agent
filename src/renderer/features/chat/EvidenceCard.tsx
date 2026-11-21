@@ -4,7 +4,9 @@
  */
 import React, { useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
+import { Tooltip } from '@astryxdesign/core/Tooltip'
 import type { EvidenceReference } from '../../../shared/evidence'
+import { HelpCircleIcon } from '../../components/Icons'
 import { useBrowserStore } from '../browser/useBrowserStore'
 import { useLayoutStore } from '../../stores/useLayoutStore'
 import './EvidenceCard.css'
@@ -64,7 +66,7 @@ const EvidenceItem: React.FC<{ sessionId: string; item: EvidenceReference }> = (
       </div>
       {item.kind === 'image' ? (
         imageBroken ? (
-          <div className="evidence-card__note">截图不可用（文件缺失或已损坏）</div>
+          <div className="evidence-card__note">截图不可用</div>
         ) : (
           <button
             type="button"
@@ -101,7 +103,12 @@ export const EvidenceCard: React.FC<EvidenceCardProps> = React.memo(function Evi
   return (
     <section className="evidence-card" data-testid="evidence-card" aria-label="工具产物">
       <header className="evidence-card__header">
-        工具产物<span className="evidence-card__hint">仅表示产物存在，不代表目标已验证</span>
+        <span>工具产物</span>
+        <Tooltip content="仅表示产物存在，不代表目标已验证" placement="above" delay={120}>
+          <button type="button" className="evidence-card__help" aria-label="产物说明">
+            <HelpCircleIcon size={13} aria-hidden="true" />
+          </button>
+        </Tooltip>
       </header>
       <ul className="evidence-card__list">
         {evidence.map(item => <EvidenceItem key={`${sessionId}:${evidenceId(item)}`} sessionId={sessionId} item={item} />)}

@@ -10,6 +10,7 @@ import { usePanelPresence } from '../../hooks/usePanelPresence'
 import { afterStartupComplete } from '../../installWindowStartupSignal'
 import { WindowControls } from '../../components/ContentTopBar'
 import { rulesI18n, skillsI18n, subagentsI18n } from '../skills/i18n'
+import { SettingsHelpTip } from './SettingsHelpTip'
 import { SettingsUnsavedGuardProvider, useSettingsUnsavedRegistry } from './settingsUnsavedGuard'
 import {
   SettingsIcon,
@@ -64,6 +65,7 @@ interface NavItemMeta {
   id: SettingsSection
   label: string
   description: string
+  helpTip?: string
   /** 侧栏搜索额外匹配的词（英文名、页内设置项） */
   keywords: string
   icon: React.ReactNode
@@ -82,7 +84,7 @@ const NAV_GROUPS: NavGroupMeta[] = [
       {
         id: 'general',
         label: '通用',
-        description: '应用级偏好设置，重启后仍然生效。',
+        description: '应用偏好与默认行为',
         keywords: 'general 运行模式 权限模式 工作区 工具调用 主题 深色 浅色 theme shell 终端 通知 更新 版本',
         icon: <SettingsIcon size={16} />
       }
@@ -94,8 +96,8 @@ const NAV_GROUPS: NavGroupMeta[] = [
       {
         id: 'llm',
         label: '模型',
-        description: '按服务商管理 API Key 与模型，可在对话框底部快速切换。',
-        keywords: 'model llm provider 连接',
+        description: '管理服务商与可用模型',
+        keywords: 'model llm provider api key 连接',
         icon: <CpuIcon size={16} />
       },
       {
@@ -108,7 +110,7 @@ const NAV_GROUPS: NavGroupMeta[] = [
       {
         id: 'memory',
         label: '记忆',
-        description: '查看与管理当前工作区的跨会话记忆，帮助 Agent 更好地了解项目背景。',
+        description: '管理全局与项目跨会话记忆',
         keywords: 'memory 自动学习',
         icon: <BrainIcon size={16} />
       },
@@ -122,7 +124,7 @@ const NAV_GROUPS: NavGroupMeta[] = [
       {
         id: 'pilot',
         label: '领航模式',
-        description: '配置领航模式下可通过斜杠 / 调用的技能与交互设置。',
+        description: '配置领航模式的 / 可用技能',
         keywords: 'pilot 领航 技能 slash 斜杠 工作流 自适应 引导 实证',
         icon: <SparklesIcon size={16} />
       },
@@ -136,16 +138,16 @@ const NAV_GROUPS: NavGroupMeta[] = [
       {
         id: 'codeindex',
         label: '代码索引',
-        description: '管理当前工作区的本地代码结构索引、运行状态与重建操作。',
+        description: '管理本地代码符号与依赖索引',
         keywords: 'code index',
         icon: <CodeIndexIcon size={16} />
       },
       {
         id: 'websearch',
         label: '联网搜索',
-        description:
-          '无需配置 API Key：优先使用 Exa / Keenable 的匿名搜索接口，失败时尝试 Bing / DuckDuckGo。免费服务有用量限制，Tavily 为可选增强。',
-        keywords: 'web search',
+        description: '内置免密钥搜索，可选配置 Tavily 增强',
+        helpTip: '默认优先使用 Exa / Keenable 匿名接口，失败时回退 Bing / DuckDuckGo；免费服务有用量限制，配置 Tavily 可提升复杂检索质量。',
+        keywords: 'web search exa keenable bing duckduckgo tavily',
         icon: <SearchIcon size={16} />,
         badge: 'Beta'
       }
@@ -157,22 +159,24 @@ const NAV_GROUPS: NavGroupMeta[] = [
       {
         id: 'permissions',
         label: '权限与能力',
-        description: '管理工具调用的持久化授权规则。项目级规则只对当前打开的项目生效。',
+        description: '管理工具调用的持久化授权规则',
+        helpTip: '项目级规则仅对当前项目生效，并优先于全局规则。',
         keywords: 'permissions',
         icon: <ShieldCheckIcon size={16} />
       },
       {
         id: 'storage',
         label: '数据与存储',
-        description: '查看会话磁盘占用，并清理 checkpoint 快照或彻底删除不再需要的会话。',
-        keywords: 'storage',
+        description: '查看会话磁盘占用并清理快照',
+        keywords: 'storage checkpoint',
         icon: <DatabaseIcon size={16} />
       },
       {
         id: 'diagnostics',
         label: '诊断',
-        description: '导出脱敏诊断包（日志与系统信息，不含密钥与消息内容），反馈问题时附上。',
-        keywords: 'diagnostics',
+        description: '导出脱敏诊断包，便于反馈排查',
+        helpTip: '包含运行日志与系统环境信息，自动过滤密钥与对话内容。',
+        keywords: 'diagnostics 脱敏 日志',
         icon: <InfoIcon size={16} />
       }
     ]
@@ -490,7 +494,10 @@ const SettingsModalSession: React.FC<{
         <main className="settings-shell__pane" aria-label={active.label}>
           <header className="settings-shell__header">
             <h2 className="settings-shell__title">{active.label}</h2>
-            <p className="settings-shell__desc">{active.description}</p>
+            <div className="settings-shell__desc-row">
+              <p className="settings-shell__desc">{active.description}</p>
+              {active.helpTip && <SettingsHelpTip content={active.helpTip} />}
+            </div>
           </header>
           <div className="settings-shell__content">
             <SettingsUnsavedGuardProvider api={unsaved}>

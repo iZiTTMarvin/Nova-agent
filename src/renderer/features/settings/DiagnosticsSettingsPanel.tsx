@@ -61,11 +61,11 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
         <SettingsPage>
           <SettingsCard
             title="应用诊断"
-            description="导出运行日志与系统环境，便于排查异常。"
+            description="导出脱敏后的日志与环境信息"
           >
             <SettingsCardRow
               label="导出诊断日志包"
-              description="敏感密钥与对话内容会自动过滤。"
+              helpTip="包含运行日志与系统信息，自动过滤敏感密钥与对话内容。"
               control={
                 <Button
                   label={exporting ? '导出中…' : '导出诊断包'}
@@ -89,18 +89,19 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
           </SettingsCard>
           <SettingsCard
             title="学习小组件使用"
-            description="仅保存在本机，只包含组件类型与次数，不包含脚本或对话内容。"
+            description="本机统计，不上传"
+            helpTip="仅记录组件类型与次数，不含脚本或对话内容。"
           >
             {learningUsage && (
               <>
                 <SettingsCardRow
                   label="跨会话再次选择主题"
-                  description="用于判断是否值得沉淀讲义；不记录主题内容。"
+                  helpTip="统计跨会话重复选题次数，不记录主题内容。"
                   control={<span>{learningUsage.crossSessionRepeatSelections}</span>}
                 />
                 <SettingsCardRow
                   label="上下文压缩后再次选择主题"
-                  description="只在同会话已完成该主题时计数。"
+                  helpTip="仅在同会话已完成该主题时计数。"
                   control={<span>{learningUsage.postCompactionRepeatSelections}</span>}
                 />
               </>
