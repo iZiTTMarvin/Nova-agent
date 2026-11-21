@@ -1,5 +1,5 @@
 /**
- * 学习空状态：标题 + 输入区 + 三条起点建议。有大纲时第一条建议直接选主题，
+ * 学习空状态：标题 + 输入区 + 轻量起点建议。有大纲时第一条建议直接选主题，
  * 其余作为普通消息发送。输入区通过 children 插在标题与建议之间。
  */
 import { Button } from '@astryxdesign/core/Button'
@@ -9,14 +9,13 @@ import {
   learningEmptyStateTitle,
   learningTopicSuggestion
 } from './learningCopy'
-import { RecentChanges } from './RecentChanges'
 
 interface LearningEmptyStateProps {
-  sessionId: string
   workspaceRoot: string | null
   firstTopic: { readonly nodeId: string; readonly title: string } | null
   continueLearning: boolean
   profile: LearningProfile | null
+  hasDraft: boolean
   disabled: boolean
   onSelectTopic: (nodeId: string) => void
   onSendMessage: (text: string) => void
@@ -25,11 +24,11 @@ interface LearningEmptyStateProps {
 }
 
 export function LearningEmptyState({
-  sessionId,
   workspaceRoot,
   firstTopic,
   continueLearning,
   profile,
+  hasDraft,
   disabled,
   onSelectTopic,
   onSendMessage,
@@ -49,24 +48,29 @@ export function LearningEmptyState({
           <Button label="我有项目开发基础" variant="ghost" size="sm" onClick={() => onSelectBackground('有项目开发基础', 'experienced')} />
         </div>
       )}
-      <RecentChanges sessionId={sessionId} disabled={disabled} />
-      <div className="learning-empty__suggestions">
+      <div
+        className="learning-empty__suggestions"
+        data-hidden={hasDraft ? 'true' : undefined}
+        aria-hidden={hasDraft || undefined}
+      >
         {firstTopic && (
           <Button
+            className="learning-empty__suggestion"
             label={learningTopicSuggestion(firstTopic.title, continueLearning)}
-            variant="secondary"
+            variant="ghost"
             size="sm"
-            isDisabled={disabled}
+            isDisabled={disabled || hasDraft}
             onClick={() => onSelectTopic(firstTopic.nodeId)}
           />
         )}
         {messageSuggestions.map(text => (
           <Button
             key={text}
+            className="learning-empty__suggestion"
             label={text}
-            variant="secondary"
+            variant="ghost"
             size="sm"
-            isDisabled={disabled}
+            isDisabled={disabled || hasDraft}
             onClick={() => onSendMessage(text)}
           />
         ))}

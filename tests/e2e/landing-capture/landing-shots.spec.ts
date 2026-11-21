@@ -267,6 +267,7 @@ test('宣传页截图：一句话做出来，再切到学习搞懂它', async ({
   await shot(nova, 'dev-07-no-learn-entry', true)
 
   await nova.page.getByRole('button', { name: '学习' }).first().click()
+  await nova.page.getByTestId('learning-recent-changes-trigger').click()
   const learnEntry = nova.page.getByRole('region', { name: '最近的改动' })
     .getByRole('button', { name: /帮我做一个番茄钟页面/ })
   await expect(learnEntry).toBeVisible()

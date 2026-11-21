@@ -1,18 +1,22 @@
-import { readFileSync, readdirSync, type Dirent } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { readdir, readFile } from 'node:fs/promises'
 import { isAbsolute, join, posix } from 'node:path'
 import { getSessionStore } from '../services/SessionStoreHost'
 import { isDevelopmentMode } from '../../shared/session/mode'
-import { getFilesDir, getForwardDir, readManifest } from '../../runtime/checkpoints/manifest'
+import { getFilesDir, getForwardDir, getManifestPath, readManifest } from '../../runtime/checkpoints/manifest'
 import type { CheckpointManifest } from '../../runtime/checkpoints/types'
 import { decodeFileBuffer, generateUnifiedPatch } from '../../runtime/tools/editDiff'
-import type {
-  LearningChangeContext,
-  LearningChangeResult,
-  LearningChangeSummary
+import {
+  LARGE_CHANGE_FILE_THRESHOLD,
+  summarizeChangedFilesByDirectory,
+  type LearningChangeContext,
+  type LearningChangeResult,
+  type LearningChangeSummary
 } from '../../shared/learning/changes'
 import { normalizeWorkspaceForProject } from '../../runtime/learning/storage/workerCommand'
 
-const MAX_RECENT_CHANGES = 30
+const MAX_RECENT_CHANGES = 20
+const MAX_SCANNED_SESSIONS = 30
 const MAX_DIFF_FILES = 20
 const MAX_LINES_PER_FILE = 240
 const MAX_TOTAL_DIFF_LINES = 1_200
@@ -147,6 +151,16 @@ function verifyNovaTurn(workspaceRoot: string, devSessionId: string, devMessageI
   return { ok: true as const, detail, message, manifest }
 }
 
+/** 轻量来源校验：只核验会话、消息与检查点清单，不读取快照也不算 diff。 */
+export function verifyNovaLearningChange(
+  workspaceRoot: string,
+  devSessionId: string,
+  devMessageId: string
+): { ok: true } | { ok: false; message: string } {
+  const verified = verifyNovaTurn(workspaceRoot, devSessionId, devMessageId)
+  return verified.ok ? { ok: true } : verified
+}
+
 export function loadNovaLearningChange(
   workspaceRoot: string,
   devSessionId: string,
@@ -158,6 +172,28 @@ export function loadNovaLearningChange(
   const request = detail.messages.find(item => item.id === message.parentId && item.role === 'user')
   const reason = request ? extractText(request.content).trim().slice(0, 400) : ''
   const title = firstSentence(reason) || detail.title || '一次开发改动'
+  const files = manifestPaths(manifest).flatMap(path => {
+    const safe = safeRelativePath(path)
+    return safe ? [safe] : []
+  })
+  if (files.length > LARGE_CHANGE_FILE_THRESHOLD) {
+    return {
+      ok: true,
+      context: {
+        source: { source: 'nova_turn', devSessionId, devMessageId },
+        title,
+        reason,
+        assistantExcerpt: extractText(message.content).trim().slice(0, 600),
+        files: files.slice(0, 200),
+        diffText: summarizeChangedFilesByDirectory(files),
+        hasBeforeSnapshots: !manifest.backupPruned && !manifest.forwardPruned && (manifest.skippedFiles?.length ?? 0) === 0,
+        omittedFileCount: files.length,
+        omittedLineCount: 0,
+        summaryOnly: true,
+        totalFileCount: files.length
+      }
+    }
+  }
   return {
     ok: true,
     context: {
@@ -165,50 +201,112 @@ export function loadNovaLearningChange(
       title,
       reason,
       assistantExcerpt: extractText(message.content).trim().slice(0, 600),
-      files: manifestPaths(manifest).flatMap(path => {
-        const safe = safeRelativePath(path)
-        return safe ? [safe] : []
-      }),
+      files,
       ...buildDiff(manifest, getSessionStore().getSessionsDir())
     }
   }
 }
 
-export function listNovaLearningChanges(workspaceRoot: string): LearningChangeSummary[] {
+async function readManifestAsync(
+  checkpointRoot: string,
+  sessionId: string,
+  messageId: string
+): Promise<CheckpointManifest | null> {
+  try {
+    const raw = await readFile(getManifestPath(checkpointRoot, sessionId, messageId), 'utf-8')
+    return JSON.parse(raw) as CheckpointManifest
+  } catch {
+    return null
+  }
+}
+
+interface NovaChangeCandidate {
+  readonly sessionId: string
+  readonly sessionTitle: string | undefined
+  readonly manifest: CheckpointManifest
+  readonly fileCount: number
+}
+
+export async function listNovaLearningChanges(workspaceRoot: string): Promise<LearningChangeSummary[]> {
   const store = getSessionStore()
+  const sessionsDir = store.getSessionsDir()
   const normalizedRoot = normalizeWorkspaceForProject(workspaceRoot)
-  const changes: LearningChangeSummary[] = []
-  for (const summary of store.listInternal()) {
-    if (summary.kind !== 'primary' || !isDevelopmentMode(summary.mode)) continue
-    if (normalizeWorkspaceForProject(summary.workspaceRoot) !== normalizedRoot) continue
-    const sessionDir = join(store.getSessionsDir(), summary.id)
-    let entries: Dirent<string>[]
+  const devSessions = store.listInternal()
+    .filter(summary =>
+      summary.kind === 'primary' &&
+      isDevelopmentMode(summary.mode) &&
+      normalizeWorkspaceForProject(summary.workspaceRoot) === normalizedRoot
+    )
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_SCANNED_SESSIONS)
+
+  const candidates: NovaChangeCandidate[] = []
+  let cutoffCreatedAt = 0
+
+  for (const summary of devSessions) {
+    if (candidates.length >= MAX_RECENT_CHANGES && summary.updatedAt < cutoffCreatedAt) {
+      break
+    }
+    const sessionDir = join(sessionsDir, summary.id)
+    let entries
     try {
-      entries = readdirSync(sessionDir, { withFileTypes: true, encoding: 'utf8' })
+      entries = await readdir(sessionDir, { withFileTypes: true, encoding: 'utf8' })
     } catch {
       continue
     }
-    let detail: ReturnType<typeof store.load> | null = null
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
-      const manifest = readManifest(store.getSessionsDir(), summary.id, entry.name)
-      if (!manifest || manifest.status !== 'active' || manifestPaths(manifest).length === 0) continue
-      detail ??= store.load(summary.id)
-      const message = detail?.messages.find(item => item.id === manifest.messageId && item.role === 'assistant')
-      if (!message) continue
-      const request = detail?.messages.find(item => item.id === message.parentId && item.role === 'user')
-      const reason = request ? extractText(request.content).trim() : ''
-      const files = manifestPaths(manifest)
-      changes.push({
-        source: { source: 'nova_turn', devSessionId: summary.id, devMessageId: manifest.messageId },
-        title: firstSentence(reason) || detail?.title || '一次开发改动',
-        createdAt: manifest.createdAt,
-        fileCount: files.length,
-        hasCompleteDiff: !manifest.backupPruned && !manifest.forwardPruned && (manifest.skippedFiles?.length ?? 0) === 0
+      const manifest = await readManifestAsync(sessionsDir, summary.id, entry.name)
+      if (!manifest || manifest.status !== 'active') continue
+      const fileCount = manifestPaths(manifest).length
+      if (fileCount === 0) continue
+      candidates.push({
+        sessionId: summary.id,
+        sessionTitle: summary.title,
+        manifest,
+        fileCount
       })
     }
+    if (candidates.length >= MAX_RECENT_CHANGES) {
+      candidates.sort((a, b) => b.manifest.createdAt - a.manifest.createdAt)
+      cutoffCreatedAt = candidates[MAX_RECENT_CHANGES - 1]!.manifest.createdAt
+    }
   }
-  return changes.sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_RECENT_CHANGES)
+
+  candidates.sort((a, b) => b.manifest.createdAt - a.manifest.createdAt)
+  const selected = candidates.slice(0, MAX_RECENT_CHANGES)
+  const detailCache = new Map<string, ReturnType<typeof store.load>>()
+  const changes: LearningChangeSummary[] = []
+
+  for (const candidate of selected) {
+    if (!detailCache.has(candidate.sessionId)) {
+      // 让出事件循环，避免反序列化多个大历史会话连续阻塞主进程
+      await new Promise<void>(resolve => setImmediate(resolve))
+      detailCache.set(candidate.sessionId, store.load(candidate.sessionId))
+    }
+    const detail = detailCache.get(candidate.sessionId)
+    const message = detail?.messages.find(
+      item => item.id === candidate.manifest.messageId && item.role === 'assistant'
+    )
+    if (!message) continue
+    const request = detail?.messages.find(item => item.id === message.parentId && item.role === 'user')
+    const reason = request ? extractText(request.content).trim() : ''
+    changes.push({
+      source: {
+        source: 'nova_turn',
+        devSessionId: candidate.sessionId,
+        devMessageId: candidate.manifest.messageId
+      },
+      title: firstSentence(reason) || detail?.title || candidate.sessionTitle || '一次开发改动',
+      createdAt: candidate.manifest.createdAt,
+      fileCount: candidate.fileCount,
+      hasCompleteDiff:
+        !candidate.manifest.backupPruned &&
+        !candidate.manifest.forwardPruned &&
+        (candidate.manifest.skippedFiles?.length ?? 0) === 0
+    })
+  }
+  return changes
 }
 
 export function findNovaTurnChangesForUserMessage(

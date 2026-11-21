@@ -89,6 +89,32 @@ describe('学习投递的界面状态', () => {
     expect(changed.modelInput).toContain('默认不展示代码位置')
     expect(changed.modelInput).toContain('用户追问实现或证据时再给最少必要的位置')
     expect(changed.modelInput).not.toContain('再给出关键代码位置')
+
+    const largeChange = await deliver(
+      { type: 'explain_change', source: 'git_commit', sha: 'a'.repeat(40) },
+      {
+        loadTopicTitle: async () => null,
+        loadChange: async () => ({
+          ok: true as const,
+          context: {
+            source: { source: 'git_commit' as const, sha: 'a'.repeat(40) },
+            title: '子代理重构', reason: '重构子代理协作', assistantExcerpt: '',
+            files: Array.from({ length: 24 }, (_, i) => `src/subagents/f${i}.ts`),
+            diffText: '- src/subagents（24 个文件）：f0.ts, f1.ts',
+            hasBeforeSnapshots: true,
+            omittedFileCount: 24,
+            omittedLineCount: 0,
+            summaryOnly: true,
+            totalFileCount: 24
+          }
+        }),
+        loadSnapshot: async () => null
+      }
+    )
+    expect(largeChange.displayText).toBe('帮我搞懂「子代理重构」里的这次改动')
+    expect(largeChange.modelInput).toContain('涉及文件总数: 24 个')
+    expect(largeChange.modelInput).toContain('改动目录概览:')
+    expect(largeChange.modelInput).toContain('默认不展示代码位置')
   })
 
   it('连续追问只在快照变化的第一轮附完整学情', async () => {

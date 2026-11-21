@@ -9,10 +9,12 @@ import { execFile } from 'child_process'
 import { existsSync } from 'fs'
 import { isAbsolute, resolve } from 'path'
 import { promisify } from 'util'
-import type {
-  LearningChangeContext,
-  LearningChangeResult,
-  LearningChangeSummary
+import {
+  LARGE_CHANGE_FILE_THRESHOLD,
+  summarizeChangedFilesByDirectory,
+  type LearningChangeContext,
+  type LearningChangeResult,
+  type LearningChangeSummary
 } from '../../shared/learning/changes'
 import type {
   GitStatusSummary,
@@ -374,16 +376,39 @@ export async function createGitBranchAndSwitch(
   }
 }
 
+const GIT_CHANGE_LIST_LIMIT = 20
 const GIT_CHANGE_MAX_FILES = 20
 const GIT_CHANGE_MAX_FILE_LINES = 240
 const GIT_CHANGE_MAX_TOTAL_LINES = 1_200
 
+function splitUnifiedDiffSections(stdout: string): string[] {
+  const normalized = stdout.replace(/\r\n/g, '\n').trimEnd()
+  if (!normalized) return []
+  const sections: string[] = []
+  let current: string[] = []
+  for (const line of normalized.split('\n')) {
+    if (line.startsWith('diff --git ') && current.length > 0) {
+      sections.push(current.join('\n'))
+      current = [line]
+    } else {
+      current.push(line)
+    }
+  }
+  if (current.length > 0) sections.push(current.join('\n'))
+  return sections
+}
+
 /** 学习侧只读提交列表；非仓库与未安装 Git 都按无来源处理。 */
 export async function listRecentGitChanges(workspaceRoot: string): Promise<LearningChangeSummary[]> {
   if (await ensureRepository(workspaceRoot)) return []
-  const result = await runGit([
-    'log', '-30', '--format=%x1e%H%x1f%cI%x1f%s', '--name-only', '--no-renames', '--relative', '--', '.'
+  let result = await runGit([
+    'log', `-${GIT_CHANGE_LIST_LIMIT}`, '--format=%x1e%H%x1f%cI%x1f%s', '--name-only', '--no-renames', '--relative', '--', '.'
   ], workspaceRoot)
+  if (!result.ok && result.bufferExceeded) {
+    result = await runGit([
+      'log', `-${GIT_CHANGE_LIST_LIMIT}`, '--format=%x1e%H%x1f%cI%x1f%s', '--', '.'
+    ], workspaceRoot)
+  }
   if (!result.ok) return []
   const changes: LearningChangeSummary[] = []
   for (const record of result.stdout.split('\x1e').slice(1)) {
@@ -402,16 +427,27 @@ export async function listRecentGitChanges(workspaceRoot: string): Promise<Learn
   return changes
 }
 
-/** 固定子命令读取提交差异；提交号与路径都作为 execFile 参数传递。 */
-export async function loadGitLearningChange(
+/** 轻量校验提交存在性，避免落库前置检查提前计算完整 diff。 */
+export async function verifyGitLearningChange(
   workspaceRoot: string,
   requestedSha: string
-): Promise<LearningChangeResult> {
+): Promise<{ ok: true; sha: string } | { ok: false; message: string }> {
   if (!/^[0-9a-f]{7,40}$/i.test(requestedSha)) return { ok: false, message: 'Git 提交号无效' }
   if (await ensureRepository(workspaceRoot)) return { ok: false, message: '当前工作区不是 Git 仓库' }
   const resolved = await runGit(['rev-parse', '--verify', `${requestedSha}^{commit}`], workspaceRoot)
   const sha = resolved.ok ? resolved.stdout.trim().toLowerCase() : ''
   if (!/^[0-9a-f]{40}$/.test(sha)) return { ok: false, message: '找不到这次 Git 提交' }
+  return { ok: true, sha }
+}
+
+/** 固定子命令读取提交差异；提交号与路径都作为 execFile 参数传递。 */
+export async function loadGitLearningChange(
+  workspaceRoot: string,
+  requestedSha: string
+): Promise<LearningChangeResult> {
+  const verified = await verifyGitLearningChange(workspaceRoot, requestedSha)
+  if (!verified.ok) return verified
+  const { sha } = verified
   const [metadata, fileList] = await Promise.all([
     runGit(['show', '-s', '--format=%H%x1f%cI%x1f%s%x1f%B', sha], workspaceRoot),
     runGit(['-c', 'core.quotepath=false', 'diff-tree', '--root', '--no-commit-id', '--name-only', '-r', '-z', '--relative', sha, '--', '.'], workspaceRoot)
@@ -420,48 +456,82 @@ export async function loadGitLearningChange(
   const [, , subject, ...body] = metadata.stdout.trimEnd().split('\x1f')
   const files = [...new Set(fileList.stdout.split('\0').filter(Boolean))]
   const contextFiles = files.slice(0, 200)
+  const title = (subject || `${sha.slice(0, 8)} 的提交`).slice(0, 160)
+  const reason = (body.join('\x1f').trim() || subject || '').slice(0, 400)
+
+  if (files.length > LARGE_CHANGE_FILE_THRESHOLD) {
+    return {
+      ok: true,
+      context: {
+        source: { source: 'git_commit', sha },
+        title,
+        reason,
+        assistantExcerpt: '',
+        files: contextFiles,
+        diffText: summarizeChangedFilesByDirectory(files),
+        hasBeforeSnapshots: true,
+        omittedFileCount: files.length,
+        omittedLineCount: 0,
+        summaryOnly: true,
+        totalFileCount: files.length
+      }
+    }
+  }
+
+  const diffFiles = contextFiles.slice(0, GIT_CHANGE_MAX_FILES)
   const parts: string[] = []
-  let omittedFileCount = Math.max(0, files.length - contextFiles.length)
+  let omittedFileCount = Math.max(0, files.length - diffFiles.length)
   let omittedLineCount = 0
   let totalLines = 0
   let hasBeforeSnapshots = true
+  let summaryOnly = false
 
-  for (const filePath of contextFiles) {
-    if (parts.length >= GIT_CHANGE_MAX_FILES || totalLines >= GIT_CHANGE_MAX_TOTAL_LINES) {
-      omittedFileCount++
-      continue
-    }
+  if (diffFiles.length > 0) {
     const patch = await runGit([
-      'show', '--format=', '--no-color', '--no-ext-diff', '--no-renames', '--relative', '--unified=3', sha, '--', `:(literal)${filePath}`
+      'show', '--format=', '--no-color', '--no-ext-diff', '--no-renames', '--relative', '--unified=3',
+      sha, '--', ...diffFiles.map(filePath => `:(literal)${filePath}`)
     ], workspaceRoot)
     if (!patch.ok) {
-      omittedFileCount++
-      hasBeforeSnapshots = false
-      continue
+      if (patch.bufferExceeded) {
+        summaryOnly = true
+        omittedFileCount = files.length
+        parts.push(summarizeChangedFilesByDirectory(files))
+      } else {
+        omittedFileCount += diffFiles.length
+        hasBeforeSnapshots = false
+      }
+    } else if (patch.stdout.trim()) {
+      for (const section of splitUnifiedDiffSections(patch.stdout)) {
+        if (parts.length >= GIT_CHANGE_MAX_FILES || totalLines >= GIT_CHANGE_MAX_TOTAL_LINES) {
+          omittedFileCount++
+          continue
+        }
+        const lines = section.split('\n')
+        const available = Math.min(GIT_CHANGE_MAX_FILE_LINES, GIT_CHANGE_MAX_TOTAL_LINES - totalLines)
+        const shown = lines.slice(0, available)
+        const omitted = Math.max(0, lines.length - shown.length)
+        omittedLineCount += omitted
+        totalLines += shown.length
+        if (omitted > 0) {
+          shown.push(`… 此文件还有 ${omitted} 行差异未展示`)
+          totalLines++
+        }
+        parts.push(shown.join('\n'))
+      }
     }
-    if (!patch.stdout.trim()) continue
-    const lines = patch.stdout.replace(/\r\n/g, '\n').split('\n')
-    const available = Math.min(GIT_CHANGE_MAX_FILE_LINES, GIT_CHANGE_MAX_TOTAL_LINES - totalLines)
-    const shown = lines.slice(0, available)
-    const omitted = Math.max(0, lines.length - shown.length)
-    omittedLineCount += omitted
-    totalLines += shown.length
-    if (omitted > 0) {
-      shown.push(`… 此文件还有 ${omitted} 行差异未展示`)
-      totalLines++
-    }
-    parts.push(shown.join('\n'))
   }
+
   const context: LearningChangeContext = {
     source: { source: 'git_commit', sha },
-    title: (subject || `${sha.slice(0, 8)} 的提交`).slice(0, 160),
-    reason: (body.join('\x1f').trim() || subject || '').slice(0, 400),
+    title,
+    reason,
     assistantExcerpt: '',
     files: contextFiles,
     diffText: parts.join('\n\n'),
     hasBeforeSnapshots,
     omittedFileCount,
-    omittedLineCount
+    omittedLineCount,
+    ...(summaryOnly ? { summaryOnly: true, totalFileCount: files.length } : {})
   }
   return { ok: true, context }
 }

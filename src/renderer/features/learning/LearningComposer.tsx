@@ -18,6 +18,7 @@ import { createComposerFileTrigger } from '../chat/composerFileTrigger'
 import { useTriggerMenuGeometry } from '../chat/useTriggerMenuGeometry'
 import { useLearningStore } from './useLearningStore'
 import { LearningQuestionDock } from './LearningQuestionDock'
+import { RecentChangesChip } from './RecentChangesChip'
 import {
   LEARNING_COMPOSER_LABEL,
   LEARNING_COMPOSER_PLACEHOLDER,
@@ -145,7 +146,9 @@ export function LearningComposer({
           </div>
         </div>
       </div>
-      <ComposerContextBar />
+      <ComposerContextBar
+        trailing={<RecentChangesChip sessionId={sessionId} disabled={disabled} />}
+      />
     </div>
   )
 }

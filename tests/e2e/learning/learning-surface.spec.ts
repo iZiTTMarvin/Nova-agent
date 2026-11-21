@@ -312,6 +312,8 @@ test.describe('学习表面主路径', () => {
     await expect(assistantMessage.getByRole('button', { name: '学懂这次改动' })).toHaveCount(0)
 
     await nova.page.getByRole('button', { name: '学习' }).first().click()
+    await expect(nova.page.getByRole('region', { name: '最近的改动' })).toHaveCount(0)
+    await nova.page.getByTestId('learning-recent-changes-trigger').click()
     const learnEntry = nova.page.getByRole('region', { name: '最近的改动' })
       .getByRole('button', { name: /改一下保存入口/ })
     await expect(learnEntry).toBeVisible()

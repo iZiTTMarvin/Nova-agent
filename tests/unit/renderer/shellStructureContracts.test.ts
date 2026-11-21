@@ -17,6 +17,10 @@ const sidebarCss = readFileSync(
   new URL('../../../src/renderer/components/Sidebar.css', import.meta.url),
   'utf8'
 )
+const topBarCss = readFileSync(
+  new URL('../../../src/renderer/components/ContentTopBar.css', import.meta.url),
+  'utf8'
+)
 
 describe('壳结构契约（AppShell + SideNav 权威）', () => {
   it('App 根布局由 AppShell 拥有：无贯穿 topNav，左右两栏各自通顶', () => {
@@ -66,6 +70,11 @@ describe('壳结构契约（AppShell + SideNav 权威）', () => {
 
     const glassRule = appCss.match(/\.app-workspace__body\s*\{([\s\S]*?)\}/)?.[1] ?? ''
     expect(glassRule).toMatch(/var\(--surface-glass\)/)
+    expect(glassRule).toMatch(/border:\s*1px\s+solid\s+var\(--border-shell\)/)
     expect(glassRule).toMatch(/border-radius:/)
+    expect(glassRule).toMatch(/overflow:\s*(?:clip|hidden)/)
+
+    const headerRule = topBarCss.match(/\.glass-header\s*\{([\s\S]*?)\}/)?.[1] ?? ''
+    expect(headerRule).toMatch(/background-color:\s*transparent/)
   })
 })

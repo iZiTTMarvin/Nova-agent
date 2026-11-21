@@ -176,6 +176,24 @@ export function LearningOutlinePane({ sessionId }: { sessionId: string }): React
     )
   }
 
+  const changesDisabled = build.status === 'queued' || build.status === 'running' || build.status === 'paused'
+  const recentChangesSection = (
+    <details
+      className="learning-outline__changes"
+      open={recentChangesOpen}
+      onToggle={event => setRecentChangesOpen(event.currentTarget.open)}
+    >
+      <summary>最近的改动</summary>
+      {recentChangesOpen && (
+        <RecentChanges
+          sessionId={sessionId}
+          disabled={changesDisabled}
+          compact
+        />
+      )}
+    </details>
+  )
+
   if (!hasOutline) {
     return (
       <div className="learning-outline">
@@ -188,6 +206,9 @@ export function LearningOutlinePane({ sessionId }: { sessionId: string }): React
             <p className="learning-outline__empty-hint">{LEARNING_OUTLINE_GENERATE_HINT}</p>
           </div>
         )}
+        <div className="learning-outline__changes-footer">
+          {recentChangesSection}
+        </div>
       </div>
     )
   }
@@ -203,24 +224,13 @@ export function LearningOutlinePane({ sessionId }: { sessionId: string }): React
               label: LEARNING_OUTLINE_REGENERATE,
               onClick: () => requestBuild(),
               // 生成进行中再次触发只会重复排队，等当前任务结束或取消
-              isDisabled: build.status === 'queued' || build.status === 'running' || build.status === 'paused'
+              isDisabled: changesDisabled
             },
             { label: '我的学习档案', onClick: () => setShowProfile(true) }
           ]}
         />
       </div>
-      <details
-        className="learning-outline__changes"
-        onToggle={event => setRecentChangesOpen(event.currentTarget.open)}
-      >
-        <summary>最近的改动</summary>
-        {recentChangesOpen && (
-          <RecentChanges
-            sessionId={sessionId}
-            disabled={build.status === 'queued' || build.status === 'running' || build.status === 'paused'}
-          />
-        )}
-      </details>
+      {recentChangesSection}
       {build.status === 'failed' && (
         <BuildFailureBanner reason={build.reason} detail={build.detail} onRetry={() => requestBuild(build.nodeId)} />
       )}

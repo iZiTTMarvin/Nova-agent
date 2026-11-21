@@ -49,6 +49,14 @@
   background: var(--surface-hover);
 }
 
+.composer-context-bar__trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
 /* ── chip 触发器 ── */
 
 .composer-context-chip {

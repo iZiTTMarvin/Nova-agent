@@ -12,7 +12,8 @@ import {
 import type { LearningDeliveryPorts } from './LearningDelivery'
 import {
   listNovaLearningChanges,
-  loadNovaLearningChange
+  loadNovaLearningChange,
+  verifyNovaLearningChange
 } from './LearningChangeHost'
 import type { LearningProgress } from '../../runtime/learning/progress/LearningProgress'
 import type { ProjectKnowledgeReader } from '../../runtime/learning/knowledge/ProjectKnowledgeReader'
@@ -29,7 +30,7 @@ import type {
   LearningChangeSource,
   LearningChangeSummary
 } from '../../shared/learning/changes'
-import { listRecentGitChanges, loadGitLearningChange } from '../services/gitService'
+import { listRecentGitChanges, loadGitLearningChange, verifyGitLearningChange } from '../services/gitService'
 import { submitLearningCommandTurn } from './LearningHost'
 import { cancelLearningBuild, getLearningBuildState, requestLearningBuild, setLearningBuildChangedListener } from './LearningKnowledgeHost'
 import { readKnowledgeSource } from '../../runtime/learning/knowledge/evidence/WorkspaceEvidencePort'
@@ -40,7 +41,7 @@ import { recordLearningTopicSelection } from './LearningUsageDiagnostics'
 let surfaceRevision = 0
 let broadcaster: ((sessionId: string | null, workspaceRoot: string) => void) | null = null
 const changeListCache = new Map<string, { expiresAt: number; value: Promise<LearningChangeSummary[]> }>()
-const CHANGE_LIST_CACHE_MS = 5_000
+const CHANGE_LIST_CACHE_MS = 15_000
 
 export function setLearningSurfaceBroadcaster(fn: ((sessionId: string | null, workspaceRoot: string) => void) | null): void {
   broadcaster = fn
@@ -152,6 +153,17 @@ export function verifyDevLinkReference(
   return loadNovaLearningChange(workspaceRoot, devSessionId, devMessageId)
 }
 
+async function verifyChange(
+  workspaceRoot: string,
+  source: LearningChangeSource
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (source.source === 'nova_turn') {
+    return verifyNovaLearningChange(workspaceRoot, source.devSessionId, source.devMessageId)
+  }
+  const verified = await verifyGitLearningChange(workspaceRoot, source.sha)
+  return verified.ok ? { ok: true } : verified
+}
+
 async function loadChange(workspaceRoot: string, source: LearningChangeSource): Promise<LearningChangeResult> {
   if (source.source === 'nova_turn') {
     return loadNovaLearningChange(workspaceRoot, source.devSessionId, source.devMessageId)
@@ -181,10 +193,10 @@ export async function listLearningChanges(sessionId: string): Promise<LearningCh
   if (cached && cached.expiresAt > Date.now()) return cached.value
   const value = (async () => {
     const [nova, git] = await Promise.all([
-      Promise.resolve().then(() => listNovaLearningChanges(workspaceRoot)),
+      listNovaLearningChanges(workspaceRoot),
       listRecentGitChanges(workspaceRoot)
     ])
-    return [...nova, ...git].sort((a, b) => b.createdAt - a.createdAt).slice(0, 30)
+    return [...nova, ...git].sort((a, b) => b.createdAt - a.createdAt).slice(0, 20)
   })()
   changeListCache.set(workspaceRoot, { expiresAt: Date.now() + CHANGE_LIST_CACHE_MS, value })
   try {
@@ -234,12 +246,12 @@ export async function submitLearningSurfaceCommand(
   const scoped: LearningCommand = { ...command, sessionId }
   const ports = createDeliveryPorts(workspaceRoot, sessionId)
 
-  // 改动来源在落库前校验：不合法的来源不应推进游标或留下交付意图
+  // 改动来源在落库前做轻量存在性校验，避免提前算完整 diff 导致双倍开销
   if (scoped.action.type === 'explain_change') {
     const source: LearningChangeSource = scoped.action.source === 'nova_turn'
       ? { source: 'nova_turn', devSessionId: scoped.action.devSessionId, devMessageId: scoped.action.devMessageId }
       : { source: 'git_commit', sha: scoped.action.sha }
-    const verified = await ports.loadChange(source)
+    const verified = await verifyChange(workspaceRoot, source)
     if (!verified.ok) return { ok: false, code: 'invalid', message: verified.message }
   }
 

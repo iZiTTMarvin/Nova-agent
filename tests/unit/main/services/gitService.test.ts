@@ -16,6 +16,7 @@ import {
   createGitBranchAndSwitch,
   listRecentGitChanges,
   loadGitLearningChange,
+  verifyGitLearningChange,
   parsePorcelainV2Status,
   classifyGitBranchMutationFailure
 } from '../../../../src/main/services/gitService'
@@ -201,8 +202,37 @@ describe('gitService（真实临时仓库）', () => {
       expect(fromSubdirectory.context.files).toEqual(['api.ts', 'db.ts'])
       expect(fromSubdirectory.context.diffText).toContain('export const save = async')
     }
+    expect((await verifyGitLearningChange(repo, source.sha)).ok).toBe(true)
+    expect((await verifyGitLearningChange(repo, '--help')).ok).toBe(false)
     expect((await loadGitLearningChange(repo, '--help')).ok).toBe(false)
     expect((await loadGitLearningChange(repo, 'abcdef0')).ok).toBe(false)
+  }, 20_000)
+
+  it('大提交超过文件阈值时返回按目录聚合的概览，不逐文件拉取原始补丁', async () => {
+    initRepo(repo)
+    mkdirSync(join(repo, 'src/core'), { recursive: true })
+    mkdirSync(join(repo, 'src/ui'), { recursive: true })
+    for (let i = 0; i < 12; i++) {
+      writeFileSync(join(repo, `src/core/file${i}.ts`), `export const core${i} = ${i}\n`)
+    }
+    for (let i = 0; i < 6; i++) {
+      writeFileSync(join(repo, `src/ui/view${i}.tsx`), `export const view${i} = ${i}\n`)
+    }
+    commitAll(repo, '大规模模块重构')
+
+    const changes = await listRecentGitChanges(repo)
+    expect(changes[0]).toEqual(expect.objectContaining({ title: '大规模模块重构', fileCount: 18 }))
+    const source = changes[0]?.source
+    if (source?.source !== 'git_commit') throw new Error('缺少 Git 来源')
+    const loaded = await loadGitLearningChange(repo, source.sha)
+    expect(loaded.ok).toBe(true)
+    if (loaded.ok) {
+      expect(loaded.context.summaryOnly).toBe(true)
+      expect(loaded.context.totalFileCount).toBe(18)
+      expect(loaded.context.diffText).toContain('src/core（12 个文件）')
+      expect(loaded.context.diffText).toContain('src/ui（6 个文件）')
+      expect(loaded.context.diffText).not.toContain('diff --git')
+    }
   }, 20_000)
 
   it('未提交计数：未跟踪 + 修改 + 暂存按路径去重', async () => {

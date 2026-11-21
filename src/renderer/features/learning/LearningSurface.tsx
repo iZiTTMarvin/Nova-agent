@@ -47,6 +47,7 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
   const status = useLearningStore(state => state.status)
   const commandPending = useLearningStore(state => state.sessionId === sessionId && state.commandPending)
   const commandError = useLearningStore(state => (state.sessionId === sessionId ? state.commandError : null))
+  const hasDraft = useLearningStore(state => Boolean(state.drafts[sessionId]?.message.trim()))
   const refresh = useLearningStore(state => state.refresh)
   const sendCommand = useLearningStore(state => state.sendCommand)
   const clearForSession = useLearningStore(state => state.clearForSession)
@@ -310,11 +311,11 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
           <div className="w-full flex flex-col items-center pointer-events-none">
             {isEmptyState ? (
               <LearningEmptyState
-                sessionId={sessionId}
                 workspaceRoot={projection?.workspaceRoot ?? null}
                 firstTopic={firstTopic}
                 continueLearning={(projection?.nodeProgress.length ?? 0) > 0}
                 profile={projection?.profile ?? null}
+                hasDraft={hasDraft}
                 disabled={busy}
                 onSelectTopic={handleSelectTopic}
                 onSendMessage={handleSuggestionMessage}

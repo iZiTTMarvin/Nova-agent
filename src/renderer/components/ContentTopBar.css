@@ -76,14 +76,14 @@
   letter-spacing: 0.02em;
 }
 
-/* 会话头与消息区共用实色底，不画分界；内容不会透到顶栏 */
+/* 会话头与主内容画布共用同一玻璃面，不单独铺实色底盖住外框边线与顶光 */
 .glass-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   height: 40px;
   padding: 0 10px 0 12px;
-  background-color: var(--surface-glass);
+  background-color: transparent;
   flex-shrink: 0;
   user-select: none;
 }

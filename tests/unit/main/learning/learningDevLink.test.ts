@@ -7,7 +7,7 @@ import {
   resetSessionStoreHostForTests
 } from '../../../../src/main/services/SessionStoreHost'
 import { verifyDevLinkReference } from '../../../../src/main/learning/LearningSurfaceHost'
-import { listNovaLearningChanges } from '../../../../src/main/learning/LearningChangeHost'
+import { listNovaLearningChanges, verifyNovaLearningChange } from '../../../../src/main/learning/LearningChangeHost'
 import { resolveLearningDelivery } from '../../../../src/main/learning/LearningDelivery'
 import { getFilesDir, getForwardDir, writeManifest } from '../../../../src/runtime/checkpoints/manifest'
 
@@ -77,7 +77,7 @@ describe('学习侧 Nova 改动来源', () => {
     return { sessionId: session.id, messageId }
   }
 
-  it('文件只来自检查点清单，原因、回复摘录和前后差异来自持久化记录', () => {
+  it('文件只来自检查点清单，原因、回复摘录和前后差异来自持久化记录', async () => {
     const { sessionId, messageId } = createDevSession(true)
     const verified = verifyDevLinkReference(workspaceRoot, sessionId, messageId)
     expect(verified.ok).toBe(true)
@@ -91,7 +91,8 @@ describe('学习侧 Nova 改动来源', () => {
       expect(verified.context.diffText).toContain('+await save()')
       expect(verified.context.hasBeforeSnapshots).toBe(true)
     }
-    expect(listNovaLearningChanges(workspaceRoot)).toEqual([
+    expect(verifyNovaLearningChange(workspaceRoot, sessionId, messageId)).toEqual({ ok: true })
+    expect(await listNovaLearningChanges(workspaceRoot)).toEqual([
       expect.objectContaining({
         source: { source: 'nova_turn', devSessionId: sessionId, devMessageId: messageId },
         title: '改一下保存入口', fileCount: 2, hasCompleteDiff: true
@@ -99,7 +100,7 @@ describe('学习侧 Nova 改动来源', () => {
     ])
   })
 
-  it('备份已清理时保留改动记录，并明确差异不完整', () => {
+  it('备份已清理时保留改动记录，并明确差异不完整', async () => {
     const { sessionId, messageId } = createDevSession(true, true)
     const verified = verifyDevLinkReference(workspaceRoot, sessionId, messageId)
     expect(verified.ok).toBe(true)
@@ -108,7 +109,42 @@ describe('学习侧 Nova 改动来源', () => {
       expect(verified.context.hasBeforeSnapshots).toBe(false)
       expect(verified.context.omittedFileCount).toBe(2)
     }
-    expect(listNovaLearningChanges(workspaceRoot)[0]?.hasCompleteDiff).toBe(false)
+    expect((await listNovaLearningChanges(workspaceRoot))[0]?.hasCompleteDiff).toBe(false)
+  })
+
+  it('超过阈值的大改动只生成目录概览，不再读取全部快照算 diff', () => {
+    const store = initSessionStoreHost(sessionsRoot)
+    const session = store.create(workspaceRoot, 'default')
+    store.appendMessage(session.id, {
+      id: 'msg-user-big', parentId: null, role: 'user', content: '重构整个子代理系统',
+      messageSchemaVersion: 1
+    })
+    const messageId = 'msg-assistant-big'
+    store.appendMessage(session.id, {
+      id: messageId, parentId: 'msg-user-big', role: 'assistant', content: '已完成模块拆分',
+      blocks: [{ type: 'text', content: '已完成模块拆分' }], messageSchemaVersion: 1
+    })
+    const modifiedFiles = Array.from({ length: 18 }, (_, i) =>
+      i < 12 ? `src/runtime/subagents/part${i}.ts` : `src/renderer/subagents/view${i}.tsx`
+    )
+    writeManifest(join(sessionsRoot, 'sessions'), {
+      sessionId: session.id,
+      messageId,
+      workspaceRoot,
+      createdFiles: [],
+      modifiedFiles,
+      deletedFiles: [],
+      status: 'active',
+      createdAt: 1_700_000_000_001
+    })
+    const loaded = verifyDevLinkReference(workspaceRoot, session.id, messageId)
+    expect(loaded.ok).toBe(true)
+    if (loaded.ok) {
+      expect(loaded.context.summaryOnly).toBe(true)
+      expect(loaded.context.totalFileCount).toBe(18)
+      expect(loaded.context.diffText).toContain('src/runtime/subagents（12 个文件）')
+      expect(loaded.context.diffText).toContain('src/renderer/subagents（6 个文件）')
+    }
   })
 
   it('没改过代码、会话不存在、跨项目、非开发会话、消息不存在都被拒绝', () => {

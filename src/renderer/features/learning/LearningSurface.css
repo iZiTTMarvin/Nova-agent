@@ -273,7 +273,7 @@
 /* ── 空状态 ────────────────────────────────────────────── */
 
 .learning-empty {
-  gap: 16px;
+  gap: 14px;
   pointer-events: none;
 }
 
@@ -284,22 +284,26 @@
   line-height: 1.5;
   color: var(--text-primary);
   text-align: center;
+  text-wrap: balance;
 }
 
 .learning-recent-changes {
-  width: min(100%, 680px);
-  max-height: 220px;
-  margin: 18px 0 12px;
+  width: 100%;
+  max-height: 240px;
   overflow-y: auto;
   pointer-events: auto;
   text-align: left;
 }
 
+.learning-recent-changes--compact {
+  max-height: 264px;
+}
+
 .learning-recent-changes__heading {
   display: flex;
   align-items: baseline;
-  gap: 10px;
-  margin-bottom: 8px;
+  gap: 8px;
+  margin-bottom: 6px;
 }
 
 .learning-recent-changes__heading h3 {
@@ -308,9 +312,9 @@
   font-size: var(--font-size-sm);
 }
 
-.learning-recent-changes__heading span,
-.learning-recent-changes__empty,
-.learning-recent-changes__meta {
+.learning-recent-changes__empty {
+  margin: 0;
+  padding: 8px;
   color: var(--text-muted);
   font-size: var(--font-size-xs);
 }
@@ -318,7 +322,7 @@
 .learning-recent-changes__list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .learning-recent-changes__item {
@@ -326,16 +330,22 @@
   flex-direction: column;
   gap: 3px;
   width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--border-subtle);
+  padding: 7px 8px;
+  border: 0;
   border-radius: var(--radius-md);
   background: transparent;
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--transition-fast);
 }
 
 .learning-recent-changes__item:hover:not(:disabled) {
-  background: var(--bg-hover);
+  background: var(--surface-hover);
+}
+
+.learning-recent-changes__item:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
 }
 
 .learning-recent-changes__item:disabled {
@@ -347,16 +357,61 @@
   overflow: hidden;
   color: var(--text-primary);
   font-size: var(--font-size-sm);
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.learning-recent-changes__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  line-height: 1.35;
+}
+
+.learning-recent-changes__source {
+  color: var(--text-secondary);
+}
+
+.learning-recent-changes__stat {
+  font-variant-numeric: tabular-nums;
+}
+
+.learning-recent-changes__warn {
+  color: var(--color-warning-text);
 }
 
 .learning-empty__suggestions {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
+  gap: 4px 8px;
+  margin-top: 2px;
   pointer-events: auto;
+  transition: opacity var(--transition-fast);
+}
+
+.learning-empty__suggestions[data-hidden='true'] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.learning-empty__suggestion.astryx-button {
+  height: auto;
+  min-height: 28px;
+  padding: 4px 10px;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 400;
+  border-radius: 999px;
+}
+
+.learning-empty__suggestion.astryx-button:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--surface-hover);
 }
 
 /* ── 大纲页（Inspector） ───────────────────────────────── */
@@ -461,8 +516,17 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.learning-outline__changes-footer {
+  margin-top: auto;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.learning-outline__changes-footer .learning-outline__changes {
+  border-bottom: 0;
+}
+
 .learning-outline__changes > summary {
-  padding: 6px;
+  padding: 8px 6px;
   color: var(--text-secondary);
   font-size: var(--font-size-xs);
   cursor: pointer;
@@ -471,12 +535,8 @@
 .learning-outline__changes .learning-recent-changes {
   max-height: 200px;
   margin: 0 0 8px;
-  padding: 0 4px;
+  padding: 0 2px;
   overflow-y: auto;
-}
-
-.learning-outline__changes .learning-recent-changes__heading {
-  display: none;
 }
 
 .learning-outline__review {

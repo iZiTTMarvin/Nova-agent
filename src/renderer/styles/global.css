@@ -13,16 +13,16 @@
 :root {
   color-scheme: light dark;
 
-  /* 表面层级：内容底沉底，其余越靠近观察者越亮 */
+  /* 表面层级：外壳中性灰包裹内容画布，卡片再高于外壳一档 */
   --surface-canvas: light-dark(#ffffff, #070708);
-  --surface-sidebar: light-dark(#f8f9fa, #101013);
-  --surface-hover: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.08)); /* 悬停底色，侧栏/顶栏/折叠头共用 */
-  --surface-sidebar-active: light-dark(#ffffff, #1e1e23);                      /* 侧栏选中行，与卡片同档 */
-  --surface-glass: light-dark(#fdfdfe, #0c0c0e);                               /* 聊天玻璃面：比内容底亮一阶 */
-  --glass-top-light: light-dark(rgba(255, 255, 255, 0.65), rgba(255, 255, 255, 0.06)); /* 玻璃顶部受光内边缘 */
-  --surface-card: light-dark(#ffffff, #141419);
-  --surface-muted: light-dark(#f4f4f5, #26262b);                               /* 次级面 / 用户气泡 */
-  --surface-input: light-dark(#ffffff, #141419);
+  --surface-sidebar: light-dark(#eff0f3, #151519);
+  --surface-hover: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.075)); /* 悬停底色，侧栏/顶栏/折叠头共用 */
+  --surface-sidebar-active: light-dark(#ffffff, #222228);                        /* 侧栏选中行 */
+  --surface-glass: light-dark(#ffffff, #09090b);                                 /* 主内容画布：深色沉底，浅色纯白 */
+  --glass-top-light: light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.06)); /* 玻璃顶部受光内边缘 */
+  --surface-card: light-dark(#ffffff, #18181d);
+  --surface-muted: light-dark(#f4f4f5, #26262b);                                 /* 次级面 / 用户气泡 */
+  --surface-input: light-dark(#ffffff, #18181d);
   --surface-status-glass: light-dark(rgba(255, 255, 255, 0.83), rgba(20, 20, 25, 0.84));
   --border-status-glass: light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.11));
   --border-status-section: light-dark(rgba(0, 0, 0, 0.055), rgba(255, 255, 255, 0.065));
@@ -42,11 +42,12 @@
   --bg-sand: var(--surface-muted);
   --bg-input: var(--surface-input);
 
-  /* 边框：浅色仍用弱透明，深色用暗实色台阶，不勾亮边 */
-  --border-subtle: light-dark(rgba(0, 0, 0, 0.06), #1a1a1e); /* 侧栏、顶栏与结构分隔线 */
-  --border-item: light-dark(rgba(0, 0, 0, 0.04), #141417);   /* 列表项微弱分隔线 */
+  /* 边框：浅色用弱透明，深色用暗实色台阶，不勾亮边 */
+  --border-subtle: light-dark(rgba(0, 0, 0, 0.08), #222228); /* 卡片、顶栏与结构分隔线 */
+  --border-shell: light-dark(rgba(0, 0, 0, 0.08), #23232a);  /* 外壳与主内容画布边界描边 */
+  --border-item: light-dark(rgba(0, 0, 0, 0.05), #1a1a1f);   /* 列表项微弱分隔线 */
   --border-focus: light-dark(rgba(59, 130, 246, 0.45), rgba(255, 255, 255, 0.72));
-  --border-strong: light-dark(rgba(0, 0, 0, 0.12), #26262b); /* 浮层与弹窗边框 */
+  --border-strong: light-dark(rgba(0, 0, 0, 0.14), #2e2e36); /* 浮层与弹窗边框 */
   --border-cream: var(--border-subtle);
   --border-warm: var(--border-subtle);
 

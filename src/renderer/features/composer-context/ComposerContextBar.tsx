@@ -7,11 +7,16 @@ import { WorkspaceChip } from './WorkspaceChip'
 import { GitBranchSwitcher } from './GitBranchSwitcher'
 import './composerContext.css'
 
-export const ComposerContextBar: React.FC = () => {
+interface ComposerContextBarProps {
+  trailing?: React.ReactNode
+}
+
+export const ComposerContextBar: React.FC<ComposerContextBarProps> = ({ trailing }) => {
   return (
     <div className="composer-context-bar" data-testid="composer-context-bar">
       <WorkspaceChip />
       <GitBranchSwitcher />
+      {trailing ? <div className="composer-context-bar__trailing">{trailing}</div> : null}
     </div>
   )
 }

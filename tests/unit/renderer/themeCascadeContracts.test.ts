@@ -85,11 +85,30 @@ describe('主题 token 层契约', () => {
     }
     const canvas = tier('canvas')
     const sidebar = tier('sidebar')
+    const glass = tier('glass')
     const card = tier('card')
     expect(canvas).toBeGreaterThan(-2)
     expect(canvas).toBeLessThan(6)
     expect(sidebar - canvas).toBeGreaterThan(1.5)
     expect(card - sidebar).toBeGreaterThan(1)
+    // 深色下外壳须明显亮于主内容画布，避免侧栏与聊天区糊成一片
+    expect(sidebar - glass).toBeGreaterThan(4)
+  })
+
+  it('浅色下外壳与主内容画布保持清晰明度差', () => {
+    const lightTier = (name: string) => {
+      const m = globalCss.match(new RegExp(`--surface-${name}:\\s*light-dark\\((#[0-9a-f]{6})\\s*,`))
+      if (!m) throw new Error(`missing light --surface-${name}`)
+      const n = parseInt(m[1].slice(1), 16)
+      const chan = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+        const v = c / 255
+        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+      })
+      return 116 * (0.2126 * chan[0] + 0.7152 * chan[1] + 0.0722 * chan[2]) ** (1 / 3) - 16
+    }
+    const sidebar = lightTier('sidebar')
+    const glass = lightTier('glass')
+    expect(glass - sidebar).toBeGreaterThan(4)
   })
 
   it('阴影阶梯在深色下保留可见的抬升信号', () => {

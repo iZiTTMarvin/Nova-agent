@@ -93,23 +93,35 @@ async function describeAction(
       const change = await ports.loadChange(source)
       if (!change.ok) throw new Error(change.message)
       const context = change.context
+      const isOverview = context.summaryOnly === true
+      const totalFiles = context.totalFileCount ?? context.files.length
       return {
         displayText: `帮我搞懂「${context.title}」里的这次改动`,
-        modelInput: [
-          '[学习改动] 用户想搞懂这次改动。',
-          '【新课骨架】1. 定位：说清这次改动要弄懂什么，以及原来是什么行为。2. 接旧知：从快照或用户原话接过去，说清原来为什么不够。3. 讲：按【讲解节奏】讲改成了什么。4. 带走一句：留一句怎样确认它生效的话。',
-          '先使用下面有界的请求与差异，再按需读当前代码核对；按快照里的档案深度控制密度；不要复述测试或验证过程。默认不展示代码位置，用户追问实现或证据时再给最少必要的位置。',
-          `改动原因（用户原始请求或提交说明）:\n${context.reason || '（无）'}`,
-          `开发回复摘录（可能已过时）:\n${context.assistantExcerpt || '（无）'}`,
-          `改动文件:\n${context.files.length > 0 ? context.files.map(file => `- ${file}`).join('\n') : '（无）'}`,
-          context.hasBeforeSnapshots
-            ? '改动前后差异:'
-            : '部分或全部改动前备份不可用。下面可能没有完整差异；可以读当前代码，但不要猜改动前的实现。',
-          context.diffText || '（没有可展示的文本差异）',
-          context.omittedFileCount > 0 || context.omittedLineCount > 0
-            ? `差异已截断：还有 ${context.omittedFileCount} 个文件、${context.omittedLineCount} 行未展示。`
-            : ''
-        ].filter(Boolean).join('\n')
+        modelInput: isOverview
+          ? [
+              '[学习改动] 用户想搞懂一次较大规模的改动。',
+              '【新课骨架】1. 定位：说清这次改动解决的核心问题与整体主线。2. 接旧知：从快照或用户原话接过去，说明原来哪里不够。3. 讲：先按模块分工讲清整体改动，再提示用户可以选择哪一块深入。4. 带走一句：留一句怎样确认它生效的话。',
+              '下面提供的是按目录聚合的改动概览（未附完整原始 diff）。先理清整体结构，必要时只按需读取 1–3 个最核心的当前文件核对；按快照里的档案深度控制密度；不要复述测试或验证过程。默认不展示代码位置，用户追问实现或证据时再给最少必要的位置。',
+              `改动原因（用户原始请求或提交说明）:\n${context.reason || '（无）'}`,
+              `开发回复摘录（可能已过时）:\n${context.assistantExcerpt || '（无）'}`,
+              `涉及文件总数: ${totalFiles} 个`,
+              `改动目录概览:\n${context.diffText || '（无目录概览）'}`
+            ].filter(Boolean).join('\n')
+          : [
+              '[学习改动] 用户想搞懂这次改动。',
+              '【新课骨架】1. 定位：说清这次改动要弄懂什么，以及原来是什么行为。2. 接旧知：从快照或用户原话接过去，说清原来为什么不够。3. 讲：按【讲解节奏】讲改成了什么。4. 带走一句：留一句怎样确认它生效的话。',
+              '先使用下面有界的请求与差异，再按需读当前代码核对；按快照里的档案深度控制密度；不要复述测试或验证过程。默认不展示代码位置，用户追问实现或证据时再给最少必要的位置。',
+              `改动原因（用户原始请求或提交说明）:\n${context.reason || '（无）'}`,
+              `开发回复摘录（可能已过时）:\n${context.assistantExcerpt || '（无）'}`,
+              `改动文件:\n${context.files.length > 0 ? context.files.map(file => `- ${file}`).join('\n') : '（无）'}`,
+              context.hasBeforeSnapshots
+                ? '改动前后差异:'
+                : '部分或全部改动前备份不可用。下面可能没有完整差异；可以读当前代码，但不要猜改动前的实现。',
+              context.diffText || '（没有可展示的文本差异）',
+              context.omittedFileCount > 0 || context.omittedLineCount > 0
+                ? `差异已截断：还有 ${context.omittedFileCount} 个文件、${context.omittedLineCount} 行未展示。`
+                : ''
+            ].filter(Boolean).join('\n')
       }
     }
     case 'dispute': {
