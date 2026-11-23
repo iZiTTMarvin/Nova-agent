@@ -331,6 +331,11 @@ test('单独停止后台子任务后可直连恢复，结果恰好回传一次',
   await nova.page.getByRole('button', { name: `子代理 ${preset.name}` }).click()
   const stop = nova.page.getByRole('region', { name: '子代理详情' }).getByRole('button', { name: '停止', exact: true })
   await expect(stop).toBeVisible()
+  const steering = '恢复后仍要核对这个子任务'
+  expect(await nova.invoke('subagent:interact', {
+    kind: 'steer', parentSessionId: dispatch.parentSessionId, childSessionId: dispatch.childSessionId,
+    expectedRunId: dispatch.childRunId, content: steering
+  })).toMatchObject({ kind: 'steering', outcome: { status: 'steered' } })
   // 连点：第二次点击可能因状态翻转落空，不得造成重复取消或报错
   await Promise.allSettled([stop.click(), stop.click()])
 
@@ -368,6 +373,10 @@ test('单独停止后台子任务后可直连恢复，结果恰好回传一次',
   expect(resumed).toMatchObject({ childSessionId: dispatch.childSessionId, status: 'completed' })
   expect(nova.provider.requests).toHaveLength(5)
   expect(JSON.stringify(nova.provider.requests[3].body.messages)).toContain('<turn_aborted>')
+  expect(JSON.stringify(nova.provider.requests[3].body.messages)).toContain(steering)
+  expect((await loadMessages(nova, dispatch.childSessionId)).flatMap(message => message.blocks ?? [])
+    .filter(block => block.type === 'runtime_input' && block.inputKind === 'user_steering' && block.content === steering))
+    .toHaveLength(1)
   const parentMessages = await loadMessages(nova, dispatch.parentSessionId)
   expect(parentMessages.filter(message => message.role === 'user' && !message.internalSource)).toHaveLength(1)
   expect(messageTexts(parentMessages).filter(text => text.includes(resumedReport))).toHaveLength(1)

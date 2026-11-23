@@ -71,12 +71,53 @@ describe('持久输入队列', () => {
   it('转交失败恢复原条目，成功后主队列不会再接纳同一条', () => {
     const item = submit('to-child', 'steer')
     const next = submit('next', 'steer')
-    expect(queue.transferSteering(sessionId, item.id, () => undefined)).toBeUndefined()
+    expect(queue.transferSteering(sessionId, item.id, 'child', () => undefined)).toBeUndefined()
     expect(queue.list(sessionId)).toEqual([item, next])
-    expect(queue.transferSteering(sessionId, item.id, entry =>
+    expect(queue.transferSteering(sessionId, item.id, 'child', entry =>
       queue.submit({ ...entry, sessionId: 'child' }))).toMatchObject({ submissionId: item.submissionId })
     expect(queue.listPendingSteer(sessionId)).toEqual([next])
-    expect(queue.transferSteering(sessionId, item.id, () => { throw new Error('already consumed') })).toBeUndefined()
+    expect(queue.transferSteering(sessionId, item.id, 'child', () => { throw new Error('already consumed') })).toBeUndefined()
+  })
+
+  it.each(['未接纳', '子队列已接纳', '子会话已消费'])('重启恢复转交期间退出的引导（%s）', receipt => {
+    const item = submit('steering-to-child', 'steer')
+    const parentFile = join(root, sessionId, 'input-queue.json')
+    let transferring = ''
+    queue.transferSteering(sessionId, item.id, 'child', entry => {
+      transferring = readFileSync(parentFile, 'utf8')
+      expect(queue.listPendingSteer(sessionId)).toEqual([])
+      return receipt === '子队列已接纳' ? queue.submit({ ...entry, sessionId: 'child' }) : undefined
+    })
+    writeFileSync(parentFile, transferring)
+    const readFacts = (id: string) => ({
+      steeringIds: new Set(id === 'child' && receipt === '子会话已消费' ? [item.submissionId] : []),
+      messageIds: new Set<string>(),
+      acceptedMessageIds: new Set<string>()
+    })
+    const restored = new SessionInputQueueStore(root)
+    restored.reconcileOnStartup(readFacts)
+    restored.reconcileOnStartup(readFacts)
+    expect(restored.list(sessionId)).toEqual(receipt === '未接纳' ? [item] : [])
+    expect(restored.list('child').map(entry => entry.submissionId))
+      .toEqual(receipt === '子队列已接纳' ? [item.submissionId] : [])
+  })
+
+  it('主会话只有用户消息时保留待执行条目，且不再按同轮引导注入', () => {
+    const item = submit('persisted-before-turn', 'steer')
+    queue.markSending(sessionId, item.id)
+    const restored = new SessionInputQueueStore(root)
+    restored.reconcileOnStartup(() => ({
+      steeringIds: new Set(),
+      messageIds: new Set([item.userMessageId]),
+      acceptedMessageIds: new Set()
+    }))
+    expect(restored.view(sessionId)).toMatchObject({
+      paused: { reason: 'run_interrupted' },
+      items: [{ id: item.id, mode: 'queue', status: 'pending' }]
+    })
+    restored.resumePaused(sessionId)
+    expect(restored.listPendingSteer(sessionId)).toEqual([])
+    expect(restored.markSending(sessionId, item.id)?.userMessageId).toBe(item.userMessageId)
   })
 
   it('启动去重覆盖引导已落盘、发送已接纳和发送尚未接纳', () => {
@@ -90,6 +131,7 @@ describe('持久输入队列', () => {
     restored.reconcileOnStartup(() => ({
       steeringIds: new Set(['steering']),
       messageIds: new Set([accepted.userMessageId]),
+      acceptedMessageIds: new Set([accepted.userMessageId]),
       pauseReason: 'run_interrupted'
     }))
     expect(restored.view(sessionId)).toMatchObject({

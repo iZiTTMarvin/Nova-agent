@@ -333,6 +333,10 @@ function createTurnSubagentHost(
       })
     },
     onExecutionStarted: (context) => {
+      const kind = runCoordinator.getSnapshot(context.runId)?.dispatch?.callKind
+      if (kind === 'direct_resume' || kind === 'direct_followup' || kind === 'task_followup') {
+        getSessionInputQueue().resumePaused(context.childSessionId)
+      }
       agentLoopsByRunId.set(context.runId, context.agentLoop)
       context.agentLoop.setAskQuestionHandler(createAskQuestionHandler({
         sessionId: context.childSessionId,
@@ -426,7 +430,7 @@ export async function interactWithSubagent(
       return { kind: 'rejected', code: 'stale_run', message: '主代理已不在等待该子任务' }
     }
     let failure = '这条引导已被主代理接收或移除'
-    const outcome = getSessionInputQueue().transferSteering(command.parentSessionId, command.queueItemId, item => {
+    const outcome = getSessionInputQueue().transferSteering(command.parentSessionId, command.queueItemId, command.childSessionId, item => {
       const result = host.steerActiveChild({ ...target, content: item.content,
         submissionId: item.submissionId, imageSourceSessionId: command.parentSessionId,
         images: item.imageRefs?.map(ref => ({ fileName: ref.fileName, mimeType: ref.mimeType, data: ref.dataUrl })) })
@@ -500,9 +504,13 @@ export function resumeTurn(
 export async function sendAgentMessage(
   params: SendAgentMessageParams,
   deps: SendAgentMessageDeps,
-  onUserMessagePersisted?: () => void
+  inputLifecycle?: {
+    readonly onUserMessagePersisted: () => void
+    readonly onQueuedInputAccepted?: () => void
+  }
 ): Promise<IpcCommands['send-message']['result']> {
   const { getMainWindow, getModelClient, getImageStore } = deps
+  const { onUserMessagePersisted, onQueuedInputAccepted } = inputLifecycle ?? {}
 
   const sessionStore = getSessionStore()
   const runCoordinator = getRunCoordinator()
@@ -517,6 +525,18 @@ export async function sendAgentMessage(
     throw new Error('Child Session 由父任务的执行服务管理，不能从普通消息入口启动新 turn')
   }
   const branch = params.branch
+  const retryUser = onQueuedInputAccepted && params.userMessageId
+    ? session.messages.find(message => message.id === params.userMessageId && message.role === 'user')
+    : undefined
+  if (retryUser) {
+    if (readSessionInputFacts(session.id)?.acceptedMessageIds.has(retryUser.id)) {
+      onQueuedInputAccepted?.()
+      return { accepted: true }
+    }
+    if (session.currentLeafId !== retryUser.id) {
+      throw new Error('排队消息已离开会话末尾，请编辑后重新发送')
+    }
+  }
   const activePath = getSessionActiveMessages(session)
   const branchIndex = activePath.findIndex(message => message.id === branch?.messageId)
   const branchTarget = activePath[branchIndex]
@@ -619,7 +639,10 @@ export async function sendAgentMessage(
       branchParent,
       ...(params.userMessageId !== undefined ? { userMessageId: params.userMessageId } : {})
     })
-    if (result.accepted) onUserMessagePersisted?.()
+    if (result.accepted) {
+      onUserMessagePersisted?.()
+      onQueuedInputAccepted?.()
+    }
     if (branch) getWorkspaceService().conversationBranchChanged(params.sessionId)
     return result
   }
@@ -695,8 +718,9 @@ export async function sendAgentMessage(
   onMemoryExtractTurnStarted(session.id)
   session.memorySnapshot = prepareSessionMemorySnapshot(session, novaSettings.memoryEnabled, Date.now(), captureMemorySnapshot)
   const prepared = prepareAgentRuntime({
-    session: branchParent ? { ...session, currentLeafId: branchParent.parentId } : session,
-    ignoreContextSnapshot: !!branch,
+    session: retryUser ? { ...session, currentLeafId: retryUser.parentId ?? null }
+      : branchParent ? { ...session, currentLeafId: branchParent.parentId } : session,
+    ignoreContextSnapshot: !!branch || !!retryUser,
     sessionStore,
     sessionId: params.sessionId,
     projectPath,
@@ -956,6 +980,10 @@ export async function sendAgentMessage(
       stallMark,
       ...(params.internalResume && session.currentLeafId ? { continuationParentId: session.currentLeafId } : {})
     })
+    if (onQueuedInputAccepted && event.type === 'user_delivery' && event.facts.userMessageId === turnUserMessageId &&
+        runCoordinator.getSnapshot(runRefs.runId)?.turnDraft?.userDelivery?.userMessageId === turnUserMessageId) {
+      onQueuedInputAccepted()
+    }
   })
 
   // 工具轨迹采集（memoryEnabled 一键统控；巩固落盘由会话生命周期 / LLM 提炼触发）
@@ -1259,9 +1287,11 @@ export async function submitInputQueue(input: InputQueueSubmission, deps: SendAg
     const facts = readSessionInputFacts(sessionId)
     if (facts?.steeringIds.has(input.submissionId) || facts?.messageIds.has(userMessageId)) return { kind: 'consumed' }
     return await new Promise<InputQueueSubmitResult>((resolve, reject) => {
-      void sendAgentMessage({ sessionId, content, images, userMessageId }, deps, () => {
-        resolve({ kind: 'started' })
-        refreshQueuedUserMessage(sessionId)
+      void sendAgentMessage({ sessionId, content, images, userMessageId }, deps, {
+        onUserMessagePersisted: () => {
+          resolve({ kind: 'started' })
+          refreshQueuedUserMessage(sessionId)
+        }
       })
         .then(result => resolve(result.accepted ? { kind: 'started' } : { kind: 'rejected', message: 'queueError' in result ? result.queueError : slashRejectionText(result.rejection) }))
         .catch(error => {
@@ -1279,6 +1309,9 @@ export function handleInputQueueCommand(command: InputQueueCommand, deps: SendAg
   const queue = getSessionInputQueue()
   const session = getSessionStore().loadMetadata(sessionId)
   if (!session || session.kind !== 'primary' || session.mode === 'learn') throw new Error('当前会话无法排队发送消息')
+  if (command.action === 'list' || command.action === 'resume_paused') {
+    queue.reconcileTransfers(sessionId, readSessionInputFacts)
+  }
   switch (command.action) {
     case 'take_for_edit': {
       const item = queue.takeForEdit(sessionId, command.id)
@@ -1337,7 +1370,11 @@ function refreshQueuedUserMessage(sessionId: string): void {
 
 function drainInputQueue(sessionId: string, deps: SendAgentMessageDeps, explicit: boolean): boolean {
   const queue = getSessionInputQueue()
-  const head = queue.list(sessionId)[0]
+  let head = queue.list(sessionId)[0]
+  if (head?.transferToSessionId) {
+    queue.reconcileTransfers(sessionId, readSessionInputFacts)
+    head = queue.list(sessionId)[0]
+  }
   if (!head || (head.error && !explicit)) return false
   const next = queue.markSending(sessionId, head.id)
   if (!next) return false
@@ -1348,9 +1385,8 @@ function drainInputQueue(sessionId: string, deps: SendAgentMessageDeps, explicit
     try {
       queue.removeConsumed(sessionId, [next.id])
     } catch (error) {
-      console.error('[AgentTurnService] 用户消息已落盘，更新队列失败:', error)
+      console.error('[AgentTurnService] 更新已接纳的队列条目失败:', error)
     }
-    refreshQueuedUserMessage(sessionId)
   }
   const reject = (message: string) => {
     queue.revertSending(sessionId, next.id, message)
@@ -1359,12 +1395,19 @@ function drainInputQueue(sessionId: string, deps: SendAgentMessageDeps, explicit
   void sendAgentMessage({
     sessionId, content: next.content, userMessageId: next.userMessageId,
     images: next.imageRefs?.map(ref => ({ fileName: ref.fileName, mimeType: ref.mimeType, data: ref.dataUrl }))
-  }, deps, accept).then(result => {
+  }, deps, {
+    onUserMessagePersisted: () => refreshQueuedUserMessage(sessionId),
+    onQueuedInputAccepted: accept
+  }).then(result => {
     if (!result.accepted) {
       reject('queueError' in result ? result.queueError : slashRejectionText(result.rejection))
     } else {
-      accept()
-      if (result.completion) dispatchNextTurn(sessionId, deps)
+      if (accepted || readSessionInputFacts(sessionId)?.acceptedMessageIds.has(next.userMessageId)) {
+        accept()
+        dispatchNextTurn(sessionId, deps)
+      } else {
+        reject('轮次未接纳这条排队消息，请重试')
+      }
     }
   }).catch(error => {
     if (!accepted) reject(error instanceof Error ? error.message : String(error))

@@ -173,13 +173,14 @@ import {
 } from '../../../src/main/agent/turn/AgentTurnService'
 import { resetLearningHandoffsForTests } from '../../../src/main/agent/turn/LearningHandoffQueue'
 import { getSessionInputQueue } from '../../../src/main/services/SessionInputQueueHost'
+import type { SessionMessage } from '../../../src/runtime/sessions/types'
 
 function makeSession(mode: 'default' | 'pilot' = 'default') {
   return {
     id: 'sess-1',
     mode,
     workspaceRoot: '/tmp/ws',
-    messages: [],
+    messages: [] as SessionMessage[],
     schemaVersion: 2,
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -390,7 +391,20 @@ describe('空闲接力在 turn 正常收敛后才接管', () => {
       runId: 'run-agent', kind: 'agent', status: 'completed',
       sessionId: 'sess-1', workspaceId: '/tmp/ws'
     }
-    getSessionInputQueue().submit({ sessionId, content: '排队消息', submissionId: 'followup', mode: 'queue' })
+    const queued = getSessionInputQueue().submit({ sessionId, content: '排队消息', submissionId: 'followup', mode: 'queue' })
+    // Stub loop 的第二轮完成时，模拟会话收到已经归档的接收事实。
+    stubAgentLoop.sendMessage
+      .mockResolvedValueOnce({ status: 'completed' })
+      .mockImplementationOnce(async () => {
+        sessionStore.load.mockReturnValue({
+          ...makeSession(),
+          messages: [{
+            id: 'msg-queued-result', role: 'assistant', content: '已处理排队消息',
+            timestamp: Date.now(), parentId: queued.userMessageId
+          }]
+        })
+        return { status: 'completed' }
+      })
 
     await sendAgentMessage({ sessionId, content: '你好' }, deps)
     await vi.waitFor(() =>

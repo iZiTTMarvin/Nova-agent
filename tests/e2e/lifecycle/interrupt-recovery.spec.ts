@@ -415,3 +415,93 @@ test('重启按会话事实清理两个已接纳但尚未删队列的崩溃窗�
     await resumed.cleanup()
   }
 })
+
+async function crashBeforeQueuedTurn(nova: NovaHarness, withImage = false) {
+  const { currentSessionId: sessionId } = await nova.createSession('default')
+  if (!sessionId) throw new Error('session id missing')
+  if (withImage) {
+    await nova.invoke(SAVE_MODEL_CONFIG, {
+      baseUrl: nova.provider.baseUrl, apiKey: 'nova-e2e-key', modelId: 'nova-e2e-model',
+      cacheProfile: 'generic', toolDialect: 'native', supportsVision: true
+    })
+    await nova.page.reload()
+  }
+  const queuedText = '这条消息需要在重启后得到回答'
+  nova.provider.enqueue({ kind: 'hold', id: 'hold-before-queue-start', text: 'FIRST_DONE' })
+  await nova.sendPrompt('开始第一轮')
+  await nova.provider.waitForRequestCount(1)
+  if (withImage) {
+    await nova.page.locator('input[type="file"]').setInputFiles({
+      name: 'queued.png', mimeType: 'image/png',
+      buffer: await sharp({ create: { width: 1, height: 1, channels: 3, background: 'white' } }).png().toBuffer()
+    })
+    await expect(nova.page.locator('.image-preview-bar__item')).toHaveCount(1)
+  }
+  const input = nova.page.getByLabel('消息输入')
+  await input.fill(queuedText)
+  await input.press('Control+Enter')
+  await expect(nova.page.getByTestId('input-queue-queued')).toBeVisible()
+  const sessionDir = path.join(nova.profileRoot, 'userData', 'sessions', sessionId)
+  const document = JSON.parse(await readFile(path.join(sessionDir, 'input-queue.json'), 'utf8')) as {
+    items: { userMessageId: string; imageRefs?: { dataUrl: string }[] }[]
+  }
+  const userMessageId = document.items[0]!.userMessageId
+  await nova.app.evaluate((_electron, { sessionFile, userMessageId }) => {
+    const fs = process.getBuiltinModule('fs')!
+    const rename = fs.renameSync
+    fs.renameSync = (from, to) => {
+      rename(from, to)
+      if (String(to) === sessionFile && JSON.parse(fs.readFileSync(sessionFile, 'utf8')).currentLeafId === userMessageId) {
+        process.kill(process.pid, 'SIGKILL')
+      }
+    }
+  }, { sessionFile: path.join(sessionDir, 'session.json'), userMessageId })
+  const processExited = new Promise(resolve => nova.app.process().once('exit', resolve))
+  nova.provider.release('hold-before-queue-start')
+  await processExited
+  return { sessionId, sessionDir, queuedText, userMessageId, imageUrl: document.items[0]?.imageRefs?.[0]?.dataUrl }
+}
+
+test('排队消息落盘后尚未开轮即退出，重启后可发送且只投递一次', async ({ nova }, testInfo) => {
+  const { sessionId, queuedText, userMessageId } = await crashBeforeQueuedTurn(nova)
+  const requestsBeforeRestart = nova.provider.requests.length
+  const restarted = await relaunchSameProfile(testInfo, nova)
+  try {
+    await restarted.selectSession(sessionId)
+    await expect(restarted.page.getByTestId('input-queue-queued')).toContainText(queuedText)
+    expect(restarted.provider.requests).toHaveLength(requestsBeforeRestart)
+    restarted.provider.enqueue({ kind: 'text', text: 'RECOVERED_QUEUED_REPLY' })
+    await restarted.page.getByRole('button', { name: '继续发送' }).click()
+    await expect(restarted.page.getByText('RECOVERED_QUEUED_REPLY', { exact: true })).toBeVisible()
+    await expect(restarted.page.getByTestId('input-queue-queued')).toHaveCount(0)
+    const history = await restarted.invoke('load-session-messages', { sessionId, limit: 50 })
+    expect(history.messages.filter(message => message.role === 'user' && message.content === queuedText)
+      .map(message => message.id)).toEqual([userMessageId])
+    const delivered = restarted.provider.requests.slice(requestsBeforeRestart)
+      .flatMap(request => Array.isArray(request.body.messages) ? request.body.messages : [])
+      .filter(message => JSON.stringify(message).includes(queuedText))
+    expect(delivered).toHaveLength(1)
+  } finally {
+    await restarted.cleanup()
+  }
+})
+
+test('清空重启后待执行的队列时保留会话历史里的图片', async ({ nova }, testInfo) => {
+  const { sessionId, sessionDir, userMessageId, imageUrl } = await crashBeforeQueuedTurn(nova, true)
+  const imageName = imageUrl?.split('/').at(-1)
+  if (!imageName) throw new Error('缺少队列图片')
+  const imageFile = path.join(sessionDir, 'images', imageName)
+  const original = await readFile(imageFile)
+  const restarted = await relaunchSameProfile(testInfo, nova)
+  try {
+    await restarted.selectSession(sessionId)
+    await restarted.invoke('input-queue:command', { sessionId, action: 'clear' })
+    await expect(restarted.page.getByTestId('input-queue-queued')).toHaveCount(0)
+    const history = await restarted.invoke('load-session-messages', { sessionId, limit: 50 })
+    expect(history.messages.find(message => message.id === userMessageId)?.blocks)
+      .toContainEqual(expect.objectContaining({ type: 'image', dataUrl: imageUrl }))
+    expect(await readFile(imageFile)).toEqual(original)
+  } finally {
+    await restarted.cleanup()
+  }
+})

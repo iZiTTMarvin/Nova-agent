@@ -13,6 +13,8 @@ export interface PersistedInputQueueItem extends InputQueueItemView {
   readonly expectedRunId?: string
   readonly actor?: 'user' | 'parent_agent'
   readonly createdAt: number
+  /** 缺省为普通队列条目。存在时，用接收方的持久事实结算转交。 */
+  readonly transferToSessionId?: string
 }
 
 interface SessionInputQueueDocument {
@@ -22,10 +24,11 @@ interface SessionInputQueueDocument {
   readonly items: readonly PersistedInputQueueItem[]
 }
 
-type Submission = Omit<PersistedInputQueueItem, 'id' | 'userMessageId' | 'status' | 'createdAt'> & { userMessageId?: string }
+type Submission = Omit<PersistedInputQueueItem, 'id' | 'userMessageId' | 'status' | 'createdAt' | 'transferToSessionId'> & { userMessageId?: string }
 export type InputQueueFacts = {
   readonly steeringIds: ReadonlySet<string>
   readonly messageIds: ReadonlySet<string>
+  readonly acceptedMessageIds: ReadonlySet<string>
   readonly pauseReason?: InputQueuePauseReason
 }
 
@@ -51,6 +54,9 @@ function isItem(value: unknown, sessionId: string): value is PersistedInputQueue
     typeof value.userMessageId === 'string' && !!value.userMessageId &&
     typeof value.content === 'string' && typeof value.createdAt === 'number' && isInputQueueMode(value.mode) &&
     (value.status === 'pending' || value.status === 'sending') &&
+    (value.transferToSessionId === undefined || (value.mode === 'steer' && value.status === 'sending' &&
+      typeof value.transferToSessionId === 'string' && /^[A-Za-z0-9_-]+$/.test(value.transferToSessionId) &&
+      value.transferToSessionId !== sessionId)) &&
     (value.expectedRunId === undefined || typeof value.expectedRunId === 'string') &&
     (value.error === undefined || typeof value.error === 'string') &&
     (value.actor === undefined || value.actor === 'user' || value.actor === 'parent_agent') &&
@@ -160,19 +166,32 @@ export class SessionInputQueueStore {
     return projectInputQueueItem(item)
   }
 
-  transferSteering<T>(sessionId: string, id: string, deliver: (item: PersistedInputQueueItem) => T | undefined): T | undefined {
+  transferSteering<T>(
+    sessionId: string, id: string, childSessionId: string, deliver: (item: Submission) => T | undefined
+  ): T | undefined {
+    this.path(childSessionId)
+    if (childSessionId === sessionId) return
     const doc = this.read(sessionId)
     const item = doc.items.find(entry => entry.id === id && entry.mode === 'steer' && entry.status === 'pending')
     if (!item || doc.paused) return
-    const items = doc.items.filter(entry => entry !== item)
-    this.commit({ ...doc, items, paused: items.length ? doc.paused : null })
+    // 双方各自原子落盘，源条目在确认接收前须能跨重启对账。
+    this.commit({ ...doc, items: doc.items.map(entry => entry === item
+      ? { ...item, status: 'sending', transferToSessionId: childSessionId } : entry) })
     let result: T | undefined
     try {
-      result = deliver(item)
+      const { content, imageRefs, mode, submissionId, userMessageId } = item
+      result = deliver({ sessionId, content, imageRefs, mode, submissionId, userMessageId })
     } finally {
       if (result === undefined) this.commit(doc)
     }
-    if (result !== undefined) this.discardImages?.(sessionId, item.imageRefs ?? [])
+    if (result !== undefined) {
+      try {
+        this.removeConsumed(sessionId, [item.id])
+        this.discardImages?.(sessionId, item.imageRefs ?? [])
+      } catch (error) {
+        console.error('[SessionInputQueueStore] 子队列已接纳，未能清理源条目:', error)
+      }
+    }
     return result
   }
 
@@ -254,10 +273,10 @@ export class SessionInputQueueStore {
     for (const entry of readdirSync(this.sessionsDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || !/^[A-Za-z0-9_-]+$/.test(entry.name) || !existsSync(this.path(entry.name))) continue
       try {
-        const doc = this.read(entry.name)
         const facts = readFacts(entry.name)
         if (!facts) continue
-        this.reconcile(doc, facts, true)
+        this.reconcileTransfers(entry.name, readFacts)
+        this.reconcile(this.read(entry.name), facts, true)
       } catch (error) {
         console.error(`[SessionInputQueueStore] 启动对账失败 ${entry.name}:`, error)
       }
@@ -268,10 +287,43 @@ export class SessionInputQueueStore {
     this.reconcile(this.read(sessionId), facts, false)
   }
 
+  reconcileTransfers(
+    sessionId: string,
+    readFacts: (sessionId: string) => InputQueueFacts | undefined
+  ): void {
+    const doc = this.read(sessionId)
+    const delivered: PersistedInputQueueItem[] = []
+    const items = doc.items.flatMap(item => {
+      const { transferToSessionId, ...source } = item
+      if (!transferToSessionId) return [item]
+      try {
+        if (readFacts(transferToSessionId)?.steeringIds.has(item.submissionId) ||
+            this.list(transferToSessionId).some(entry => entry.submissionId === item.submissionId)) {
+          delivered.push(item)
+          return []
+        }
+        return [{ ...source, status: 'pending' as const }]
+      } catch (error) {
+        console.error('[SessionInputQueueStore] 无法对账引导转交:', error)
+        return [item]
+      }
+    })
+    if (items.length === doc.items.length && items.every((item, i) => item === doc.items[i])) return
+    this.commit({ ...doc, items, paused: items.length ? doc.paused : null })
+    for (const item of delivered) this.discardImages?.(doc.sessionId, item.imageRefs ?? [])
+  }
+
   private reconcile(doc: SessionInputQueueDocument, facts: InputQueueFacts, startup: boolean): void {
-    const items = doc.items.filter(item => !facts.steeringIds.has(item.submissionId) && !facts.messageIds.has(item.userMessageId))
-      .map(item => startup && item.status === 'sending' ? { ...item, status: 'pending' as const } : item)
-    const paused = items.length ? doc.paused ?? (startup && facts.pauseReason ? { reason: facts.pauseReason, at: Date.now() } : null) : null
+    const items = doc.items.filter(item => !facts.steeringIds.has(item.submissionId) && !facts.acceptedMessageIds.has(item.userMessageId))
+      .map(item => {
+        if (!startup || item.transferToSessionId) return item
+        if (facts.messageIds.has(item.userMessageId) && (item.mode !== 'queue' || item.status !== 'pending')) {
+          return { ...item, mode: 'queue' as const, status: 'pending' as const }
+        }
+        return item.status === 'sending' ? { ...item, status: 'pending' as const } : item
+      })
+    const pauseReason = facts.pauseReason ?? (items.some(item => facts.messageIds.has(item.userMessageId)) ? 'run_interrupted' : undefined)
+    const paused = items.length ? doc.paused ?? (startup && pauseReason ? { reason: pauseReason, at: Date.now() } : null) : null
     if (paused !== doc.paused || items.length !== doc.items.length || items.some((item, i) => item !== doc.items[i])) {
       this.commit({ ...doc, items, paused })
     }
