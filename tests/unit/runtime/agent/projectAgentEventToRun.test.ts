@@ -71,4 +71,21 @@ describe('projectAgentEventToRun 进度标签', () => {
     })
     expect(coord.getSnapshot(runId)?.progress?.label).toBe('正在思考…')
   })
+
+  it('进入重试退避时 run 转入 retrying（暂停 stall 误报），恢复后回到 running', () => {
+    project({ type: 'message_start', messageId: 'm4' })
+    expect(coord.getStallLiveness(runId)?.expectHeartbeat).toBe(true)
+
+    project({
+      type: 'recovery_state',
+      messageId: 'm4',
+      state: { kind: 'retrying', attempt: 2, maxAttempts: 10, lastError: 'http_retryable: API 错误 502: bad gateway' }
+    })
+    expect(coord.getSnapshot(runId)?.status).toBe('retrying')
+    expect(coord.getStallLiveness(runId)?.expectHeartbeat).toBe(false)
+
+    project({ type: 'recovery_state', messageId: 'm4', state: { kind: 'continuing' } })
+    expect(coord.getSnapshot(runId)?.status).toBe('running')
+    expect(coord.getStallLiveness(runId)?.expectHeartbeat).toBe(true)
+  })
 })

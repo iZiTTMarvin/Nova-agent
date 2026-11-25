@@ -1,5 +1,6 @@
 import React, { useMemo, useEffect, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { formatRetryReason } from '../../../shared/session/terminalErrorBlocks'
 import { useChatStore } from '../../stores/useChatStore'
 import './RecoveryBanner.css'
 
@@ -87,12 +88,11 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
   const recoveryBanner = useMemo(() => {
     if (!messageId || !recoveryState) return null
 
-    // 状态行只说人话：恢复提示与失败原文是给模型/诊断用的，不进用户界面
     if (recoveryState.kind === 'retrying') {
       return {
         variant: 'retrying' as const,
         title: `正在重试（${recoveryState.attempt}/${recoveryState.maxAttempts}）`,
-        detail: undefined
+        detail: formatRetryReason(recoveryState.lastError)
       }
     }
 

@@ -22,6 +22,7 @@ import { deriveTransportDurations, toTransportAttemptMetric } from './transportO
 import { metricTransportAttempt, metricUsageReport, recordMetric } from '../../shared/diagnostics/metrics'
 import { toUsageReportMetric } from './usage'
 import type { ModelClient, ChatOptions } from './ModelClient'
+import type { ModelFailure, ModelFailureKind } from './failureTypes'
 import { ThinkTagParser } from './ThinkTagParser'
 import { normalizeUsage } from './usage'
 import { applyCacheMarkers, applyToolCacheMarker, sanitizeToolMessages } from './messageFormat'
@@ -71,6 +72,120 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function toolCallProtocolError(detail: string): ChatEvent {
   const message = `模型工具调用响应格式错误：${detail}`
   return { type: 'error', error: message, failure: { kind: 'provider_protocol', retryable: false, message } }
+}
+
+type InlineErrorClassification =
+  | { kind: 'context_overflow'; rawError: string }
+  | { kind: 'error'; error: string; failure: ModelFailure }
+
+type InlineErrorSource = 'openai_error' | 'minimax_base_resp'
+
+function inlineFailure(
+  kind: ModelFailureKind,
+  retryable: boolean,
+  message: string
+): InlineErrorClassification {
+  return { kind: 'error', error: message, failure: { kind, retryable, message } }
+}
+
+/** MiniMax base_resp 使用独立业务码表；不能与 Z.AI 等 chunk.error 数字码混用。 */
+const MINIMAX_AUTH_CODES = new Set([1004, 2049, 2057])
+const MINIMAX_BILLING_CODES = new Set([1008, 2053, 2067])
+const MINIMAX_RATE_LIMIT_CODES = new Set([1002, 1041, 1045, 2045, 2046, 2047, 2056, 2062])
+const MINIMAX_TIMEOUT_CODES = new Set([1001, 2066])
+const MINIMAX_TRANSIENT_CODES = new Set([1000, 1013, 1024, 1033, 2064, 2160])
+const MINIMAX_FATAL_REQUEST_CODES = new Set([1026, 1027, 1042, 1046, 2013, 2014, 2022, 2061, 2068, 2069])
+
+function classifyMiniMaxBaseResp(numericCode: number | undefined, errMsg: string): InlineErrorClassification | null {
+  if (numericCode === undefined) return null
+  if (MINIMAX_AUTH_CODES.has(numericCode)) return inlineFailure('auth', false, errMsg)
+  if (MINIMAX_BILLING_CODES.has(numericCode)) return inlineFailure('provider_billing', false, errMsg)
+  if (MINIMAX_RATE_LIMIT_CODES.has(numericCode)) return inlineFailure('rate_limit', true, errMsg)
+  if (MINIMAX_TIMEOUT_CODES.has(numericCode)) return inlineFailure('timeout', true, errMsg)
+  if (MINIMAX_TRANSIENT_CODES.has(numericCode)) return inlineFailure('provider_unavailable', true, errMsg)
+  if (MINIMAX_FATAL_REQUEST_CODES.has(numericCode)) return inlineFailure('unknown', false, errMsg)
+  // 1039 在 MiniMax 不同接口文档中同时覆盖 token/TPM 限制，缺少进一步信号时不强行归类。
+  return null
+}
+
+/**
+ * 归一化 HTTP 200 体内嵌错误。MiniMax base_resp 与 OpenAI/Z.AI chunk.error 的
+ * 数字码属于不同厂商码表，必须先按错误载体分流，再精确匹配，避免 1002 这类撞码。
+ */
+function classifyInlineBodyError(rawError: unknown, source: InlineErrorSource): InlineErrorClassification {
+  const rec = isRecord(rawError) ? rawError : null
+  const errMsg =
+    typeof rawError === 'string'
+      ? rawError
+      : String(rec?.message ?? rec?.status_msg ?? JSON.stringify(rawError))
+  const rawCode = rec?.code ?? rec?.status_code ?? rec?.status
+  const numericCode = typeof rawCode === 'number'
+    ? rawCode
+    : typeof rawCode === 'string' && /^\d+$/.test(rawCode.trim())
+      ? Number(rawCode.trim())
+      : undefined
+  const typeText = typeof rec?.type === 'string' ? rec.type : ''
+  const codeText = rawCode !== undefined && rawCode !== null ? String(rawCode) : ''
+  const signal = `${typeText} ${codeText} ${errMsg}`
+
+  // 内嵌业务码不是 HTTP 状态码；context overflow 只按错误文本识别，不能把业务码当 HTTP 状态门控。
+  if (isContextOverflowError(400, errMsg)) {
+    return { kind: 'context_overflow', rawError: errMsg }
+  }
+
+  if (source === 'minimax_base_resp') {
+    const minimax = classifyMiniMaxBaseResp(numericCode, errMsg)
+    if (minimax) return minimax
+  }
+
+  if (
+    numericCode === 401 ||
+    numericCode === 403 ||
+    /authentication_error|invalid_api_key|unauthorized|permission_error|forbidden/i.test(signal)
+  ) {
+    return inlineFailure('auth', false, errMsg)
+  }
+  if (
+    numericCode === 402 ||
+    numericCode === 1113 ||
+    /insufficient_balance|insufficient_quota|billing|payment_required|balance.*not enough/i.test(signal)
+  ) {
+    return inlineFailure('provider_billing', false, errMsg)
+  }
+  if (
+    numericCode === 429 ||
+    numericCode === 1302 ||
+    /rate_limit|too_many_requests|throttl/i.test(signal)
+  ) {
+    return inlineFailure('rate_limit', true, errMsg)
+  }
+  if (
+    numericCode === 400 ||
+    numericCode === 404 ||
+    numericCode === 422 ||
+    numericCode === 1214 ||
+    /invalid_request|invalid_params|bad_request|invalid_argument|model_not_found|not_found_error|unprocessable/i.test(signal)
+  ) {
+    return inlineFailure('unknown', false, errMsg)
+  }
+  return inlineFailure('provider_unavailable', true, errMsg)
+}
+
+/** 尝试从 HTTP 200 非 SSE JSON 响应体中提取业务错误对象（兼容 OpenAI error 与 MiniMax base_resp）。 */
+function extractNonSseJsonError(rawText: string): { error: unknown; source: InlineErrorSource } | null {
+  const trimmed = rawText.trim()
+  if (!trimmed.startsWith('{')) return null
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (!isRecord(parsed)) return null
+    if (parsed.error) return { error: parsed.error, source: 'openai_error' }
+    if (isRecord(parsed.base_resp) && typeof parsed.base_resp.status_code === 'number' && parsed.base_resp.status_code !== 0) {
+      return { error: parsed.base_resp, source: 'minimax_base_resp' }
+    }
+  } catch {
+    return null
+  }
+  return null
 }
 
 export class OpenAICompatibleModelClient implements ModelClient {
@@ -508,6 +623,9 @@ export class OpenAICompatibleModelClient implements ModelClient {
     })
     const decoder = new TextDecoder()
     let buffer = ''
+    let sawAnySseData = false
+    let nonSsePreview = ''
+    const MAX_NON_SSE_PREVIEW_CHARS = 4096
 
     try {
       while (true) {
@@ -535,19 +653,31 @@ export class OpenAICompatibleModelClient implements ModelClient {
           const trimmed = line.trim()
           if (!trimmed) continue
           if (trimmed === 'data: [DONE]') {
+            sawAnySseData = true
             sawDone = true
             bodyReader.markSemanticEvent()
             continue
           }
-          if (!trimmed.startsWith('data: ')) continue
+          if (!trimmed.startsWith('data: ')) {
+            if (!sawAnySseData && nonSsePreview.length < MAX_NON_SSE_PREVIEW_CHARS) {
+              nonSsePreview += `${trimmed}\n`
+            }
+            continue
+          }
+          sawAnySseData = true
 
           try {
             const chunk = JSON.parse(trimmed.slice(6))
             const choice = chunk.choices?.[0]
             const delta = choice?.delta
+            const hasBaseRespError =
+              isRecord(chunk.base_resp) &&
+              typeof chunk.base_resp.status_code === 'number' &&
+              chunk.base_resp.status_code !== 0
             // 只允许模型可观察的实际进展续期；usage/role/ping 等元数据不算。
             if (
               chunk.error ||
+              hasBaseRespError ||
               choice?.finish_reason ||
               delta?.content ||
               delta?.reasoning_content ||
@@ -557,17 +687,19 @@ export class OpenAICompatibleModelClient implements ModelClient {
               bodyReader.markSemanticEvent()
             }
 
-            // SSE chunk.error：无 choice 时也必须产出明确 error，不能只 mark 后跳过。
-            // 产出的 error 携带结构化 failure（provider 中段错误默认按可重试瞬态处理，
-            // 由 hasNoObservableOutput 门闩决定是否真的重试）。
-            if (chunk.error && !choice) {
-              const errMsg =
-                typeof chunk.error === 'string'
-                  ? chunk.error
-                  : String(chunk.error?.message ?? JSON.stringify(chunk.error))
-              const failure = { kind: 'provider_unavailable', retryable: true, message: errMsg } as const
-              yield { type: 'error', error: errMsg, failure }
-              continue
+            // SSE 内嵌错误（OpenAI error / MiniMax base_resp）：按真实错误语义分类，
+            // 明确的参数/鉴权/计费错误立即终止，不再按瞬态错误重试 10 次。
+            if ((chunk.error || hasBaseRespError) && !choice) {
+              const classified = hasBaseRespError
+                ? classifyInlineBodyError(chunk.base_resp, 'minimax_base_resp')
+                : classifyInlineBodyError(chunk.error, 'openai_error')
+              if (classified.kind === 'context_overflow') {
+                yield { type: 'context_overflow', rawError: classified.rawError }
+                return
+              }
+              yield { type: 'error', error: classified.error, failure: classified.failure }
+              // 体内嵌业务错误已经是本次 attempt 的终态；继续读到 EOF 只会再制造一次断流错误。
+              return
             }
 
             // 末尾 usage chunk：无 choices 但有 usage 字段
@@ -683,6 +815,19 @@ export class OpenAICompatibleModelClient implements ModelClient {
     if (options?.abortSignal?.aborted) {
       yield { type: 'cancelled' }
       return
+    }
+    if (!sawAnySseData) {
+      const trailing = `${nonSsePreview}${buffer}`.trim()
+      const inlineError = extractNonSseJsonError(trailing)
+      if (inlineError) {
+        const classified = classifyInlineBodyError(inlineError.error, inlineError.source)
+        if (classified.kind === 'context_overflow') {
+          yield { type: 'context_overflow', rawError: classified.rawError }
+        } else {
+          yield { type: 'error', error: classified.error, failure: classified.failure }
+        }
+        return
+      }
     }
     if ((!finishReason && !sawDone) || (pendingToolCalls.size > 0 && !finishReason)) {
       yield transportErrorEvent(new Error('network_reset: SSE ended before model completion'))

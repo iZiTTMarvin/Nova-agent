@@ -223,6 +223,9 @@ export function classifyThrownError(err: unknown): TransportErrorClass {
   if ((err as Error)?.name === 'AbortError') {
     return 'cancelled'
   }
+  if (/ERR_INVALID_URL|Invalid URL|Failed to parse URL|Invalid character in header|ERR_INVALID_CHAR|ByteString/i.test(haystack)) {
+    return 'http_fatal'
+  }
   if (/UND_ERR_CONNECT_TIMEOUT|CONNECT_TIMEOUT/i.test(haystack)) return 'timeout_connect'
   if (/UND_ERR_HEADERS_TIMEOUT/i.test(haystack)) return 'timeout_first_byte'
   // Chromium 网络栈（Electron net.fetch）以 net::ERR_* 报错
@@ -613,6 +616,9 @@ export function thrownToFailure(
   message: string,
   opts?: { headersReceived?: boolean }
 ): ModelFailure {
+  if (cls === 'http_fatal') {
+    return { kind: 'unknown', retryable: false, message }
+  }
   // cancelled 不应进入失败路径（调用方已先行返回 cancelled 事件）
   const kind = thrownFailureKind(cls)
   const headersReceived = opts?.headersReceived ?? true

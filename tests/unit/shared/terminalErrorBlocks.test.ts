@@ -8,6 +8,7 @@ import {
   REMOTE_RESULT_UNKNOWN_NOTICE,
   formatTerminalErrorNotice,
   formatTerminalErrorMessage,
+  formatRetryReason,
   appendTerminalErrorToBlocks,
   extractTerminalErrorNotice,
   isTerminalErrorNoticeText,
@@ -155,6 +156,17 @@ describe('ModelFailure 前缀协议', () => {
     // 旧前缀家族仍按原有翻译，不被新协议破坏
     expect(formatTerminalErrorMessage('ContextRecoveryFailed: authority-expired'))
       .toBe('本轮执行已被新的请求接管，历史保持不变。')
+  })
+
+  it('formatRetryReason 提取可读重试原因并脱敏凭据', () => {
+    expect(formatRetryReason('http_retryable: API 错误 429: {"error":{"message":"rate limit exceeded"}}'))
+      .toBe('触发限流（HTTP 429）：rate limit exceeded')
+    expect(formatRetryReason('http_retryable: API 错误 502: {"base_resp":{"status_msg":"upstream overloaded"}}'))
+      .toBe('服务商返回 HTTP 502：upstream overloaded')
+    expect(formatRetryReason('network_reset: net::ERR_CONNECTION_RESET'))
+      .toBe('网络连接失败（net::ERR_CONNECTION_RESET）')
+    expect(formatRetryReason('network_reset: Bearer sk-secret12345678 failed'))
+      .not.toContain('sk-secret12345678')
   })
 
   it('带前缀错误进 blocks 时用户看到的是人话，不是协议前缀', () => {

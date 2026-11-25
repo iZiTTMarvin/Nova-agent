@@ -90,6 +90,13 @@ export function sanitizeToolMessages(messages: ChatMessage[]): ChatMessage[] {
       continue
     }
 
+    if (m.role === 'assistant' && m.reasoningContent === undefined) {
+      const hasImage = Array.isArray(m.content) && m.content.some(block => block.type === 'image_url')
+      if (!hasImage && extractTextFromContent(m.content).trim().length === 0) {
+        continue
+      }
+    }
+
     result.push(m)
   }
 

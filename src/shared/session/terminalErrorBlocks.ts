@@ -92,6 +92,67 @@ export function formatTerminalErrorNotice(error: string): string {
   return `${TERMINAL_ERROR_NOTICE_PREFIX}${formatTerminalErrorMessage(error)}`
 }
 
+function extractInlineErrorSummary(raw: string): string | null {
+  const start = raw.indexOf('{')
+  if (start === -1) return null
+  try {
+    const parsed: unknown = JSON.parse(raw.slice(start))
+    if (!parsed || typeof parsed !== 'object') return null
+    const rec = parsed as Record<string, unknown>
+    const err = rec.error && typeof rec.error === 'object' ? rec.error as Record<string, unknown> : null
+    const baseResp = rec.base_resp && typeof rec.base_resp === 'object' ? rec.base_resp as Record<string, unknown> : null
+    const msg =
+      (typeof err?.message === 'string' && err.message.trim()) ||
+      (typeof baseResp?.status_msg === 'string' && baseResp.status_msg.trim()) ||
+      (typeof rec.message === 'string' && rec.message.trim()) ||
+      ''
+    return msg || null
+  } catch {
+    return null
+  }
+}
+
+/** 将重试阶段的原始错误压缩为单行可读原因，供界面状态行展示且不暴露凭据。 */
+export function formatRetryReason(error: string): string | undefined {
+  const cleaned = error
+    .replace(/^(?:http_retryable|http_fatal|network_reset|timeout_connect|timeout_first_byte|timeout_idle|timeout_total):\s*/i, '')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer ***')
+    .replace(/sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}/g, '***')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return undefined
+
+  const httpMatch = /API\s*错误\s*(\d{3})\s*[:：]\s*(.*)$/.exec(cleaned)
+  if (httpMatch) {
+    const status = Number(httpMatch[1])
+    const body = httpMatch[2]?.trim() ?? ''
+    const summary = extractInlineErrorSummary(body) ?? (body && !body.startsWith('<') ? body : '')
+    const brief = summary.length > 80 ? `${summary.slice(0, 80)}…` : summary
+    if (status === 429) {
+      return brief ? `触发限流（HTTP 429）：${brief}` : '触发服务商限流（HTTP 429）'
+    }
+    return brief ? `服务商返回 HTTP ${status}：${brief}` : `服务商返回 HTTP ${status}`
+  }
+
+  if (/timeout_connect|建连超时|CONNECT_TIMEOUT/i.test(error)) {
+    return '连接服务商超时'
+  }
+  if (/timeout_first_byte|timeout_idle|timeout_total|超时/i.test(error)) {
+    return '等待服务商响应超时'
+  }
+
+  const netCode = /(net::ERR_[A-Z0-9_]+|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE)/i.exec(cleaned)
+  if (netCode) {
+    return `网络连接失败（${netCode[1]}）`
+  }
+
+  if (/SSE ended before model completion/i.test(cleaned)) {
+    return '服务端流提前中断'
+  }
+
+  return cleaned.length > 100 ? `${cleaned.slice(0, 100)}…` : cleaned
+}
+
 /** 可被本函数处理的最小 block 形状（兼容 MessageBlock / RendererMessageBlock） */
 export type TerminalErrorBlockLike = {
   type: string

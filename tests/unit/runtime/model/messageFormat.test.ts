@@ -232,6 +232,22 @@ describe('messageFormat 缓存标记适配器', () => {
       expect(result).toEqual([])
     })
 
+    it('丢弃无工具调用且无正文和思考内容的空 assistant 消息，保留含思考或工具调用的项', () => {
+      const messages: ChatMessage[] = [
+        { role: 'user', content: 'q' },
+        { role: 'assistant', content: '' },
+        { role: 'assistant', content: '   ' },
+        { role: 'assistant', content: '', reasoningContent: '思考片段' },
+        { role: 'user', content: '<turn_aborted>continue</turn_aborted>' }
+      ]
+      const result = sanitizeToolMessages(messages)
+      expect(result).toEqual([
+        { role: 'user', content: 'q' },
+        { role: 'assistant', content: '', reasoningContent: '思考片段' },
+        { role: 'user', content: '<turn_aborted>continue</turn_aborted>' }
+      ])
+    })
+
     it('不修改原数组', () => {
       const messages: ChatMessage[] = [
         { role: 'tool', content: 'orphan', toolCallId: 'x' }

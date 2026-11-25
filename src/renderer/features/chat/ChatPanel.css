@@ -749,10 +749,19 @@ html[data-pane-dragging='true'] .chat-workspace :is(
    此处不再有 .astryx-* 几何覆盖 */
 
 /* ── 用户消息编辑重发 ────────────────────────────────────── */
+.chat-msg--user.chat-msg--editing {
+  width: min(100%, 640px);
+  min-width: min(100%, 360px);
+}
+
+.chat-msg--user.chat-msg--editing > div {
+  width: 100%;
+}
+
 .chat-msg__edit {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
 }
 
@@ -761,7 +770,13 @@ html[data-pane-dragging='true'] .chat-workspace :is(
 }
 
 .chat-msg__edit-input textarea {
-  resize: vertical;
+  width: 100%;
+  min-height: 72px;
+  max-height: 320px;
+  font-size: 0.92rem;
+  line-height: 1.55;
+  resize: none;
+  overflow-y: auto;
 }
 
 .chat-msg__edit-actions {

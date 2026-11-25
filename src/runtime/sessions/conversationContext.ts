@@ -148,10 +148,17 @@ export function sliceMessagesFromOrigin(
 
 function projectAssistantFlattened(msg: SessionMessage): ChatMessage[] {
   const origin = archiveOrigin(msg.id, 0)
+  const sanitized = sanitizeAssistantContent(msg.content as string | ContentBlock[])
+  const hasToolCalls = Boolean(msg.toolCalls && msg.toolCalls.length > 0)
+  const hasImage = Array.isArray(sanitized) && sanitized.some(block => block.type === 'image_url')
+  if (!hasToolCalls && !hasImage && extractTextFromContent(sanitized).trim().length === 0) {
+    return []
+  }
+
   const out: ChatMessage[] = []
   const assistantMsg: ChatMessage = {
     role: 'assistant',
-    content: sanitizeAssistantContent(msg.content as string | ContentBlock[]),
+    content: sanitized,
     origin
   }
 

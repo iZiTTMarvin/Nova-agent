@@ -859,4 +859,30 @@ describe('task_wait 消费事实持久化', () => {
     expect(block.status).toBe('success')
     expect(block.subagentNotificationIds).toBeUndefined()
   })
+
+  it('原地续跑尚未产出实质内容就被取消时，不往会话追加空壳中断消息', () => {
+    const { session, run, runStore, ctx } = setup()
+    sessionStore.appendMessageFast(session.id, { id: 'u1', role: 'user', content: '了解项目', timestamp: 1 })
+    sessionStore.appendMessageFast(session.id, { id: 'a-stopped', role: 'assistant', content: '', interrupted: true, timestamp: 2 })
+    const resumeCtx: MessageContext = { ...ctx, continuationParentId: 'a-stopped' }
+
+    accumulateStreamEvent(session.id, { type: 'message_start', messageId: 'a-resume' }, resumeCtx)
+    persistRuntimeInputFact({
+      messageId: 'a-resume',
+      input: {
+        type: 'runtime_input',
+        version: 2,
+        inputKind: 'turn_aborted',
+        entryId: 'turn_aborted:prev',
+        content: '<turn_aborted>用户停止</turn_aborted>',
+        afterStep: -1,
+        order: 0
+      }
+    }, resumeCtx)
+    markActiveStreamsCancelled(run.runId)
+    accumulateStreamEvent(session.id, { type: 'message_end', messageId: 'a-resume', interrupted: true }, resumeCtx)
+
+    expect(sessionStore.loadActivePath(session.id)!.messages.map(m => m.id)).toEqual(['u1', 'a-stopped'])
+    expect(runStore.loadSnapshot(run.runId)!.turnDraft).toBeNull()
+  })
 })

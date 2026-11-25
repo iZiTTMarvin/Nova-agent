@@ -8,6 +8,8 @@ import { retainCommittedBlocksForRetry } from '../../../shared/session/retainCom
 import { getSessionStore } from '../../services/SessionStoreHost'
 import { getRunCoordinator } from '../../services/RunCoordinatorHost'
 import { settleSubagentToolCall } from '../../../runtime/subagents/toolSettlement'
+import { hasSubstantiveContinuationOutput } from '../../../runtime/sessions/turnDraftRecovery'
+import { redactSecrets } from '../../diagnostics/redact'
 import type { MessageContext, StreamAccumulator } from './types'
 import { sanitizeToolInput } from '../../../shared/tool-input-sanitizer'
 
@@ -244,7 +246,8 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
         executionGeneration: ctx.executionGeneration ?? 0,
         sessionId,
         messageId: event.messageId,
-        turnStartedAt: snapStarted ?? Date.now()
+        turnStartedAt: snapStarted ?? Date.now(),
+        ...(ctx.continuationParentId ? { continuationParentId: ctx.continuationParentId } : {})
       })
       if (ctx.continuationParentId) {
         persistTurnDraft(ctx.runId, event.messageId, [], false, ctx.executionGeneration, undefined, ctx.continuationParentId)
@@ -347,6 +350,13 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
           ? dropPermissionDeniedResidualBlocks(stream.blocks)
           : stream.blocks
 
+        // 原地续跑在产生任何实质内容前即被中断：不追加新的空壳助手消息，保留原中断锚点。
+        const continuationParentId = stream.continuationParentId ?? ctx.continuationParentId
+        if (event.interrupted && continuationParentId && !hasSubstantiveContinuationOutput(blocks)) {
+          clearTurnDraftAfterFinalize(ctx.runId)
+          break
+        }
+
         // 所有权转移协议：
         // turnDraft(active) → SessionStore 幂等追加成功 → message_finalized → clear turnDraft
         // 不得在 SessionStore 成功前标 finalized / clear
@@ -421,6 +431,10 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
       break
     }
     case 'attempt_failed': {
+      console.warn(
+        `[agent:retry] session=${sessionId} message=${event.messageId} attempt=${event.attemptId} ` +
+          `error=${redactSecrets(event.error).slice(0, 300)}`
+      )
       // 失败 attempt：只丢掉本 attempt 末尾未完成输出，保留已完成的 tool 轮次
       const stream = resolveStreamForEvent(event.messageId, ctx)
       if (stream) {
@@ -655,7 +669,7 @@ function persistTurnDraft(
   return coord.upsertTurnDraft(runId, {
     messageId,
     blocks,
-    continuationParentId,
+    continuationParentId: continuationParentId ?? activeStreams.get(messageId)?.continuationParentId,
     userDelivery: userDelivery ?? activeStreams.get(messageId)?.userDelivery,
     finalized
   })

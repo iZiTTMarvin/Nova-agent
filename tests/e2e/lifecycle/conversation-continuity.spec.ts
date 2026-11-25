@@ -42,6 +42,9 @@ test('拒绝编辑重发保留原分支、文件和编辑内容，改好后可�
   await nova.page.getByRole('article', { name: 'Message from user' }).hover()
   await editButton.press('Enter')
   const editor = nova.page.getByLabel('编辑消息', { exact: true })
+  const editorBox = await editor.boundingBox()
+  expect(editorBox?.width ?? 0).toBeGreaterThanOrEqual(300)
+  expect(editorBox?.height ?? 0).toBeGreaterThanOrEqual(70)
   const invalid = '/invalid-edit-command'
   await editor.fill(invalid)
   await nova.page.getByRole('button', { name: '重发', exact: true }).press('Enter')

@@ -85,7 +85,28 @@ export function projectAgentEventToRun(
     case 'ask_question_request':
       writerLeaseRegistry.release(resourceOwnerRunId)
       break
+    case 'recovery_state': {
+      const current = runCoordinator.getSnapshot(runId)
+      if (event.state.kind === 'retrying') {
+        const attemptInfo = {
+          attemptId: `${runId}:retry:${event.state.attempt}`,
+          providerAttempt: event.state.attempt,
+          totalAttempts: event.state.attempt
+        }
+        if (current?.status === 'running') {
+          runCoordinator.markRetrying(runId, attemptInfo)
+        } else if (current?.status === 'retrying') {
+          runCoordinator.setCurrentAttempt(runId, attemptInfo)
+        }
+      } else if (event.state.kind === 'continuing' && current?.status === 'retrying') {
+        runCoordinator.markRunning(runId, event.messageId)
+      }
+      break
+    }
     case 'message_end':
+      if (!event.interrupted && runCoordinator.getSnapshot(runId)?.status === 'retrying') {
+        runCoordinator.markRunning(runId, event.messageId)
+      }
       runCoordinator.heartbeat(runId, {
         label: event.interrupted ? 'interrupted' : '完成一轮回复'
       })

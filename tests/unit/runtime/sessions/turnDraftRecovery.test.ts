@@ -225,6 +225,37 @@ describe('中断草稿归档', () => {
     expect(next.getSnapshot(run.runId)?.turnDraft).toBeNull()
     expect(warnings.length).toBeGreaterThan(0)
   })
+
+  it('原地续跑草稿仅含恢复标记而无实质输出时只清草稿，不堆叠空壳中断助手消息', () => {
+    const store = new SessionStore(root)
+    const session = store.create(root)
+    store.appendMessageFast(session.id, { id: 'user', role: 'user', content: '提问', timestamp: 1 })
+    store.appendMessageFast(session.id, { id: 'stopped-1', role: 'assistant', content: '', interrupted: true, timestamp: 2 })
+    const runStore = new RunStore({ runsRoot: join(root, 'runs') })
+    const coordinator = new RunCoordinator({ store: runStore })
+    const run = coordinator.startRun({ kind: 'agent', sessionId: session.id, workspaceId: root })
+    coordinator.markRunning(run.runId, 'resume-empty')
+    coordinator.upsertTurnDraft(run.runId, {
+      messageId: 'resume-empty',
+      continuationParentId: 'stopped-1',
+      blocks: [
+        {
+          type: 'runtime_input',
+          version: 2,
+          inputKind: 'turn_aborted',
+          entryId: 'turn_aborted:r1',
+          content: '<turn_aborted>stopped</turn_aborted>',
+          afterStep: -1,
+          order: 0
+        }
+      ]
+    })
+    const next = new RunCoordinator({ store: runStore })
+    next.reconcileOnStartup()
+    recoverSessionTurnDrafts(session.id, store, next)
+    expect(store.loadActivePath(session.id)?.messages.map(m => m.id)).toEqual(['user', 'stopped-1'])
+    expect(next.getSnapshot(run.runId)?.turnDraft).toBeNull()
+  })
 })
 
 function makeSettle(store: SessionStore, coordinator: RunCoordinator) {

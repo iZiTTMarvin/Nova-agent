@@ -2,6 +2,24 @@ import type { RunCoordinator } from '../run/RunCoordinator'
 import type { SessionStore } from './SessionStore'
 import { MESSAGE_SCHEMA_VERSION_BLOCKS_SOURCE } from './messageProjection'
 import { isTerminalRunStatus, type RunSnapshot } from '../../shared/run/types'
+import type { MessageBlock } from '../../shared/session/types'
+
+/**
+ * 续跑轮次是否已产生除恢复标记之外的实质内容。
+ * 仅有 turn_aborted / interrupted_subagents 时说明续跑尚未拿到任何模型输出或新事实，
+ * 再次中断不应追加空壳助手消息，避免堆叠重复中断行与污染对话历史。
+ */
+export function hasSubstantiveContinuationOutput(blocks: readonly MessageBlock[]): boolean {
+  return blocks.some(block => {
+    if (block.type === 'text' || block.type === 'thinking') {
+      return block.content.trim().length > 0
+    }
+    if (block.type === 'runtime_input') {
+      return block.inputKind !== 'turn_aborted' && block.inputKind !== 'interrupted_subagents'
+    }
+    return true
+  })
+}
 
 /** 结算接口的输入类型（由 sessions 端口层定义，不依赖 subagents）。 */
 export interface InterruptedToolSettlementInput {
@@ -67,6 +85,10 @@ export function recoverSessionTurnDrafts(
         return { ...block, status: 'error' as const, result: '工具执行被中断' }
       }
     })
+    if (draft.continuationParentId !== undefined && !hasSubstantiveContinuationOutput(settledBlocks)) {
+      coordinator.clearTurnDraft(snapshot.runId)
+      continue
+    }
     store.recoverAssistantMessage(sessionId, {
       id: draft.messageId,
       role: 'assistant',

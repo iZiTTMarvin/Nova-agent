@@ -23,6 +23,8 @@ export interface StreamAccumulator {
   turnStartedAt?: number
   /** 当前未封存思考块的开始时刻；封存时写入 durationMs */
   thinkingStartedAt?: number
+  /** 原地续跑锚定的上一条消息 id */
+  continuationParentId?: string
 }
 
 /**

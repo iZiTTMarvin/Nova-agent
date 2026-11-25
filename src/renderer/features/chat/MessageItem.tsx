@@ -7,7 +7,7 @@ import { useRunStore } from '../../stores/useRunStore'
  * - 只有 _revision 变化的当前流式消息才真正重渲染
  * - 历史消息在 React.memo(areEqual) 中直接跳过 reconciliation
  */
-import React, { useCallback, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat'
 import { IconButton } from '@astryxdesign/core/IconButton'
@@ -227,6 +227,25 @@ function MessageItemInner({
   // 用户消息编辑态（编辑重发）：本地受控，确认后调用 onEditResend 走分叉重发
   const [isEditing, setIsEditing] = useState(false)
   const [editText, setEditText] = useState('')
+  const editBoxRef = useRef<HTMLDivElement>(null)
+
+  // 按实际换行后的 scrollHeight 自动撑高，避免无换行中文长句被 rows=2 压成窄缝
+  useLayoutEffect(() => {
+    if (!isEditing) return
+    const textarea = editBoxRef.current?.querySelector('textarea')
+    if (!textarea) return
+    textarea.style.height = 'auto'
+    const nextHeight = Math.min(320, Math.max(72, textarea.scrollHeight))
+    textarea.style.height = `${nextHeight}px`
+  }, [isEditing, editText])
+
+  useLayoutEffect(() => {
+    if (!isEditing) return
+    const textarea = editBoxRef.current?.querySelector('textarea')
+    if (!textarea) return
+    const end = textarea.value.length
+    textarea.setSelectionRange(end, end)
+  }, [isEditing])
 
   const branchForkInProgress = useChatStore(state => state.branchForkInProgress)
 
@@ -516,15 +535,16 @@ function MessageItemInner({
               </>
             )}
             {isUser && isEditing && (
-              <div className="chat-msg__edit">
+              <div ref={editBoxRef} className="chat-msg__edit">
                 <TextArea
                   label="编辑消息"
                   isLabelHidden
                   className="chat-msg__edit-input"
+                  width="100%"
                   value={editText}
                   onChange={value => setEditText(value)}
                   hasAutoFocus
-                  rows={Math.min(10, Math.max(2, editText.split('\n').length))}
+                  rows={3}
                   onKeyDown={e => {
                     // Esc 取消；Ctrl/⌘+Enter 确认重发
                     if (e.key === 'Escape') {
@@ -618,7 +638,8 @@ function MessageItemInner({
       {isUser ? (
         <ChatMessageBubble
           variant="filled"
-          className="chat-msg chat-msg--user"
+          className={isEditing ? 'chat-msg chat-msg--user chat-msg--editing' : 'chat-msg chat-msg--user'}
+          style={isEditing ? { width: 'min(100%, 640px)', maxWidth: 'min(92%, 640px)' } : undefined}
           metadata={messageFooter}
         >
           {messageContent}

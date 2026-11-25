@@ -276,4 +276,186 @@ describe('ModelTransport 故障注入', () => {
     expect(cancelledEvent.value.type).toBe('cancelled')
     expect(cancelled).toBe(true)
   })
+
+  it('HTTP 200 SSE 内嵌 400/参数错误不再按瞬态错误盲目重试', async () => {
+    const encoder = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const chunk = JSON.stringify({
+          error: { type: 'invalid_request_error', code: 400, message: 'messages[2].content cannot be empty' }
+        })
+        controller.enqueue(encoder.encode(`data: ${chunk}\n\n`))
+        controller.close()
+      }
+    })
+    vi.stubGlobal('fetch', async () =>
+      new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    )
+
+    const client = new OpenAICompatibleModelClient(config)
+    const events = await collectWithDeadline(client, 2_000)
+    const errEvent = events.find(e => e.type === 'error') as Extract<ChatEvent, { type: 'error' }> | undefined
+    expect(errEvent).toBeDefined()
+    expect(errEvent!.error).toContain('cannot be empty')
+    expect(errEvent!.failure?.retryable).toBe(false)
+  })
+
+  it('HTTP 200 非 SSE JSON 错误体（如 MiniMax base_resp）直接暴露原错误且不重试', async () => {
+    const encoder = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(JSON.stringify({ base_resp: { status_code: 2013, status_msg: 'invalid params, empty content' } }))
+        )
+        controller.close()
+      }
+    })
+    vi.stubGlobal('fetch', async () =>
+      new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } })
+    )
+
+    const client = new OpenAICompatibleModelClient(config)
+    const events = await collectWithDeadline(client, 2_000)
+    const errEvent = events.find(e => e.type === 'error') as Extract<ChatEvent, { type: 'error' }> | undefined
+    expect(errEvent).toBeDefined()
+    expect(errEvent!.error).toContain('invalid params')
+    expect(errEvent!.failure?.retryable).toBe(false)
+  })
+
+  it('本地非法 URL/Header 异常立即终止，不伪装成可重试网络重置', async () => {
+    vi.stubGlobal('fetch', async () => {
+      throw new TypeError('Failed to execute fetch: Invalid character in header content')
+    })
+
+    const client = new OpenAICompatibleModelClient(config)
+    const events = await collectWithDeadline(client, 2_000)
+    const errEvent = events.find(e => e.type === 'error') as Extract<ChatEvent, { type: 'error' }> | undefined
+    expect(errEvent).toBeDefined()
+    expect(errEvent!.failure?.retryable).toBe(false)
+  })
+
+  it('MiniMax base_resp 1002 按限流自动重试，1004/2049 才按鉴权终止', async () => {
+    const encoder = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const chunk = JSON.stringify({ base_resp: { status_code: 1002, status_msg: 'rate limit' } })
+        controller.enqueue(encoder.encode(`data: ${chunk}\n\n`))
+        controller.close()
+      }
+    })
+    vi.stubGlobal('fetch', async () =>
+      new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    )
+
+    const client = new OpenAICompatibleModelClient(config)
+    const events = await collectWithDeadline(client, 2_000)
+    const errEvent = events.find(e => e.type === 'error') as Extract<ChatEvent, { type: 'error' }> | undefined
+    expect(errEvent).toBeDefined()
+    expect(errEvent!.failure?.kind).toBe('rate_limit')
+    expect(errEvent!.failure?.retryable).toBe(true)
+  })
+
+  it.each([
+    [1004, 'not authorized'],
+    [2049, 'invalid API Key']
+  ])('MiniMax base_resp %i 按鉴权失败终止', async (statusCode, statusMsg) => {
+    const encoder = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const chunk = JSON.stringify({ base_resp: { status_code: statusCode, status_msg: statusMsg } })
+        controller.enqueue(encoder.encode(`data: ${chunk}\n\n`))
+        controller.close()
+      }
+    })
+    vi.stubGlobal('fetch', async () =>
+      new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    )
+
+    const client = new OpenAICompatibleModelClient(config)
+    const events = await collectWithDeadline(client, 2_000)
+    const errEvent = events.find(e => e.type === 'error') as Extract<ChatEvent, { type: 'error' }> | undefined
+    expect(errEvent).toBeDefined()
+    expect(errEvent!.failure?.kind).toBe('auth')
+    expect(errEvent!.failure?.retryable).toBe(false)
+  })
+
+  it.each([
+    [1113, 'Insufficient balance or no resource package', 'provider_billing', false],
+    [1302, 'Rate limit reached for requests', 'rate_limit', true],
+    [1214, 'Parameter temperature is invalid', 'unknown', false]
+  ] as const)('Z.AI chunk.error 业务码 %i 保持既有分类', async (code, message, kind, retryable) => {
+    const encoder = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const chunk = JSON.stringify({ error: { code: String(code), message } })
+        controller.enqueue(encoder.encode(`data: ${chunk}\n\n`))
+        controller.close()
+      }
+    })
+    vi.stubGlobal('fetch', async () =>
+      new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    )
+
+    const client = new OpenAICompatibleModelClient(config)
+    const events = await collectWithDeadline(client, 2_000)
+    const errEvent = events.find(e => e.type === 'error') as Extract<ChatEvent, { type: 'error' }> | undefined
+    expect(errEvent).toBeDefined()
+    expect(errEvent!.failure?.kind).toBe(kind)
+    expect(errEvent!.failure?.retryable).toBe(retryable)
+  })
+
+  it('MiniMax base_resp 精确匹配业务码，21002 不命中 1002 的鉴权语义', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(JSON.stringify({ base_resp: { status_code: 21002, status_msg: 'vendor specific upstream failure' } }))
+        )
+        controller.close()
+      }
+    })
+    vi.stubGlobal('fetch', async () =>
+      new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } })
+    )
+
+    const client = new OpenAICompatibleModelClient(config)
+    const events = await collectWithDeadline(client, 2_000)
+    const errEvent = events.find(e => e.type === 'error') as Extract<ChatEvent, { type: 'error' }> | undefined
+    expect(errEvent).toBeDefined()
+    expect(errEvent!.failure?.kind).toBe('provider_unavailable')
+    expect(errEvent!.failure?.retryable).toBe(true)
+  })
+
+  it('HTTP 200 SSE 内嵌错误是单个终态事件，不追加 EOF 网络重置', async () => {
+    const encoder = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const chunk = JSON.stringify({
+          error: { type: 'rate_limit_error', code: 429, message: 'too many requests' }
+        })
+        controller.enqueue(encoder.encode(`data: ${chunk}\n\n`))
+        controller.close()
+      }
+    })
+    vi.stubGlobal('fetch', async () =>
+      new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    )
+
+    const client = new OpenAICompatibleModelClient(config)
+    const iterator = client.chat(
+      [{ role: 'user', content: 'hello' }],
+      undefined,
+      { transportTimeouts: FAST }
+    )[Symbol.asyncIterator]()
+    const events: ChatEvent[] = []
+    while (true) {
+      const next = await iterator.next()
+      if (next.done) break
+      events.push(next.value)
+    }
+
+    const errors = events.filter(e => e.type === 'error') as Extract<ChatEvent, { type: 'error' }>[]
+    expect(errors).toHaveLength(1)
+    expect(errors[0].failure?.kind).toBe('rate_limit')
+    expect(errors[0].error).not.toMatch(/SSE ended before model completion/)
+  })
 })
