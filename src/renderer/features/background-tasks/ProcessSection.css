@@ -1,0 +1,145 @@
+.process-symbol {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.process-symbol--running {
+  color: var(--color-brand);
+  animation: process-spin 1s linear infinite;
+}
+
+@keyframes process-spin {
+  to { transform: rotate(360deg); }
+}
+
+.process-symbol--success { color: var(--color-success); }
+.process-symbol--error { color: var(--accent-error); }
+
+.process-symbol--stopped {
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .process-symbol--running { animation: none; }
+}
+
+.process-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  border-radius: 6px;
+  transition: background-color 140ms;
+}
+
+.process-row:hover {
+  background: var(--surface-hover);
+}
+
+.process-row__main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  min-width: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.process-row__command {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.process-row__duration {
+  flex-shrink: 0;
+  min-width: 34px;
+  text-align: right;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  transition: opacity 0.12s ease;
+}
+
+/* 停止按钮绝对定位盖在用时位置：不透明底色防压字，悬停/键盘焦点淡入，不引起布局位移 */
+.process-row__stop {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: var(--surface-muted);
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+.process-row:hover .process-row__stop,
+.process-row:focus-within .process-row__stop {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.process-row[data-running="true"]:hover .process-row__duration,
+.process-row[data-running="true"]:focus-within .process-row__duration,
+.process-row[data-confirming="true"] .process-row__duration {
+  opacity: 0;
+}
+
+.process-row__stop:hover { color: var(--text-primary); }
+
+.process-row__stop--confirm,
+.process-row__stop--confirm:hover {
+  color: var(--accent-error);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.process-row__stop:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.process-row__error {
+  margin: 2px 6px 4px;
+  color: var(--accent-error);
+  font-size: 11.5px;
+}
+
+.process-section__more {
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.process-section__more:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}

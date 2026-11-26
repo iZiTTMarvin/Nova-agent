@@ -16,10 +16,17 @@ test('会话状态浮层：右上角玻璃卡片、双主题、平滑避让释�
     return document.querySelector('.chat-workspace')!.getBoundingClientRect().right - chat.right
   })).toBeLessThan(2)
 
-  // 空会话点顶栏图标直接弹出浮层卡片，不挤出右侧边栏，Escape 收起后卸载
-  await nova.page.getByRole('button', { name: '查看会话状态', exact: true }).click()
+  // 空会话点顶栏图标直接弹出浮层卡片，不挤出右侧边栏；入口字号受控、无改动点击变更审查可打开空审阅，Escape 收起后卸载
+  await nova.page.getByRole('button', { name: '查看会话总览', exact: true }).click()
   await expect(nova.page.locator(floatingCard)).toHaveAttribute('data-expanded', 'true')
   await expect(nova.page.locator('.inspector-panel')).toHaveAttribute('aria-hidden', 'true')
+  await expect(nova.page.locator(`${floatingCard} .session-status__entry`).first()).toHaveCSS('font-size', '12.5px')
+  await nova.page.locator(floatingCard).getByRole('button', { name: '变更审查', exact: true }).click()
+  await expect(nova.page.locator('.inspector-panel')).toHaveAttribute('aria-hidden', 'false')
+  await expect(nova.page.locator('.inspector-panel')).toContainText('当前会话暂无可审阅的文件改动')
+  await expect(nova.page.locator(floatingCard)).toHaveAttribute('data-expanded', 'false')
+  await nova.page.getByRole('button', { name: '查看会话总览', exact: true }).click()
+  await expect(nova.page.locator(floatingCard)).toHaveAttribute('data-expanded', 'true')
   await nova.page.keyboard.press('Escape')
   await expect(nova.page.locator(floatingCard)).toHaveCount(0)
 
@@ -41,7 +48,19 @@ test('会话状态浮层：右上角玻璃卡片、双主题、平滑避让释�
   await expect(nova.page.locator(floatingCard)).toHaveAttribute('data-expanded', 'true')
   await expect(nova.page.locator(floatingCard).getByLabel('任务清单')).toContainText('2/2')
   await expect(nova.page.locator(floatingCard).locator('[data-status="completed"]')).toHaveCount(2)
-  await expect(nova.page.locator(floatingCard).getByLabel('文件改动')).toContainText('e2e-marker.txt')
+  const reviewEntry = nova.page.locator(floatingCard).getByRole('button', { name: /变更审查/ })
+  await expect(reviewEntry).toContainText('+1')
+  await expect(reviewEntry).toContainText('−1')
+
+  // 净改动 IPC 在真实夹具里的一次往返耗时（大会话卡顿风险的基线记录）
+  const sessionDiffMs = await nova.page.evaluate(async (sid) => {
+    const api = (window as unknown as { api?: { invoke: (channel: string, ...args: unknown[]) => Promise<unknown> } }).api
+    if (!api) throw new Error('window.api is not available')
+    const start = performance.now()
+    await api.invoke('get-session-diffs', { sessionId: sid })
+    return performance.now() - start
+  }, sessionId)
+  console.log(`[session-status] get-session-diffs 往返耗时 ${sessionDiffMs.toFixed(1)}ms`)
 
   // 零文档流占位，且卡片与阅读列不相交
   const geometry = await nova.page.evaluate(() => {
@@ -57,18 +76,19 @@ test('会话状态浮层：右上角玻璃卡片、双主题、平滑避让释�
   for (const theme of ['dark', 'light'] as const) {
     await nova.invoke(SETTINGS_SET, { theme })
     await nova.page.reload()
-    await expect(nova.page.locator(floatingCard).getByLabel('文件改动')).toContainText('e2e-marker.txt')
+    await expect(reviewEntry).toContainText('+1')
     await expect(nova.page.locator(floatingCard)).toHaveCSS('backdrop-filter', 'blur(16px) saturate(1.25)')
     await expect.poll(() => nova.page.locator(floatingCard).evaluate(panel => {
-      const review = panel.querySelector('[aria-label="文件改动"] button:last-child')!
+      const entries = panel.querySelectorAll('.session-status__entry')
+      const last = entries[entries.length - 1]!
       const bounds = panel.getBoundingClientRect()
-      return bounds.bottom - review.getBoundingClientRect().bottom
+      return bounds.bottom - last.getBoundingClientRect().bottom
     })).toBeGreaterThanOrEqual(10)
     await nova.page.screenshot({ path: info.outputPath(`status-${theme}.png`) })
   }
 
   // 与右侧审阅面板互斥，撤销本轮改动，再点顶栏胶囊直接收起右栏并切回浮层
-  await nova.page.locator(floatingCard).getByRole('button', { name: '审阅这轮改动' }).click()
+  await reviewEntry.click()
   await expect(nova.page.locator(floatingCard)).toHaveAttribute('data-tiny', 'true')
   await expect(nova.page.locator(floatingCard)).toHaveAttribute('data-expanded', 'false')
   await expect(nova.page.getByRole('button', { name: '撤销本轮待审改动' })).toBeVisible()
@@ -86,9 +106,12 @@ test('会话状态浮层：右上角玻璃卡片、双主题、平滑避让释�
   await expect.poll(() => readFile(path.join(nova.workspacePath, 'e2e-marker.txt'), 'utf8')).toBe('Nova Electron E2E marker\n')
   expect(await readFile(path.join(nova.workspacePath, 'second.txt'), 'utf8')).toBe('second round\n')
 
-  await nova.page.getByRole('button', { name: '查看会话状态', exact: true }).click()
+  await nova.page.getByRole('button', { name: '查看会话总览', exact: true }).click()
   await expect(nova.page.locator(floatingCard)).toHaveAttribute('data-expanded', 'true')
   await expect(nova.page.locator('.inspector-panel')).toHaveAttribute('aria-hidden', 'true')
+  // 拒绝第一轮后净改动随之更新：只剩第二轮的 second.txt（+1 −0）
+  await expect(reviewEntry).toContainText('+1')
+  await expect(reviewEntry).toContainText('−0')
 
   // 历史消息操作在浮层展开时仍正常可用
   const user = nova.page.getByRole('article', { name: 'Message from user' }).first()
@@ -183,8 +206,8 @@ test('会话状态浮层：右上角玻璃卡片、双主题、平滑避让释�
   await nova.page.setViewportSize({ width: 900, height: 700 })
   await expect(nova.page.locator(floatingCard)).toHaveAttribute('data-tiny', 'true')
   await expect(nova.page.locator(floatingCard)).toHaveAttribute('data-expanded', 'false')
-  await nova.page.getByRole('button', { name: '查看会话状态', exact: true }).click()
-  const inspectorStatus = nova.page.locator('.inspector-panel').getByLabel('会话状态详情', { exact: true })
+  await nova.page.getByRole('button', { name: '查看会话总览', exact: true }).click()
+  const inspectorStatus = nova.page.locator('.inspector-panel').getByLabel('会话总览', { exact: true })
   await expect(inspectorStatus).toBeVisible()
   await expect(nova.page.locator('.inspector-panel')).toHaveCSS('opacity', '1')
   await nova.page.screenshot({ path: info.outputPath('status-compact.png') })

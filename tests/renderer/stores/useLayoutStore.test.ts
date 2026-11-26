@@ -109,6 +109,17 @@ describe('useLayoutStore', () => {
     s = useLayoutStore.getState()
     expect(s.inspectorOpen).toBe(false)
     expect(s.reviewTarget).toEqual({ messageId: 'm1', filePath: 'a.ts' })
+
+    // 无锚点打开审阅：从关闭或详情面切回标准审阅并清掉旧会话遗留目标
+    useLayoutStore.getState().openStatus('s1')
+    useLayoutStore.getState().openReview()
+    expect(useLayoutStore.getState()).toMatchObject({
+      inspectorOpen: true,
+      inspectorSurface: 'standard',
+      inspectorTab: 'review',
+      reviewTarget: null,
+      statusSessionId: null
+    })
   })
 
   it('工作区按钮从状态页切回最近页签，再次点击才收起', () => {

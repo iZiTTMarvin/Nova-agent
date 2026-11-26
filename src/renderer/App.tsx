@@ -18,12 +18,13 @@ import { useTodoStore } from './features/todo/useTodoStore'
 import { useRunStore } from './stores/useRunStore'
 import { useSubagentProjectionStore } from './features/subagents/projection'
 import { useCodeIndexStore } from './stores/useCodeIndexStore'
+import { useBackgroundTaskStore } from './features/background-tasks/useBackgroundTaskStore'
 import { createStreamDeltaBuffer } from './lib/streamDeltaBuffer'
 import { installStreamingPerfMonitor } from './lib/streamingPerf'
 import { gateAgentEvent } from './lib/agentEventGate'
 import { isTerminalRunStatus } from '../shared/run/types'
 import type { AppUpdateSnapshot } from '../shared/update'
-import { APP_UPDATE_STATE_CHANGED, GET_APP_UPDATE_STATE } from '../shared/ipc/channels'
+import { APP_UPDATE_STATE_CHANGED, GET_APP_UPDATE_STATE, PROCESS_CHANGED } from '../shared/ipc/channels'
 import './App.css'
 
 // 图标注册：built 主题产物（parchment.js）由 CLI 生成时丢弃 icons 字段
@@ -122,6 +123,13 @@ function App(): React.ReactNode {
       if (store.currentSessionId !== sessionId) void store.selectSession(sessionId)
     })
     return unsubscribe
+  }, [])
+
+  // 后台任务登记/退出/移除：重拉对应会话快照；列表不轮询
+  useEffect(() => {
+    return window.api.on(PROCESS_CHANGED, ({ sessionId }) => {
+      void useBackgroundTaskStore.getState().refresh(sessionId)
+    })
   }, [])
 
   // 2. 注册并清理主进程中 AgentLoop 跑出来的各种流式状态推送事件

@@ -167,8 +167,12 @@ function createProcessTreeKiller(pid: number | undefined): () => Promise<void> {
   const terminate = async () => {
     if (!pid || confirmed) return
     if (process.platform === 'win32') {
+      // 经 SystemRoot 定位 taskkill，PATH 被裁剪的环境（隔离测试 profile 等）也能终止进程树。
+      const taskkill = process.env.SystemRoot
+        ? join(process.env.SystemRoot, 'System32', 'taskkill.exe')
+        : 'taskkill'
       await new Promise<void>((resolve, reject) => {
-        execFile('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: 5000 }, error => {
+        execFile(taskkill, ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: 5000 }, error => {
           if (error && !isTaskkillProcessNotFound(error)) reject(error)
           else resolve()
         })

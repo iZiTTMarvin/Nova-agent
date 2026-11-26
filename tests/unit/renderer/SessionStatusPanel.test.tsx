@@ -5,6 +5,7 @@ import { SessionStatusPanel, type SessionStatusPanelProps } from '../../../src/r
 import { buildStatusDiffTurns } from '../../../src/renderer/features/session-status/statusModel'
 import { useTodoStore } from '../../../src/renderer/features/todo/useTodoStore'
 import { useSubagentProjectionStore } from '../../../src/renderer/features/subagents/projection'
+import { useBackgroundTaskStore } from '../../../src/renderer/features/background-tasks/useBackgroundTaskStore'
 import { resetChatStoreForTests, useChatStore } from '../../../src/renderer/stores/useChatStore'
 import { resetLayoutStoreForTests, useLayoutStore } from '../../../src/renderer/stores/useLayoutStore'
 import { resetAgentStoreForTests, useAgentStore } from '../../../src/renderer/stores/useAgentStore'
@@ -29,9 +30,10 @@ beforeEach(() => {
   resetChatStoreForTests(); resetLayoutStoreForTests(); resetAgentStoreForTests()
   useRunStore.getState().resetForTests()
   useTodoStore.getState().reset(); useSubagentProjectionStore.getState().resetForTests()
+  useBackgroundTaskStore.setState({ bySession: {} })
   useChatStore.setState({ currentSessionId: 'sess_1' })
   useAgentStore.setState({ cancelExecution: cancel })
-  invoke.mockImplementation(async channel => channel === 'workspace:read-active-plan' ? plan : channel === 'get-message-diffs' ? { diffs: [], reviews: {} } : undefined)
+  invoke.mockImplementation(async channel => channel === 'workspace:read-active-plan' ? plan : channel === 'process:list' ? [] : channel === 'get-message-diffs' ? { diffs: [], reviews: {} } : undefined)
   Object.assign(window, { api: { invoke, on: vi.fn(() => () => {}) } })
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   const computed = window.getComputedStyle.bind(window)
@@ -66,7 +68,8 @@ describe('会话状态入口', () => {
     act(() => useTodoStore.getState().setSessionTodos('sess_1', [{ ...todos[0], status: 'cancelled' }]))
     expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('false')
     expect(view.container.querySelector('.session-status')?.getAttribute('data-tiny')).toBe('true')
-    expect(view.container.querySelector('.session-status')?.getAttribute('data-complete')).toBe('false')
+    expect(view.container.querySelector('.session-status')?.getAttribute('data-complete')).toBeNull()
+    expect(view.container.querySelector('.session-status .status-sprite')?.getAttribute('data-complete')).toBe('false')
     act(() => useLayoutStore.getState().closeInspector())
     expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('true')
     view.unmount()
@@ -147,7 +150,8 @@ describe('会话状态入口', () => {
       { content: '步骤 4', status: 'in_progress', priority: 'medium' },
       { content: '步骤 5', status: 'pending', priority: 'medium' }
     ]))
-    expect(topbarBtn()?.textContent).toContain('3/5')
+    expect(topbarBtn()?.textContent).toBe('')
+    expect(view.container.querySelector('.session-status')?.textContent).toContain('3/5')
     expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('true')
     const fold = view.container.querySelector<HTMLButtonElement>('.session-status__fold-toggle')
     expect(fold?.textContent).toContain('已完成 2 项')
@@ -158,7 +162,41 @@ describe('会话状态入口', () => {
     slot.remove()
   })
 
-  it('运行中且存在实时文件改动占位时，头部图标不旋转且审阅按钮保持明确动作文案', async () => {
+  it('顶栏入口永远静态：空会话/任务/全部完成/子代理/改动下按钮一致且只有图标', async () => {
+    const slot = document.createElement('div')
+    document.body.appendChild(slot)
+    const view = panel({ headerSlot: slot }); await flush()
+    const snapshots: string[] = []
+    const capture = () => {
+      const btn = slot.querySelector<HTMLButtonElement>('.session-status__topbar-capsule')!
+      expect(btn.textContent).toBe('')
+      expect(btn.querySelectorAll('.status-sprite')).toHaveLength(1)
+      expect(btn.children).toHaveLength(1)
+      snapshots.push(btn.outerHTML
+        .replace(/data-active="[^"]*"/, '')
+        .replace(/aria-expanded="[^"]*"/, '')
+        .replace(/aria-label="[^"]*"/, '')
+        .replace(/title="[^"]*"/, ''))
+    }
+    capture()
+    act(() => useTodoStore.getState().setSessionTodos('sess_1', todos)); await flush()
+    capture()
+    act(() => useTodoStore.getState().setSessionTodos('sess_1', todos.map(todo => ({ ...todo, status: 'completed' })))); await flush()
+    capture()
+    act(() => useSubagentProjectionStore.getState().hydrateParent('sess_1', [{ childSessionId: 'child-1', childRunId: 'run-child', parentSessionId: 'sess_1', parentToolCallId: 'task-1', profile: { profileId: 'inspector', name: '核验者', permissionCeiling: 'read_only' }, status: 'running', execution: 'background_read_only', artifactCount: 0, taskLabel: '核验页面' }])); await flush()
+    capture()
+    act(() => {
+      publishRunSnapshot(makeRunSnapshot({ messageId: 'msg_live' }))
+      useChatStore.setState({ messages: [message('msg_live')], currentGeneratingMessageId: 'msg_live' })
+      useChatStore.getState().handleDiffUpdate('msg_live', 'live', [{ filePath: 'a.txt', status: 'added' }], {})
+    }); await flush()
+    capture()
+    expect(new Set(snapshots).size).toBe(1)
+    view.unmount()
+    slot.remove()
+  })
+
+  it('运行中且存在实时文件改动占位时，头部图标不旋转，入口行代替旧文件改动分区', async () => {
     act(() => {
       publishRunSnapshot(makeRunSnapshot({ messageId: 'msg_live' }))
       useChatStore.setState({
@@ -174,15 +212,71 @@ describe('会话状态入口', () => {
     })
     const view = panel(); await flush()
     expect(view.container.querySelector('.status-sprite')?.getAttribute('data-running')).toBeNull()
-    expect(view.container.textContent).toContain('文件改动 2')
-    expect(view.container.textContent).toContain('审阅这轮改动')
+    expect([...view.container.querySelectorAll('.session-status__entry')].map(el => el.textContent)).toEqual(['变更审查', '文件', '浏览器'])
+    expect(view.container.textContent).not.toContain('文件改动')
+    expect(view.container.textContent).not.toContain('审阅这轮改动')
     expect(view.container.textContent).not.toContain('正在读取差异')
     view.unmount()
   })
 
+  it('入口行始终存在且顺序固定；空会话手动打开只有入口行；分区顺序进度→子代理→计划', async () => {
+    invoke.mockImplementation(async () => undefined)
+    const slot = document.createElement('div')
+    document.body.appendChild(slot)
+    const view = panel({ headerSlot: slot }); await flush()
+    click(slot.querySelector<HTMLButtonElement>('.session-status__topbar-capsule')!)
+    const sectionLabels = () => [...view.container.querySelectorAll('.session-status__section')].map(el => el.getAttribute('aria-label'))
+    expect(sectionLabels()).toEqual(['总览入口'])
+    expect([...view.container.querySelectorAll('.session-status__entry')].map(el => el.textContent)).toEqual(['变更审查', '文件', '浏览器'])
+
+    act(() => useTodoStore.getState().setSessionTodos('sess_1', todos)); await flush()
+    expect(sectionLabels()).toEqual(['总览入口', '任务清单'])
+    expect(view.container.querySelector('[aria-label="任务清单"] .overview-section__count')?.textContent).toBe('1/2')
+
+    act(() => useSubagentProjectionStore.getState().hydrateParent('sess_1', [{ childSessionId: 'child-1', childRunId: 'run-child', parentSessionId: 'sess_1', parentToolCallId: 'task-1', profile: { profileId: 'inspector', name: '核验者', permissionCeiling: 'read_only' }, status: 'running', execution: 'background_read_only', artifactCount: 0, taskLabel: '核验页面' }])); await flush()
+    invoke.mockImplementation(async (channel: string) => channel === 'workspace:read-active-plan' ? plan : undefined)
+    act(() => useChatStore.setState({ messages: [{ ...message('save'), blocks: [{ type: 'tool', toolName: 'save_plan', toolCallId: 'plan-1', arguments: { title: '番茄钟' }, status: 'success' }] }] })); await flush()
+    expect(sectionLabels()).toEqual(['总览入口', '任务清单', '子代理', '计划'])
+    view.unmount()
+    slot.remove()
+  })
+
+  it('入口行点击在右栏打开详情：文件/浏览器/变更审查（净改动数字与锚点轮次）', async () => {
+    vi.useFakeTimers()
+    try {
+      invoke.mockImplementation(async (channel: string) => {
+        if (channel === 'process:list') return []
+        if (channel === 'workspace:read-active-plan') return undefined
+        if (channel === 'get-session-diffs') return { diffs: [{ filePath: 'a.ts', status: 'modified', hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, content: '-a\n+b' }] }], reviews: {}, skippedFiles: [{ path: 'big.dat', reason: 'oversized', bytes: 100 }], messageIdByFile: { 'a.ts': 'm1' } }
+        return { diffs: [], reviews: {} }
+      })
+      act(() => useChatStore.setState({ messages: [message('m1')], messageDiffs: { m1: { diffs: [{ filePath: 'a.ts', status: 'modified', hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, content: '-a\n+b' }] }], reviews: {} } } }))
+      const view = panel(); await flush()
+      await act(async () => { vi.advanceTimersByTime(300); await Promise.resolve(); await Promise.resolve(); await Promise.resolve() })
+      const reviewEntry = view.container.querySelector<HTMLButtonElement>('.session-status__entry')!
+      expect(reviewEntry.getAttribute('aria-label')).toBe('变更审查,1 个文件,新增 1 行,删除 1 行')
+      expect(reviewEntry.getAttribute('title')).toContain('另有 1 个文件因过大或被排除未生成快照')
+      expect(reviewEntry.textContent).toContain('+1')
+      expect(reviewEntry.textContent).toContain('−1')
+      click(reviewEntry)
+      expect(useLayoutStore.getState()).toMatchObject({ inspectorOpen: true, inspectorSurface: 'standard', inspectorTab: 'review', reviewTarget: { messageId: 'm1' } })
+
+      act(() => useLayoutStore.getState().closeInspector())
+      const entries = [...view.container.querySelectorAll<HTMLButtonElement>('.session-status__entry')]
+      click(entries[1])
+      expect(useLayoutStore.getState()).toMatchObject({ inspectorOpen: true, inspectorTab: 'files' })
+      act(() => useLayoutStore.getState().closeInspector())
+      click([...view.container.querySelectorAll<HTMLButtonElement>('.session-status__entry')][2])
+      expect(useLayoutStore.getState()).toMatchObject({ inspectorOpen: true, inspectorTab: 'browser' })
+      view.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('保存新计划刷新已打开浮窗，旧格式仍可从计划入口阅读全文', async () => {
     const view = panel(); await flush()
-    invoke.mockImplementation(async channel => channel === 'workspace:read-active-plan' ? { ...plan, title: '新方案', content: '# 旧格式\n原有技术表格', updatedAt: 2 } : { diffs: [], reviews: {} })
+    invoke.mockImplementation(async channel => channel === 'process:list' ? [] : channel === 'workspace:read-active-plan' ? { ...plan, title: '新方案', content: '# 旧格式\n原有技术表格', updatedAt: 2 } : { diffs: [], reviews: {} })
     act(() => useChatStore.setState({ messages: [{ ...message('save'), blocks: [{ type: 'tool', toolName: 'save_plan', toolCallId: 'new-plan', arguments: { title: '新方案' }, status: 'success' }] }] }))
     await flush()
     click(button(view.container, '新方案'))
@@ -192,7 +286,7 @@ describe('会话状态入口', () => {
 
   it('切会话后旧计划的在途读取不覆盖当前内容', async () => {
     const resolves: Array<(value: typeof plan) => void> = []
-    invoke.mockImplementation(channel => channel === 'workspace:read-active-plan' ? new Promise<typeof plan>(done => resolves.push(done)) : Promise.resolve({ diffs: [], reviews: {} }))
+    invoke.mockImplementation(channel => channel === 'workspace:read-active-plan' ? new Promise<typeof plan>(done => resolves.push(done)) : channel === 'process:list' ? Promise.resolve([]) : Promise.resolve({ diffs: [], reviews: {} }))
     const view = panel()
     act(() => useChatStore.setState({ currentSessionId: 'other' }))
     view.render(<SessionStatusPanel key="other" sessionId="other" />)
@@ -209,5 +303,92 @@ describe('会话状态入口', () => {
     expect(turns.map(turn => turn.messageId)).toEqual(['b', 'a'])
     expect(turns[1]).toMatchObject({ added: 1, removed: 1 })
     expect(turns[0].cache?.skippedFiles?.[0].path).toBe('large.dat')
+  })
+
+  it('后台任务：仅运行中计入内容；ref 集合变化才唤醒，状态变化不唤醒；分区位于子代理与计划之间', async () => {
+    const running = { ref: 'psn_a', command: 'node server.js', state: 'running' as const, exitCode: null, stoppedByUser: false, destructive: false, startedAt: 1, endedAt: null }
+    const exited = { ...running, state: 'exited' as const, exitCode: 0, endedAt: 2 }
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'process:list') return useBackgroundTaskStore.getState().bySession.sess_1 ?? []
+      if (channel === 'workspace:read-active-plan') return undefined
+      return { diffs: [], reviews: {} }
+    })
+    act(() => useBackgroundTaskStore.setState({ bySession: { sess_1: [exited] } }))
+    const view = panel(); await flush()
+    expect(view.container.querySelector('.session-status-rail')?.getAttribute('data-empty')).toBe('true')
+
+    act(() => useBackgroundTaskStore.setState({ bySession: { sess_1: [running] } }))
+    await flush()
+    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('true')
+    expect(view.container.querySelector('[aria-label="后台任务"]')).not.toBeNull()
+
+    click(view.container.querySelector('.session-status__collapse')!)
+    act(() => useBackgroundTaskStore.setState({ bySession: { sess_1: [exited] } }))
+    await flush()
+    expect(view.container.querySelector('.session-status-rail')?.getAttribute('data-expanded')).toBe('false')
+
+    act(() => useBackgroundTaskStore.setState({ bySession: { sess_1: [exited, { ...running, ref: 'psn_b' }] } }))
+    await flush()
+    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('true')
+
+    act(() => useTodoStore.getState().setSessionTodos('sess_1', todos))
+    act(() => useSubagentProjectionStore.getState().hydrateParent('sess_1', [{ childSessionId: 'child-1', childRunId: 'run-child', parentSessionId: 'sess_1', parentToolCallId: 'task-1', profile: { profileId: 'inspector', name: '核验者', permissionCeiling: 'read_only' }, status: 'running', execution: 'background_read_only', artifactCount: 0, taskLabel: '核验页面' }]))
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'process:list') return useBackgroundTaskStore.getState().bySession.sess_1 ?? []
+      if (channel === 'workspace:read-active-plan') return plan
+      return { diffs: [], reviews: {} }
+    })
+    act(() => useChatStore.setState({ messages: [{ ...message('save'), blocks: [{ type: 'tool', toolName: 'save_plan', toolCallId: 'plan-1', arguments: { title: '番茄钟' }, status: 'success' }] }] }))
+    await flush()
+    expect([...view.container.querySelectorAll('.session-status__section')].map(el => el.getAttribute('aria-label')))
+      .toEqual(['总览入口', '任务清单', '子代理', '后台任务', '计划'])
+    view.unmount()
+  })
+
+  it('无改动会话点击变更审查可正常打开审阅页签（浮层与窄屏均生效）', async () => {
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'process:list') return []
+      if (channel === 'workspace:read-active-plan') return undefined
+      if (channel === 'get-session-diffs') return { diffs: [], reviews: {}, skippedFiles: [], messageIdByFile: {} }
+      return { diffs: [], reviews: {} }
+    })
+    const slot = document.createElement('div')
+    document.body.appendChild(slot)
+    const view = panel({ headerSlot: slot }); await flush()
+    click(slot.querySelector<HTMLButtonElement>('.session-status__topbar-capsule')!)
+    click(view.container.querySelector<HTMLButtonElement>('.session-status__entry')!)
+    expect(useLayoutStore.getState()).toMatchObject({
+      inspectorOpen: true,
+      inspectorSurface: 'standard',
+      inspectorTab: 'review',
+      reviewTarget: null
+    })
+    view.unmount()
+    slot.remove()
+
+    useLayoutStore.getState().openStatus('sess_1')
+    const narrow = panel({ surface: 'inspector' }); await flush()
+    click(narrow.container.querySelector<HTMLButtonElement>('.session-status__entry')!)
+    expect(useLayoutStore.getState()).toMatchObject({
+      inspectorOpen: true,
+      inspectorSurface: 'standard',
+      inspectorTab: 'review',
+      statusSessionId: null
+    })
+    narrow.unmount()
+  })
+
+  it('仅有运行中后台任务的会话冷挂载时也能主动拉取列表并自动展开', async () => {
+    const running = { ref: 'psn_cold', command: 'node worker.js', state: 'running' as const, exitCode: null, stoppedByUser: false, destructive: false, startedAt: 1, endedAt: null }
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'process:list') return [running]
+      if (channel === 'workspace:read-active-plan') return undefined
+      return { diffs: [], reviews: {} }
+    })
+    const view = panel(); await flush()
+    expect(invoke).toHaveBeenCalledWith('process:list', { sessionId: 'sess_1' })
+    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('true')
+    expect(view.container.querySelector('[aria-label="后台任务"]')).not.toBeNull()
+    view.unmount()
   })
 })

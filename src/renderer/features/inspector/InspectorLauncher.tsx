@@ -58,7 +58,7 @@ export const buildLauncherItems = (isLearn: boolean): LauncherItem[] => {
       icon: <UserCheckIcon size={16} />,
       title: '打开审阅',
       desc: '查看本轮改动的 diff 与评审',
-      open: () => layout().setInspectorTab('review')
+      open: () => layout().openReview()
     },
     files,
     browser

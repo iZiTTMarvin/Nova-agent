@@ -17,19 +17,18 @@
   }
 }
 
-/* ── 顶部栏常驻状态胶囊按钮 ────────────────────────────────────────── */
+/* ── 顶部栏常驻入口：固定 28px 图标方块，不随内容变形 ────────────────── */
 .session-status__topbar-capsule {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  width: 28px;
   height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--border-subtle);
+  padding: 0;
+  border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 500;
   cursor: pointer;
   user-select: none;
   transition:
@@ -37,13 +36,6 @@
     border-color var(--transition-fast),
     color var(--transition-fast),
     transform 120ms var(--ease-out-expo);
-}
-
-.session-status__topbar-capsule[data-has-content="false"] {
-  width: 28px;
-  padding: 0;
-  justify-content: center;
-  border-color: transparent;
 }
 
 .session-status__topbar-capsule:hover {
@@ -64,31 +56,6 @@
 .session-status__topbar-capsule:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: -2px;
-}
-
-.session-status__topbar-text {
-  max-width: 110px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  animation: session-status-topbar-label-in 200ms var(--ease-out-expo) both;
-}
-
-.session-status__topbar-capsule > .session-status__count {
-  overflow: hidden;
-  white-space: nowrap;
-  animation: session-status-topbar-label-in 200ms var(--ease-out-expo) both;
-}
-
-@keyframes session-status-topbar-label-in {
-  from {
-    max-width: 0;
-    opacity: 0;
-  }
-  to {
-    max-width: 110px;
-    opacity: 1;
-  }
 }
 
 /* ── 聊天区右上角悬浮毛玻璃卡片（纯 GPU 合成器开合，0 布局重排） ──────── */
@@ -220,12 +187,12 @@
 }
 
 /* ── 卡片内部排版与控件 ────────────────────────────────────────────── */
-.session-status button {
+:where(.session-status button) {
   font: inherit;
   cursor: pointer;
 }
 
-.session-status button:disabled {
+:where(.session-status button):disabled {
   cursor: default;
   opacity: 0.45;
 }
@@ -268,17 +235,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.session-status__count {
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--color-success);
-}
-
-.session-status__header .session-status__count {
-  margin-left: 2px;
 }
 
 .session-status__collapse {
@@ -329,7 +285,7 @@
 }
 
 .session-status__section + .session-status__section {
-  border-top: 1px solid var(--border-status-section);
+  border-top: 0.5px solid var(--border-subtle);
   padding-top: 10px;
   margin-top: 10px;
 }
@@ -339,22 +295,69 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
   margin: 0 4px 6px;
 }
 
-.session-status__sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
+.overview-section__heading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.overview-section__count {
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+/* 顶部入口行：变更审查 / 文件 / 浏览器，始终显示 */
+.session-status__entries {
+  display: flex;
+  flex-direction: column;
+}
+
+.session-status__entry {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 6px;
   border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  text-align: left;
+  font-size: 12.5px;
+  transition: background-color 140ms, color 140ms;
+}
+
+.session-status__entry > svg {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.session-status__entry > span:not(.session-status__stats) {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-status__entry:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.session-status__entry .session-status__stats {
+  flex: 0 0 auto;
+  font-size: 12px;
 }
 
 .session-status__fold-toggle {
@@ -391,7 +394,7 @@
   background: transparent;
   color: var(--text-secondary);
   text-align: left;
-  font-size: 12.5px !important;
+  font-size: 12.5px;
   transition: background-color 140ms, color 140ms;
 }
 
@@ -400,7 +403,7 @@
   flex-shrink: 0;
 }
 
-.session-status__link > span:not(.session-status__agent-dot):not(.session-status__file-status) {
+.session-status__link > span:not(.session-status__agent-dot) {
   min-width: 0;
   flex: 1;
   overflow: hidden;
@@ -492,19 +495,6 @@
   color: var(--color-error);
 }
 
-.session-status__file-status {
-  flex: 0 0 auto !important;
-  font-size: 12px;
-  font-family: var(--font-mono);
-  color: var(--text-muted);
-}
-
-.session-status__hint {
-  color: var(--text-muted);
-  font-size: 12px;
-  margin: 6px 6px 0;
-}
-
 .session-status__error {
   color: var(--color-error);
   font-size: 12px;
@@ -517,7 +507,7 @@
   background: transparent;
   color: var(--text-secondary);
   min-height: 28px;
-  font-size: 12px !important;
+  font-size: 12px;
 }
 
 .session-status__error button {
@@ -575,6 +565,10 @@
   width: 16px;
   height: 16px;
   color: var(--text-secondary);
+}
+
+.session-status__topbar-capsule .status-sprite {
+  color: inherit;
 }
 
 .status-sprite[data-complete="true"] {

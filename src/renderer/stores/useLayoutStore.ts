@@ -8,7 +8,7 @@ import { create } from 'zustand'
 export type InspectorTab = 'review' | 'files' | 'browser'
 /** 学习会话的面板页签：大纲取代审阅（审阅对学习会话没有意义）。 */
 export type LearnInspectorTab = 'outline' | 'files' | 'browser'
-export type InspectorSurface = 'standard' | 'plan' | 'subagent' | 'status'
+export type InspectorSurface = 'standard' | 'plan' | 'subagent' | 'status' | 'process'
 /** 两个表面的页签键并集，供跨表面的标签条按键渲染。 */
 export type InspectorViewKey = InspectorTab | LearnInspectorTab
 
@@ -38,6 +38,11 @@ export type SubagentTarget = {
   focusMessageId?: string
 }
 
+export type ProcessTarget = {
+  sessionId: string
+  ref: string
+}
+
 type DetailReturnState = {
   inspectorOpen: boolean
   inspectorTab: InspectorTab
@@ -56,6 +61,7 @@ type BrowserAutoOpenRestore =
       inspectorSurface: InspectorSurface
       planTarget: PlanTarget | null
       subagentTarget: SubagentTarget | null
+      processTarget: ProcessTarget | null
       statusSessionId: string | null
       detailReturnState: DetailReturnState | null
     }
@@ -103,6 +109,7 @@ const DEFAULTS = {
   inspectorSurface: 'standard' as InspectorSurface,
   planTarget: null as PlanTarget | null,
   subagentTarget: null as SubagentTarget | null,
+  processTarget: null as ProcessTarget | null,
   statusSessionId: null as string | null,
   detailReturnState: null as DetailReturnState | null,
   browserAutoOpenRestore: null as BrowserAutoOpenRestore | null,
@@ -285,6 +292,7 @@ export interface LayoutStoreState {
   inspectorSurface: InspectorSurface
   planTarget: PlanTarget | null
   subagentTarget: SubagentTarget | null
+  processTarget: ProcessTarget | null
   statusSessionId: string | null
   detailReturnState: DetailReturnState | null
   browserAutoOpenRestore: BrowserAutoOpenRestore | null
@@ -301,10 +309,11 @@ export interface LayoutStoreState {
   setSidebarSortMode: (mode: SidebarSortMode) => void
   setPinnedSessionOrder: (order: readonly string[]) => void
   setPinnedProjectOrder: (order: readonly string[]) => void
-  openReview: (target: ReviewTarget) => void
+  openReview: (target?: ReviewTarget | null) => void
   openFiles: () => void
   openPlan: (target: PlanTarget) => void
   openSubagent: (target: SubagentTarget) => void
+  openProcess: (target: ProcessTarget) => void
   openStatus: (sessionId: string) => void
   closeInspector: () => void
   toggleInspector: (tab?: InspectorTab) => void
@@ -348,6 +357,7 @@ function browserPaneOpenPatch(
     inspectorSurface: 'standard',
     planTarget: null,
     subagentTarget: null,
+    processTarget: null,
     statusSessionId: null,
     detailReturnState: null
   }
@@ -394,10 +404,11 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => ({
       inspectorOpen: true,
       inspectorTab: 'review',
       inspectorTabs: withTabOpened(get().inspectorTabs, 'review'),
-      reviewTarget: target,
+      reviewTarget: target ?? null,
       inspectorSurface: 'standard',
       planTarget: null,
       subagentTarget: null,
+      processTarget: null,
       statusSessionId: null,
       detailReturnState: null,
       ...USER_OWNS_PANE
@@ -413,6 +424,7 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => ({
       inspectorSurface: 'standard',
       planTarget: null,
       subagentTarget: null,
+      processTarget: null,
       statusSessionId: null,
       detailReturnState: null,
       ...USER_OWNS_PANE
@@ -426,6 +438,7 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => ({
       inspectorSurface: 'plan',
       planTarget: target,
       subagentTarget: null,
+      processTarget: null,
       statusSessionId: null,
       detailReturnState: state.inspectorSurface !== 'standard'
         ? state.detailReturnState
@@ -441,6 +454,23 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => ({
       inspectorSurface: 'subagent',
       subagentTarget: target,
       planTarget: null,
+      processTarget: null,
+      statusSessionId: null,
+      detailReturnState: state.inspectorSurface !== 'standard'
+        ? state.detailReturnState
+        : { inspectorOpen: state.inspectorOpen, inspectorTab: state.inspectorTab },
+      ...USER_OWNS_PANE
+    })
+  },
+
+  openProcess: (target) => {
+    const state = get()
+    set({
+      inspectorOpen: true,
+      inspectorSurface: 'process',
+      processTarget: target,
+      planTarget: null,
+      subagentTarget: null,
       statusSessionId: null,
       detailReturnState: state.inspectorSurface !== 'standard'
         ? state.detailReturnState
@@ -457,6 +487,7 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => ({
       statusSessionId: sessionId,
       planTarget: null,
       subagentTarget: null,
+      processTarget: null,
       detailReturnState: state.inspectorSurface !== 'standard'
         ? state.detailReturnState
         : { inspectorOpen: state.inspectorOpen, inspectorTab: state.inspectorTab },
@@ -474,6 +505,7 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => ({
         inspectorSurface: 'standard',
         planTarget: null,
         subagentTarget: null,
+        processTarget: null,
         statusSessionId: null,
         detailReturnState: null,
         ...USER_OWNS_PANE
@@ -492,6 +524,7 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => ({
           inspectorSurface: 'standard',
           planTarget: null,
           subagentTarget: null,
+          processTarget: null,
           statusSessionId: null,
           detailReturnState: null,
           ...USER_OWNS_PANE
@@ -563,6 +596,7 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => ({
           inspectorSurface: state.inspectorSurface,
           planTarget: state.planTarget,
           subagentTarget: state.subagentTarget,
+          processTarget: state.processTarget,
           statusSessionId: state.statusSessionId,
           detailReturnState: state.detailReturnState
         }
@@ -588,6 +622,7 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => ({
       inspectorSurface: restore.inspectorSurface,
       planTarget: restore.planTarget,
       subagentTarget: restore.subagentTarget,
+      processTarget: restore.processTarget,
       statusSessionId: restore.statusSessionId,
       detailReturnState: restore.detailReturnState,
       browserAutoOpenRestore: null

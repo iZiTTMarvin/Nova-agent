@@ -30,6 +30,8 @@ import { getWorkspaceService } from './services/WorkspaceService'
 import { closeAllSessionIndexes } from '../runtime/sessions/SessionIndexHost'
 import { getSessionStore } from './services/SessionStoreHost'
 import { processRegistry } from '../runtime/process'
+import { ProcessChangeNotifier } from './services/ProcessChangeNotifier'
+import { PROCESS_CHANGED } from '../shared/ipc/channels'
 import { installMainLoopLagMonitor } from './diagnostics/mainLoopLagMonitor'
 import { getMainWindow, setMainWindow } from './mainWindowRef'
 import { bindWindowStartup } from './windowStartup'
@@ -280,6 +282,14 @@ async function bootstrap(): Promise<void> {
   //    await：控制意图重放与 run 对账须在窗口诞生前收敛。
   const imageStore = await registerIpcHandlers()
 
+  // 后台任务状态通知：按会话合并后广播"集合已变化"，renderer 重拉 process:list
+  const processChangeNotifier = new ProcessChangeNotifier(sessionId => {
+    const win = getMainWindow()
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return
+    win.webContents.send(PROCESS_CHANGED, { sessionId })
+  })
+  const unsubscribeProcessChanges = processRegistry.subscribe(sessionId => processChangeNotifier.notify(sessionId))
+
   // 4. 注册 Agent 运行时专属事件与通道（复用 imageStore，用于历史图片 URL→base64 转换）
   registerAgentHandler(getMainWindow, getModelClient, () => imageStore)
 
@@ -317,6 +327,8 @@ async function bootstrap(): Promise<void> {
     quitInProgress = true
 
     void (async () => {
+      unsubscribeProcessChanges()
+      processChangeNotifier.dispose()
       shutdownMemoryExtractHost()
       shutdownMemoryMaintenanceHost()
       try {

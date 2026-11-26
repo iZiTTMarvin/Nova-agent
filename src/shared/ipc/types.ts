@@ -13,6 +13,7 @@ import type {
   MessageDiffsState,
   SessionMessageDiffsState
 } from '../diff'
+import type { ProcessLogView, ProcessSessionState, ProcessSummary } from '../process'
 import type { ChatRequestPurpose } from '../model/types'
 import type { HookEvent } from '../agent/types'
 import type { ToolTruncationMeta } from '../tools/types'
@@ -347,6 +348,18 @@ export interface IpcCommands {
   'get-session-diffs': {
     params: { sessionId: string }
     result: SessionMessageDiffsState
+  }
+  'process:list': {
+    params: { sessionId: string }
+    result: readonly ProcessSummary[]
+  }
+  'process:peek': {
+    params: { sessionId: string; ref: string }
+    result: ProcessLogView
+  }
+  'process:stop': {
+    params: { sessionId: string; ref: string }
+    result: { state: ProcessSessionState; exitCode: number | null }
   }
   'reject-file': {
     /**
@@ -934,6 +947,10 @@ export interface IpcEvents {
   'subagent:linked': {
     parentSessionId: string
     childSessionId: string
+  }
+  /** 仅表示该会话的后台任务集合已变化；列表仍需从 process:list 读取。 */
+  'process:changed': {
+    sessionId: string
   }
   'learning:surface-changed': {
     /** null 表示整个项目的学习状态变化（例如大纲生成），同项目的学习会话都应刷新 */

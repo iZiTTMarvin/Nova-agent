@@ -96,6 +96,12 @@ export const SUBAGENT_GET_PROJECTION = 'subagent:get-projection' as const
 export const GET_MESSAGE_DIFFS = 'get-message-diffs' as const
 /** 会话级 diff 聚合：跨消息合并净变化 + messageIdByFile 路由表 */
 export const GET_SESSION_DIFFS = 'get-session-diffs' as const
+/** 会话总览：后台任务列表（含已退出未清理记录） */
+export const PROCESS_LIST = 'process:list' as const
+/** 会话总览：后台任务日志只读快照（不推进读取游标） */
+export const PROCESS_PEEK = 'process:peek' as const
+/** 会话总览：终止后台任务（保留记录与输出） */
+export const PROCESS_STOP = 'process:stop' as const
 export const WINDOW_MINIMIZE = 'window-minimize' as const
 export const WINDOW_MAXIMIZE = 'window-maximize' as const
 export const WINDOW_CLOSE = 'window-close' as const
@@ -238,6 +244,8 @@ export const RUN_SNAPSHOT = 'run:snapshot' as const
 export const CODEINDEX_STATUS = 'codeindex:status' as const
 /** Child relation 已持久化；renderer 收到后重拉权威投影。 */
 export const SUBAGENT_LINKED = 'subagent:linked' as const
+/** 后台任务状态变更（登记/退出/移除，100ms 合并）；renderer 收到后重拉 process:list。 */
+export const PROCESS_CHANGED = 'process:changed' as const
 /** 学习投影失效通知；Renderer 收到后按 sessionId 重拉权威投影。 */
 export const LEARNING_SURFACE_CHANGED = 'learning:surface-changed' as const
 export const WINDOW_MAXIMIZE_CHANGE = 'window:maximize-change' as const

@@ -3,7 +3,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createPortal } from 'react-dom'
 import { shallow } from 'zustand/shallow'
 import type { ActivePlanDocument } from '../../../shared/workspace/types'
-import { CheckIcon, ChevronIcon, FileIcon, PlanIcon } from '../../components/Icons'
+import { ChevronIcon } from '../../components/Icons'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { SubagentDiffCard } from '../subagents/SubagentDiffCard'
 import { presentSubagentStatus, summarizeActiveSubagents } from '../subagents/statusPresentation'
@@ -14,6 +14,12 @@ import { useSubagentProjectionStore, isSubagentActive, selectLatestSubagentsForP
 import { StatusSprite } from './StatusSprite'
 import { findStatusPlan, STATUS_WIDE_MIN_WIDTH } from './statusModel'
 import { useSessionChanges } from './useSessionChanges'
+import { useSessionNetChanges } from './useSessionNetChanges'
+import { OverviewEntries } from './OverviewEntries'
+import { ProgressSection } from './ProgressSection'
+import { PlanSection } from './PlanSection'
+import { ProcessSection } from '../background-tasks/ProcessSection'
+import { useBackgroundTaskStore } from '../background-tasks/useBackgroundTaskStore'
 import './SessionStatusPanel.css'
 
 /** 对角内收图标：表达将悬浮卡片收回到顶栏入口，而非关闭删除。 */
@@ -46,8 +52,6 @@ export function SessionStatusPanel({
 
   const inspectorOpen = useLayoutStore(state => state.inspectorOpen)
   const inspectorSurface = useLayoutStore(state => state.inspectorSurface)
-  const openReview = useLayoutStore(state => state.openReview)
-  const openPlan = useLayoutStore(state => state.openPlan)
   const openSubagent = useLayoutStore(state => state.openSubagent)
   const openStatus = useLayoutStore(state => state.openStatus)
   const closeInspector = useLayoutStore(state => state.closeInspector)
@@ -84,52 +88,41 @@ export function SessionStatusPanel({
     }
   }
   const savedPlan = useChatStore(state => findStatusPlan(state.messages, sessionId), shallow)
-  const { turns, failedIds, retryLoad } = useSessionChanges(sessionId)
-  const hasMore = useChatStore(state => state.hasMoreMessagesAbove)
-  const loadingOlder = useChatStore(state => state.isLoadingOlderMessages)
-  const loadOlder = useChatStore(state => state.loadOlderMessages)
+  const { turns } = useSessionChanges(sessionId)
+  const backgroundRows = useBackgroundTaskStore(state => state.bySession[sessionId])
 
   const [plan, setPlan] = useState<ActivePlanDocument | null>(null)
-  const [planLoading, setPlanLoading] = useState(true)
   const [planError, setPlanError] = useState<string | null>(null)
   const [planRetry, setPlanRetry] = useState(0)
-  const [allTasks, setAllTasks] = useState(false)
   const [wantsExpanded, setWantsExpanded] = useState(true)
   const [manualEmptyOpen, setManualEmptyOpen] = useState(false)
   const [wide, setWide] = useState(true)
   const [fallbackSlot, setFallbackSlot] = useState<HTMLElement | null>(null)
 
   const total = todoState?.total ?? 0
-  const completed = todoState?.completed ?? 0
   const complete = total > 0 && todoState!.todos.every(todo => todo.status === 'completed')
-  const selectedTurn = turns[0]
-  const hasContent = total > 0 || !!plan || turns.length > 0 || (visibleSubagents.length > 0 || withChanges.length > 0) || failedIds.length > 0 || !!planError
+  const hasContent = total > 0 || !!plan || turns.length > 0 || (visibleSubagents.length > 0 || withChanges.length > 0) || !!planError
+    || (backgroundRows?.some(row => row.state === 'running') ?? false)
   const expanded = surface === 'inspector' || (wantsExpanded && wide && !inspectorOpen && (hasContent || manualEmptyOpen))
   const tiny = surface !== 'inspector' && (!wide || inspectorOpen)
   const visible = surface === 'inspector' || hasContent || manualEmptyOpen
   // 空会话手动收起期间保持 DOM 挂载直至动画播完，动画结束后彻底卸载。
   const renderCard = visible || (surface === 'rail' && statusMotion)
-  const hasOtherSections = !!plan || !!planError || !!selectedTurn || failedIds.length > 0 || (visibleSubagents.length > 0 || withChanges.length > 0)
+  const net = useSessionNetChanges(sessionId, surface === 'inspector' || expanded)
   const backgroundSummary = summarizeActiveSubagents(visibleSubagents.map(agent => agent.status))
-  const headline = total > 0
-    ? '任务进度'
-    : visibleSubagents.length > 0
-      ? '子代理'
-      : selectedTurn
-        ? '本轮改动'
-        : plan
-          ? '执行计划'
-          : '会话状态'
+
+  useEffect(() => {
+    void useBackgroundTaskStore.getState().refresh(sessionId)
+  }, [sessionId])
 
   useEffect(() => {
     let active = true
-    setPlanLoading(true)
     setPlanError(null)
     void window.api.invoke('workspace:read-active-plan', { sessionId }).then(document => {
       if (active) setPlan(document)
     }).catch(reason => {
       if (active) setPlanError(reason instanceof Error ? reason.message : String(reason))
-    }).finally(() => { if (active) setPlanLoading(false) })
+    })
     return () => { active = false }
   }, [sessionId, savedPlan?.toolCallId, planRetry])
 
@@ -183,13 +176,15 @@ export function SessionStatusPanel({
   }, [surface, sessionId, expanded, onExpandedChange])
 
   // 只有领域内容变化才自动唤醒浮层；流式正文、窗口缩放和审阅标记变化不重新弹开。
+  // 子代理与后台任务只记「出现过哪些」的集合，状态变化不重新弹开。
   const updateKey = useMemo(() => JSON.stringify([
     todoState?.todos.map(todo => [todo.content, todo.status]),
     plan?.updatedAt,
     turns[0]?.messageId,
     turns[0]?.cache ? [turns[0].added, turns[0].removed] : null,
-    subagents.map(agent => [agent.childRunId, agent.status])
-  ]), [todoState, plan?.updatedAt, turns, subagents])
+    [...new Set(subagents.map(agent => agent.childRunId))].sort(),
+    [...new Set((backgroundRows ?? []).map(row => row.ref))].sort()
+  ]), [todoState, plan?.updatedAt, turns, subagents, backgroundRows])
 
   const previousUpdate = useRef(updateKey)
   useEffect(() => {
@@ -208,43 +203,6 @@ export function SessionStatusPanel({
       return true
     })
   }, [expanded, surface])
-
-  // 前置已完成项超长时自动折叠为「已完成 N 项」，仅露出末尾最近/进行中项。
-  const { foldedDoneCount, visibleTasks, indexOffset } = useMemo(() => {
-    const list = todoState?.todos ?? []
-    if (list.length <= 4) {
-      return { foldedDoneCount: 0, visibleTasks: list, indexOffset: 0 }
-    }
-    let leadingDone = 0
-    while (
-      leadingDone < list.length - 3 &&
-      (list[leadingDone]?.status === 'completed' || list[leadingDone]?.status === 'cancelled')
-    ) {
-      leadingDone++
-    }
-    if (leadingDone >= 2) {
-      if (allTasks) {
-        return { foldedDoneCount: leadingDone, visibleTasks: list, indexOffset: 0 }
-      }
-      return {
-        foldedDoneCount: leadingDone,
-        visibleTasks: list.slice(leadingDone),
-        indexOffset: leadingDone
-      }
-    }
-    if (allTasks || list.length <= 6) {
-      return { foldedDoneCount: 0, visibleTasks: list, indexOffset: 0 }
-    }
-    return {
-      foldedDoneCount: 0,
-      visibleTasks: todoState?.view.todos ?? list.slice(0, 6),
-      indexOffset: todoState?.view.hiddenBefore ?? 0
-    }
-  }, [todoState, allTasks])
-
-  const openChanges = (filePath?: string) => {
-    if (selectedTurn) openReview({ messageId: selectedTurn.messageId, ...(filePath ? { filePath } : {}) })
-  }
 
   const collapseFloating = () => {
     if (surface === 'inspector') {
@@ -306,124 +264,12 @@ export function SessionStatusPanel({
   }
 
   const topbarActive = expanded || (inspectorOpen && inspectorSurface === 'status')
-  const toggleLabel = topbarActive ? '收起会话状态' : '查看会话状态'
+  const toggleLabel = topbarActive ? '收起会话总览' : '查看会话总览'
 
   const cardBody = (
     <div className="session-status__body">
-      {plan && (
-        <section className="session-status__section" aria-label="计划文档">
-          <div className="session-status__section-title">计划</div>
-          <button type="button" className="session-status__link" onClick={() => openPlan(savedPlan ?? { sessionId })}>
-            <PlanIcon size={15} />
-            <span>{plan.title}</span>
-            <ChevronIcon size={13} direction="right" />
-          </button>
-        </section>
-      )}
-      {planError && (
-        <div className="session-status__error" role="alert">
-          计划读取失败
-          <button type="button" onClick={() => setPlanRetry(value => value + 1)}>重试</button>
-        </div>
-      )}
-      {total > 0 && (
-        <section className="session-status__section" aria-label="任务清单">
-          {hasOtherSections ? (
-            <div className="session-status__section-title">
-              <span>进度</span>
-              <span className="session-status__count" data-complete={complete}>{completed}/{total}</span>
-            </div>
-          ) : (
-            <span className="session-status__sr-only">{completed}/{total}</span>
-          )}
-          {foldedDoneCount > 0 && (
-            <button
-              type="button"
-              className="session-status__fold-toggle"
-              aria-expanded={allTasks}
-              onClick={() => setAllTasks(value => !value)}
-            >
-              <ChevronIcon size={12} direction={allTasks ? 'down' : 'right'} />
-              <span>已完成 {foldedDoneCount} 项</span>
-            </button>
-          )}
-          <ul className="session-status__tasks">
-            {visibleTasks.map((todo, index) => (
-              <li key={indexOffset + index} data-status={todo.status}>
-                <span
-                  className="session-status__task-mark"
-                  aria-label={
-                    todo.status === 'completed'
-                      ? '已完成'
-                      : todo.status === 'cancelled'
-                        ? '已取消'
-                        : todo.status === 'in_progress'
-                          ? '进行中'
-                          : '待处理'
-                  }
-                >
-                  {todo.status === 'completed' ? <CheckIcon size={11} /> : todo.status === 'cancelled' ? '−' : null}
-                </span>
-                <span className="session-status__task-text">{todo.content}</span>
-              </li>
-            ))}
-          </ul>
-          {foldedDoneCount === 0 && total > 6 && (
-            <button type="button" className="session-status__more" onClick={() => setAllTasks(value => !value)}>
-              {allTasks ? '只看当前任务' : `查看全部 ${total} 项任务`}
-            </button>
-          )}
-        </section>
-      )}
-      {selectedTurn && (
-        <section className="session-status__section" aria-label="文件改动">
-          <div className="session-status__section-title">
-            <span>文件改动 <span>{selectedTurn.files.length}</span></span>
-            {selectedTurn.cache && (
-              <span className="session-status__stats">
-                <span>+{selectedTurn.added}</span>
-                <span>−{selectedTurn.removed}</span>
-              </span>
-            )}
-          </div>
-          {selectedTurn.files.slice(0, 3).map(file => (
-            <button
-              type="button"
-              key={file.filePath}
-              className="session-status__link"
-              title={file.filePath}
-              onClick={() => openChanges(file.filePath)}
-            >
-              <FileIcon size={14} />
-              <span>{file.filePath.split(/[\\/]/).at(-1)}</span>
-              <span className="session-status__file-status">
-                {file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M'}
-              </span>
-            </button>
-          ))}
-          {selectedTurn.files.length > 3 && (
-            <span className="session-status__hint">另有 {selectedTurn.files.length - 3} 个文件</span>
-          )}
-          {!!selectedTurn.cache?.skippedFiles?.length && (
-            <p className="session-status__hint">{selectedTurn.cache.skippedFiles.length} 个文件未生成快照，无法回退</p>
-          )}
-          <button type="button" className="session-status__link session-status__review-entry" onClick={() => openChanges()}>
-            <span>审阅这轮改动</span>
-            <ChevronIcon size={13} direction="right" />
-          </button>
-        </section>
-      )}
-      {failedIds.length > 0 && (
-        <p className="session-status__error" role="alert">
-          部分轮次差异未能读取
-          <button type="button" onClick={retryLoad}>重试</button>
-        </p>
-      )}
-      {hasMore && (
-        <button type="button" className="session-status__more" disabled={loadingOlder} onClick={() => void loadOlder()}>
-          {loadingOlder ? '读取更早记录…' : '查看更早改动'}
-        </button>
-      )}
+      <OverviewEntries net={net} />
+      {todoState && total > 0 && <ProgressSection todoState={todoState} />}
       {(visibleSubagents.length > 0 || withChanges.length > 0) && (
         <section className="session-status__section" aria-label="子代理">
           <div className="session-status__section-title">
@@ -456,22 +302,24 @@ export function SessionStatusPanel({
           ))}
         </section>
       )}
-      {!hasContent && (
-        <p className="session-status__hint">{planLoading ? '正在读取会话状态…' : '暂无任务或改动'}</p>
-      )}
+      <ProcessSection sessionId={sessionId} />
+      <PlanSection
+        plan={plan}
+        planError={planError}
+        savedPlan={savedPlan}
+        sessionId={sessionId}
+        onRetry={() => setPlanRetry(value => value + 1)}
+      />
     </div>
   )
 
   if (surface === 'inspector') {
     return (
       <div className="session-status-rail session-status-rail--inspector">
-        <section className="session-status" data-expanded="true" data-complete={complete} aria-label="会话状态详情">
+        <section className="session-status" data-expanded="true" aria-label="会话总览">
           <div className="session-status__header">
             <StatusSprite complete={complete} />
-            <span className="session-status__headline">{headline}</span>
-            {total > 0 && (
-              <span className="session-status__count" data-complete={complete}>{completed}/{total}</span>
-            )}
+            <span className="session-status__headline">会话总览</span>
           </div>
           <div className="session-status__viewport">
             {cardBody}
@@ -489,21 +337,12 @@ export function SessionStatusPanel({
           type="button"
           className="session-status__topbar-capsule"
           data-active={topbarActive}
-          data-has-content={hasContent}
-          data-complete={complete}
           aria-label={toggleLabel}
           aria-expanded={topbarActive}
           onClick={toggle}
           title={toggleLabel}
         >
-          <StatusSprite complete={complete} />
-          {hasContent && <span className="session-status__topbar-text">状态追踪</span>}
-          {visibleSubagents.length > 0 && <span className="session-status__count">{visibleSubagents.length} 子代理</span>}
-          {total > 0 && (
-            <span className="session-status__count" data-complete={complete}>
-              {completed}/{total}
-            </span>
-          )}
+          <StatusSprite complete={false} />
         </button>,
         resolvedSlot
       )}
@@ -521,8 +360,7 @@ export function SessionStatusPanel({
             className="session-status"
             data-expanded={expanded}
             data-tiny={tiny}
-            data-complete={complete}
-            aria-label="会话状态详情"
+            aria-label="会话总览"
             aria-hidden={!expanded}
             inert={!expanded}
           >
@@ -530,12 +368,7 @@ export function SessionStatusPanel({
               {resolvedSlot ? (
                 <div className="session-status__title">
                   <StatusSprite complete={complete} />
-                  <span className="session-status__headline">{headline}</span>
-                  {total > 0 && (
-                    <span className="session-status__count" data-complete={complete}>
-                      {completed}/{total}
-                    </span>
-                  )}
+                  <span className="session-status__headline">会话总览</span>
                 </div>
               ) : (
                 <button
@@ -545,15 +378,10 @@ export function SessionStatusPanel({
                   aria-label={toggleLabel}
                   aria-expanded={expanded}
                   onClick={toggle}
-                  title={headline}
+                  title={toggleLabel}
                 >
                   <StatusSprite complete={complete} />
-                  <span className="session-status__headline">{headline}</span>
-                  {total > 0 && (
-                    <span className="session-status__count" data-complete={complete}>
-                      {completed}/{total}
-                    </span>
-                  )}
+                  <span className="session-status__headline">会话总览</span>
                 </button>
               )}
               <button

@@ -110,7 +110,7 @@ async function prepareStoryWorkspace(): Promise<string> {
 async function expandCapsule(nova: NovaHarness): Promise<Locator> {
   const capsule = nova.page.locator(CAPSULE)
   if (!(await capsule.isVisible())) {
-    await nova.page.getByRole('button', { name: '查看会话状态', exact: true }).click()
+    await nova.page.getByRole('button', { name: '查看会话总览', exact: true }).click()
     await expect(capsule).toBeVisible()
   }
   return capsule
@@ -118,7 +118,7 @@ async function expandCapsule(nova: NovaHarness): Promise<Locator> {
 
 async function collapseCapsule(nova: NovaHarness): Promise<void> {
   if (!(await nova.page.locator(CAPSULE).isVisible())) return
-  await nova.page.getByRole('button', { name: '收起会话状态', exact: true }).click()
+  await nova.page.getByRole('button', { name: '收起会话总览', exact: true }).click()
   await expect(nova.page.locator(CAPSULE)).toHaveCount(0)
 }
 
@@ -239,7 +239,7 @@ test('宣传页截图：一句话做出来，再切到学习搞懂它', async ({
   {
     const capsule = await expandCapsule(nova)
     await shot(nova, 'dev-05-status')
-    const reviewEntry = capsule.getByRole('button', { name: '审阅这轮改动' })
+    const reviewEntry = capsule.getByRole('button', { name: /变更审查/ })
     if (await reviewEntry.isVisible().catch(() => false)) {
       await reviewEntry.click()
       const expandAll = nova.page.getByRole('button', { name: '全部展开' })

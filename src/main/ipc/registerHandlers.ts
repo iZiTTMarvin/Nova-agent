@@ -24,6 +24,7 @@ import { registerImageHandler } from './imageHandler'
 import { registerRunHandler } from './runHandler'
 import { registerCodeIndexHandler } from './codeIndexHandler'
 import { registerSubagentProjectionHandler } from './subagentProjectionHandler'
+import { registerProcessHandler } from './processHandler'
 import { registerPlanFileHandler } from './planFileHandler'
 import { initWorkspaceService } from '../services/WorkspaceService'
 import { disposeIdleLoopForSession } from '../agent/turn'
@@ -200,6 +201,7 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
   registerRunHandler()
   initSubagentProjectionServiceHost()
   registerSubagentProjectionHandler()
+  registerProcessHandler()
 
   // 跨会话记忆浏览/编辑 IPC
   registerMemoryHandler()

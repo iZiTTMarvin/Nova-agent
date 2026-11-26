@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo } from 'react'
 import { shallow } from 'zustand/shallow'
 import { useChatStore } from '../../stores/useChatStore'
 import { buildStatusDiffTurns } from './statusModel'
 
+/** 拉取会话内各轮 diff 缓存并派生轮次列表；入口行净改动数字由 useSessionNetChanges 负责。 */
 export function useSessionChanges(sessionId: string) {
   const messages = useChatStore(state => state.messages)
   const caches = useChatStore(state => state.messageDiffs)
@@ -10,8 +11,6 @@ export function useSessionChanges(sessionId: string) {
   const messageIds = useChatStore(state => state.messages
     .filter(message => message.sessionId === sessionId && message.role === 'assistant' && message.id !== state.currentGeneratingMessageId)
     .map(message => message.id), shallow)
-  const [failedIds, setFailedIds] = useState<string[]>([])
-  const [retry, setRetry] = useState(0)
 
   useEffect(() => {
     let active = true
@@ -24,16 +23,10 @@ export function useSessionChanges(sessionId: string) {
           await useChatStore.getState().loadMessageDiffs(sessionId, messageId)
         })
       )
-      if (!active || useChatStore.getState().currentSessionId !== sessionId) return
-      const state = useChatStore.getState()
-      const failed = reversedIds.filter(
-        messageId => !state.messageDiffs[messageId] && !state.loadingDiffs.has(messageId)
-      )
-      setFailedIds(failed)
     })()
     return () => { active = false }
-  }, [messageIds, sessionId, retry])
+  }, [messageIds, sessionId])
 
   const turns = useMemo(() => buildStatusDiffTurns(messages, sessionId, caches, placeholders), [messages, sessionId, caches, placeholders])
-  return { turns, failedIds, retryLoad: () => setRetry(value => value + 1) }
+  return { turns }
 }

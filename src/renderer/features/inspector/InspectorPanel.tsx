@@ -31,6 +31,9 @@ const LearningOutlinePane = lazy(() =>
 const SubagentInspectorView = lazy(() =>
   import('./SubagentInspectorView').then(m => ({ default: m.SubagentInspectorView }))
 )
+const ProcessInspectorView = lazy(() =>
+  import('../background-tasks/ProcessInspectorView').then(m => ({ default: m.ProcessInspectorView }))
+)
 const SessionStatusPanel = lazy(() =>
   import('../session-status/SessionStatusPanel').then(m => ({ default: m.SessionStatusPanel }))
 )
@@ -59,6 +62,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ onDragSessionCha
   const inspectorWidth = useLayoutStore(s => s.inspectorWidth)
   const inspectorSurface = useLayoutStore(s => s.inspectorSurface)
   const statusSessionId = useLayoutStore(s => s.statusSessionId)
+  const processTarget = useLayoutStore(s => s.processTarget)
   const currentSessionId = useWorkspaceStore(s => s.currentSessionId)
   const closeDevInspector = useLayoutStore(s => s.closeInspector)
   const closeInspector = isLearn ? closeLearnInspector : closeDevInspector
@@ -85,6 +89,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ onDragSessionCha
   useEffect(() => {
     if (inspectorSurface === 'status' && statusSessionId !== currentSessionId) closeDevInspector()
   }, [inspectorSurface, statusSessionId, currentSessionId, closeDevInspector])
+
+  useEffect(() => {
+    if (inspectorSurface === 'process' && processTarget?.sessionId !== currentSessionId) closeDevInspector()
+  }, [inspectorSurface, processTarget, currentSessionId, closeDevInspector])
 
   useEffect(() => {
     if (!inspectorOpen) return
@@ -174,6 +182,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ onDragSessionCha
               <PlanInspectorView />
             ) : !isLearn && inspectorSurface === 'subagent' ? (
               <Suspense fallback={null}><SubagentInspectorView /></Suspense>
+            ) : !isLearn && inspectorSurface === 'process' && processTarget?.sessionId === currentSessionId && currentSessionId ? (
+              <Suspense fallback={null}><ProcessInspectorView /></Suspense>
             ) : !isLearn && inspectorSurface === 'status' && statusSessionId === currentSessionId && currentSessionId ? (
               <Suspense fallback={null}>
                 <SessionStatusPanel key={currentSessionId} sessionId={currentSessionId} surface="inspector" />

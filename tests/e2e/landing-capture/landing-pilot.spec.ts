@@ -215,15 +215,15 @@ test('宣传页截图：领航用方法定位根因，并留下真实证据', as
     await expect(nova.page.getByTestId('evidence-card')).toBeVisible({ timeout: 60_000 })
     await shot(nova, 'pilot-01-evidence')
 
-    await nova.page.getByRole('button', { name: '查看会话状态', exact: true }).click()
+    await nova.page.getByRole('button', { name: '查看会话总览', exact: true }).click()
     await expect(nova.page.locator(CAPSULE)).toBeVisible()
     await shot(nova, 'pilot-01-todos')
 
     nova.provider.release('pilot-final')
     nova.provider.setTurnFactory(null)
     await nova.waitUntilIdle()
-    await expect(nova.page.locator(CAPSULE)).toContainText('审阅这轮改动')
-    await nova.page.getByRole('button', { name: '收起会话状态', exact: true }).click()
+    await expect(nova.page.locator(CAPSULE)).toContainText('变更审查')
+    await nova.page.getByRole('button', { name: '收起会话总览', exact: true }).click()
     await expect(nova.page.locator(CAPSULE)).toHaveCount(0)
     await shot(nova, 'pilot-02-delivery')
 
