@@ -3,7 +3,7 @@
 import React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Sidebar } from '../../../src/renderer/components/Sidebar'
-import { SubagentActivityRow } from '../../../src/renderer/features/subagents/SubagentActivityRow'
+import { SubagentRosterRow } from '../../../src/renderer/features/subagents/SubagentRosterRow'
 import { useSubagentProjectionStore } from '../../../src/renderer/features/subagents/projection'
 import { resetAgentStoreForTests } from '../../../src/renderer/stores/useAgentStore'
 import { resetChatStoreForTests, useChatStore } from '../../../src/renderer/stores/useChatStore'
@@ -35,7 +35,11 @@ vi.mock('../../../src/renderer/components/Icons', () => ({
   ChevronIcon: () => null,
   TerminalIcon: () => null,
   CodeIcon: () => null,
-  BookIcon: () => null
+  BookIcon: () => null,
+  SpinnerIcon: () => null,
+  CheckIcon: () => null,
+  CloseIcon: () => null,
+  UndoIcon: () => null
 }))
 
 function findSessionButton(container: HTMLElement, title: string): HTMLButtonElement | undefined {
@@ -80,7 +84,8 @@ const projection: SubagentActivityProjection = {
   childRunId: 'child-run',
   parentSessionId: parent.id,
   parentToolCallId: 'parent-call',
-  taskLabel: child.title!,
+  nickname: '柠檬',
+  title: child.title!,
   profile: child.subagent.profile,
   status: 'running',
   sequence: 2,
@@ -147,13 +152,12 @@ describe('Sidebar 子代理会话退出列表', () => {
     })
     useSubagentProjectionStore.getState().hydrateParent(parent.id, [projection])
 
-    const renderer = renderDom(<SubagentActivityRow projection={projection} />)
+    const renderer = renderDom(<SubagentRosterRow projection={projection} nowMs={2_000} />)
     const output = renderer.container.textContent ?? ''
     expect(useChatStore.getState().sessions.some((session) => session.kind === 'subagent')).toBe(true)
-    // 紧凑行展示 profile 名与运行态，不再把 taskLabel 放在主行
-    expect(output).toContain('Explore')
+    expect(output).toContain('柠檬')
     expect(output).toContain('正在工作')
-    expect(renderer.container.querySelector('.subagent-activity-row--running')).not.toBeNull()
+    expect(renderer.container.querySelector('[data-status="running"]')).not.toBeNull()
     renderer.unmount()
   })
 

@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto'
-import type { FollowupSubagentCommand, SpawnSubagentCommand } from '../../shared/subagents'
+import {
+  batchItemToolCallIdPrefix,
+  type BatchSubagentItem,
+  type FollowupSubagentCommand,
+  type SpawnSubagentCommand
+} from '../../shared/subagents'
 
 export interface SpawnIdentity {
   readonly spawnKey: string
@@ -86,8 +91,6 @@ export function createFollowupSpawnIdentity(
   return { spawnKey, spawnRunId: deriveSpawnRunId(spawnKey) }
 }
 
-import type { BatchSubagentItem } from '../../shared/subagents'
-
 /**
  * Deterministic digest of batch items for stable child identity.
  * Matches the algorithm in batch_task/index.ts (byte-for-byte).
@@ -107,5 +110,5 @@ export function deriveBatchItemToolCallId(
   batchDigest: string,
   itemId: string
 ): string {
-  return `${parentToolCallId}:batch:${batchDigest}:${itemId}`
+  return `${batchItemToolCallIdPrefix(parentToolCallId)}${batchDigest}:${itemId}`
 }

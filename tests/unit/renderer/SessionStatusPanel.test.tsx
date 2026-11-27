@@ -51,6 +51,9 @@ describe('会话状态入口', () => {
     const view = panel(); await flush()
     expect([...view.container.querySelectorAll('.session-status__task-text')].map(element => element.textContent)).toEqual(['打开计时器', '开始倒计时'])
     expect(view.container.querySelector('[data-status="completed"] [aria-label="已完成"]')).not.toBeNull()
+    // 没有进行中的回合时，清单里残留的「进行中」不再转圈
+    expect(view.container.querySelector('.session-status__tasks')?.getAttribute('data-live')).toBe('false')
+    expect(view.container.querySelector('[data-status="in_progress"] [aria-label="未完成"]')).not.toBeNull()
     click(view.container.querySelector('.session-status__collapse')!)
     act(() => useChatStore.setState({ messages: [message('text-only')] }))
     await flush()
@@ -118,9 +121,9 @@ describe('会话状态入口', () => {
   })
 
   it('后台入口指向精确子会话，不切换父会话焦点', async () => {
-    useSubagentProjectionStore.getState().hydrateParent('sess_1', [{ childSessionId: 'child-1', childRunId: 'run-child', parentSessionId: 'sess_1', parentToolCallId: 'task-1', profile: { profileId: 'inspector', name: '核验者', permissionCeiling: 'read_only' }, status: 'running', execution: 'background_read_only', artifactCount: 0, taskLabel: '核验页面' }])
+    useSubagentProjectionStore.getState().hydrateParent('sess_1', [{ childSessionId: 'child-1', childRunId: 'run-child', parentSessionId: 'sess_1', parentToolCallId: 'task-1', profile: { profileId: 'inspector', name: '核验者', permissionCeiling: 'read_only' }, status: 'running', execution: 'background_read_only', artifactCount: 0, nickname: '柠檬', title: '核验页面' }])
     const view = panel(); await flush()
-    click(view.container.querySelector('[aria-label^="查看核验者子会话"]')!)
+    click(view.container.querySelector('.subagent-roster-row')!)
     expect(useLayoutStore.getState()).toMatchObject({ inspectorSurface: 'subagent', subagentTarget: { parentSessionId: 'sess_1', childSessionId: 'child-1' } })
     expect(useChatStore.getState().currentSessionId).toBe('sess_1')
     view.unmount()
@@ -183,7 +186,7 @@ describe('会话状态入口', () => {
     capture()
     act(() => useTodoStore.getState().setSessionTodos('sess_1', todos.map(todo => ({ ...todo, status: 'completed' })))); await flush()
     capture()
-    act(() => useSubagentProjectionStore.getState().hydrateParent('sess_1', [{ childSessionId: 'child-1', childRunId: 'run-child', parentSessionId: 'sess_1', parentToolCallId: 'task-1', profile: { profileId: 'inspector', name: '核验者', permissionCeiling: 'read_only' }, status: 'running', execution: 'background_read_only', artifactCount: 0, taskLabel: '核验页面' }])); await flush()
+    act(() => useSubagentProjectionStore.getState().hydrateParent('sess_1', [{ childSessionId: 'child-1', childRunId: 'run-child', parentSessionId: 'sess_1', parentToolCallId: 'task-1', profile: { profileId: 'inspector', name: '核验者', permissionCeiling: 'read_only' }, status: 'running', execution: 'background_read_only', artifactCount: 0, nickname: '柠檬', title: '核验页面' }])); await flush()
     capture()
     act(() => {
       publishRunSnapshot(makeRunSnapshot({ messageId: 'msg_live' }))
@@ -233,7 +236,7 @@ describe('会话状态入口', () => {
     expect(sectionLabels()).toEqual(['总览入口', '任务清单'])
     expect(view.container.querySelector('[aria-label="任务清单"] .overview-section__count')?.textContent).toBe('1/2')
 
-    act(() => useSubagentProjectionStore.getState().hydrateParent('sess_1', [{ childSessionId: 'child-1', childRunId: 'run-child', parentSessionId: 'sess_1', parentToolCallId: 'task-1', profile: { profileId: 'inspector', name: '核验者', permissionCeiling: 'read_only' }, status: 'running', execution: 'background_read_only', artifactCount: 0, taskLabel: '核验页面' }])); await flush()
+    act(() => useSubagentProjectionStore.getState().hydrateParent('sess_1', [{ childSessionId: 'child-1', childRunId: 'run-child', parentSessionId: 'sess_1', parentToolCallId: 'task-1', profile: { profileId: 'inspector', name: '核验者', permissionCeiling: 'read_only' }, status: 'running', execution: 'background_read_only', artifactCount: 0, nickname: '柠檬', title: '核验页面' }])); await flush()
     invoke.mockImplementation(async (channel: string) => channel === 'workspace:read-active-plan' ? plan : undefined)
     act(() => useChatStore.setState({ messages: [{ ...message('save'), blocks: [{ type: 'tool', toolName: 'save_plan', toolCallId: 'plan-1', arguments: { title: '番茄钟' }, status: 'success' }] }] })); await flush()
     expect(sectionLabels()).toEqual(['总览入口', '任务清单', '子代理', '计划'])
@@ -332,7 +335,7 @@ describe('会话状态入口', () => {
     expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('true')
 
     act(() => useTodoStore.getState().setSessionTodos('sess_1', todos))
-    act(() => useSubagentProjectionStore.getState().hydrateParent('sess_1', [{ childSessionId: 'child-1', childRunId: 'run-child', parentSessionId: 'sess_1', parentToolCallId: 'task-1', profile: { profileId: 'inspector', name: '核验者', permissionCeiling: 'read_only' }, status: 'running', execution: 'background_read_only', artifactCount: 0, taskLabel: '核验页面' }]))
+    act(() => useSubagentProjectionStore.getState().hydrateParent('sess_1', [{ childSessionId: 'child-1', childRunId: 'run-child', parentSessionId: 'sess_1', parentToolCallId: 'task-1', profile: { profileId: 'inspector', name: '核验者', permissionCeiling: 'read_only' }, status: 'running', execution: 'background_read_only', artifactCount: 0, nickname: '柠檬', title: '核验页面' }]))
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'process:list') return useBackgroundTaskStore.getState().bySession.sess_1 ?? []
       if (channel === 'workspace:read-active-plan') return plan

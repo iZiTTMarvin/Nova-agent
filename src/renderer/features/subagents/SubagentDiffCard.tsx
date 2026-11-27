@@ -8,7 +8,7 @@
 import React, { lazy, Suspense, useCallback, useState } from 'react'
 import type { SessionMessageDiffsState } from '../../../shared/diff/types'
 import type { SubagentActivityProjection, SubagentFileChange } from '../../../shared/subagents'
-import './SubagentActivityRow.css'
+import './SubagentDiffCard.css'
 
 /**
  * DiffViewer 走 lazy：SubagentDiffCard 在首屏静态链路上，静态 import

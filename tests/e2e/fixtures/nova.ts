@@ -257,7 +257,7 @@ export async function launchNova(
     const input = page.getByLabel('消息输入')
     await expect(input).toBeVisible()
     await input.fill(text)
-    await page.getByRole('button', { name: '发送' }).click()
+    await page.getByRole('button', { name: '发送', exact: true }).click()
   }
 
   const waitUntilIdle = async (): Promise<void> => {

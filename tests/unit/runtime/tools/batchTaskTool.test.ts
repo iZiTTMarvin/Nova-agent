@@ -172,4 +172,93 @@ describe('batch_task tool', () => {
     expect(result.output).toContain('"itemId": "second"')
     expect(result.output).toContain('"status": "cancelled"')
   })
+
+  it('schema 支持可选 description 并映射为 SpawnSubagentCommand.title，超长截断不拒绝且无 nickname 入参', async () => {
+    const profile = {
+      id: 'review',
+      name: 'review',
+      description: 'read only',
+      allowedTools: ['read'],
+      prompt: 'review',
+      maxToolRounds: 10
+    }
+    const spawn = vi.fn<SpawnSubagentPort['spawn']>(async () => ({
+      childSessionId: 'sess-child',
+      childRunId: 'run-child',
+      status: 'completed',
+      summary: 'done',
+      artifactIds: [],
+      startedAt: 1,
+      completedAt: 2,
+      hasResultMessage: true
+    }))
+    const tool = createBatchTaskTool({
+      getSpawnSubagentPort: () => ({ spawn }),
+      loadProfile: () => profile
+    })
+
+    const itemSchema = (tool.parameters as {
+      properties: { items: { items: { properties: Record<string, unknown>; additionalProperties: boolean } } }
+    }).properties.items.items
+    expect(itemSchema.properties).toHaveProperty('description')
+    expect(itemSchema.properties).not.toHaveProperty('nickname')
+    expect(itemSchema.additionalProperties).toBe(false)
+
+    const longDesc = '梳理模块'.repeat(12)
+    const result = await tool.execute({
+      items: [
+        { itemId: 'a', profileId: 'review', task: 'check a', description: '  梳理后端  ' },
+        { itemId: 'b', profileId: 'review', task: 'check b' },
+        { itemId: 'c', profileId: 'review', task: 'check c', description: longDesc }
+      ]
+    }, context())
+
+    expect(result.success).toBe(true)
+    expect(spawn).toHaveBeenCalledTimes(3)
+    const commandsByTask = new Map(spawn.mock.calls.map(([cmd]) => [cmd.task, cmd]))
+    expect(commandsByTask.get('check a')?.title).toBe('梳理后端')
+    expect(commandsByTask.get('check b')).not.toHaveProperty('title')
+    const truncated = commandsByTask.get('check c')?.title ?? ''
+    expect(Array.from(truncated)).toHaveLength(30)
+  })
+
+  it('输出 JSON 透传每项 nickname 与 title，工具描述包含称呼规则', async () => {
+    const profile = {
+      id: 'review',
+      name: 'review',
+      description: 'read only',
+      allowedTools: ['read'],
+      prompt: 'review',
+      maxToolRounds: 10
+    }
+    const spawn = vi.fn<SpawnSubagentPort['spawn']>(async (cmd) => ({
+      childSessionId: `sess-${cmd.task}`,
+      childRunId: `run-${cmd.task}`,
+      nickname: cmd.task === 'check a' ? '柠檬' : '草莓',
+      title: cmd.title ?? cmd.task,
+      status: 'completed',
+      summary: 'done',
+      artifactIds: [],
+      startedAt: 1,
+      completedAt: 2,
+      hasResultMessage: true
+    }))
+    const tool = createBatchTaskTool({
+      getSpawnSubagentPort: () => ({ spawn }),
+      loadProfile: () => profile
+    })
+
+    expect(tool.description).toContain('nickname')
+    const result = await tool.execute({
+      items: [
+        { itemId: 'a', profileId: 'review', task: 'check a', description: '梳理后端' },
+        { itemId: 'b', profileId: 'review', task: 'check b', description: '梳理前端' }
+      ]
+    }, context())
+
+    expect(result.success).toBe(true)
+    const parsed = JSON.parse(result.output) as { results: Array<Record<string, unknown>> }
+    expect(parsed.results[0]).toEqual(expect.objectContaining({ itemId: 'a', nickname: '柠檬', title: '梳理后端' }))
+    expect(parsed.results[1]).toEqual(expect.objectContaining({ itemId: 'b', nickname: '草莓', title: '梳理前端' }))
+  })
 })

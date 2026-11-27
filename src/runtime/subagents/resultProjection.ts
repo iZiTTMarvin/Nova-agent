@@ -20,6 +20,7 @@ export function projectSubagentAcceptanceResult(input: {
   return {
     childSessionId: input.childSession.id,
     childRunId: input.runSnapshot.runId,
+    ...extractPresentation(input.childSession),
     status: 'accepted',
     execution: input.runSnapshot.dispatch?.execution,
     summary: '后台子任务已持久接纳，等待执行名额；结果将以后台通知交付',
@@ -55,6 +56,7 @@ export function projectSubagentExecutionResult(input: {
   return {
     childSessionId: input.childSession.id,
     childRunId: input.runSnapshot.runId,
+    ...extractPresentation(input.childSession),
     status,
     summary,
     artifactIds,
@@ -75,6 +77,17 @@ export function projectSubagentExecutionResult(input: {
           }
         }
       : {})
+  }
+}
+
+function extractPresentation(session: SessionData): {
+  readonly nickname?: string
+  readonly title?: string
+} {
+  if (session.kind !== 'subagent' || !session.subagent.presentation) return {}
+  return {
+    nickname: session.subagent.presentation.nickname,
+    title: session.subagent.presentation.title
   }
 }
 

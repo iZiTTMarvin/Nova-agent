@@ -33,6 +33,7 @@ import { parsePartialToolArgs } from '../../lib/partialJsonArgs'
 import { useAgentStore } from '../../stores/useAgentStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { InlinePermissionBar } from '../permissions/InlinePermissionBar'
+import { SubagentToolTarget } from '../subagents/SubagentToolTarget'
 import { WebSearchCard } from './WebSearchCard'
 import { TurnProcessCollapsible } from './TurnProcessCollapsible'
 import type { NestedToolActivity, PendingPermissionRequest } from '../../stores/types'
@@ -56,6 +57,8 @@ export interface ToolTraceRowProps {
   embedded?: boolean
   /** 授权入口由所在分组统一渲染，行内不再重复 */
   permissionHandledByGroup?: boolean
+  /** 所在会话 id，供 task_wait / subagent_read 目标位解析当前会话子代理 */
+  sessionId?: string | null
 }
 
 /** 兼容既有测试：流式入场已改为纯 CSS，常量仅作门控文档 */
@@ -179,7 +182,8 @@ function areTracePropsEqual(prev: ToolTraceRowProps, next: ToolTraceRowProps): b
     prev.open === next.open &&
     prev.onOpenChange === next.onOpenChange &&
     prev.embedded === next.embedded &&
-    prev.permissionHandledByGroup === next.permissionHandledByGroup
+    prev.permissionHandledByGroup === next.permissionHandledByGroup &&
+    prev.sessionId === next.sessionId
   )
 }
 
@@ -221,7 +225,8 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
   open: controlledOpen,
   onOpenChange,
   embedded = false,
-  permissionHandledByGroup = false
+  permissionHandledByGroup = false,
+  sessionId
 }) {
   const [localOpen, setLocalOpen] = useState(false)
   const isOpen = controlledOpen ?? localOpen
@@ -256,6 +261,7 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
   const rawPath = (args.path as string) || (args.filePath as string) || ''
   const isLs = name === 'ls'
   const isBash = name === 'bash'
+  const isSubagentTargetTool = name === 'task_wait' || name === 'subagent_read'
 
   const dirTarget = isLs ? resolveDirectoryTarget(rawPath, workspaceRoot) : null
   const fileParts = dirTarget
@@ -331,7 +337,9 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
         <span className="tool-trace-row__icon-slot" aria-hidden="true">
           <TraceFileBadgeOrIcon toolName={name} ext={fileParts?.ext || ''} />
         </span>
-        <span className="tool-trace-row__action" aria-hidden="true">{actionText}</span>
+        {!isSubagentTargetTool && (
+          <span className="tool-trace-row__action" aria-hidden="true">{actionText}</span>
+        )}
 
         {(isFileTool || isLs) && (
           <button
@@ -372,7 +380,17 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
           </span>
         )}
 
-        {!isFileTool && !isLs && !isBash && (
+        {isSubagentTargetTool && (
+          <SubagentToolTarget
+            toolName={name}
+            args={args}
+            status={status}
+            result={result}
+            sessionId={sessionId}
+          />
+        )}
+
+        {!isFileTool && !isLs && !isBash && !isSubagentTargetTool && (
           <span className="tool-trace-row__text" aria-hidden="true">{generalTarget}</span>
         )}
 

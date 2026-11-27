@@ -110,12 +110,20 @@ interface RuntimeInputPosition {
   readonly content: string
 }
 
+export type SubagentNotificationSubject = 'user_steer'
+
 export interface SubagentNotificationInput extends RuntimeInputPosition {
   // v1 历史会话与 v2 使用相同字段；待历史会话迁移完成后可移除 v1。
   readonly version: 1 | 2
   readonly inputKind: 'subagent_notification'
   readonly notificationId: string
   readonly sourceRunId: string
+  /** 缺省表示子代理终态完成通知；'user_steer' 表示用户直连子代理补充后的轻提示。 */
+  readonly subject?: SubagentNotificationSubject
+  /** subject === 'user_steer' 时的结构化展示事实，供渲染层直接显示轻提示而无需反解正文。 */
+  readonly childSessionId?: string
+  readonly nickname?: string
+  readonly userMessage?: string
 }
 
 export type RuntimeInputBlock =
@@ -162,10 +170,34 @@ export function decodeRuntimeInputBlock(raw: unknown): RuntimeInputBlock {
   if (typeof content !== 'string') throw new Error('runtime_input: invalid content')
   const position = { type, afterStep, order, content } as const
   if (inputKind === 'subagent_notification') {
+    const { subject, childSessionId, nickname, userMessage } = fields
+    if (subject !== undefined && subject !== 'user_steer') {
+      throw new Error(`runtime_input: invalid notification subject ${String(subject)}`)
+    }
+    if (
+      subject === undefined &&
+      (childSessionId !== undefined || nickname !== undefined || userMessage !== undefined)
+    ) {
+      throw new Error('runtime_input: user_steer metadata requires subject="user_steer"')
+    }
+    if (subject === 'user_steer' && version !== RUNTIME_INPUT_VERSION) {
+      throw new Error(`runtime_input: unsupported version ${String(version)} for user_steer`)
+    }
     return {
-      ...position, version, inputKind, content: requireInputString(content, 'content'),
+      ...position,
+      version,
+      inputKind,
+      content: requireInputString(content, 'content'),
       notificationId: requireInputString(fields.notificationId, 'notificationId'),
-      sourceRunId: requireInputString(fields.sourceRunId, 'sourceRunId')
+      sourceRunId: requireInputString(fields.sourceRunId, 'sourceRunId'),
+      ...(subject ? { subject } : {}),
+      ...(childSessionId !== undefined
+        ? { childSessionId: requireInputString(childSessionId, 'childSessionId') }
+        : {}),
+      ...(nickname !== undefined ? { nickname: requireInputString(nickname, 'nickname') } : {}),
+      ...(userMessage !== undefined
+        ? { userMessage: requireInputString(userMessage, 'userMessage') }
+        : {})
     }
   }
   if (version === 2) {

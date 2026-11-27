@@ -2,13 +2,12 @@ import { deriveFollowupUserMessageId, isDetachedSubagentDispatch, isRecoverableC
 import type { UndeliveredSubagentResult } from '../../../shared/subagents/recovery'
 import type { RunCoordinator } from '../../../runtime/run'
 import type { SessionStore } from '../../../runtime/sessions'
-import { generateSessionTitleFromText } from '../../../runtime/sessions/types'
 import type { InternalSessionSummary } from '../../../runtime/sessions/types'
 import {
   createFollowupSpawnIdentity,
   projectSubagentExecutionResult
 } from '../../../runtime/subagents'
-import { parseFollowupArguments } from '../../../shared/subagents'
+import { describeLegacyNickname, parseFollowupArguments } from '../../../shared/subagents'
 import { resolveReasoningSelection } from '../../../shared/config'
 import { buildSessionDiffState } from '../../../runtime/checkpoints/sessionDiffState'
 import { countEntryChanges } from '../../../shared/diff/compute'
@@ -30,15 +29,74 @@ type SubagentSummary = Extract<InternalSessionSummary, { kind: 'subagent' }>
 /** followup run 的父调用归属：由父会话正向重算 spawnRunId 后对齐得到。 */
 interface FollowupAttribution {
   readonly parentToolCallId: string
-  readonly taskLabel: string
   readonly childSessionId: string
 }
 
 /** 一次同步投影请求的只读输入与派生归属，请求结束即丢弃。 */
 interface ProjectionReadContext {
+  readonly summaries: readonly InternalSessionSummary[]
   readonly runsBySession: ReadonlyMap<string, readonly RunSnapshot[]>
   readonly undeliveredByParent: ReadonlyMap<string, ReadonlyMap<string, UndeliveredSubagentResult>>
   readonly followupIndexes: Map<string, Map<string, FollowupAttribution>>
+  legacyOrdinals?: ReadonlyMap<string, number>
+}
+
+const UNTITLED_SUBAGENT_FALLBACK = '未命名子任务'
+
+function resolveSummaryRootSessionId(
+  summary: SubagentSummary,
+  byId: ReadonlyMap<string, InternalSessionSummary>,
+  maxDepth = 20
+): string {
+  let currentId = summary.subagent.lineage.parentSessionId
+  const visited = new Set<string>([summary.id])
+  let depth = 0
+  while (depth < maxDepth && currentId && !visited.has(currentId)) {
+    visited.add(currentId)
+    const parent = byId.get(currentId)
+    if (!parent || parent.kind === 'primary') return currentId
+    const nextParentId = parent.subagent.lineage.parentSessionId
+    if (!nextParentId) return currentId
+    currentId = nextParentId
+    depth += 1
+  }
+  return currentId
+}
+
+/**
+ * 为缺少冻结展示身份的历史子会话按「同根会话树 + 同角色」计算稳定的 1 起序号。
+ * 仅消费已加载的会话摘要，不触发额外磁盘读；待历史会话完成一次性迁移回填后可删除。
+ */
+function buildLegacyOrdinalMap(
+  summaries: readonly InternalSessionSummary[]
+): ReadonlyMap<string, number> {
+  const byId = new Map<string, InternalSessionSummary>()
+  for (const summary of summaries) {
+    byId.set(summary.id, summary)
+  }
+
+  const grouped = new Map<string, SubagentSummary[]>()
+  for (const summary of summaries) {
+    if (summary.kind !== 'subagent' || summary.subagent.presentation) continue
+    const rootId = resolveSummaryRootSessionId(summary, byId)
+    const key = `${rootId}\0${summary.subagent.profile.profileId}`
+    const bucket = grouped.get(key)
+    if (bucket) bucket.push(summary)
+    else grouped.set(key, [summary])
+  }
+
+  const ordinals = new Map<string, number>()
+  for (const bucket of grouped.values()) {
+    bucket.sort((left, right) =>
+      left.createdAt !== right.createdAt
+        ? left.createdAt - right.createdAt
+        : left.id.localeCompare(right.id)
+    )
+    bucket.forEach((session, index) => {
+      ordinals.set(session.id, index + 1)
+    })
+  }
+  return ordinals
 }
 
 /** 只读 join 服务：Child Session 与 RunSnapshot 仍由各自 Owner 持久化。 */
@@ -90,7 +148,12 @@ export class SubagentProjectionService {
       const results = this.deps.listUndeliveredResults?.(parentId)
       if (results?.size) undeliveredByParent.set(parentId, results)
     }
-    const reads: ProjectionReadContext = { runsBySession, undeliveredByParent, followupIndexes: new Map() }
+    const reads: ProjectionReadContext = {
+      summaries,
+      runsBySession,
+      undeliveredByParent,
+      followupIndexes: new Map()
+    }
     return children.flatMap(session => this.projectRuns(session, includeTerminalDetails, reads))
   }
 
@@ -109,7 +172,7 @@ export class SubagentProjectionService {
     )
     if (birth) {
       return (
-        this.projectRuns(birth, true).find(
+        this.projectRuns(birth, true, undefined, summaries).find(
           (projection) => projection.childRunId === birth.subagent.lineage.spawnRunId
         ) ?? null
       )
@@ -122,7 +185,7 @@ export class SubagentProjectionService {
       )
       if (!session) return null
       return (
-        this.projectRuns(session, true).find(
+        this.projectRuns(session, true, undefined, summaries).find(
           (projection) => projection.childRunId === spawnRunId
         ) ?? null
       )
@@ -131,11 +194,10 @@ export class SubagentProjectionService {
   }
 
   getByChildSessionId(childSessionId: string): SubagentActivityProjection | null {
-    const session = this.deps.sessionStore
-      .listInternal()
-      .find((candidate) => candidate.id === childSessionId)
+    const summaries = this.deps.sessionStore.listInternal()
+    const session = summaries.find((candidate) => candidate.id === childSessionId)
     if (session?.kind !== 'subagent') return null
-    const projections = this.projectRuns(session, true)
+    const projections = this.projectRuns(session, true, undefined, summaries)
     return projections[projections.length - 1] ?? null
   }
 
@@ -146,9 +208,11 @@ export class SubagentProjectionService {
   private projectRuns(
     session: SubagentSummary,
     includeTerminalDetails: boolean,
-    reads?: ProjectionReadContext
+    reads?: ProjectionReadContext,
+    summaries?: readonly InternalSessionSummary[]
   ): SubagentActivityProjection[] {
     const { lineage } = session.subagent
+    const legacyOrdinal = this.resolveLegacyOrdinal(session, reads, summaries)
     const runs = reads
       ? reads.runsBySession.get(session.id) ?? []
       : this.deps.runCoordinator.listSnapshotsForSession(session.id)
@@ -157,6 +221,7 @@ export class SubagentProjectionService {
       return [
         this.projectRun(session, snapshot, {
           isBirth: true,
+          legacyOrdinal,
           includeTerminalDetails,
           withFileChanges:
             includeTerminalDetails && snapshot !== null && isTerminalRunStatus(snapshot.status)
@@ -173,9 +238,8 @@ export class SubagentProjectionService {
       const attribution = !isBirth ? followupIndex?.get(snapshot.runId) : undefined
       return this.projectRun(session, snapshot, {
         isBirth,
-        ...(attribution
-          ? { parentToolCallId: attribution.parentToolCallId, taskLabel: attribution.taskLabel }
-          : {}),
+        legacyOrdinal,
+        ...(attribution ? { parentToolCallId: attribution.parentToolCallId } : {}),
         includeTerminalDetails,
         isLatest: snapshot.runId === lastRunId,
         ...(reads ? { reads } : {}),
@@ -188,14 +252,30 @@ export class SubagentProjectionService {
     })
   }
 
+  private resolveLegacyOrdinal(
+    session: SubagentSummary,
+    reads?: ProjectionReadContext,
+    summaries?: readonly InternalSessionSummary[]
+  ): number {
+    if (session.subagent.presentation) return 1
+    if (reads) {
+      reads.legacyOrdinals ??= buildLegacyOrdinalMap(reads.summaries)
+      return reads.legacyOrdinals.get(session.id) ?? 1
+    }
+    if (summaries) {
+      return buildLegacyOrdinalMap(summaries).get(session.id) ?? 1
+    }
+    return 1
+  }
+
   private projectRun(
     session: SubagentSummary,
     snapshot: RunSnapshot | null,
     options: {
       readonly isBirth: boolean
       readonly isLatest?: boolean
+      readonly legacyOrdinal: number
       readonly parentToolCallId?: string
-      readonly taskLabel?: string
       readonly includeTerminalDetails: boolean
       readonly withFileChanges: boolean
       readonly reads?: ProjectionReadContext
@@ -237,6 +317,14 @@ export class SubagentProjectionService {
         }).spawnKey)
       : dispatch?.callKind === 'direct_followup' && snapshot ? deriveFollowupUserMessageId(snapshot.runId)
         : snapshot?.turnDraft?.userDelivery?.userMessageId
+    const presentation = session.subagent.presentation
+    const nickname =
+      presentation?.nickname ??
+      describeLegacyNickname(profileProjection.name, options.legacyOrdinal)
+    const trimmedSessionTitle = session.title?.trim()
+    const title =
+      presentation?.title ??
+      (trimmedSessionTitle ? trimmedSessionTitle : UNTITLED_SUBAGENT_FALLBACK)
     const base = {
       ...(dispatch ? { parentRunId: dispatch.parentRunId } : {}),
       ...(snapshot?.messageId ? { resultMessageId: snapshot.messageId } : {}),
@@ -249,7 +337,8 @@ export class SubagentProjectionService {
       parentSessionId: lineage.parentSessionId,
       ...parentIdentity,
       profile: profileProjection,
-      taskLabel: options.taskLabel?.trim() || session.title?.trim() || '未命名子任务',
+      nickname,
+      title,
       artifactCount: 0,
       ...(snapshot?.dispatch?.execution
         ? { execution: snapshot.dispatch.execution }
@@ -424,7 +513,6 @@ export class SubagentProjectionService {
         })
         index.set(identity.spawnRunId, {
           parentToolCallId: call.id,
-          taskLabel: generateSessionTitleFromText(args.task),
           childSessionId: args.childSessionId
         })
       }

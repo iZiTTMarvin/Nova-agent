@@ -32,6 +32,7 @@ export {
 } from './resultProjection'
 export {
   buildSubagentToolResult,
+  formatSubagentResultHeader,
   statusLabel,
   describeIncompleteReason
 } from './resultText'
@@ -60,11 +61,13 @@ export {
 export {
   SubagentDeliveryCoordinator,
   MAX_RELAY_TURNS_PER_CHAIN,
+  deriveUserSteerNotificationId,
   isSubagentNotificationEligible,
   type ActiveSubagentDeliveryReceiver,
   type RuntimeInputPersistencePort,
   type SubagentDeliveryCoordinatorDeps,
-  type SubagentRelayAdmission
+  type SubagentRelayAdmission,
+  type UserSteerNoticeInput
 } from './SubagentDeliveryCoordinator'
 export {
   createPreset,
@@ -80,4 +83,8 @@ export {
   type SubagentPresetViewEntry
 } from './presetStore'
 
+export {
+  SubagentNicknameAllocator,
+  type SubagentNicknameAllocatorDeps
+} from './SubagentNicknameAllocator'
 export { isDetachedSubagentDispatch, isRecoverableChildRun } from './subagentRecovery'

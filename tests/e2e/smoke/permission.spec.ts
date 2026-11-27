@@ -20,7 +20,7 @@ test('核验者自动执行目录查询，拒绝脚本后父子任务停止且�
   const listCommand = 'Get-ChildItem -Path . -Filter *.html | Select-Object Name'
   const scriptCommand = '. ./approval-check.ps1'
   nova.provider.enqueue(
-    { kind: 'tool', name: 'task', arguments: { subagent_type: 'inspector', task: '核验工作区' }, callId: 'inspector_task' },
+    { kind: 'tool', name: 'task', arguments: { subagent_type: 'inspector', task: '核验工作区', background: false }, callId: 'inspector_task' },
     { kind: 'tool', name: 'bash', arguments: { command: listCommand }, callId: 'inspector_list' },
     { kind: 'tool', name: 'bash', arguments: { command: 'Write-Output "first`nsecond`nthird"' }, callId: 'inspector_escape' },
     { kind: 'tool', name: 'bash', arguments: { command: scriptCommand }, callId: 'inspector_script' },
@@ -28,12 +28,13 @@ test('核验者自动执行目录查询，拒绝脚本后父子任务停止且�
     { kind: 'text', text: 'INSPECTOR_PERMISSION_DONE' }
   )
   await nova.sendPrompt('派核验者检查工作区')
-  const permission = nova.page.locator('.subagent-activity-row__permission')
-  await expect(permission.getByLabel('待授权命令')).toHaveText(scriptCommand)
-  await expect(permission.getByLabel('待授权命令')).not.toContainText(listCommand)
-  await nova.page.locator('.subagent-activity-row__trigger').click()
-  await expect(nova.page.locator('.subagent-detail-popover')).toContainText('Get-ChildItem')
-  await nova.page.getByRole('button', { name: '关闭详情' }).click()
+  const permission = nova.page.locator('.subagent-roster-group__permission')
+  await expect(permission.getByLabel('本次授权命令')).toHaveText(scriptCommand)
+  await expect(permission.getByLabel('本次授权命令')).not.toContainText(listCommand)
+  await nova.page.locator('.chat-panel .subagent-roster-row').first().click()
+  const inspector = nova.page.getByRole('region', { name: '子代理详情' })
+  await expect(inspector).toContainText('Get-ChildItem')
+  await inspector.getByRole('button', { name: '返回', exact: true }).click()
   const requestsBeforeDeny = nova.provider.requests.length
   await permission.getByRole('button', { name: '拒绝', exact: true }).click()
   await nova.waitUntilIdle()

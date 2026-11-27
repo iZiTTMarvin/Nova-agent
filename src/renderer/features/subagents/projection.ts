@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { RunSnapshot } from '../../../shared/run/types'
 import type { Session, SessionDetail } from '../../../shared/session/types'
 import type { SubagentActivityProjection } from '../../../shared/subagents'
+import { batchItemToolCallIdPrefix } from '../../../shared/subagents/batch'
 
 export interface SubagentProjectionState {
   byChildRunId: Record<string, SubagentActivityProjection>
@@ -227,6 +228,22 @@ export function selectSubagentByParentToolCallId(
 ): SubagentActivityProjection | undefined {
   const childRunId = state.childRunIdByParentToolCallId[parentToolCallId]
   return childRunId ? state.byChildRunId[childRunId] : undefined
+}
+
+/** 按批次工具调用 id 找出属于该批次的全部子代理投影（复用共享派生前缀）。 */
+export function selectSubagentsByBatchToolCallId(
+  state: SubagentProjectionState,
+  toolCallId: string
+): SubagentActivityProjection[] {
+  if (!toolCallId) return []
+  const prefix = batchItemToolCallIdPrefix(toolCallId)
+  const matched: SubagentActivityProjection[] = []
+  for (const [parentToolCallId, childRunId] of Object.entries(state.childRunIdByParentToolCallId)) {
+    if (!parentToolCallId.startsWith(prefix)) continue
+    const projection = state.byChildRunId[childRunId]
+    if (projection) matched.push(projection)
+  }
+  return matched
 }
 
 /** 同一子会话多 run 时取最新一条（run 的 startedAt 单调递增；单 run 直接返回）。 */

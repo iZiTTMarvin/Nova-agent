@@ -277,8 +277,8 @@ export function getToolTraceTarget(
       const runIds = Array.isArray(args.run_ids)
         ? args.run_ids.filter((id): id is string => typeof id === 'string')
         : []
-      if (args.all_unfinished === true) return '全部未完成子任务'
-      return runIds.length > 0 ? `${runIds.length} 个子任务` : '子任务'
+      if (args.all_unfinished === true) return '全部未完成子代理'
+      return runIds.length > 0 ? `${runIds.length} 个子代理` : '子代理'
     }
     case 'subagent_read': {
       const child = (args.child_session_id as string) || ''
@@ -288,14 +288,7 @@ export function getToolTraceTarget(
     }
     case 'batch_task': {
       const items = Array.isArray(args.items) ? args.items : []
-      const first =
-        items[0] && typeof items[0] === 'object'
-          ? (items[0] as Record<string, unknown>).task
-          : ''
-      const preview = typeof first === 'string' && first ? first : ''
-      return items.length > 0
-        ? truncateTarget(`${items.length} 项${preview ? `: ${preview}` : ''}`)
-        : 'batch'
+      return items.length > 0 ? `并行 ${items.length} 个子代理` : '并行子代理'
     }
     case 'invoke_skill': {
       const skill = (args.skill_name as string) || ''
@@ -764,6 +757,10 @@ function getActivityCategory(toolName: string): ActivityCategory {
       return { key: 'web_search', countsFiles: false, format: n => `搜索了 ${n} 次网页` }
     case 'web_fetch':
       return { key: 'web_fetch', countsFiles: false, format: n => `读取了 ${n} 个网页` }
+    case 'task_wait':
+      return { key: 'task_wait', countsFiles: false, format: n => `等待 ${n} 个子代理` }
+    case 'subagent_read':
+      return { key: 'subagent_read', countsFiles: false, format: () => '回读子代理' }
     default: {
       const action = getToolTraceActionChinese(toolName)
       return { key: toolName, countsFiles: false, format: n => `${action} ${n} 次` }

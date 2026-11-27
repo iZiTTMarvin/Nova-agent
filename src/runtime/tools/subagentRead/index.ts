@@ -227,6 +227,11 @@ export const subagentReadTool: ToolExecutor = {
 
     const messages = getSessionActiveMessages(resolved.session)
     const artifactIds = collectReferencedArtifactIds(messages)
+    const presentation = resolved.session.subagent.presentation
+    const presentationHeader = {
+      ...(presentation?.nickname ? { nickname: presentation.nickname } : {}),
+      ...(presentation?.title ? { title: presentation.title } : {})
+    }
 
     if (operation === 'artifact_read') {
       const artifactId = typeof args.artifact_id === 'string' ? args.artifact_id.trim() : ''
@@ -246,7 +251,7 @@ export const subagentReadTool: ToolExecutor = {
           childSessionId,
           raw,
           args,
-          { artifactId }
+          { ...presentationHeader, artifactId }
         )
       } catch (error) {
         const nodeError = error as NodeJS.ErrnoException
@@ -268,6 +273,7 @@ export const subagentReadTool: ToolExecutor = {
         ok: true,
         operation: 'inspect',
         childSessionId,
+        ...presentationHeader,
         profileId: resolved.session.subagent.profile.profileId,
         messageCount: messages.length,
         toolCallCount,
@@ -278,7 +284,7 @@ export const subagentReadTool: ToolExecutor = {
     }
 
     if (operation === 'read') {
-      return buildReadPayload('read', childSessionId, transcript, args)
+      return buildReadPayload('read', childSessionId, transcript, args, presentationHeader)
     }
 
     const query = typeof args.query === 'string' ? args.query.trim() : ''
@@ -310,6 +316,7 @@ export const subagentReadTool: ToolExecutor = {
       ok: true,
       operation: 'search',
       childSessionId,
+      ...presentationHeader,
       query,
       totalMatches,
       truncated: totalMatches > matches.length,

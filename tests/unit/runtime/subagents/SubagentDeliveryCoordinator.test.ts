@@ -15,6 +15,7 @@ import { SessionStore, type SessionData } from '../../../../src/runtime/sessions
 import {
   MAX_RELAY_TURNS_PER_CHAIN,
   SubagentDeliveryCoordinator,
+  deriveUserSteerNotificationId,
   type ActiveSubagentDeliveryReceiver
 } from '../../../../src/runtime/subagents'
 import { deriveSubagentNotificationId } from '../../../../src/shared/run/types'
@@ -289,6 +290,86 @@ describe('SubagentDeliveryCoordinator 活跃 turn 接收', () => {
     expect(content).toContain(`child_session_id: ${fixture.coordinator.getSnapshot(runId)?.sessionId}`)
     expect(content).toContain('无法完成写入')
     expect(content).toContain('task_followup')
+  })
+
+  it('带 presentation 的子代理完成通知在 child_session_id 之前包含 nickname 与 title', async () => {
+    const fixture = createHarness()
+    const childSessionId = 'sess_sub_delivery_pres'
+    fixture.sessionStore.createChildIfAbsent({
+      childSessionId,
+      workspaceRoot: fixture.root,
+      mode: 'default',
+      permissionMode: 'request_approval',
+      task: 'inspect delivery',
+      subagent: {
+        lineage: {
+          parentSessionId: fixture.parent.id,
+          parentRunId: fixture.parentRunId,
+          rootRunId: fixture.parentRunId,
+          depth: 1,
+          spawnKey: 'task_tool:delivery-pres',
+          spawnRunId: 'child-pres-run',
+          origin: {
+            kind: 'task_tool',
+            parentMessageId: 'parent-message',
+            parentToolCallId: 'call-delivery-pres'
+          }
+        },
+        profile: {
+          profileId: 'explore',
+          name: 'explore',
+          description: 'read only',
+          systemPrompt: 'inspect',
+          toolNames: ['read'],
+          permissionCeiling: 'read_only',
+          maxToolRounds: 20,
+          configHash: 'a'.repeat(64)
+        },
+        presentation: {
+          nickname: '柠檬',
+          title: '梳理通知管线'
+        }
+      }
+    })
+    fixture.coordinator.startRun({
+      kind: 'agent',
+      runId: 'child-pres-run',
+      workspaceId: fixture.root,
+      sessionId: childSessionId,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: fixture.parent.id,
+        parentRunId: fixture.parentRunId,
+        parentMessageId: 'parent-message',
+        execution: 'background_read_only',
+        topParentSessionId: fixture.parent.id,
+        originUserMessageId: 'user-message'
+      }
+    })
+    fixture.coordinator.markRunning('child-pres-run', 'msg-child-pres')
+    fixture.sessionStore.appendMessageFast(childSessionId, {
+      id: 'msg-child-pres',
+      role: 'assistant',
+      content: '已梳理完毕',
+      timestamp: 10
+    })
+    fixture.coordinator.commitTerminal({
+      runId: 'child-pres-run',
+      status: 'completed',
+      terminalTransitionId: 'terminal-pres'
+    })
+    fixture.note('child-pres-run')
+
+    await fixture.receiver.receive({ messageId: 'parent-message', afterStep: 1 })
+    expect(fixture.persisted).toHaveLength(1)
+    const content = fixture.persisted[0].content
+    const nicknamePos = content.indexOf('nickname: 柠檬')
+    const titlePos = content.indexOf('title: 梳理通知管线')
+    const sessionPos = content.indexOf(`child_session_id: ${childSessionId}`)
+    expect(nicknamePos).toBeGreaterThan(-1)
+    expect(titlePos).toBeGreaterThan(nicknamePos)
+    expect(sessionPos).toBeGreaterThan(titlePos)
   })
 
   it('终态先到但执行句柄未释放时不交付，注销后在同一持久事实链接收', async () => {
@@ -882,5 +963,217 @@ describe('SubagentDeliveryCoordinator task_wait receipt 消重', () => {
     expect(closed.admitIdleRelay(fixture.parent.id)).toBeNull()
     // 关闭只影响新接纳：另一实例不受污染仍可正常接纳
     expect(fixture.delivery.admitIdleRelay(fixture.parent.id)).not.toBeNull()
+  })
+})
+
+describe('SubagentDeliveryCoordinator 用户直连补充通知', () => {
+  function seedChildSession(
+    fixture: Harness,
+    childSessionId: string,
+    presentation?: { nickname: string; title: string }
+  ): void {
+    fixture.sessionStore.createChildIfAbsent({
+      childSessionId,
+      workspaceRoot: fixture.root,
+      mode: 'default',
+      permissionMode: 'request_approval',
+      task: 'inspect code',
+      subagent: {
+        lineage: {
+          parentSessionId: fixture.parent.id,
+          parentRunId: fixture.parentRunId,
+          rootRunId: fixture.parentRunId,
+          depth: 1,
+          spawnKey: `task_tool:${childSessionId}`,
+          spawnRunId: `run-${childSessionId}`,
+          origin: {
+            kind: 'task_tool',
+            parentMessageId: 'parent-message',
+            parentToolCallId: `call-${childSessionId}`
+          }
+        },
+        profile: {
+          profileId: 'explore',
+          name: 'Explore',
+          description: 'read only',
+          systemPrompt: 'inspect',
+          toolNames: ['read'],
+          permissionCeiling: 'read_only',
+          maxToolRounds: 20,
+          configHash: 'a'.repeat(64)
+        },
+        ...(presentation ? { presentation } : {})
+      }
+    })
+  }
+
+  it('活跃父回合在下一个安全边界收到结构化 user_steer 通知，且按 (childRunId, submissionId) 幂等去重', async () => {
+    const fixture = createHarness()
+    const childId = 'sess_sub_steer_active'
+    seedChildSession(fixture, childId, { nickname: '柠檬', title: '梳理后端' })
+
+    const id1 = fixture.delivery.noteUserSteerAccepted({
+      parentSessionId: fixture.parent.id,
+      childSessionId: childId,
+      childRunId: 'run-child-1',
+      submissionId: 'sub-42',
+      content: '  先核对数据库迁移脚本  '
+    })
+    // 同一 (childRunId, submissionId) 重复登记不产生第二条通知
+    const id2 = fixture.delivery.noteUserSteerAccepted({
+      parentSessionId: fixture.parent.id,
+      childSessionId: childId,
+      childRunId: 'run-child-1',
+      submissionId: 'sub-42',
+      content: '  先核对数据库迁移脚本  '
+    })
+    expect(id1).toBe(deriveUserSteerNotificationId('run-child-1', 'sub-42'))
+    expect(id2).toBe(id1)
+
+    const messages = await fixture.receiver.receive({ messageId: 'parent-message', afterStep: 1 })
+    expect(messages).toHaveLength(1)
+    expect(messages[0]?.content).toBe(
+      `[用户直接补充] 用户直接向子代理「柠檬」(会话 ${childId})补充了指令:先核对数据库迁移脚本。无需重复转达;如与你的计划冲突,请用 task_steer 纠正。`
+    )
+    expect(fixture.persisted).toEqual([
+      expect.objectContaining({
+        type: 'runtime_input',
+        version: 2,
+        inputKind: 'subagent_notification',
+        notificationId: id1,
+        sourceRunId: 'run-child-1',
+        subject: 'user_steer',
+        childSessionId: childId,
+        nickname: '柠檬',
+        userMessage: '先核对数据库迁移脚本',
+        afterStep: 1,
+        order: 0
+      })
+    ])
+
+    // 同一轮后续安全边界不再重复投递
+    expect(await fixture.receiver.receive({ messageId: 'parent-message', afterStep: 2 })).toEqual([])
+
+    // 落盘后再次登记同一 submissionId 仍被正式消息凭据去重
+    fixture.sessionStore.appendMessageFast(fixture.parent.id, {
+      id: 'parent-message',
+      role: 'assistant',
+      content: 'ok',
+      blocks: [...fixture.persisted],
+      timestamp: 10
+    })
+    fixture.delivery.noteUserSteerAccepted({
+      parentSessionId: fixture.parent.id,
+      childSessionId: childId,
+      childRunId: 'run-child-1',
+      submissionId: 'sub-42',
+      content: '先核对数据库迁移脚本'
+    })
+    expect(await fixture.receiver.receive({ messageId: 'parent-message', afterStep: 3 })).toEqual([])
+  })
+
+  it('父会话空闲时不唤醒，留在待投递队列并在父下一次回合开始时并入，旧会话无名字时兜底角色名', async () => {
+    const fixture = createHarness()
+    const onIdleRelayAvailable = vi.fn()
+    const delivery = fixture.makeDelivery({ onIdleRelayAvailable })
+    const legacyChildId = 'sess_sub_steer_legacy'
+    seedChildSession(fixture, legacyChildId)
+
+    delivery.noteUserSteerAccepted({
+      parentSessionId: fixture.parent.id,
+      childSessionId: legacyChildId,
+      childRunId: 'run-child-legacy',
+      submissionId: 'sub-idle-1',
+      content: '补充边界场景'
+    })
+
+    await Promise.resolve()
+    expect(onIdleRelayAvailable).not.toHaveBeenCalled()
+    expect(delivery.admitIdleRelay(fixture.parent.id)).toBeNull()
+    expect(delivery.listUndeliveredCompletedResults(fixture.parent.id).size).toBe(0)
+
+    // 下一次父回合启动，afterStep = -1 吸收排队中的 user_steer 通知
+    const nextTurnPersisted: RuntimeInputBlock[] = []
+    const nextTurnReceiver = delivery.createActiveTurnReceiver({
+      sessionId: fixture.parent.id,
+      runId: () => fixture.parentRunId,
+      persistence: {
+        persist: (_messageId, input) => {
+          nextTurnPersisted.push(input)
+          return { inputId: input.notificationId }
+        }
+      }
+    })
+    const merged = await nextTurnReceiver.receive({ messageId: 'next-parent-msg', afterStep: -1 })
+    expect(merged).toHaveLength(1)
+    expect(merged[0]?.content).toContain(`用户直接向子代理「Explore」(会话 ${legacyChildId})补充了指令:补充边界场景`)
+    expect(nextTurnPersisted).toEqual([
+      expect.objectContaining({
+        subject: 'user_steer',
+        nickname: 'Explore',
+        childSessionId: legacyChildId,
+        userMessage: '补充边界场景',
+        afterStep: -1
+      })
+    ])
+  })
+
+  it('user_steer 通知与同一子代理后续完成通知在同轮中共存且互不冲突', async () => {
+    const fixture = createHarness()
+    const childId = 'sess_sub_steer_both'
+    seedChildSession(fixture, childId, { nickname: '草莓', title: '核对配置' })
+    const childRunId = 'run-child-both'
+    fixture.coordinator.startRun({
+      kind: 'agent',
+      runId: childRunId,
+      workspaceId: fixture.root,
+      sessionId: childId,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: fixture.parent.id,
+        parentRunId: fixture.parentRunId,
+        parentMessageId: 'parent-message',
+        execution: 'background_read_only',
+        topParentSessionId: fixture.parent.id,
+        originUserMessageId: 'user-message'
+      }
+    })
+    fixture.coordinator.markRunning(childRunId, 'child-msg-both')
+    fixture.sessionStore.appendMessageFast(childId, {
+      id: 'child-msg-both',
+      role: 'assistant',
+      content: '配置核对完成',
+      timestamp: 5
+    })
+    fixture.coordinator.commitTerminal({
+      runId: childRunId,
+      status: 'completed',
+      terminalTransitionId: 'term-both'
+    })
+
+    fixture.delivery.noteUserSteerAccepted({
+      parentSessionId: fixture.parent.id,
+      childSessionId: childId,
+      childRunId,
+      submissionId: 'sub-both',
+      content: '顺便看默认超时'
+    })
+    fixture.note(childRunId)
+
+    const messages = await fixture.receiver.receive({ messageId: 'parent-message', afterStep: 1 })
+    expect(messages).toHaveLength(2)
+    expect(messages[0]?.content).toContain('[用户直接补充]')
+    expect(messages[1]?.content).toContain('[后台子任务通知]')
+    expect(fixture.persisted).toHaveLength(2)
+    expect(fixture.persisted[0]).toMatchObject({
+      notificationId: deriveUserSteerNotificationId(childRunId, 'sub-both'),
+      subject: 'user_steer',
+      order: 0
+    })
+    expect(fixture.persisted[1]).toMatchObject({
+      notificationId: deriveSubagentNotificationId(childRunId, 'term-both'),
+      order: 1
+    })
   })
 })

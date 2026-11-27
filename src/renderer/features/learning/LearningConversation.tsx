@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useMemo, useRef } from 'react'
+import { Fragment, useCallback, useMemo } from 'react'
 import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat'
 import { IconButton } from '@astryxdesign/core/IconButton'
 import { CheckIcon, CopyIcon } from '../../components/Icons'
@@ -11,10 +11,9 @@ import {
 } from '../../../shared/learning/checkpointToolResult'
 import { parseLearningSuggestions, stripLearningSuggestions } from '../../../shared/learning/suggestions'
 import { formatFullTimestamp } from '../../lib/time'
-import { TurnProcessTree } from '../chat/TurnProcessTree'
-import { buildTurnRenderModel, resolveTurnPhase, type TurnBuildCache } from '../chat/turnProcessModel'
+import { resolveTurnPhase } from '../chat/turnProcessModel'
 import { AssistantPendingIndicator } from '../chat/AssistantPendingIndicator'
-import { useEffectiveMessage } from '../chat/useEffectiveMessage'
+import { TurnTranscriptMessage } from '../chat/TurnTranscriptMessage'
 import { LearningQuestionRow } from './LearningQuestionRow'
 import { LearningSuggestions } from './LearningSuggestions'
 import {
@@ -80,69 +79,6 @@ function CopyMessageButton({ message }: { message: ExtendedMessage }): React.Rea
       size="sm"
       onClick={handleCopy}
       tooltip={LEARNING_COPY_MESSAGE}
-    />
-  )
-}
-
-function LearningAssistantMessage({
-  message: messageProp,
-  sessionId,
-  isGenerating,
-  currentGeneratingMessageId
-}: {
-  message: ExtendedMessage
-  sessionId: string
-  isGenerating: boolean
-  currentGeneratingMessageId: string | null
-}): React.ReactElement {
-  const message = useEffectiveMessage(messageProp)
-  const hasBlocks = Boolean(message.blocks && message.blocks.length > 0)
-  const turnPhase = resolveTurnPhase(message.id, currentGeneratingMessageId, isGenerating)
-  const isCurrentAssistantGenerating = isGenerating && message.id === currentGeneratingMessageId
-
-  // timeline 增量缓存：流式 tick 只浅拷贝尾部 blocks，前缀段引用稳定
-  const turnBuildCacheRef = useRef<TurnBuildCache | undefined>(undefined)
-  turnBuildCacheRef.current ??= {
-    blocks: [], mode: LEARN_MODE, answerIndex: -1, lastSavePlanIndex: -1,
-    timeline: [], segmentEndBlockIndex: []
-  }
-
-  const model = useMemo(
-    () =>
-      buildTurnRenderModel({
-        blocks: hasBlocks ? message.blocks : undefined,
-        toolCalls: message.toolCalls,
-        mode: LEARN_MODE,
-        phase: turnPhase,
-        turnStartedAt: message.turnStartedAt,
-        turnEndedAt: message.turnEndedAt,
-        thinking: hasBlocks ? undefined : message.thinking || undefined,
-        content: message.content || undefined,
-        cache: turnBuildCacheRef.current
-      }),
-    [
-      hasBlocks,
-      message.blocks,
-      message.toolCalls,
-      message.turnStartedAt,
-      message.turnEndedAt,
-      message.thinking,
-      message.content,
-      turnPhase
-    ]
-  )
-
-  return (
-    <TurnProcessTree
-      model={model}
-      messageId={message.id}
-      isLive={turnPhase === 'live'}
-      interrupted={message.interrupted}
-      isCurrentAssistantGenerating={isCurrentAssistantGenerating}
-      isTurnActiveForThisMsg={isCurrentAssistantGenerating}
-      isPausedForInput={false}
-      blocks={message.blocks ?? []}
-      sessionId={sessionId}
     />
   )
 }
@@ -245,11 +181,11 @@ export function LearningConversation({
               }
             >
               <div className="chat-msg chat-msg--assistant">
-                <LearningAssistantMessage
+                <TurnTranscriptMessage
                   message={message}
                   sessionId={sessionId}
-                  isGenerating={isGenerating}
-                  currentGeneratingMessageId={currentGeneratingMessageId}
+                  mode={LEARN_MODE}
+                  isLive={resolveTurnPhase(message.id, currentGeneratingMessageId, isGenerating) === 'live'}
                 />
                 {message.interrupted && <div className="learning-msg__state">{LEARNING_TURN_INTERRUPTED}</div>}
                 {message.isError && (

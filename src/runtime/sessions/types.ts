@@ -9,6 +9,7 @@ import type { ActiveModelRef, ReasoningEffort } from '../../shared/config/llmReg
 import type {
   SessionKind,
   SubagentLineage,
+  SubagentPresentation,
   SubagentProfileModel,
   SubagentProfileProjection,
   SubagentSessionHeader,
@@ -106,6 +107,8 @@ export type InternalSessionSummary =
         }
         /** Child Session header；旧会话缺省表示实际模型未知。 */
         readonly header?: SubagentSessionHeader
+        /** Child Session 创建时冻结的展示身份；旧会话缺省。 */
+        readonly presentation?: SubagentPresentation
       }
     })
 

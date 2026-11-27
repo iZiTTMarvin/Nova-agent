@@ -13,6 +13,7 @@ import { SessionStore, deriveChildSessionId } from '../../../../src/runtime/sess
 import {
   SubagentExecutionService,
   SubagentLifecycleCoordinator,
+  SubagentNicknameAllocator,
   SubagentScheduler,
   createFollowupSpawnIdentity,
   createSpawnIdentity,
@@ -20,6 +21,15 @@ import {
   projectSubagentExecutionResult,
   type SubagentExecutionServiceDeps
 } from '../../../../src/runtime/subagents'
+import { createBatchTaskTool } from '../../../../src/runtime/tools/batch_task'
+import { createReadState } from '../../../../src/runtime/tools/editTool'
+import {
+  SUBAGENT_NICKNAME_LEXICON,
+  resolveNicknameHue,
+  type FollowupSubagentCommand,
+  type SpawnSubagentCommand,
+  type SubagentSessionHeader
+} from '../../../../src/shared/subagents'
 import {
   settleSubagentToolCall,
   type SubagentToolSettlementInput,
@@ -27,11 +37,6 @@ import {
 } from '../../../../src/runtime/subagents/toolSettlement'
 import { buildSubagentToolResult } from '../../../../src/runtime/subagents/resultText'
 import { writerLeaseRegistry } from '../../../../src/runtime/workspace'
-import type {
-  FollowupSubagentCommand,
-  SpawnSubagentCommand,
-  SubagentSessionHeader
-} from '../../../../src/shared/subagents'
 import type { PrepareSubagentTurnInput } from '../../../../src/runtime/subagents'
 import * as atomicFile from '../../../../src/runtime/storage/atomicFile'
 import { normalizeReasoningEffort } from '../../../../src/shared/config'
@@ -125,6 +130,8 @@ describe('SubagentExecutionService', () => {
     isShuttingDown?: () => boolean
     emitPermissionRequest?: boolean
     onExecutionSettled?: SubagentExecutionServiceDeps['onExecutionSettled']
+    nicknameAllocator?: SubagentNicknameAllocator
+    allowRecursion?: boolean
   } = {}) {
     const prepareTurn = vi.fn((input: PrepareSubagentTurnInput) => {
       const eventBus = new EventBus()
@@ -228,7 +235,9 @@ describe('SubagentExecutionService', () => {
       ...(options.onExecutionSettled
         ? { onExecutionSettled: options.onExecutionSettled }
         : {}),
-      ...(options.onLinked ? { onLinked: options.onLinked } : {})
+      ...(options.onLinked ? { onLinked: options.onLinked } : {}),
+      ...(options.nicknameAllocator ? { nicknameAllocator: options.nicknameAllocator } : {}),
+      ...(options.allowRecursion !== undefined ? { allowRecursion: options.allowRecursion } : {})
     })
     return { service, prepareTurn, scheduler, registry }
   }
@@ -245,6 +254,8 @@ describe('SubagentExecutionService', () => {
     expect(execution).toEqual({
       childSessionId: expect.stringMatching(/^sess_sub_[0-9a-f]{32}$/),
       childRunId: expectedIdentity.spawnRunId,
+      nickname: expect.any(String),
+      title: 'inspect runtime',
       status: 'completed',
       summary: 'child summary',
       artifactIds: ['artifact-1'],
@@ -2507,8 +2518,9 @@ describe('SubagentExecutionService', () => {
       const child = sessionStore.load(exec.childSessionId)!
       const run = coordinator.getSnapshot(exec.childRunId)!
       const projected = projectSubagentExecutionResult({ childSession: child, runSnapshot: run })
+      expect(projected.nickname).toBeTruthy()
       const expectedResult = buildSubagentToolResult(
-        `[子代理 explore / 会话 ${exec.childSessionId} / run ${exec.childRunId}]`,
+        `[子代理 ${projected.nickname}(explore) / 会话 ${exec.childSessionId} / run ${exec.childRunId}]`,
         projected
       ).output
       const settlement = settleSubagentToolCall(
@@ -2520,7 +2532,7 @@ describe('SubagentExecutionService', () => {
       expect(settlement!.result).toBe(expectedResult)
     })
 
-    it('interrupted child 结算：error 文本含 childSessionId/runId/已提交计数/resume 入口提示', async () => {
+    it('interrupted child 结算：error 文本含 nickname/childSessionId/runId/已提交计数/resume 入口提示', async () => {
       const unique = `settle3-${++settlementCallCount}`
       // makeSettledTask creates child + run but commits 'completed' via reconcileAgentTurnTerminal.
       // Override to 'interrupted' by mutating the stored snapshot directly (commitTerminal
@@ -2541,7 +2553,8 @@ describe('SubagentExecutionService', () => {
       )
       expect(settlement).not.toBeNull()
       expect(settlement!.status).toBe('error')
-      expect(settlement!.result).toContain(exec.childSessionId)
+      expect(settlement!.result).toContain(`子代理「${exec.nickname}」`)
+      expect(settlement!.result).toContain(`child_session_id="${exec.childSessionId}"`)
       expect(settlement!.result).toContain(exec.childRunId)
       expect(settlement!.result).toContain('task_followup')
       expect(settlement!.result).toContain('已提交工具调用')
@@ -2629,6 +2642,299 @@ describe('SubagentExecutionService', () => {
       expect(JSON.stringify([...sessionStore.listInternal()])).toBe(snapshotStore)
       const afterRuns = coordinator.getSnapshot(exec.childRunId)
       expect(afterRuns?.updatedAt ?? 0).toBe(snapshotRuns?.updatedAt ?? 0)
+    })
+  })
+
+  describe('子代理名字分配与冻结', () => {
+    it('新建子会话冻结 presentation 到 session.json 且 session.title 等于归一化短标题', async () => {
+      const allocator = new SubagentNicknameAllocator({
+        listSessions: () => sessionStore.listInternal(),
+        random: () => 0
+      })
+      const { service } = createService({ nicknameAllocator: allocator })
+
+      const explicit = await service.spawn(
+        command({
+          title: '  梳理\n  后端基础设施  ',
+          task: '请完整检查后端所有服务模块',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-title-explicit' }
+        }),
+        { invocationRef: invocationRef({ toolCallId: 'call-title-explicit' }) }
+      )
+      const explicitDisk = JSON.parse(
+        fs.readFileSync(join(tempRoot, 'sessions', explicit.childSessionId, 'session.json'), 'utf-8')
+      ) as { title?: string; subagent?: { presentation?: { nickname: string; title: string } } }
+      expect(explicitDisk.subagent?.presentation).toEqual({
+        nickname: '柠檬',
+        title: '梳理 后端基础设施'
+      })
+      expect(explicitDisk.title).toBe('梳理 后端基础设施')
+
+      const fallback = await service.spawn(
+        command({
+          task: '\n  \n  检查   重试逻辑  \n后续详细说明',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-title-fallback' }
+        }),
+        { invocationRef: invocationRef({ toolCallId: 'call-title-fallback' }) }
+      )
+      const fallbackChild = sessionStore.load(fallback.childSessionId)
+      expect(fallbackChild?.kind).toBe('subagent')
+      if (fallbackChild?.kind === 'subagent') {
+        expect(fallbackChild.subagent.presentation).toEqual({
+          nickname: '草莓',
+          title: '检查 重试逻辑'
+        })
+        expect(fallbackChild.title).toBe('检查 重试逻辑')
+      }
+    })
+
+    it('同一 spawnKey 重试沿用已冻结名字，旧会话无 presentation 时也能幂等重放', async () => {
+      const allocator = new SubagentNicknameAllocator({
+        listSessions: () => sessionStore.listInternal(),
+        random: () => 0
+      })
+      const allocateSpy = vi.spyOn(allocator, 'allocate')
+      const { service } = createService({ nicknameAllocator: allocator })
+
+      const cmd = command({
+        title: '核对边界',
+        invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-idempotent' }
+      })
+      const ref = invocationRef({ toolCallId: 'call-idempotent' })
+      const first = await service.spawn(cmd, { invocationRef: ref })
+      const replayed = await service.spawn(cmd, { invocationRef: ref })
+
+      expect(replayed.childSessionId).toBe(first.childSessionId)
+      expect(allocateSpy).toHaveBeenCalledTimes(1)
+      const persisted = sessionStore.load(first.childSessionId)
+      expect(persisted?.kind === 'subagent' ? persisted.subagent.presentation : undefined).toEqual({
+        nickname: '柠檬',
+        title: '核对边界'
+      })
+
+      // 历史子会话（无 presentation）重放时不重新分配且不触发 metadata 冲突
+      const legacyCmd = command({
+        invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-legacy-replay' }
+      })
+      const legacyIdentity = createSpawnIdentity(legacyCmd)
+      const legacySessionId = deriveChildSessionId(legacyIdentity.spawnKey)
+      const legacyProfile = resolveSubagentProfileSnapshot(profile, 'explore', {})
+      sessionStore.createChildIfAbsent({
+        childSessionId: legacySessionId,
+        workspaceRoot: workspace,
+        mode: 'default',
+        permissionMode: 'request_approval',
+        task: legacyCmd.task,
+        codeIndexEnabled: true,
+        subagent: {
+          lineage: {
+            parentSessionId,
+            parentRunId: 'run-parent',
+            rootRunId: 'run-parent',
+            depth: 1,
+            spawnKey: legacyIdentity.spawnKey,
+            spawnRunId: legacyIdentity.spawnRunId,
+            origin: legacyCmd.invocation
+          },
+          profile: legacyProfile,
+          header: modelHeader
+        }
+      })
+
+      const legacyResult = await service.spawn(legacyCmd, {
+        invocationRef: invocationRef({ toolCallId: 'call-legacy-replay' })
+      })
+      expect(legacyResult.childSessionId).toBe(legacySessionId)
+      expect(allocateSpy).toHaveBeenCalledTimes(1)
+      const legacyAfter = sessionStore.load(legacySessionId)
+      expect(legacyAfter?.kind === 'subagent' ? legacyAfter.subagent.presentation : 'invalid').toBeUndefined()
+    })
+
+    it('batch_task 4 项并行派发同步分配拿到 4 个互不相同且避开近期色相的名字', async () => {
+      const allocator = new SubagentNicknameAllocator({
+        listSessions: () => sessionStore.listInternal(),
+        random: () => 0
+      })
+      const { service } = createService({
+        nicknameAllocator: allocator,
+        scheduler: new SubagentScheduler({ globalLimit: 4, perRootLimit: 4 })
+      })
+      const batchTool = createBatchTaskTool({
+        getSpawnSubagentPort: () => service,
+        loadProfile: (id) => (id === 'explore' ? profile : undefined)
+      })
+
+      const result = await batchTool.execute(
+        {
+          items: [
+            { itemId: 'item-1', profileId: 'explore', task: 'check 1', description: '看模块一' },
+            { itemId: 'item-2', profileId: 'explore', task: 'check 2', description: '看模块二' },
+            { itemId: 'item-3', profileId: 'explore', task: 'check 3', description: '看模块三' },
+            { itemId: 'item-4', profileId: 'explore', task: 'check 4', description: '看模块四' }
+          ]
+        },
+        {
+          workingDir: workspace,
+          workspaceRoot: workspace,
+          runId: 'run-parent',
+          resourceOwnerRunId: 'run-parent',
+          readState: createReadState(),
+          invocationRef: invocationRef({ toolCallId: 'call-batch-4' })
+        }
+      )
+
+      expect(result.success).toBe(true)
+      const parsed = JSON.parse(result.output) as { results: Array<{ childSessionId: string }> }
+      expect(parsed.results).toHaveLength(4)
+
+      const nicknames = parsed.results.map((entry) => {
+        const child = sessionStore.load(entry.childSessionId)
+        expect(child?.kind).toBe('subagent')
+        return child?.kind === 'subagent' ? child.subagent.presentation?.nickname : undefined
+      })
+      expect(nicknames).toEqual(['柠檬', '草莓', '橘子', '葡萄'])
+      expect(new Set(nicknames).size).toBe(4)
+      expect(new Set(nicknames.map((n) => resolveNicknameHue(n!))).size).toBe(4)
+    })
+
+    it('同根会话树含嵌套子代理不重名，冷重启水合后延续占用与近期色相，且追问沿用名字', async () => {
+      const allocator = new SubagentNicknameAllocator({
+        listSessions: () => sessionStore.listInternal(),
+        random: () => 0
+      })
+      const { service } = createService({ nicknameAllocator: allocator, allowRecursion: true })
+
+      const childRes = await service.spawn(
+        command({
+          title: '一级探索',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-tree-root' }
+        }),
+        { invocationRef: invocationRef({ toolCallId: 'call-tree-root' }) }
+      )
+
+      // 嵌套子代理（depth = 2）与一级子代理归属同一根会话树
+      coordinator.startRun({
+        kind: 'agent',
+        runId: 'run-child-active',
+        workspaceId: workspace,
+        sessionId: childRes.childSessionId
+      })
+      coordinator.markRunning('run-child-active', 'msg-child-turn')
+      const grandchildRes = await service.spawn(
+        command({
+          parentSessionId: childRes.childSessionId,
+          parentRunId: 'run-child-active',
+          title: '二级深挖',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-child-turn', parentToolCallId: 'call-grandchild' }
+        }),
+        {
+          invocationRef: {
+            sessionId: childRes.childSessionId,
+            runId: 'run-child-active',
+            messageId: 'msg-child-turn',
+            toolCallId: 'call-grandchild'
+          }
+        }
+      )
+      coordinator.commitTerminal({ runId: 'run-child-active', status: 'completed' })
+
+      const childBefore = sessionStore.load(childRes.childSessionId)
+      const grandchild = sessionStore.load(grandchildRes.childSessionId)
+      const childNickname = childBefore?.kind === 'subagent' ? childBefore.subagent.presentation?.nickname : undefined
+      const grandchildNickname = grandchild?.kind === 'subagent' ? grandchild.subagent.presentation?.nickname : undefined
+      expect(childNickname).toBe('柠檬')
+      expect(grandchildNickname).toBe('草莓')
+
+      // 模拟冷重启：全新的服务与分配器从持久化 sessionStore 水合，既跳过已用名也避开近期色相
+      const restartedAllocator = new SubagentNicknameAllocator({
+        listSessions: () => sessionStore.listInternal(),
+        random: () => 0
+      })
+      const { service: restartedService } = createService({ nicknameAllocator: restartedAllocator })
+      const afterRestart = await restartedService.spawn(
+        command({
+          title: '重启后续派',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-after-restart' }
+        }),
+        { invocationRef: invocationRef({ toolCallId: 'call-after-restart' }) }
+      )
+      const restartedChild = sessionStore.load(afterRestart.childSessionId)
+      expect(restartedChild?.kind === 'subagent' ? restartedChild.subagent.presentation?.nickname : undefined).toBe('橘子')
+
+      // 另一棵独立主会话树不受当前树占用影响
+      const otherPrimaryId = sessionStore.create(workspace, 'default').id
+      coordinator.startRun({ kind: 'agent', runId: 'run-other', workspaceId: workspace, sessionId: otherPrimaryId })
+      coordinator.markRunning('run-other', 'msg-other')
+      coordinator.bindExecutionGeneration('run-other', 1)
+      const otherTreeRes = await restartedService.spawn(
+        command({
+          parentSessionId: otherPrimaryId,
+          parentRunId: 'run-other',
+          title: '另一棵树',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-other', parentToolCallId: 'call-other-tree' }
+        }),
+        { invocationRef: { sessionId: otherPrimaryId, runId: 'run-other', messageId: 'msg-other', toolCallId: 'call-other-tree' } }
+      )
+      const otherChild = sessionStore.load(otherTreeRes.childSessionId)
+      expect(otherChild?.kind === 'subagent' ? otherChild.subagent.presentation?.nickname : undefined).toBe('柠檬')
+
+      // 追问/续跑沿用已冻结名字与标题
+      await restartedService.followup(
+        {
+          parentSessionId,
+          parentRunId: 'run-parent',
+          previousChildSessionId: childRes.childSessionId,
+          parentMessageId: 'msg-parent',
+          parentToolCallId: 'call-followup-pres',
+          task: '补充核对边界'
+        },
+        { invocationRef: invocationRef({ toolCallId: 'call-followup-pres' }) }
+      )
+      const childAfterFollowup = sessionStore.load(childRes.childSessionId)
+      expect(childAfterFollowup?.kind === 'subagent' ? childAfterFollowup.subagent.presentation : undefined).toEqual({
+        nickname: '柠檬',
+        title: '一级探索'
+      })
+    })
+
+    it('持久化子会话前失败时释放已占用名字，后续派发可重新分配该名字', async () => {
+      const allocator = new SubagentNicknameAllocator({
+        listSessions: () => sessionStore.listInternal(),
+        random: () => 0
+      })
+      const releaseSpy = vi.spyOn(allocator, 'release')
+      const { service } = createService({ nicknameAllocator: allocator })
+
+      const persistSpy = vi
+        .spyOn(sessionStore, 'createChildIfAbsent')
+        .mockImplementationOnce(() => {
+          throw new Error('disk full')
+        })
+
+      await expect(
+        service.spawn(
+          command({
+            title: '将失败的派发',
+            invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-fail-persist' }
+          }),
+          { invocationRef: invocationRef({ toolCallId: 'call-fail-persist' }) }
+        )
+      ).rejects.toThrow('disk full')
+
+      expect(releaseSpy).toHaveBeenCalledWith(parentSessionId, SUBAGENT_NICKNAME_LEXICON[0])
+      persistSpy.mockRestore()
+
+      const recovered = await service.spawn(
+        command({
+          title: '恢复后派发',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-after-fail' }
+        }),
+        { invocationRef: invocationRef({ toolCallId: 'call-after-fail' }) }
+      )
+      const recoveredChild = sessionStore.load(recovered.childSessionId)
+      expect(recoveredChild?.kind === 'subagent' ? recoveredChild.subagent.presentation?.nickname : undefined).toBe(
+        SUBAGENT_NICKNAME_LEXICON[0]
+      )
     })
   })
 })

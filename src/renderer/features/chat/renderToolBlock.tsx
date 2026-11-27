@@ -17,7 +17,6 @@ import { ToolTraceRow } from './ToolTraceRow'
 import { isPersistentToolBlock } from './renderingPolicy'
 import type { RendererToolBlock } from '../../stores/types'
 import { SubagentInstructionRow } from '../subagents/SubagentCommunicationRow'
-import { SubagentToolRow } from '../subagents/SubagentActivityRow'
 
 export interface RenderToolBlockContext {
   messageId: string
@@ -91,20 +90,7 @@ export function renderToolBlock(
   if ((block.toolName === 'task_followup' || block.toolName === 'task_steer') && context?.sessionId) {
     return <SubagentInstructionRow key={block.toolCallId} block={block} sessionId={context.sessionId}
       fallback={<ToolTraceRow toolCallId={block.toolCallId} name={block.toolName} args={block.arguments}
-        status={block.status} result={block.result} isLiveStreaming={isLive} />} />
-  }
-  if (block.toolName === 'task') {
-    return (
-      <SubagentToolRow
-        key={block.toolCallId}
-        toolCallId={block.toolCallId}
-        name={block.toolName}
-        args={block.arguments}
-        status={block.status}
-        result={block.result}
-        isLiveStreaming={isLive}
-      />
-    )
+        status={block.status} result={block.result} isLiveStreaming={isLive} sessionId={context.sessionId} />} />
   }
 
   // write/edit 流式：优先 argumentsRaw（primitive），finalize 后走 args
@@ -137,6 +123,7 @@ export function renderToolBlock(
       status={block.status}
       result={block.result}
       isLiveStreaming={isLive}
+      sessionId={context?.sessionId}
       nestedActivities={block.nestedActivities}
       {...(context?.onTraceOpenChange
         ? { open: context.traceOpen?.[block.toolCallId] ?? false, onOpenChange: context.onTraceOpenChange }

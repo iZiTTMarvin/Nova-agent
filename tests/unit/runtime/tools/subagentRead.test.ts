@@ -308,4 +308,79 @@ describe('subagent_read', () => {
     // 在此钉住契约
     expect(subagentReadTool.maxResultSizeChars).toBeUndefined()
   })
+
+  it('子会话带 presentation 时所有回读操作的结果头均携带 nickname 与 title', async () => {
+    const store = new SessionStore(root)
+    const parent = store.create(resolve(root, 'workspace'))
+    const spawnKey = 'task_tool:named-read'
+    const child = store.createChildIfAbsent({
+      childSessionId: deriveChildSessionId(spawnKey),
+      workspaceRoot: resolve(root, 'workspace'),
+      mode: 'default',
+      permissionMode: 'request_approval',
+      task: 'inspect named evidence',
+      subagent: {
+        lineage: {
+          parentSessionId: parent.id,
+          parentRunId: 'run-parent',
+          rootRunId: 'run-parent',
+          depth: 1,
+          spawnKey,
+          spawnRunId: '11111111-2222-3333-4444-555555555555',
+          origin: {
+            kind: 'task_tool',
+            parentMessageId: 'msg-parent',
+            parentToolCallId: 'call-named'
+          }
+        },
+        profile: {
+          profileId: 'explore',
+          name: 'explore',
+          description: 'read only',
+          systemPrompt: 'inspect',
+          toolNames: ['read'],
+          permissionCeiling: 'read_only',
+          maxToolRounds: 20,
+          configHash: 'a'.repeat(64)
+        },
+        presentation: {
+          nickname: '橘子',
+          title: '核对证据回读'
+        }
+      }
+    }).session
+    const artifactStore = new ArtifactStore(join(root, 'sessions'))
+    const artifact = await artifactStore.write(child.id, 'artifact body', {
+      toolName: 'read',
+      truncated: false
+    })
+    store.appendMessageFast(child.id, {
+      id: 'msg-child-named',
+      role: 'assistant',
+      content: 'NAMED_EVIDENCE_LINE',
+      toolCalls: [{ id: 'tc-1', name: 'read', arguments: '{}', result: 'ok', artifactId: artifact.id }],
+      timestamp: 2
+    })
+
+    const inspectOut = JSON.parse(
+      (await subagentReadTool.execute({ child_session_id: child.id, operation: 'inspect' }, context(store, parent.id))).output
+    )
+    const readOut = JSON.parse(
+      (await subagentReadTool.execute({ child_session_id: child.id, operation: 'read' }, context(store, parent.id))).output
+    )
+    const searchOut = JSON.parse(
+      (await subagentReadTool.execute({ child_session_id: child.id, operation: 'search', query: 'NAMED_EVIDENCE' }, context(store, parent.id))).output
+    )
+    const artifactOut = JSON.parse(
+      (await subagentReadTool.execute(
+        { child_session_id: child.id, operation: 'artifact_read', artifact_id: artifact.id },
+        context(store, parent.id, artifactStore)
+      )).output
+    )
+
+    for (const payload of [inspectOut, readOut, searchOut, artifactOut]) {
+      expect(payload.nickname).toBe('橘子')
+      expect(payload.title).toBe('核对证据回读')
+    }
+  })
 })

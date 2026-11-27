@@ -1,0 +1,99 @@
+@import './subagentPalette.css';
+
+/* 名字胶囊：淡底、无边框、无阴影、无动画；不同语境保持唯一外观。 */
+.subagent-name-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 999px;
+  background: var(--subagent-chip-bg, var(--surface-muted));
+  color: var(--subagent-chip-fg, var(--text-secondary));
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: none;
+  animation: none;
+}
+
+.subagent-name-chip[data-hue='blue'] {
+  --subagent-chip-fg: var(--subagent-hue-blue-fg);
+  --subagent-chip-bg: var(--subagent-hue-blue-bg);
+}
+
+.subagent-name-chip[data-hue='sky'] {
+  --subagent-chip-fg: var(--subagent-hue-sky-fg);
+  --subagent-chip-bg: var(--subagent-hue-sky-bg);
+}
+
+.subagent-name-chip[data-hue='teal'] {
+  --subagent-chip-fg: var(--subagent-hue-teal-fg);
+  --subagent-chip-bg: var(--subagent-hue-teal-bg);
+}
+
+.subagent-name-chip[data-hue='indigo'] {
+  --subagent-chip-fg: var(--subagent-hue-indigo-fg);
+  --subagent-chip-bg: var(--subagent-hue-indigo-bg);
+}
+
+.subagent-name-chip[data-hue='violet'] {
+  --subagent-chip-fg: var(--subagent-hue-violet-fg);
+  --subagent-chip-bg: var(--subagent-hue-violet-bg);
+}
+
+.subagent-name-chip[data-hue='fuchsia'] {
+  --subagent-chip-fg: var(--subagent-hue-fuchsia-fg);
+  --subagent-chip-bg: var(--subagent-hue-fuchsia-bg);
+}
+
+.subagent-name-chip[data-hue='pink'] {
+  --subagent-chip-fg: var(--subagent-hue-pink-fg);
+  --subagent-chip-bg: var(--subagent-hue-pink-bg);
+}
+
+.subagent-name-chip[data-hue='sand'] {
+  --subagent-chip-fg: var(--subagent-hue-sand-fg);
+  --subagent-chip-bg: var(--subagent-hue-sand-bg);
+}
+
+.subagent-name-chip[data-hue='slate'] {
+  --subagent-chip-fg: var(--subagent-hue-slate-fg);
+  --subagent-chip-bg: var(--subagent-hue-slate-bg);
+}
+
+.subagent-name-chip[data-hue='neutral'] {
+  --subagent-chip-fg: var(--text-secondary);
+  --subagent-chip-bg: var(--surface-muted);
+}
+
+.subagent-name-chip--interactive {
+  margin: 0;
+  font-family: inherit;
+  cursor: pointer;
+  appearance: none;
+}
+
+.subagent-name-chip--interactive:not(.subagent-name-chip--active):hover {
+  background: color-mix(
+    in srgb,
+    var(--subagent-chip-bg, var(--surface-muted)) 92%,
+    var(--subagent-chip-fg, var(--text-secondary)) 8%
+  );
+}
+
+.subagent-name-chip--interactive:focus-visible {
+  outline: 1.5px solid var(--color-focus);
+  outline-offset: 1px;
+}
+
+.subagent-name-chip--active {
+  background: color-mix(
+    in srgb,
+    var(--subagent-chip-bg, var(--surface-muted)) 84%,
+    var(--subagent-chip-fg, var(--text-secondary)) 16%
+  );
+}

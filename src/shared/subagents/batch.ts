@@ -18,6 +18,7 @@ export interface BatchSubagentItem {
   readonly itemId: string
   readonly profileId: string
   readonly task: string
+  readonly description?: string
   readonly writeScope?: readonly string[]
   readonly model?: BatchSubagentModelOverride
   readonly reasoningEffort?: ReasoningEffort
@@ -31,10 +32,17 @@ export interface BatchSubagentItemResult {
   readonly itemId: string
   readonly childSessionId?: string
   readonly childRunId?: string
+  readonly nickname?: string
+  readonly title?: string
   readonly status: SubagentExecutionStatus | 'rejected' | 'unsettled'
   readonly summary?: string
   readonly failure?: SubagentExecutionFailure
   readonly incompleteReason?: SubagentExecutionResult['incompleteReason']
+}
+
+/** 批次子项派生 toolCallId 的共享前缀；运行时派生与渲染层归属共用此单一来源。 */
+export function batchItemToolCallIdPrefix(parentToolCallId: string): string {
+  return `${parentToolCallId}:batch:`
 }
 
 export interface BatchSubagentOutput {
@@ -129,6 +137,18 @@ export function decodeBatchInput(input: unknown): BatchSubagentInput {
       issues.push({ field: `${prefix}.task`, message: `${prefix}.task 长度不能超过 ${BATCH_TASK_MAX_LENGTH}` })
     }
 
+    let description: string | undefined
+    if (raw.description !== undefined) {
+      if (typeof raw.description !== 'string') {
+        issues.push({ field: `${prefix}.description`, message: `${prefix}.description 必须是字符串` })
+      } else {
+        const trimmed = raw.description.trim()
+        if (trimmed.length > 0) {
+          description = trimmed
+        }
+      }
+    }
+
     const writeScope = raw.write_scope
     if (writeScope !== undefined && !isSubagentWriteScope(writeScope)) {
       issues.push({ field: `${prefix}.write_scope`, message: `${prefix}.write_scope 必须是非空路径数组` })
@@ -163,6 +183,7 @@ export function decodeBatchInput(input: unknown): BatchSubagentInput {
         itemId,
         profileId,
         task,
+        ...(description !== undefined ? { description } : {}),
         ...(isSubagentWriteScope(writeScope) ? { writeScope } : {}),
         ...(model ? { model } : {}),
         ...(reasoningEffort !== undefined ? { reasoningEffort } : {})

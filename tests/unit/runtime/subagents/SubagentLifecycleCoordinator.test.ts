@@ -826,4 +826,61 @@ describe('SubagentLifecycleCoordinator', () => {
     expect(coordinator.getSnapshot('run-parent')?.status).toBe('cancelled')
     expect(store.getControlIntent(parentSessionId)).toBeNull()
   })
+
+  it('中断恢复清单包含子代理冻结的 nickname 与 title', () => {
+    const child = store.createChildIfAbsent({
+      childSessionId: deriveChildSessionId('key-run-crashed-named'),
+      workspaceRoot: workspace,
+      mode: 'default',
+      permissionMode: 'request_approval',
+      task: 'inspect recovery',
+      subagent: {
+        lineage: {
+          parentSessionId,
+          parentRunId: 'run-parent',
+          rootRunId: 'run-parent',
+          depth: 1,
+          spawnKey: 'key-run-crashed-named',
+          spawnRunId: 'run-crashed-named',
+          origin: {
+            kind: 'task_tool',
+            parentMessageId: 'msg-run-parent',
+            parentToolCallId: 'call-crashed-named'
+          }
+        },
+        profile: resolveSubagentProfileSnapshot({
+          id: 'explore',
+          name: 'explore',
+          description: 'read only',
+          allowedTools: ['read'],
+          prompt: 'inspect'
+        }, 'explore', {}),
+        presentation: {
+          nickname: '西瓜',
+          title: '排查恢复链路'
+        }
+      }
+    }).session
+    createRun('run-crashed-named', child.id, {
+      version: 1,
+      callKind: 'task',
+      parentSessionId,
+      parentRunId: 'run-parent',
+      parentMessageId: 'msg-run-parent',
+      topParentSessionId: parentSessionId,
+      execution: 'background_read_only'
+    })
+    coordinator.commitTerminal({ runId: 'run-crashed-named', status: 'interrupted', reason: 'process_exit' })
+
+    const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
+    const recoverable = lifecycle.listRecoverableChildrenForParent(parentSessionId, 'run-parent')
+    expect(recoverable.resumeSuggested).toEqual([
+      expect.objectContaining({
+        childSessionId: child.id,
+        resumeRunId: 'run-crashed-named',
+        nickname: '西瓜',
+        title: '排查恢复链路'
+      })
+    ])
+  })
 })

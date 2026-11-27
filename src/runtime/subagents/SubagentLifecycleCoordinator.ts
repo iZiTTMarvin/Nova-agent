@@ -14,6 +14,8 @@ import { isSubagentNotificationEligible } from './SubagentDeliveryCoordinator'
 interface RecoverableChild {
   childSessionId: string
   resumeRunId: string
+  nickname?: string
+  title?: string
   name: string
   task: string
   execution: NonNullable<RunSnapshot['dispatch']>['execution']
@@ -67,9 +69,12 @@ export class SubagentLifecycleCoordinator {
       const session = this.sessionStore.load(child.id)
       if (!session) continue
       const task = getSessionActiveMessages(session).find(message => message.role === 'user')?.content
+      const presentation = child.subagent.presentation
       const item: RecoverableChild = {
         childSessionId: child.id,
         resumeRunId: run.runId,
+        ...(presentation?.nickname ? { nickname: presentation.nickname } : {}),
+        ...(presentation?.title ? { title: presentation.title } : {}),
         name: child.subagent.profile.name,
         task: typeof task === 'string' ? task.slice(0, 300) : child.title ?? '',
         execution: dispatch.execution,

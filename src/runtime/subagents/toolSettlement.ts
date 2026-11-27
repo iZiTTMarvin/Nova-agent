@@ -6,7 +6,7 @@ import type { RunCoordinator } from '../run/RunCoordinator'
 import { deriveChildSessionId } from '../sessions'
 import type { SessionStore } from '../sessions'
 import type { SessionData, SubagentSessionData } from '../sessions/types'
-import { buildSubagentToolResult } from './resultText'
+import { buildSubagentToolResult, formatSubagentResultHeader } from './resultText'
 import { projectSubagentExecutionResult } from './resultProjection'
 import {
   computeBatchItemDigest,
@@ -66,25 +66,17 @@ function deriveFailureCode(run: RunSnapshot): SubagentFailureCode | undefined {
   return undefined
 }
 
-function buildHeader(
-  kind: 'task' | 'followup',
-  profileId: string,
-  childSessionId: string,
-  runId: string
-): string {
-  const prefix = kind === 'followup' ? '子代理续跑' : '子代理'
-  return `[${prefix} ${profileId} / 会话 ${childSessionId} / run ${runId}]`
-}
-
 function formatInterrupted(
   header: string,
   runSnapshot: RunSnapshot,
   hasResultMessage: boolean,
-  summary: string
+  summary: string,
+  nickname?: string
 ): string {
   const commits = (runSnapshot.toolCommits ?? []).filter(r => r.phase === 'committed').length
+  const label = nickname ? `子代理「${nickname}」` : '子代理'
   const lines: string[] = [
-    `工具执行失败: 子代理执行已中断（进程退出时已确认）。已提交工具调用 ${commits} 个（仅为已确认提交计数，不代表执行进度）。可通过 task_followup 以 child_session_id="${header.match(/会话 ([^/]+)/)?.[1] ?? ''}"、resume_run_id="${runSnapshot.runId}" 显式继续，或用 subagent_read 读回已有输出。`,
+    `工具执行失败: ${label}执行已中断（进程退出时已确认）。已提交工具调用 ${commits} 个（仅为已确认提交计数，不代表执行进度）。可通过 task_followup 以 child_session_id="${header.match(/会话 ([^/]+)/)?.[1]?.trim() ?? ''}"、resume_run_id="${runSnapshot.runId}" 显式继续，或用 subagent_read 读回已有输出。`,
     header
   ]
   if (hasResultMessage) lines.push(summary)
@@ -109,6 +101,8 @@ function settleSingle(
 ): SubagentToolSettlement {
   const childSessionId = child?.id ?? ''
   const runId = run?.runId ?? ''
+  const childPresentation = child?.subagent.presentation
+  const childTag = childPresentation?.nickname ? `「${childPresentation.nickname}」` : ''
 
   // Both absent
   if (!child && !run) {
@@ -120,7 +114,7 @@ function settleSingle(
   // Child exists, run absent
   if (child && !run) {
     return settlementError(
-      `工具执行失败: 子代理会话已创建但无执行记录（run ${runId || '…'} 不存在）；进程在接纳执行前退出，任务未被执行`
+      `工具执行失败: 子代理${childTag}会话已创建但无执行记录（run ${runId || '…'} 不存在）；进程在接纳执行前退出，任务未被执行`
     )
   }
 
@@ -134,7 +128,7 @@ function settleSingle(
   // Both present: verify non-terminal
   if (!run || !isTerminalRunStatus(run.status)) {
     return settlementError(
-      `工具执行失败: 结算时尚未收到终态（当前状态 ${run?.status ?? '…'}）；不声称已完成或已取消。会话 ${childSessionId}/run ${runId}，可稍后通过 subagent_read 查询`
+      `工具执行失败: 子代理${childTag}结算时尚未收到终态（当前状态 ${run?.status ?? '…'}）；不声称已完成或已取消。会话 ${childSessionId}/run ${runId}，可稍后通过 subagent_read 查询`
     )
   }
 
@@ -145,6 +139,7 @@ function settleSingle(
   const projected: SubagentExecutionResult = {
     childSessionId,
     childRunId: runId,
+    ...(childPresentation ? { nickname: childPresentation.nickname, title: childPresentation.title } : {}),
     status: terminalRun.status === 'completed' ? 'completed' : (terminalRun.status as SubagentExecutionResult['status']),
     summary: terminalRun.terminalReason ?? '',
     artifactIds: [],
@@ -161,12 +156,13 @@ function settleSingle(
     }
   })()
 
-  const header = buildHeader(
-    invocationKind === 'task_followup' ? 'followup' : 'task',
-    headerProfileId,
+  const header = formatSubagentResultHeader({
+    kind: invocationKind === 'task_followup' ? 'followup' : 'task',
+    profileId: headerProfileId,
+    nickname: fullProjected.nickname,
     childSessionId,
-    runId
-  )
+    childRunId: runId
+  })
 
   // completed, no incompleteReason, hasResultMessage → success
   if (
@@ -180,7 +176,7 @@ function settleSingle(
   // completed, no incompleteReason, hasResultMessage === false
   if (terminalRun.status === 'completed' && !terminalRun.incompleteReason && !fullProjected.hasResultMessage) {
     return settlementError(
-      `工具执行失败: 子代理已完成，但结果消息记录不可读（run ${runId} 的消息 ${child?.id ?? ''} 在子会话中缺失）；状态已完成，不要重新执行，可用 subagent_read 检查子会话 ${childSessionId}`
+      `工具执行失败: 子代理${childTag}已完成，但结果消息记录不可读（run ${runId} 的消息 ${child?.id ?? ''} 在子会话中缺失）；状态已完成，不要重新执行，可用 subagent_read 检查子会话 ${childSessionId}`
     )
   }
 
@@ -197,7 +193,13 @@ function settleSingle(
   // interrupted
   if (terminalRun.status === 'interrupted') {
     return settlementError(
-      formatInterrupted(header, terminalRun, fullProjected.hasResultMessage, fullProjected.summary)
+      formatInterrupted(
+        header,
+        terminalRun,
+        fullProjected.hasResultMessage,
+        fullProjected.summary,
+        fullProjected.nickname
+      )
     )
   }
 
@@ -231,6 +233,10 @@ function settleBatch(
     const childSessionId = deriveChildSessionId(identity.spawnKey)
     const child = deps.sessionStore.load(childSessionId)
     const run = deps.runCoordinator.getSnapshot(identity.spawnRunId)
+    const presentation = child && isSubagentSession(child) ? child.subagent.presentation : undefined
+    const presentationFields = presentation
+      ? { nickname: presentation.nickname, title: presentation.title }
+      : {}
 
     // Both absent
     if (!child && !run) {
@@ -248,6 +254,7 @@ function settleBatch(
         itemId: item.itemId,
         status: 'rejected',
         childSessionId: child.id,
+        ...presentationFields,
         failure: { code: 'host', message: '子代理会话已创建但无执行记录，进程在接纳执行前退出' }
       })
       continue
@@ -283,6 +290,7 @@ function settleBatch(
         status: 'unsettled',
         childSessionId,
         childRunId: run!.runId,
+        ...presentationFields,
         failure: {
           code: 'host',
           message: `结算时尚未收到终态（当前 ${run!.status}）`
@@ -299,6 +307,7 @@ function settleBatch(
       projected = {
         childSessionId,
         childRunId: run!.runId,
+        ...presentationFields,
         status: run!.status === 'completed' ? 'completed' : (run!.status as SubagentExecutionResult['status']),
         summary: run!.terminalReason ?? '',
         artifactIds: [],
@@ -314,6 +323,8 @@ function settleBatch(
       summary: projected.summary,
       childSessionId,
       childRunId: run!.runId,
+      ...(projected.nickname ? { nickname: projected.nickname } : {}),
+      ...(projected.title ? { title: projected.title } : {}),
       ...(projected.failure ? { failure: projected.failure } : {}),
       ...(projected.incompleteReason ? { incompleteReason: projected.incompleteReason } : {})
     })

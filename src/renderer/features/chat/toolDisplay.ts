@@ -30,7 +30,7 @@ export function getToolDisplayName(toolName: string): string {
     case 'task_steer':
       return '引导子代理 (task_steer)'
     case 'task_wait':
-      return '等待子任务 (task_wait)'
+      return '等待子代理 (task_wait)'
     case 'subagent_read':
       return '回读子代理证据 (subagent_read)'
     case 'batch_task':
@@ -209,8 +209,8 @@ export function getToolSummary(toolName: string, args: Record<string, unknown>):
     }
     case 'task_wait': {
       const runIds = Array.isArray(args.run_ids) ? args.run_ids.filter((id): id is string => typeof id === 'string') : []
-      if (args.all_unfinished === true) return '等待全部未完成子任务'
-      return runIds.length > 0 ? `等待 ${runIds.length} 个子任务` : '等待子任务'
+      if (args.all_unfinished === true) return '等待全部未完成子代理'
+      return runIds.length > 0 ? `等待 ${runIds.length} 个子代理` : '等待子代理'
     }
     case 'subagent_read': {
       const child = (args.child_session_id as string) || ''
@@ -222,9 +222,7 @@ export function getToolSummary(toolName: string, args: Record<string, unknown>):
     }
     case 'batch_task': {
       const items = Array.isArray(args.items) ? args.items : []
-      const first = items[0] && typeof items[0] === 'object' ? (items[0] as Record<string, unknown>).task : ''
-      const preview = typeof first === 'string' && first ? first.slice(0, 40) : ''
-      return items.length > 0 ? `并行批次 ${items.length} 项${preview ? `：${preview}…` : ''}` : '并行批次'
+      return items.length > 0 ? `并行 ${items.length} 个子代理` : '并行子代理'
     }
     case 'invoke_skill': {
       // 技能调用：展示技能名 + 任务摘要

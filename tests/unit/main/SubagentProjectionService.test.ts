@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -301,10 +301,10 @@ describe('SubagentProjectionService', () => {
       expect(load).not.toHaveBeenCalled()
       expect(projections.map(projection => ({
         childSessionId: projection.childSessionId, status: projection.status,
-        taskLabel: projection.taskLabel, summary: projection.summary
+        title: projection.title, summary: projection.summary
       }))).toEqual(children.map(child => ({
         childSessionId: child.id, status: 'completed',
-        taskLabel: 'inspect runtime',
+        title: 'inspect runtime',
         summary: undefined
       })))
       expect(replay).not.toHaveBeenCalled()
@@ -565,12 +565,13 @@ describe('SubagentProjectionService', () => {
         parentToolCallId: 'call-birth',
         status: 'completed'
       })
-      // followup 行：parentToolCallId 与 taskLabel 来自父会话正向重算
+      // followup 行：parentToolCallId 来自父会话正向重算，名字与标题沿用子会话
       expect(followup).toMatchObject({
         childSessionId: child.id,
         childRunId: followupRun,
         parentToolCallId: 'call-followup',
-        taskLabel: '继续检查 runtime 细节',
+        nickname: birth.nickname,
+        title: 'inspect runtime',
         status: 'running'
       })
 
@@ -783,7 +784,7 @@ describe('SubagentProjectionService', () => {
       expect(projections[1]).toMatchObject({
         childRunId: followupRun,
         status: 'running',
-        taskLabel: 'inspect runtime'
+        title: 'inspect runtime'
       })
       expect(projections[1]).not.toHaveProperty('parentToolCallId')
       expect(service.getByParentToolCallId(parentSessionId, 'call-followup')).toBeNull()
@@ -898,5 +899,252 @@ describe('SubagentProjectionService', () => {
     const started = service.getByParentToolCallId(parentSessionId, 'call-bg')
     expect(started?.pendingRelayRunId).toBeUndefined()
     expect(started?.execution).toBe('background_read_only')
+  })
+
+  it('新子会话投影冻结的名字与短标题，且追问沿用同一展示身份', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(1_000)
+      const metadata: SubagentSessionMetadata = {
+        lineage: {
+          parentSessionId,
+          parentRunId: 'run-parent',
+          rootRunId: 'run-parent',
+          depth: 1,
+          spawnKey: 'task_tool:call-named',
+          spawnRunId: 'run-named-birth',
+          origin: {
+            kind: 'task_tool',
+            parentMessageId: 'msg-parent',
+            parentToolCallId: 'call-named'
+          }
+        },
+        profile: {
+          profileId: 'explore',
+          name: 'Explore',
+          description: 'inspect',
+          systemPrompt: 'secret prompt',
+          toolNames: ['read'],
+          permissionCeiling: 'read_only',
+          maxToolRounds: 20,
+          configHash: 'hash'
+        },
+        presentation: {
+          nickname: '柠檬',
+          title: '梳理后端配置'
+        }
+      }
+      const child = sessionStore.createChildIfAbsent({
+        childSessionId: deriveChildSessionId('task_tool:call-named'),
+        workspaceRoot: workspace,
+        mode: 'default',
+        permissionMode: 'request_approval',
+        task: '详细梳理整个后端基础设施配置',
+        subagent: metadata
+      }).session
+
+      coordinator.startRun({
+        kind: 'agent',
+        runId: 'run-named-birth',
+        workspaceId: workspace,
+        sessionId: child.id
+      })
+      coordinator.markRunning('run-named-birth', 'msg-named-birth')
+      coordinator.commitTerminal({ runId: 'run-named-birth', status: 'completed' })
+
+      vi.setSystemTime(2_000)
+      const followupRun = createFollowupSpawnIdentity({
+        parentRunId: 'run-parent',
+        parentMessageId: 'msg-parent',
+        parentToolCallId: 'call-named-followup',
+        previousChildSessionId: child.id
+      }).spawnRunId
+      coordinator.startRun({
+        kind: 'agent',
+        runId: followupRun,
+        workspaceId: workspace,
+        sessionId: child.id
+      })
+      coordinator.markRunning(followupRun, 'msg-named-followup')
+
+      const service = new SubagentProjectionService({ sessionStore, runCoordinator: coordinator })
+      const projections = service.listByParentSessionId(parentSessionId)
+      expect(projections).toHaveLength(2)
+      expect(projections[0]).toMatchObject({
+        childRunId: 'run-named-birth',
+        nickname: '柠檬',
+        title: '梳理后端配置'
+      })
+      expect(projections[1]).toMatchObject({
+        childRunId: followupRun,
+        nickname: '柠檬',
+        title: '梳理后端配置'
+      })
+      expect(service.listLightweightByParentSessionIds([parentSessionId])[0]).toMatchObject({
+        nickname: '柠檬',
+        title: '梳理后端配置'
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('缺少展示身份的旧子会话在同树同角色按创建时间稳定编号，不读额外磁盘且空白标题回退兜底', () => {
+    vi.useFakeTimers()
+    try {
+      const createTypedChild = (opts: {
+        parentId: string
+        depth: number
+        toolCallId: string
+        spawnRunId: string
+        profileId: string
+        profileName: string
+        task: string
+        presentation?: { nickname: string; title: string }
+      }) => {
+        const metadata: SubagentSessionMetadata = {
+          lineage: {
+            parentSessionId: opts.parentId,
+            parentRunId: 'run-parent',
+            rootRunId: 'run-parent',
+            depth: opts.depth,
+            spawnKey: `task_tool:${opts.toolCallId}`,
+            spawnRunId: opts.spawnRunId,
+            origin: {
+              kind: 'task_tool',
+              parentMessageId: 'msg-parent',
+              parentToolCallId: opts.toolCallId
+            }
+          },
+          profile: {
+            profileId: opts.profileId,
+            name: opts.profileName,
+            description: 'desc',
+            systemPrompt: 'secret',
+            toolNames: ['read'],
+            permissionCeiling: 'read_only',
+            maxToolRounds: 20,
+            configHash: 'hash'
+          },
+          ...(opts.presentation ? { presentation: opts.presentation } : {})
+        }
+        return sessionStore.createChildIfAbsent({
+          childSessionId: deriveChildSessionId(`task_tool:${opts.toolCallId}`),
+          workspaceRoot: workspace,
+          mode: 'default',
+          permissionMode: 'request_approval',
+          task: opts.task,
+          subagent: metadata
+        }).session
+      }
+
+      vi.setSystemTime(1_000)
+      const legacyFirst = createTypedChild({
+        parentId: parentSessionId,
+        depth: 1,
+        toolCallId: 'call-leg-1',
+        spawnRunId: 'run-leg-1',
+        profileId: 'explore',
+        profileName: 'Explore',
+        task: 'first legacy'
+      })
+
+      // 带冻结 presentation 的新会话不占用旧会话兜底序号
+      vi.setSystemTime(1_500)
+      const namedSibling = createTypedChild({
+        parentId: parentSessionId,
+        depth: 1,
+        toolCallId: 'call-named-mid',
+        spawnRunId: 'run-named-mid',
+        profileId: 'explore',
+        profileName: 'Explore',
+        task: 'named task',
+        presentation: { nickname: '草莓', title: '带名字项' }
+      })
+
+      vi.setSystemTime(2_000)
+      const legacySecond = createTypedChild({
+        parentId: parentSessionId,
+        depth: 1,
+        toolCallId: 'call-leg-2',
+        spawnRunId: 'run-leg-2',
+        profileId: 'explore',
+        profileName: 'Explore',
+        task: '   '
+      })
+      const legacySecondPath = join(sessionStore.getSessionsDir(), legacySecond.id, 'session.json')
+      const legacySecondJson = JSON.parse(readFileSync(legacySecondPath, 'utf8')) as Record<string, unknown>
+      legacySecondJson.title = '   '
+      writeFileSync(legacySecondPath, JSON.stringify(legacySecondJson, null, 2))
+
+      // 同根树嵌套孙会话与同角色旧会话共享连续编号
+      vi.setSystemTime(3_000)
+      const legacyGrandchild = createTypedChild({
+        parentId: legacyFirst.id,
+        depth: 2,
+        toolCallId: 'call-leg-grand',
+        spawnRunId: 'run-leg-grand',
+        profileId: 'explore',
+        profileName: 'Explore',
+        task: 'nested legacy'
+      })
+
+      // 同根树不同角色独立从 1 开始
+      vi.setSystemTime(3_500)
+      const legacyCode = createTypedChild({
+        parentId: parentSessionId,
+        depth: 1,
+        toolCallId: 'call-leg-code',
+        spawnRunId: 'run-leg-code',
+        profileId: 'code',
+        profileName: 'Code',
+        task: 'edit file'
+      })
+
+      // 另一棵主会话树独立从 1 开始
+      const otherParentId = sessionStore.create(workspace).id
+      vi.setSystemTime(4_000)
+      const otherTreeLegacy = createTypedChild({
+        parentId: otherParentId,
+        depth: 1,
+        toolCallId: 'call-other-tree',
+        spawnRunId: 'run-other-tree',
+        profileId: 'explore',
+        profileName: 'Explore',
+        task: 'other tree'
+      })
+
+      const listInternal = vi.spyOn(sessionStore, 'listInternal')
+      const load = vi.spyOn(sessionStore, 'load')
+      const service = new SubagentProjectionService({ sessionStore, runCoordinator: coordinator })
+
+      const parentProjections = service.listLightweightByParentSessionIds([parentSessionId])
+      expect(listInternal).toHaveBeenCalledTimes(1)
+      expect(load).not.toHaveBeenCalled()
+
+      expect(
+        parentProjections.map((item) => ({
+          id: item.childSessionId,
+          nickname: item.nickname,
+          title: item.title
+        }))
+      ).toEqual([
+        { id: legacyFirst.id, nickname: 'Explore 1', title: 'first legacy' },
+        { id: namedSibling.id, nickname: '草莓', title: '带名字项' },
+        { id: legacySecond.id, nickname: 'Explore 2', title: '未命名子任务' },
+        { id: legacyCode.id, nickname: 'Code 1', title: 'edit file' }
+      ])
+
+      expect(service.getByChildSessionId(legacyGrandchild.id)).toMatchObject({
+        nickname: 'Explore 3',
+        title: 'nested legacy'
+      })
+      expect(service.getByChildSessionId(otherTreeLegacy.id)).toMatchObject({
+        nickname: 'Explore 1',
+        title: 'other tree'
+      })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

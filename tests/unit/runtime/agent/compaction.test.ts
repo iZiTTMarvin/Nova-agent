@@ -63,6 +63,9 @@ describe('compaction', () => {
       expect(prompt).toContain('不得虚构')
       expect(prompt).toContain('不要调用任何工具')
       expect(prompt).toContain('openui')
+      expect(prompt).toContain('名字=会话id,标题,状态')
+      expect(prompt).toContain('task_steer')
+      expect(prompt).toContain('task_followup')
     })
   })
 

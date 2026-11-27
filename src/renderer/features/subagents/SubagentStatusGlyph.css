@@ -1,0 +1,43 @@
+.subagent-status-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  flex-shrink: 0;
+}
+
+.subagent-status-glyph--brand {
+  color: var(--color-brand);
+}
+
+.subagent-status-glyph--success {
+  color: var(--color-success);
+}
+
+.subagent-status-glyph--warning {
+  color: var(--accent-warning);
+}
+
+.subagent-status-glyph--error {
+  color: var(--accent-error);
+}
+
+.subagent-status-glyph--muted {
+  color: var(--text-muted);
+}
+
+@keyframes subagent-status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.subagent-status-glyph__spinner {
+  animation: subagent-status-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .subagent-status-glyph__spinner {
+    animation: none;
+  }
+}

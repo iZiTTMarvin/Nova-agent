@@ -464,7 +464,7 @@ export class SessionStore {
       currentLeafId: initialMessage.id,
       createdAt: now,
       updatedAt: now,
-      title: generateSessionTitleFromText(command.task),
+      title: command.subagent.presentation?.title ?? generateSessionTitleFromText(command.task),
       titleSource: 'generated',
       messageCount: 1,
       codeIndexEnabled: command.codeIndexEnabled === true
@@ -915,7 +915,8 @@ export class SessionStore {
                   ? { model: data.subagent.profile.model }
                   : {})
               },
-              ...(data.subagent.header ? { header: data.subagent.header } : {})
+              ...(data.subagent.header ? { header: data.subagent.header } : {}),
+              ...(data.subagent.presentation ? { presentation: data.subagent.presentation } : {})
             }
           })
         } else {

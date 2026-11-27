@@ -30,15 +30,18 @@ import {
   deriveFollowupUserMessageId
 } from './identity'
 import { settleSubagentToolCall } from './toolSettlement'
-import type {
-  FollowupSubagentCommand,
-  SpawnSubagentCommand,
-  SubagentExecutionResult,
-  SubagentFailureCode,
-  SubagentSessionHeader,
-  SubagentLineage,
-  SubagentOrigin,
-  SubagentProfileSnapshot
+import {
+  normalizeSubagentTitle,
+  type FollowupSubagentCommand,
+  type SpawnSubagentCommand,
+  type SubagentExecutionResult,
+  type SubagentFailureCode,
+  type SubagentLineage,
+  type SubagentOrigin,
+  type SubagentPresentation,
+  type SubagentProfileSnapshot,
+  type SubagentSessionHeader,
+  type SubagentSessionMetadata
 } from '../../shared/subagents'
 import {
   isHardTerminalRunStatus,
@@ -64,6 +67,7 @@ import {
   SubagentScheduleRejectedError,
   type SubagentScheduler
 } from './SubagentScheduler'
+import { SubagentNicknameAllocator } from './SubagentNicknameAllocator'
 import type { RuntimeInputSteerPort } from '../agent/turn/RuntimeInputSteerPort'
 
 export interface PrepareSubagentTurnInput {
@@ -138,6 +142,8 @@ export interface SubagentExecutionServiceDeps {
   readonly maxDepth?: number
   readonly allowRecursion?: boolean
   readonly scheduler: SubagentScheduler
+  /** 进程内唯一名字分配器；未注入时默认绑定当前 sessionStore。 */
+  readonly nicknameAllocator?: SubagentNicknameAllocator
   readonly isRunExecutionActive?: (runId: string) => boolean
   /** 按会话查进程内执行句柄，主进程由 registry 组合实现。 */
   readonly hasSessionExecutionHandle?: (sessionId: string) => boolean
@@ -191,10 +197,16 @@ export class SubagentExecutionService implements SpawnSubagentPort {
   private readonly activeExecutions = new Map<string, ActiveSubagentExecution>()
   private readonly maxDepth: number
   private readonly allowRecursion: boolean
+  private readonly nicknameAllocator: SubagentNicknameAllocator
 
   constructor(private readonly deps: SubagentExecutionServiceDeps) {
     this.maxDepth = Math.min(deps.maxDepth ?? 2, 2)
     this.allowRecursion = deps.allowRecursion === true
+    this.nicknameAllocator =
+      deps.nicknameAllocator ??
+      new SubagentNicknameAllocator({
+        listSessions: () => deps.sessionStore.listInternal()
+      })
   }
 
   spawn(
@@ -549,31 +561,60 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       }
       this.deps.resolveExecutionTarget({ header })
     }
-    const subagent = {
-      lineage,
-      profile,
-      ...(header ? { header } : {})
-    }
+    const existingPresentation = existingChild?.subagent.presentation
     return this.withWriteReservation({
       execution, writeScope, existingRun, identity, rootRunId: lineageBase.rootRunId,
       workspaceRoot: command.workingDirectory, ownerName: profile.name
     }, async writePaths => {
-      const childResult = this.deps.sessionStore.createChildIfAbsent({
-        childSessionId,
-        workspaceRoot: command.workingDirectory,
-        mode: 'default',
-        permissionMode: parentSession.permissionMode,
-        task: command.task,
-        codeIndexEnabled: parentSession.codeIndexEnabled === true,
-        subagent
-      })
-      const childSession = childResult.session
-      this.deps.onLinked?.({ childSession, created: childResult.created })
-
       const topParentSessionId = resolveTopParentSessionId(
         this.deps.sessionStore,
         command.parentSessionId
       )
+      // 同步段内完成名字分配与子会话持久化，避免并行批次抢名；持久化前失败必须回滚占用
+      let presentation: SubagentPresentation | undefined = existingPresentation
+      let allocatedNickname: string | undefined
+      if (!existingChild) {
+        allocatedNickname = this.nicknameAllocator.allocate(topParentSessionId)
+        presentation = {
+          nickname: allocatedNickname,
+          title: normalizeSubagentTitle(command.title, command.task)
+        }
+      }
+      const subagent: SubagentSessionMetadata = {
+        lineage,
+        profile,
+        ...(header ? { header } : {}),
+        ...(presentation ? { presentation } : {})
+      }
+
+      let childResult: ReturnType<SessionStore['createChildIfAbsent']>
+      try {
+        childResult = this.deps.sessionStore.createChildIfAbsent({
+          childSessionId,
+          workspaceRoot: command.workingDirectory,
+          mode: 'default',
+          permissionMode: parentSession.permissionMode,
+          task: command.task,
+          codeIndexEnabled: parentSession.codeIndexEnabled === true,
+          subagent
+        })
+      } catch (error) {
+        if (allocatedNickname !== undefined) {
+          this.nicknameAllocator.release(topParentSessionId, allocatedNickname)
+        }
+        throw error
+      }
+      if (
+        allocatedNickname !== undefined &&
+        !childResult.created &&
+        childResult.session.subagent.presentation?.nickname !== allocatedNickname
+      ) {
+        this.nicknameAllocator.release(topParentSessionId, allocatedNickname)
+      }
+
+      const childSession = childResult.session
+      this.deps.onLinked?.({ childSession, created: childResult.created })
+
       const originUserMessageId = this.resolveOriginUserMessageId(
         command.parentRunId,
         command.parentSessionId,

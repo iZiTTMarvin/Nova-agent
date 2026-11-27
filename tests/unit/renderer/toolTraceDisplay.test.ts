@@ -149,10 +149,10 @@ describe('getToolTraceTarget', () => {
   })
 
   it('子代理编排工具正确提取目标摘要', () => {
-    expect(getToolTraceTarget('task_wait', { run_ids: ['run-1', 'run-2'] })).toBe('2 个子任务')
-    expect(getToolTraceTarget('task_wait', { all_unfinished: true })).toBe('全部未完成子任务')
+    expect(getToolTraceTarget('task_wait', { run_ids: ['run-1', 'run-2'] })).toBe('2 个子代理')
+    expect(getToolTraceTarget('task_wait', { all_unfinished: true })).toBe('全部未完成子代理')
     expect(getToolTraceTarget('subagent_read', { child_session_id: 'sess_sub_1234567890', operation: 'search' })).toBe('sess_sub_123... (search)')
-    expect(getToolTraceTarget('batch_task', { items: [{ task: '检查第一项' }, { task: '检查第二项' }] })).toBe('2 项: 检查第一项')
+    expect(getToolTraceTarget('batch_task', { items: [{ task: '检查第一项' }, { task: '检查第二项' }] })).toBe('并行 2 个子代理')
     expect(getToolTraceTarget('task_followup', { child_session_id: 'sess_sub_abc123', task: '继续深入分析' })).toBe('sess_sub...: 继续深入分析')
   })
 

@@ -421,7 +421,17 @@ export async function interactWithSubagent(
     const target = { parentSessionId: command.parentSessionId, childSessionId: command.childSessionId,
       expectedRunId: command.expectedRunId, actor: 'user' as const }
     if (!command.queueItemId) {
-      return { kind: 'steering', outcome: host.steerActiveChild({ ...target, content: command.content, images: command.images }) }
+      const outcome = host.steerActiveChild({ ...target, content: command.content, images: command.images })
+      if (outcome.status === 'steered') {
+        getSubagentDeliveryCoordinator().noteUserSteerAccepted({
+          parentSessionId: command.parentSessionId,
+          childSessionId: outcome.childSessionId,
+          childRunId: outcome.childRunId,
+          submissionId: outcome.submissionId,
+          content: command.content
+        })
+      }
+      return { kind: 'steering', outcome }
     }
     const childRun = runCoordinator.getSnapshotForSession(command.childSessionId)
     const parentRun = runCoordinator.getSnapshotForSession(command.parentSessionId)
@@ -430,13 +440,26 @@ export async function interactWithSubagent(
       return { kind: 'rejected', code: 'stale_run', message: '主代理已不在等待该子任务' }
     }
     let failure = '这条引导已被主代理接收或移除'
+    let steeredContent: string | undefined
     const outcome = getSessionInputQueue().transferSteering(command.parentSessionId, command.queueItemId, command.childSessionId, item => {
       const result = host.steerActiveChild({ ...target, content: item.content,
         submissionId: item.submissionId, imageSourceSessionId: command.parentSessionId,
         images: item.imageRefs?.map(ref => ({ fileName: ref.fileName, mimeType: ref.mimeType, data: ref.dataUrl })) })
-      if (result.status === 'steered') return result
+      if (result.status === 'steered') {
+        steeredContent = item.content
+        return result
+      }
       failure = result.status === 'already_finished' ? result.hint : result.reason
     })
+    if (outcome) {
+      getSubagentDeliveryCoordinator().noteUserSteerAccepted({
+        parentSessionId: command.parentSessionId,
+        childSessionId: outcome.childSessionId,
+        childRunId: outcome.childRunId,
+        submissionId: outcome.submissionId,
+        content: steeredContent ?? command.content
+      })
+    }
     return outcome ? { kind: 'steering', outcome } : { kind: 'rejected', code: 'stale_run', message: failure }
   } catch (error) {
     return { kind: 'rejected', code: 'start_failed', message: error instanceof Error ? error.message : String(error) }

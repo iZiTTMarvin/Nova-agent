@@ -6,7 +6,9 @@ import type {
   SubagentActivityStatus,
   SubagentExecutionResult,
   SubagentLineage,
+  SubagentNicknameHue,
   SubagentOrigin,
+  SubagentPresentation,
   SubagentProfileSnapshot,
   SubagentSessionMetadata
 } from './index'
@@ -57,7 +59,16 @@ type PublicContractsRemainExplicit = [
   Assert<Equal<IsLooseUnknownRecord<SubagentExecutionResult>, false>>,
   Assert<Equal<IsLooseUnknownRecord<SubagentActivityProjection>, false>>,
   Assert<Equal<SpawnSubagentCommand['isolation'], 'shared' | 'readonly'>>,
-  Assert<Equal<FollowupSubagentCommand['task'], string>>
+  Assert<Equal<SpawnSubagentCommand['title'], string | undefined>>,
+  Assert<Equal<FollowupSubagentCommand['task'], string>>,
+  Assert<IsNotAny<SubagentPresentation>>,
+  Assert<Equal<IsLooseUnknownRecord<SubagentPresentation>, false>>,
+  Assert<Equal<SubagentSessionMetadata['presentation'], SubagentPresentation | undefined>>,
+  Assert<Equal<'presentation' extends keyof SubagentProfileSnapshot ? true : false, false>>,
+  Assert<Equal<'presentation' extends keyof SubagentLineage ? true : false, false>>,
+  Assert<Equal<SubagentExecutionResult['nickname'], string | undefined>>,
+  Assert<Equal<SubagentExecutionResult['title'], string | undefined>>,
+  Assert<Equal<'neutral' extends SubagentNicknameHue ? true : false, true>>
 ]
 
 export type SubagentContractTypeAssertions = PublicContractsRemainExplicit

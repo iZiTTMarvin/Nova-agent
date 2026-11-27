@@ -480,6 +480,95 @@ describe('buildTurnRenderModel 增量缓存', () => {
     const full = buildTurnRenderModel({ blocks: blocks1, toolCalls: [], mode: 'plan', phase: 'live' })
     expect(incremental.timeline).toEqual(full.timeline)
   })
+
+  it('相邻 task 与 batch_task 合并为单一子代理组，被思考/文字或 task_followup 打断后分组且支持引用复用', () => {
+    const t1 = toolBlock('t1', 'task')
+    const b1 = toolBlock('b1', 'batch_task')
+    const followup = toolBlock('f1', 'task_followup')
+    const steer = toolBlock('s1', 'task_steer')
+    const t2 = toolBlock('t2', 'task')
+    const thinking: RendererMessageBlock = { type: 'thinking', content: '核对结果' }
+    const t3 = toolBlock('t3', 'task')
+
+    const blocks1: RendererMessageBlock[] = [t1, b1, followup, steer, t2, thinking, t3]
+    const cache = freshCache()
+    const first = build(blocks1, cache)
+
+    expect(first.timeline.map((seg) => seg.kind)).toEqual([
+      'subagents',
+      'tool',
+      'tool',
+      'subagents',
+      'block',
+      'subagents'
+    ])
+    const firstGroup = first.timeline[0]
+    expect(firstGroup).toEqual({
+      kind: 'subagents',
+      id: 't1',
+      blocks: [t1, b1],
+      display: 'process'
+    })
+    expect(first.timeline[3]).toEqual({
+      kind: 'subagents',
+      id: 't2',
+      blocks: [t2],
+      display: 'process'
+    })
+    expect(first.timeline[5]).toEqual({
+      kind: 'subagents',
+      id: 't3',
+      blocks: [t3],
+      display: 'process'
+    })
+
+    // 仅追加尾部正文：前缀未变化的子代理组必须复用原对象引用
+    const blocks2: RendererMessageBlock[] = [...blocks1, { type: 'text', content: '结论汇总' }]
+    const second = build(blocks2, cache)
+    expect(second.timeline[0]).toBe(firstGroup)
+    expect(second.timeline[3]).toBe(first.timeline[3])
+    expect(second.timeline[5]).toBe(first.timeline[5])
+  })
+
+  it('user_steer 类型的子代理通知以 persistent 透传结构化字段，非展示类 runtime_input 保持过滤', () => {
+    const steerBlock: RendererMessageBlock = {
+      type: 'runtime_input',
+      version: 2,
+      inputKind: 'subagent_notification',
+      notificationId: 'steer_ntf_run1_sub1',
+      sourceRunId: 'run-1',
+      subject: 'user_steer',
+      childSessionId: 'sess-child-1',
+      nickname: '柠檬',
+      userMessage: '先查配置',
+      afterStep: 0,
+      order: 0,
+      content: '[用户直接补充] ...'
+    }
+    const ignoredBlock: RendererMessageBlock = {
+      type: 'runtime_input',
+      version: 2,
+      inputKind: 'interrupted_subagents',
+      entryId: 'entry-1',
+      afterStep: 0,
+      order: 1,
+      content: '<interrupted_subagents/>'
+    }
+    const model = build([steerBlock, ignoredBlock, { type: 'text', content: '收到，继续执行' }])
+    expect(model.timeline).toHaveLength(2)
+    expect(model.timeline[0]).toEqual({
+      kind: 'block',
+      block: steerBlock,
+      index: 0,
+      display: 'persistent'
+    })
+    expect(model.timeline[1]).toEqual({
+      kind: 'block',
+      block: { type: 'text', content: '收到，继续执行' },
+      index: 2,
+      display: 'persistent'
+    })
+  })
 })
 
 describe('normalizeThinkingForDisplay', () => {

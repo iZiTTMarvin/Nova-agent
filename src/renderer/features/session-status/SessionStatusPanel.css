@@ -301,6 +301,26 @@
   margin: 0 4px 6px;
 }
 
+.overview-section__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  transition: background-color 140ms, color 140ms;
+}
+
+.overview-section__toggle:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
 .overview-section__heading {
   display: inline-flex;
   align-items: baseline;
@@ -309,9 +329,17 @@
 }
 
 .overview-section__count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
   font-size: 11px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.overview-section__chevron {
+  flex-shrink: 0;
   color: var(--text-muted);
 }
 
@@ -403,7 +431,7 @@
   flex-shrink: 0;
 }
 
-.session-status__link > span:not(.session-status__agent-dot) {
+.session-status__link > span {
   min-width: 0;
   flex: 1;
   overflow: hidden;
@@ -427,14 +455,12 @@
 
 .session-status__tasks li {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
-  padding: 6px;
-  min-height: 30px;
+  padding: 4px 6px;
+  min-height: 26px;
   font-size: 12.5px;
-  line-height: 1.45;
-  border-radius: 8px;
-  transition: background-color 180ms;
+  line-height: 1.4;
 }
 
 .session-status__task-mark {
@@ -445,18 +471,23 @@
   flex-shrink: 0;
   border: 1.25px solid var(--text-muted);
   border-radius: 50%;
-  margin-top: 2px;
   color: var(--color-success);
-}
-
-.session-status__tasks li[data-status="in_progress"] {
-  background: var(--surface-hover);
 }
 
 .session-status__tasks li[data-status="in_progress"] .session-status__task-mark {
   border: 1.5px solid var(--color-success);
   border-right-color: transparent;
   animation: status-consider 1.1s linear infinite;
+}
+
+/* 回合已结束但清单里仍标着进行中：停转，用虚线圈表示「没做完」 */
+.session-status__tasks[data-live="false"] li[data-status="in_progress"] .session-status__task-mark {
+  border: 1.25px dashed var(--text-muted);
+  animation: none;
+}
+
+.session-status__tasks[data-live="false"] li[data-status="in_progress"] .session-status__task-text {
+  color: var(--text-secondary);
 }
 
 .session-status__tasks li[data-status="completed"] .session-status__task-mark {
@@ -470,8 +501,17 @@
 }
 
 .session-status__task-text {
-  color: var(--text-primary);
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
   transition: color 180ms;
+}
+
+.session-status__tasks li[data-status="in_progress"] .session-status__task-text {
+  color: var(--text-primary);
 }
 
 .session-status__tasks li[data-status="completed"] .session-status__task-text,
@@ -521,40 +561,6 @@
 
 .session-status__more:hover {
   color: var(--text-primary);
-}
-
-.session-status__subagent-row { display: flex; align-items: center; gap: 4px; }
-.session-status__subagent-row > .session-status__agent { flex: 1; min-width: 0; }
-.session-status__subagent-action {
-  flex: 0 0 auto; padding: 4px; border: 0; border-radius: var(--radius-sm);
-  background: transparent; color: var(--text-secondary); font-size: 12px; cursor: pointer;
-}
-.session-status__subagent-action:hover { background: var(--bg-sand); }
-.session-status__subagent-action:disabled { opacity: 0.5; cursor: default; }
-
-.session-status__agent-dot {
-  width: 6px;
-  height: 6px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  background: var(--color-success);
-}
-
-.session-status__agent-dot--attention {
-  background: var(--color-warning);
-}
-
-.session-status__agent-dot--muted {
-  background: var(--text-muted);
-}
-
-.session-status__agent small {
-  display: block;
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-top: 2px;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 
 .status-sprite {

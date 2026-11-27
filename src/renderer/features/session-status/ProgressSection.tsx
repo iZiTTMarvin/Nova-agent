@@ -3,8 +3,11 @@ import { CheckIcon, ChevronIcon } from '../../components/Icons'
 import type { TodoSessionState } from '../todo/useTodoStore'
 import { OverviewSection } from './OverviewSection'
 
-/** 进度分区：任务清单渲染（前置完成项折叠、查看全部）整体沿用原行为，标题始终带 x/y。 */
-export function ProgressSection({ todoState }: { todoState: TodoSessionState }) {
+/**
+ * 任务清单分区：展示主代理自己用 todo_write 维护的待办（与子代理、后台任务无关），标题带已完成/总数。
+ * live=false 表示本会话已没有进行中的回合，此时「进行中」条目不再转圈，避免回合结束后仍像在加载。
+ */
+export function ProgressSection({ todoState, live }: { todoState: TodoSessionState; live: boolean }) {
   const [allTasks, setAllTasks] = useState(false)
   const { total, completed } = todoState
 
@@ -41,7 +44,7 @@ export function ProgressSection({ todoState }: { todoState: TodoSessionState }) 
   }, [todoState, allTasks])
 
   return (
-    <OverviewSection title="进度" count={`${completed}/${total}`} ariaLabel="任务清单">
+    <OverviewSection title="任务清单" count={`${completed}/${total}`} ariaLabel="任务清单">
       {foldedDoneCount > 0 && (
         <button
           type="button"
@@ -53,7 +56,7 @@ export function ProgressSection({ todoState }: { todoState: TodoSessionState }) 
           <span>已完成 {foldedDoneCount} 项</span>
         </button>
       )}
-      <ul className="session-status__tasks">
+      <ul className="session-status__tasks" data-live={live}>
         {visibleTasks.map((todo, index) => (
           <li key={indexOffset + index} data-status={todo.status}>
             <span
@@ -64,13 +67,13 @@ export function ProgressSection({ todoState }: { todoState: TodoSessionState }) 
                   : todo.status === 'cancelled'
                     ? '已取消'
                     : todo.status === 'in_progress'
-                      ? '进行中'
+                      ? (live ? '进行中' : '未完成')
                       : '待处理'
               }
             >
               {todo.status === 'completed' ? <CheckIcon size={11} /> : todo.status === 'cancelled' ? '−' : null}
             </span>
-            <span className="session-status__task-text">{todo.content}</span>
+            <span className="session-status__task-text" title={todo.content}>{todo.content}</span>
           </li>
         ))}
       </ul>

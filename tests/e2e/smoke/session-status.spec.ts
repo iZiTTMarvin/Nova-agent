@@ -1,7 +1,12 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, test } from '../fixtures/nova'
-import { SETTINGS_SET } from '../../../src/shared/ipc/channels'
+import {
+  SETTINGS_SET,
+  SUBAGENTS_CREATE,
+  SUBAGENT_LIST_PROJECTIONS
+} from '../../../src/shared/ipc/channels'
+import type { SubAgentSpec } from '../../../src/shared/settings/types'
 
 const floatingCard = '.session-status-rail:not(.session-status-rail--inspector) .session-status'
 
@@ -222,5 +227,81 @@ test('会话状态浮层：右上角玻璃卡片、双主题、平滑避让释�
   await nova.createSession('default')
   await expect(inspectorStatus).toHaveCount(0)
   await nova.selectSession(sessionId)
+  expect(nova.pageErrors).toEqual([])
+})
+
+test('会话总览子代理分区复用列表行且不含提及入口与旧状态点', async ({ nova }) => {
+  await nova.page.setViewportSize({ width: 1600, height: 1000 })
+  const session = await nova.createSession('default')
+  const sessionId = session.currentSessionId!
+  const preset: SubAgentSpec = {
+    id: 'e2e-status-subagent',
+    name: 'E2E 总览探针',
+    description: '总览子代理分区验证探针',
+    enabled: true,
+    allowedTools: ['ls'],
+    prompt: 'NOVA_E2E_STATUS_SUBAGENT_LANE 检查目录结构。',
+    maxToolRounds: 2
+  }
+  await nova.invoke(SUBAGENTS_CREATE, {
+    preset,
+    location: 'project',
+    workspaceRoot: nova.workspacePath
+  })
+
+  nova.provider.enqueue(
+    {
+      kind: 'tool',
+      name: 'task',
+      arguments: {
+        subagent_type: preset.id,
+        description: '核对工作区清单',
+        task: '检查工作区内的核心文件'
+      },
+      callId: 'call_status_subagent'
+    },
+    { kind: 'text', text: 'STATUS_SUBAGENT_DISPATCHED' }
+  )
+  nova.provider.enqueueLane('NOVA_E2E_STATUS_SUBAGENT_LANE', {
+    kind: 'hold',
+    id: 'status-subagent-hold',
+    text: 'STATUS_SUBAGENT_DONE'
+  })
+
+  await nova.sendPrompt('派发一个后台子代理检查工作区')
+  await nova.waitUntilIdle()
+
+  const projections = await nova.invoke(SUBAGENT_LIST_PROJECTIONS, { parentSessionId: sessionId })
+  const child = projections.find(item => item.profile.profileId === preset.id)
+  if (!child) throw new Error('后台派发后未生成子代理投影')
+
+  const topbarBtn = nova.page.locator('.session-status__topbar-capsule')
+  await expect(topbarBtn).toBeVisible()
+  if ((await topbarBtn.getAttribute('aria-expanded')) !== 'true') {
+    await topbarBtn.click()
+  }
+  await expect(nova.page.locator(floatingCard)).toHaveAttribute('data-expanded', 'true')
+
+  const subagentSection = nova.page.locator(`${floatingCard} .session-status__section[aria-label="子代理"]`)
+  await expect(subagentSection).toBeVisible()
+  await expect(subagentSection).not.toContainText('@提及')
+  await expect(subagentSection.locator('.agent-dot')).toHaveCount(0)
+
+  const row = subagentSection.locator('.subagent-roster-row').first()
+  await expect(row).toBeVisible()
+  await expect(row.locator('.subagent-status-glyph')).toBeVisible()
+  await expect(row.locator('.subagent-name-chip')).toHaveText(child.nickname)
+  await expect(row.locator('.subagent-roster-row__title')).toHaveText('核对工作区清单')
+  await expect(row.locator('button')).toHaveCount(0)
+  await expect(row.locator('.subagent-communication-row__chevron')).toHaveCount(0)
+
+  // 点击列表行打开右栏详情，同时收起悬浮总览卡片
+  await row.click()
+  await expect(nova.page.getByRole('region', { name: '子代理详情' })).toBeVisible()
+  await expect(nova.page.locator(floatingCard)).toHaveAttribute('data-expanded', 'false')
+
+  nova.provider.enqueue({ kind: 'text', text: 'STATUS_SUBAGENT_RELAY' })
+  nova.provider.release('status-subagent-hold')
+  await nova.waitUntilIdle()
   expect(nova.pageErrors).toEqual([])
 })

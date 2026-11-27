@@ -58,9 +58,33 @@ export interface SubagentDeliveryCoordinatorDeps {
 /** srcRunId 的投递分类：接收凭据 / 被接力预约占用 / 不再接纳 / 可投递。 */
 type SourceClassification = 'received' | 'reserved' | 'suppressed' | 'eligible'
 
+/** 由 (childRunId, submissionId) 派生用户直连补充通知的确定性 ID，与终态通知前缀隔离。 */
+export function deriveUserSteerNotificationId(childRunId: string, submissionId: string): string {
+  return `steer_ntf_${childRunId}_${submissionId}`
+}
+
+export interface UserSteerNoticeInput {
+  readonly parentSessionId: string
+  readonly childSessionId: string
+  readonly childRunId: string
+  readonly submissionId: string
+  readonly content: string
+}
+
+interface PendingUserSteerNotice {
+  readonly notificationId: string
+  readonly sourceRunId: string
+  readonly childSessionId: string
+  readonly nickname: string
+  readonly userMessage: string
+  readonly content: string
+}
+
 /** 从终态派遣事实派生通知候选；内存索引可丢弃，接收凭据仍在会话消息中。 */
 export class SubagentDeliveryCoordinator {
   private readonly pendingBySession = new Map<string, Set<string>>()
+  /** 进程内待投递的用户直连补充通知；重启丢失可接受（终态完成通知仍持久）。 */
+  private readonly pendingUserSteersBySession = new Map<string, PendingUserSteerNotice[]>()
   private readonly drains = new Map<string, { recheck: boolean; promise: Promise<readonly ChatMessage[]> }>()
   /** 每会话的接力预约 runId；持久快照是权威，索引只是热缓存。 */
   private readonly reservationsBySession = new Map<string, Set<string>>()
@@ -87,6 +111,43 @@ export class SubagentDeliveryCoordinator {
     if (drain) drain.recheck = true
   }
 
+  /**
+   * 登记用户直连运行中子代理的补充消息，供父会话在下一个安全边界或下一次回合开始时吸收。
+   * 刻意不触发空闲唤醒回调：父会话空闲时不主动唤醒。
+   */
+  noteUserSteerAccepted(input: UserSteerNoticeInput): string {
+    const notificationId = deriveUserSteerNotificationId(input.childRunId, input.submissionId)
+    if (this.deps.sessionStore.findRuntimeInputFact(input.parentSessionId, notificationId)) {
+      return notificationId
+    }
+    let queue = this.pendingUserSteersBySession.get(input.parentSessionId)
+    if (queue?.some(item => item.notificationId === notificationId)) {
+      return notificationId
+    }
+    const child = this.deps.sessionStore.load(input.childSessionId)
+    const nickname =
+      child?.kind === 'subagent'
+        ? child.subagent.presentation?.nickname ?? child.subagent.profile.name
+        : '子代理'
+    const userMessage = input.content.trim() || '（附图片）'
+    const content = `[用户直接补充] 用户直接向子代理「${nickname}」(会话 ${input.childSessionId})补充了指令:${userMessage}。无需重复转达;如与你的计划冲突,请用 task_steer 纠正。`
+    if (!queue) {
+      queue = []
+      this.pendingUserSteersBySession.set(input.parentSessionId, queue)
+    }
+    queue.push({
+      notificationId,
+      sourceRunId: input.childRunId,
+      childSessionId: input.childSessionId,
+      nickname,
+      userMessage,
+      content
+    })
+    const drain = this.drains.get(input.parentSessionId)
+    if (drain) drain.recheck = true
+    return notificationId
+  }
+
   noteExecutionSettled(runId: string): void {
     const snapshot = this.deps.runCoordinator.getSnapshot(runId)
     if (!snapshot || !isSubagentNotificationEligible(snapshot) || !snapshot.dispatch) return
@@ -110,16 +171,48 @@ export class SubagentDeliveryCoordinator {
         if (acceptedBatches >= MAX_TURN_BATCHES) return []
         const runId = input.runId()
         if (!runId) return []
+        const userSteers = this.selectPendingUserSteers(input.sessionId, acceptedIds)
         const candidates = this.selectCandidates(input.sessionId, runId, acceptedIds)
-        if (candidates.length === 0) return []
+        const selected = candidates.length > 0 ? buildBatch(candidates, this.deps.sessionStore) : []
+        if (userSteers.length === 0 && selected.length === 0) return []
 
-        const selected = buildBatch(candidates, this.deps.sessionStore)
-        if (selected.length === 0) return []
-        const startOrder = this.nextOrder(runId, boundary.messageId, boundary.afterStep)
+        let nextOrder = this.nextOrder(runId, boundary.messageId, boundary.afterStep)
         const messages: ChatMessage[] = []
 
-        for (let index = 0; index < selected.length; index++) {
-          const item = selected[index]
+        for (const notice of userSteers) {
+          const block: SubagentNotificationInput = {
+            type: 'runtime_input',
+            version: RUNTIME_INPUT_VERSION,
+            inputKind: 'subagent_notification',
+            notificationId: notice.notificationId,
+            sourceRunId: notice.sourceRunId,
+            subject: 'user_steer',
+            childSessionId: notice.childSessionId,
+            nickname: notice.nickname,
+            userMessage: notice.userMessage,
+            afterStep: boundary.afterStep,
+            order: nextOrder++,
+            content: notice.content
+          }
+          const receipt = await input.persistence.persist(boundary.messageId, block)
+          if (receipt.inputId !== block.notificationId) {
+            throw new Error('runtime_input persistence receipt does not match notification')
+          }
+          acceptedIds.add(notice.notificationId)
+          this.removePendingUserSteer(input.sessionId, notice.notificationId)
+          messages.push({
+            role: 'user',
+            content: block.content,
+            contextInstruction: true,
+            origin: {
+              messageId: boundary.messageId,
+              step: Math.max(0, boundary.afterStep),
+              runtimeInputId: block.notificationId
+            }
+          })
+        }
+
+        for (const item of selected) {
           const block: SubagentNotificationInput = {
             type: 'runtime_input',
             version: 1,
@@ -127,7 +220,7 @@ export class SubagentDeliveryCoordinator {
             notificationId: item.notificationId,
             sourceRunId: item.snapshot.runId,
             afterStep: boundary.afterStep,
-            order: startOrder + index,
+            order: nextOrder++,
             content: item.content
           }
           const receipt = await input.persistence.persist(boundary.messageId, block)
@@ -577,6 +670,37 @@ export class SubagentDeliveryCoordinator {
     if (pending.size === 0) this.pendingBySession.delete(sessionId)
   }
 
+  private selectPendingUserSteers(
+    sessionId: string,
+    acceptedIds: ReadonlySet<string>
+  ): PendingUserSteerNotice[] {
+    const queue = this.pendingUserSteersBySession.get(sessionId)
+    if (!queue || queue.length === 0) return []
+    const eligible: PendingUserSteerNotice[] = []
+    for (const notice of [...queue]) {
+      if (
+        acceptedIds.has(notice.notificationId) ||
+        this.deps.sessionStore.findRuntimeInputFact(sessionId, notice.notificationId)
+      ) {
+        this.removePendingUserSteer(sessionId, notice.notificationId)
+        continue
+      }
+      eligible.push(notice)
+    }
+    return eligible
+  }
+
+  private removePendingUserSteer(sessionId: string, notificationId: string): void {
+    const queue = this.pendingUserSteersBySession.get(sessionId)
+    if (!queue) return
+    const next = queue.filter(item => item.notificationId !== notificationId)
+    if (next.length === 0) {
+      this.pendingUserSteersBySession.delete(sessionId)
+    } else {
+      this.pendingUserSteersBySession.set(sessionId, next)
+    }
+  }
+
   private queuedReservations(sessionId: string): RunSnapshot[] {
     return this.deps.runCoordinator.listSnapshotsForSession(sessionId).filter(isQueuedReservation)
   }
@@ -634,6 +758,8 @@ function buildBatch(
     const heading = [
       '[后台子任务通知]',
       `notification_id: ${notificationId}`,
+      ...(projected.nickname ? [`nickname: ${projected.nickname}`] : []),
+      ...(projected.title ? [`title: ${projected.title}`] : []),
       `child_session_id: ${snapshot.sessionId}`,
       `child_run_id: ${snapshot.runId}`,
       `status: ${statusLabel(projected.status)}${describeIncompleteReason(projected.incompleteReason)}`,

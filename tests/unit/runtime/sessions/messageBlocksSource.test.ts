@@ -276,6 +276,15 @@ describe('持久运行时输入', () => {
   it.each([
     { ...notification, version: 1 },
     { ...notification, version: 2 },
+    {
+      ...notification,
+      version: 2,
+      subject: 'user_steer',
+      childSessionId: 'sess_sub_1',
+      nickname: '柠檬',
+      userMessage: '先看报错日志'
+    },
+    { ...notification, version: 2, subject: 'user_steer' },
     steering,
     { ...steering, content: '' },
     ...['turn_aborted', 'interrupted_subagents', 'goal_steering'].map(inputKind => ({
@@ -287,6 +296,12 @@ describe('持久运行时输入', () => {
 
   it.each([
     { ...notification, version: 3 },
+    { ...notification, version: 2, subject: 'unknown' },
+    { ...notification, version: 1, subject: 'user_steer' },
+    { ...notification, version: 2, nickname: '柠檬' },
+    { ...notification, version: 2, subject: 'user_steer', nickname: '' },
+    { ...notification, version: 2, subject: 'user_steer', childSessionId: '   ' },
+    { ...notification, version: 2, subject: 'user_steer', userMessage: 123 },
     { ...position, version: 2, inputKind: 'future' },
     { ...position, version: 1, inputKind: 'turn_aborted', entryId: 'entry' },
     { ...position, version: 2, inputKind: 'turn_aborted' },

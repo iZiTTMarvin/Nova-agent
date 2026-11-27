@@ -10,6 +10,7 @@ export type FakeTurn =
   | {
       kind: 'text'
       text: string
+      reasoning?: string
       chunks?: string[]
       chunkDelayMs?: number
     }
@@ -18,6 +19,7 @@ export type FakeTurn =
       name: string
       arguments: JsonObject
       callId?: string
+      reasoning?: string
       /** 提供时按顺序分片发送 JSON.stringify(arguments) 的切片，模拟流式参数 */
       argumentChunks?: string[]
       chunkDelayMs?: number
@@ -26,6 +28,7 @@ export type FakeTurn =
       kind: 'hold'
       id: string
       text: string
+      reasoning?: string
       /** 等待释放之前先发出的正文；缺省仍发空串占位 */
       before?: string
       usage?: JsonObject
@@ -83,6 +86,18 @@ function contentChunk(content: string): JsonObject {
   }
 }
 
+function reasoningChunk(reasoningContent: string): JsonObject {
+  return {
+    choices: [
+      {
+        index: 0,
+        delta: { reasoning_content: reasoningContent },
+        finish_reason: null
+      }
+    ]
+  }
+}
+
 function finishChunk(reason: 'stop' | 'tool_calls' = 'stop'): JsonObject {
   return {
     choices: [
@@ -109,6 +124,16 @@ async function readJson(req: IncomingMessage): Promise<JsonObject> {
   return parsed as JsonObject
 }
 
+/** Chromium 禁止 fetch 访问的受限端口（命中会直接报 net::ERR_UNSAFE_PORT）。 */
+const CHROMIUM_UNSAFE_PORTS = new Set([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79,
+  87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137,
+  139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532,
+  540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723,
+  2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669,
+  6697, 10080
+])
+
 export class FakeRuntime {
   readonly requests: RecordedRequest[] = []
 
@@ -133,15 +158,22 @@ export class FakeRuntime {
   }
 
   static async start(): Promise<FakeRuntime> {
-    const runtime = new FakeRuntime()
-    await new Promise<void>((resolve, reject) => {
-      runtime.server.once('error', reject)
-      runtime.server.listen(0, '127.0.0.1', () => {
-        runtime.server.off('error', reject)
-        resolve()
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      const runtime = new FakeRuntime()
+      await new Promise<void>((resolve, reject) => {
+        runtime.server.once('error', reject)
+        runtime.server.listen(0, '127.0.0.1', () => {
+          runtime.server.off('error', reject)
+          resolve()
+        })
       })
-    })
-    return runtime
+      const address = runtime.server.address()
+      if (address && typeof address !== 'string' && !CHROMIUM_UNSAFE_PORTS.has(address.port)) {
+        return runtime
+      }
+      await runtime.close()
+    }
+    throw new Error('failed to bind a Chromium-safe ephemeral port for FakeRuntime')
   }
 
   get baseUrl(): string {
@@ -313,6 +345,7 @@ export class FakeRuntime {
 
     try {
       if (turn.kind === 'text') {
+        if (turn.reasoning) writeSse(res, reasoningChunk(turn.reasoning))
         const chunks = turn.chunks ?? [turn.text]
         for (const chunk of chunks) {
           if (turn.chunkDelayMs) await delay(turn.chunkDelayMs, undefined, { signal: abortController.signal })
@@ -334,6 +367,7 @@ export class FakeRuntime {
       }
 
       if (turn.kind === 'tool') {
+        if (turn.reasoning) writeSse(res, reasoningChunk(turn.reasoning))
         const chunks = turn.argumentChunks ?? [JSON.stringify(turn.arguments)]
         for (let index = 0; index < chunks.length; index += 1) {
           if (index > 0 && turn.chunkDelayMs) {
@@ -371,6 +405,7 @@ export class FakeRuntime {
       if (turn.kind === 'hold') {
         const gate = createDeferred()
         this.holds.set(turn.id, gate)
+        if (turn.reasoning) writeSse(res, reasoningChunk(turn.reasoning))
         writeSse(res, contentChunk(turn.before ?? ''))
         await gate.promise
         this.holds.delete(turn.id)

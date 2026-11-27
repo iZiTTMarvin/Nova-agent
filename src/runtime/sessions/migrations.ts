@@ -12,16 +12,26 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import type { SessionData, SessionMessage } from './types'
-import type {
-  SubagentOrigin,
-  SubagentProfileSnapshot,
-  SubagentSessionHeader,
-  SubagentSessionMetadata
+import {
+  SUBAGENT_NICKNAME_MAX_LENGTH,
+  type SubagentOrigin,
+  type SubagentPresentation,
+  type SubagentProfileSnapshot,
+  type SubagentSessionHeader,
+  type SubagentSessionMetadata
 } from '../../shared/subagents'
 import { isReasoningEffort } from '../../shared/config'
 import type { Mode, PermissionMode } from '../../shared/session/types'
 import { parseStrictMode } from '../../shared/session/mode'
-import { SESSION_DATA_FILE, SESSION_MESSAGES_FILE, SESSION_BACKUP_FILE, extractTextFromSerializableContent, generateSessionTitleFromText, SESSION_MIGRATED_EMPTY_TITLE } from './types'
+import {
+  SESSION_DATA_FILE,
+  SESSION_MESSAGES_FILE,
+  SESSION_BACKUP_FILE,
+  SESSION_TITLE_MAX_LENGTH,
+  extractTextFromSerializableContent,
+  generateSessionTitleFromText,
+  SESSION_MIGRATED_EMPTY_TITLE
+} from './types'
 import { computeActivePath, resolveCurrentLeafId } from './tree'
 import { decodeMemorySnapshot } from './memorySnapshot'
 import { loadNovaSettings, saveNovaSettings } from '../settings/novaSettings'
@@ -513,6 +523,16 @@ function isSubagentSessionHeader(value: unknown): value is SubagentSessionHeader
   )
 }
 
+function isSubagentPresentation(value: unknown): value is SubagentPresentation {
+  return (
+    isPlainObject(value) &&
+    isNonEmptyString(value.nickname) &&
+    isNonEmptyString(value.title) &&
+    Array.from(value.nickname).length <= SUBAGENT_NICKNAME_MAX_LENGTH &&
+    Array.from(value.title).length <= SESSION_TITLE_MAX_LENGTH
+  )
+}
+
 function isSubagentSessionMetadata(value: unknown): value is SubagentSessionMetadata {
   if (!isPlainObject(value) || !isPlainObject(value.lineage)) return false
   const { lineage } = value
@@ -528,6 +548,7 @@ function isSubagentSessionMetadata(value: unknown): value is SubagentSessionMeta
     return false
   }
   if (value.header !== undefined && !isSubagentSessionHeader(value.header)) return false
+  if (value.presentation !== undefined && !isSubagentPresentation(value.presentation)) return false
   return (
     isNonEmptyString(lineage.parentSessionId) &&
     isNonEmptyString(lineage.parentRunId) &&

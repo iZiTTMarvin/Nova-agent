@@ -1,6 +1,6 @@
 /**
  * 子代理 followup 生命周期：撞轮数上限 → 续跑带历史 → 投影按 run 独立 →
- * 父取消级联 → renderer reload 重水合。
+ * 冻结名字跨续跑与刷新保持不变 → 父取消级联 → renderer reload 重水合。
  *
  * 父子会话共用同一个 fake provider 队列（子会话 header 路由到同一 activeModel），
  * enqueue 按「父请求 → 子请求 → 父收尾」的确定性顺序编排，请求体按唯一标记断言。
@@ -14,14 +14,18 @@ import {
 } from '../../../src/shared/ipc/channels'
 import type { Message, MessageBlock } from '../../../src/shared/session/types'
 import type { SubAgentSpec } from '../../../src/shared/settings/types'
-import type { SubagentActivityProjection } from '../../../src/shared/subagents'
+import {
+  SUBAGENT_NICKNAME_LEXICON,
+  type SubagentActivityProjection
+} from '../../../src/shared/subagents'
 import type { RunSnapshot } from '../../../src/shared/run/types'
 
 const PRESET_ID = 'e2e-followup-probe'
 const PRESET_NAME = 'E2E 轮数探针'
 // 探针 system prompt 的唯一标记：用于把子代理请求与父会话请求区分开
 const PROBE_PROMPT_MARKER = 'NOVA_E2E_PROBE_SYSTEM_PROMPT'
-const INITIAL_TASK = 'NOVA_E2E_FOLLOWUP_INITIAL_TASK 检查工作区根目录'
+const INITIAL_DESCRIPTION = '检查根目录'
+const INITIAL_TASK = 'NOVA_E2E_FOLLOWUP_INITIAL_TASK 检查工作区根目录\n补充说明行用于验证任务书默认折叠'
 const FOLLOWUP_TASK = 'NOVA_E2E_FOLLOWUP_INSTRUCTION 基于已有发现给出结论'
 const CHILD_FINAL_REPORT = 'NOVA_E2E_CHILD_FINAL_REPORT'
 const PARENT_TEXT_AFTER_LIMIT = 'NOVA_E2E_PARENT_AFTER_LIMIT'
@@ -35,6 +39,12 @@ interface ProbeRun {
   readonly parentSessionId: string
   readonly childSessionId: string
   readonly birthRunId: string
+  readonly nickname: string
+  readonly title: string
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 function probePreset(): SubAgentSpec {
@@ -88,12 +98,18 @@ async function currentSessionId(nova: NovaHarness): Promise<string> {
   return sessionId
 }
 
-/** 展开某个已完成轮次的过程树：工具行与子代理活动行默认折叠在「已工作」头内 */
+/** 展开某个已完成轮次的过程树：工具行与子代理列表行默认折叠在「已工作」头内 */
 async function expandTurnProcess(nova: NovaHarness, turnText: string): Promise<void> {
   const turn = nova.page
     .getByRole('article', { name: 'Message from assistant' })
     .filter({ hasText: turnText })
   await turn.getByRole('button', { name: /已工作/ }).click()
+}
+
+function rosterRowByNickname(nova: NovaHarness, nickname: string) {
+  return nova.page.locator('.subagent-roster-row').filter({
+    has: nova.page.locator('.subagent-name-chip', { hasText: nickname })
+  })
 }
 
 /**
@@ -111,7 +127,12 @@ async function dispatchProbeUntilRoundLimit(nova: NovaHarness): Promise<ProbeRun
     {
       kind: 'tool',
       name: 'task',
-      arguments: { subagent_type: PRESET_ID, task: INITIAL_TASK, background: false },
+      arguments: {
+        subagent_type: PRESET_ID,
+        description: INITIAL_DESCRIPTION,
+        task: INITIAL_TASK,
+        background: false
+      },
       callId: 'call_e2e_probe_task'
     },
     {
@@ -130,6 +151,8 @@ async function dispatchProbeUntilRoundLimit(nova: NovaHarness): Promise<ProbeRun
   const projections = await listProjections(nova, parentSessionId)
   const birth = projections.find(projection => projection.profile.profileId === PRESET_ID)
   if (!birth) throw new Error('撞上限后未产生子代理投影')
+  expect(SUBAGENT_NICKNAME_LEXICON).toContain(birth.nickname)
+  expect(birth.title).toBe(INITIAL_DESCRIPTION)
 
   const childRun = await runSnapshot(nova, birth.childSessionId, birth.childRunId)
   expect(childRun?.status).toBe('completed')
@@ -137,7 +160,9 @@ async function dispatchProbeUntilRoundLimit(nova: NovaHarness): Promise<ProbeRun
   return {
     parentSessionId,
     childSessionId: birth.childSessionId,
-    birthRunId: birth.childRunId
+    birthRunId: birth.childRunId,
+    nickname: birth.nickname,
+    title: birth.title
   }
 }
 
@@ -167,23 +192,23 @@ function childProjections(
     .sort((left, right) => (left.startedAt ?? 0) - (right.startedAt ?? 0))
 }
 
-test('撞轮数上限后 followup 带着历史续跑，两个 run 的投影状态各自独立', async ({ nova }) => {
+test('撞轮数上限后 followup 带着历史续跑，两个 run 的投影状态各自独立且名字冻结不变', async ({ nova }) => {
   const probe = await dispatchProbeUntilRoundLimit(nova)
 
-  // 父会话收到的 task 工具结果：含子会话 ID 表头与轮数上限失败文案
+  // 父会话收到的 task 工具结果：含冻结名字、子会话 ID 表头与轮数上限失败文案
   const parentBlocks = toolBlocks(await loadMessages(nova, probe.parentSessionId), 'task')
   expect(parentBlocks).toHaveLength(1)
   expect(parentBlocks[0]!.status).toBe('error')
+  expect(parentBlocks[0]!.result ?? '').toContain(probe.nickname)
   expect(parentBlocks[0]!.result ?? '').toContain(`会话 ${probe.childSessionId}`)
   expect(parentBlocks[0]!.result ?? '').toContain(ROUND_LIMIT_ERROR)
 
-  // 父会话内出生 run 的活动行：终态摘要展示轮数上限提示
+  // 父会话内出生 run 的单条列表行（无汇总头）：终态摘要展示轮数上限提示
   await expandTurnProcess(nova, PARENT_TEXT_AFTER_LIMIT)
-  const birthRow = nova.page
-    .getByRole('button', { name: `子代理 ${PRESET_NAME}` })
-    .filter({ hasText: ROUND_LIMIT_NOTICE })
+  await expect(nova.page.locator('.subagent-roster-group__header')).toHaveCount(0)
+  const birthRow = rosterRowByNickname(nova, probe.nickname).filter({ hasText: ROUND_LIMIT_NOTICE })
   await expect(birthRow).toBeVisible()
-  await expect(birthRow).toHaveAttribute('aria-label', /已完成/)
+  await expect(birthRow).toHaveAttribute('aria-label', new RegExp(`^${escapeRegExp(probe.nickname)}，已完成`))
   await expect(birthRow).not.toContainText(CHILD_FINAL_REPORT)
 
   await followupToCompletion(nova, probe)
@@ -193,25 +218,30 @@ test('撞轮数上限后 followup 带着历史续跑，两个 run 的投影状�
     body => body.includes(PROBE_PROMPT_MARKER) && body.includes(FOLLOWUP_TASK)
   )
   expect(followupChildRequest).toBeTruthy()
-  expect(followupChildRequest!).toContain(INITIAL_TASK)
+  expect(followupChildRequest!).toContain('NOVA_E2E_FOLLOWUP_INITIAL_TASK 检查工作区根目录')
+  expect(followupChildRequest!).toContain('补充说明行用于验证任务书默认折叠')
   expect(followupChildRequest!).toContain('e2e-marker.txt')
 
-  // 父会话收到的 task_followup 工具结果：续跑表头 + 成功
+  // 父会话收到的 task_followup 工具结果：续跑表头携带冻结名字 + 成功
   const followupBlocks = toolBlocks(
     await loadMessages(nova, probe.parentSessionId),
     'task_followup'
   )
   expect(followupBlocks).toHaveLength(1)
   expect(followupBlocks[0]!.status).toBe('success')
-  expect(followupBlocks[0]!.result ?? '').toContain(`[子代理续跑 / 会话 ${probe.childSessionId}`)
+  expect(followupBlocks[0]!.result ?? '').toContain(
+    `[子代理续跑 ${probe.nickname} / 会话 ${probe.childSessionId}`
+  )
 
-  // 投影按 run 维度：同一子会话两条投影，runId 互异，状态与摘要互不覆盖
+  // 投影按 run 维度：同一子会话两条投影，runId 互异，状态与摘要互不覆盖，冻结名字保持一致
   const projections = childProjections(
     await listProjections(nova, probe.parentSessionId),
     probe.childSessionId
   )
   expect(projections).toHaveLength(2)
   expect(new Set(projections.map(projection => projection.childRunId)).size).toBe(2)
+  expect(projections[0]!.nickname).toBe(probe.nickname)
+  expect(projections[1]!.nickname).toBe(probe.nickname)
   expect(projections[0]!.childRunId).toBe(probe.birthRunId)
   expect(projections[0]!.status).toBe('completed')
   expect(projections[0]!.summary ?? '').toContain(ROUND_LIMIT_NOTICE)
@@ -227,19 +257,21 @@ test('撞轮数上限后 followup 带着历史续跑，两个 run 的投影状�
   expect(secondRun?.status).toBe('completed')
   expect(secondRun?.incompleteReason).toBeUndefined()
 
-  // 出生活动行的终态不因续跑被改写；续跑 run 在父会话拥有独立活动行，状态互不覆盖
+  // 出生列表行的终态不因续跑被改写；续跑通讯行显示冻结名字并可定位到追加指令
   await expect(birthRow).toContainText(ROUND_LIMIT_NOTICE)
   await expect(birthRow).not.toContainText(CHILD_FINAL_REPORT)
   await expandTurnProcess(nova, PARENT_TEXT_AFTER_FOLLOWUP)
-  const followupRow = nova.page.getByRole('button', { name: new RegExp(`主代理 → ${PRESET_NAME}`) })
-  await expect(followupRow).toContainText(FOLLOWUP_TASK)
+  const followupRow = nova.page.getByRole('button', {
+    name: new RegExp(`主代理 → ${escapeRegExp(probe.nickname)}`)
+  })
+  await expect(followupRow).toBeVisible()
   await followupRow.click()
   const inspector = nova.page.getByRole('region', { name: '子代理详情' })
   await expect(inspector.locator('[data-focused="true"]')).toContainText(FOLLOWUP_TASK)
   await expect(inspector).toContainText(CHILD_FINAL_REPORT)
 })
 
-test('活动行打开侧栏并展示子会话跨轮次的连续历史', async ({ nova }) => {
+test('列表行打开侧栏并展示折叠任务书与跨轮次的连续历史', async ({ nova }) => {
   const probe = await dispatchProbeUntilRoundLimit(nova)
   await followupToCompletion(nova, probe)
 
@@ -256,20 +288,24 @@ test('活动行打开侧栏并展示子会话跨轮次的连续历史', async ({
   expect(childTexts.some(text => text.includes(CHILD_FINAL_REPORT))).toBe(true)
 
   await expandTurnProcess(nova, PARENT_TEXT_AFTER_LIMIT)
-  const row = nova.page
-    .getByRole('button', { name: `子代理 ${PRESET_NAME}` })
-    .filter({ hasText: ROUND_LIMIT_NOTICE })
+  const row = rosterRowByNickname(nova, probe.nickname).filter({ hasText: ROUND_LIMIT_NOTICE })
   await row.click()
 
-  // 弹窗按子会话展示连续历史：出生 run 的工具调用 + 续跑 run 的最终报告
-  const popover = nova.page.getByRole('region', { name: '子代理详情' })
-  await expect(popover).toBeVisible()
-  await expect(popover).toContainText(INITIAL_TASK)
-  await expect(popover).toContainText(FOLLOWUP_TASK)
-  await expect(popover).toContainText(CHILD_FINAL_REPORT)
+  // 右栏详情按子会话展示连续历史：任务书默认折叠，展开后可见完整正文；续跑指令与最终报告可见
+  const detail = nova.page.getByRole('region', { name: '子代理详情' })
+  await expect(detail).toBeVisible()
+  await expect(detail.locator('details')).toHaveCount(0)
+  const briefToggle = detail.locator('.subagent-brief__summary').first()
+  await expect(briefToggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(detail).not.toContainText('补充说明行用于验证任务书默认折叠')
+  await briefToggle.click()
+  await expect(briefToggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(detail.locator('.subagent-brief__content')).toContainText('补充说明行用于验证任务书默认折叠')
+  await expect(detail).toContainText(FOLLOWUP_TASK)
+  await expect(detail).toContainText(CHILD_FINAL_REPORT)
 
-  await popover.getByRole('button', { name: '关闭详情' }).click()
-  await expect(popover).toHaveCount(0)
+  await detail.getByRole('button', { name: '返回', exact: true }).click()
+  await expect(detail).toHaveCount(0)
 })
 
 test('父会话停止级联取消进行中的 followup', async ({ nova }) => {
@@ -331,21 +367,22 @@ test('父会话停止级联取消进行中的 followup', async ({ nova }) => {
   expect(nova.provider.requests[4]!.aborted).toBe(true)
 })
 
-test('renderer reload 后子代理活动行经 IPC 重新水合且无重复', async ({ nova }) => {
+test('renderer reload 后子代理列表行经 IPC 重新水合，名字保持冻结且无重复', async ({ nova }) => {
   const probe = await dispatchProbeUntilRoundLimit(nova)
   await followupToCompletion(nova, probe)
 
   await nova.page.reload()
   await expect(nova.page.getByLabel('消息输入')).toBeVisible()
 
-  // 活动行随会话详情（subagentProjections）重新水合：两个 run 各一行、
-  // 终态摘要各自正确、无重复行
+  // 列表行随会话详情（subagentProjections）重新水合：出生行与通讯行各一条、名字冻结不变、无重复行
   await expandTurnProcess(nova, PARENT_TEXT_AFTER_LIMIT)
   await expandTurnProcess(nova, PARENT_TEXT_AFTER_FOLLOWUP)
-  const rows = nova.page.getByRole('button', { name: `子代理 ${PRESET_NAME}` })
+  const rows = rosterRowByNickname(nova, probe.nickname)
   await expect(rows).toHaveCount(1)
   await expect(rows.filter({ hasText: ROUND_LIMIT_NOTICE })).toHaveCount(1)
-  await expect(nova.page.getByRole('button', { name: new RegExp(`主代理 → ${PRESET_NAME}`) })).toHaveCount(1)
+  await expect(
+    nova.page.getByRole('button', { name: new RegExp(`主代理 → ${escapeRegExp(probe.nickname)}`) })
+  ).toHaveCount(1)
   await expect(nova.page.getByText('正在工作')).toHaveCount(0)
   await expect(nova.page.getByText('等待开始')).toHaveCount(0)
 
@@ -355,6 +392,7 @@ test('renderer reload 后子代理活动行经 IPC 重新水合且无重复', as
   )
   expect(projections).toHaveLength(2)
   for (const projection of projections) {
+    expect(projection.nickname).toBe(probe.nickname)
     expect(['completed', 'failed', 'cancelled', 'interrupted']).toContain(projection.status)
   }
 

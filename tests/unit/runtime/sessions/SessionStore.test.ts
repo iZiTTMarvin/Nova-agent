@@ -207,6 +207,53 @@ describe('SessionStore', () => {
       expect(JSON.stringify(childSummary)).not.toContain('spawnRunId')
       expect(JSON.stringify(childSummary)).not.toContain('parentMessageId')
     })
+
+    it('带 presentation 创建子会话时使用短标题落盘，重复创建幂等，且仅 listInternal 暴露 presentation', () => {
+      const store = new SessionStore(tmpDir)
+      const withPresentation = () => ({
+        ...createCommand(),
+        subagent: {
+          ...createCommand().subagent,
+          presentation: {
+            nickname: '柠檬',
+            title: '梳理后端基础设施'
+          }
+        }
+      })
+
+      const first = store.createChildIfAbsent(withPresentation())
+      const replay = store.createChildIfAbsent(withPresentation())
+
+      expect(first.created).toBe(true)
+      expect(first.session.title).toBe('梳理后端基础设施')
+      expect(first.session.subagent.presentation).toEqual({
+        nickname: '柠檬',
+        title: '梳理后端基础设施'
+      })
+      expect(replay.created).toBe(false)
+      expect(replay.session.id).toBe(first.session.id)
+      expect(replay.session.subagent.presentation).toEqual(first.session.subagent.presentation)
+
+      const mismatched = withPresentation()
+      mismatched.subagent.presentation = { nickname: '草莓', title: '梳理后端基础设施' }
+      expect(() => store.createChildIfAbsent(mismatched)).toThrow(/冲突/)
+
+      const internal = store.listInternal().find((item) => item.id === first.session.id)
+      expect(internal?.kind).toBe('subagent')
+      if (internal?.kind === 'subagent') {
+        expect(internal.subagent.presentation).toEqual({
+          nickname: '柠檬',
+          title: '梳理后端基础设施'
+        })
+      }
+
+      const publicSummary = store.list().find((item) => item.id === first.session.id)
+      expect(publicSummary?.kind).toBe('subagent')
+      if (publicSummary?.kind === 'subagent') {
+        expect(publicSummary.subagent).not.toHaveProperty('presentation')
+      }
+      expect(JSON.stringify(publicSummary)).not.toContain('柠檬')
+    })
   })
 
   describe('create', () => {

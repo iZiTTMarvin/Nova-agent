@@ -1,0 +1,89 @@
+/* 子代理通讯与完成汇报行：外层覆盖按钮承接整行点击，名字胶囊叠在上层避免按钮嵌套。 */
+.subagent-communication-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.subagent-communication-row:hover {
+  background: var(--surface-hover);
+}
+
+.subagent-communication-row__overlay {
+  position: absolute;
+  inset: 0;
+  border: none;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+}
+
+.subagent-communication-row__overlay:focus-visible {
+  outline: 1.5px solid var(--color-focus);
+  outline-offset: -1px;
+}
+
+.subagent-communication-row__dir,
+.subagent-communication-row__actor,
+.subagent-communication-row__text,
+.subagent-communication-row__chevron {
+  pointer-events: none;
+}
+
+.subagent-communication-row__actor {
+  flex-shrink: 0;
+  color: var(--text-primary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.subagent-communication-row__chip {
+  position: relative;
+  z-index: 1;
+}
+
+.subagent-communication-row__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-communication-row__chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.subagent-steer-hint {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 6px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.subagent-steer-hint__lead {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.subagent-steer-hint__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -292,3 +292,24 @@ test('上一轮结束后迟到的引导会开启新轮，重复提交只接纳�
   expect(history.messages.filter(message => message.role === 'user' && message.content === request.content)).toHaveLength(1)
   expect(nova.provider.requests).toHaveLength(2)
 })
+
+
+test('编辑重发后新一轮仍在运行时，编辑框立即关闭且旧回答被新分支取代', async ({ nova }) => {
+  await completeFileTurn(nova)
+  const editor = nova.page.getByLabel('编辑消息', { exact: true })
+  await nova.page.getByRole('article', { name: 'Message from user' }).hover()
+  await nova.page.getByRole('button', { name: '编辑并重发', exact: true }).press('Enter')
+  await editor.fill('换个问法：说明这个文件的用途')
+  nova.provider.enqueue({ kind: 'hold', id: 'edited-run', before: 'EDITED_STREAMING', text: 'EDITED_DONE' })
+  await nova.page.getByRole('button', { name: '重发', exact: true }).press('Enter')
+
+  await expect(nova.page.getByText('EDITED_STREAMING')).toBeVisible()
+  await expect(editor).toHaveCount(0)
+  await expect(nova.page.getByText('ORIGINAL_BRANCH_ANSWER', { exact: true })).toHaveCount(0)
+  await expect(nova.page.getByRole('article', { name: 'Message from user' })).toHaveCount(1)
+  await expect(nova.page.getByText('换个问法：说明这个文件的用途')).toBeVisible()
+
+  nova.provider.release('edited-run')
+  await expect(nova.page.getByText('EDITED_DONE')).toBeVisible()
+  await nova.waitUntilIdle()
+})

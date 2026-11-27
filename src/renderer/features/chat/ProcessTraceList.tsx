@@ -2,6 +2,7 @@
  * L3 过程轨迹列表：map ProcessSegment → ThinkingBlock / ToolTraceRow / 活动组（ToolCallGroup）等。
  */
 import { SubagentReportRow } from '../subagents/SubagentCommunicationRow'
+import { SubagentRosterGroup } from '../subagents/SubagentRosterGroup'
 import React, { useCallback, useState } from 'react'
 import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat'
 import { Thumbnail } from '@astryxdesign/core/Thumbnail'
@@ -39,6 +40,9 @@ function segmentKey(segment: ProcessSegment, idx: number): string {
   if (segment.kind === 'activity') {
     // 以首项为组身份：新项加入时组不重挂载，已展开的详情不会收起
     return `group-${segment.id}`
+  }
+  if (segment.kind === 'subagents') {
+    return `subagents-${segment.id}`
   }
   return `tool-${segment.block.toolCallId}`
 }
@@ -157,6 +161,19 @@ export const ProcessTraceList: React.FC<ProcessTraceListProps> = React.memo(func
               groupId={segment.id}
               defaultOpen={segment.isLast && keepLastActivityOpen}
               renderThinking={renderThinking}
+              isGenerating={isCurrentAssistantGenerating}
+              traceOpen={traceOpen}
+              onTraceOpenChange={handleTraceOpenChange}
+            />
+          )
+        }
+
+        if (segment.kind === 'subagents') {
+          return (
+            <SubagentRosterGroup
+              key={segmentKey(segment, idx)}
+              groupId={segment.id}
+              blocks={segment.blocks}
               isGenerating={isCurrentAssistantGenerating}
               traceOpen={traceOpen}
               onTraceOpenChange={handleTraceOpenChange}

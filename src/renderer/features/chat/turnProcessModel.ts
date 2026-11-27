@@ -35,7 +35,14 @@ export type ActivitySegment = {
   isLast: boolean
 }
 
-export type ProcessSegment = TimelineUnit | ActivitySegment
+/** 相邻的 task / batch_task 派发合成一组，单个派发也走同一渲染路径。 */
+export type SubagentRosterSegment = {
+  kind: 'subagents'
+  id: string
+  blocks: RendererToolBlock[]
+}
+
+export type ProcessSegment = TimelineUnit | ActivitySegment | SubagentRosterSegment
 
 type TimelineDisplay = 'process' | 'persistent'
 type TurnTimelineUnit = TimelineUnit & { display: TimelineDisplay }
@@ -391,6 +398,59 @@ function groupActivities(
   return segments
 }
 
+function isSubagentSpawnSegment(
+  segment: TurnTimelineSegment
+): segment is Extract<TurnTimelineUnit, { kind: 'tool' }> {
+  return (
+    segment.kind === 'tool' &&
+    segment.display === 'process' &&
+    (segment.block.toolName === 'task' || segment.block.toolName === 'batch_task')
+  )
+}
+
+/**
+ * 把相邻的 task 与 batch_task 派发合成子代理汇总组（单个也生成，保持单一渲染路径）；
+ * 思考、文字、task_followup/task_steer 及其他工具都会打断连续段。
+ * 块引用均未变化时复用上次分组对象，保持下游 memo 稳定。
+ */
+function groupSubagentSpawns(
+  segments: TurnTimelineSegment[],
+  previous?: TurnTimelineSegment[]
+): TurnTimelineSegment[] {
+  const previousById = new Map<string, SubagentRosterSegment & { display: TimelineDisplay }>()
+  for (const segment of previous ?? []) {
+    if (segment.kind === 'subagents') previousById.set(segment.id, segment)
+  }
+
+  const result: TurnTimelineSegment[] = []
+  let run: RendererToolBlock[] = []
+
+  const flush = (): void => {
+    if (run.length === 0) return
+    const id = run[0].toolCallId
+    const prev = previousById.get(id)
+    const reusable =
+      prev !== undefined &&
+      prev.blocks.length === run.length &&
+      prev.blocks.every((block, index) => block === run[index])
+    result.push(
+      reusable ? prev : { kind: 'subagents', id, blocks: run, display: 'process' }
+    )
+    run = []
+  }
+
+  for (const segment of segments) {
+    if (isSubagentSpawnSegment(segment)) {
+      run.push(segment.block)
+      continue
+    }
+    flush()
+    result.push(segment)
+  }
+  flush()
+  return result
+}
+
 function resolveDurationMs(
   phase: TurnPhase,
   turnStartedAt?: number,
@@ -479,7 +539,8 @@ export function buildTurnRenderModel(
     ]
   }
 
-  const timeline = groupActivities(units, cache?.segments)
+  const groupedActivities = groupActivities(units, cache?.segments)
+  const timeline = groupSubagentSpawns(groupedActivities, cache?.segments)
   if (cache && blocks && blocks.length > 0) cache.segments = timeline
 
   const hasProcess = timeline.some(segment => segment.display === 'process')

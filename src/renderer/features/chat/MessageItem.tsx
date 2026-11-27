@@ -410,12 +410,20 @@ function MessageItemInner({
    * 修改历史的操作（重新生成、编辑重发、切分支、学懂改动）在任务运行或分叉准备期间禁用，
    * 但 footer 本身保持挂载：卸载会让每条历史消息高度跳变，并让复制在 Agent 工作时不可用。
    */
-  const historyLockReason = branchForkInProgress
-    ? '正在创建分支，完成后可用'
-    : isGenerating
-      ? '任务运行中，完成后可用'
+  const historyLockReason = isGenerating
+    ? '任务运行中，完成后可用'
+    : branchForkInProgress
+      ? '正在创建分支，完成后可用'
       : null
   const historyLocked = historyLockReason !== null
+
+  // 发送接口要等整轮结束才返回：提交后立即收起编辑框，被拒时再展开并保留草稿以显示原因。
+  const submitEdit = () => {
+    const text = editText.trim()
+    if (!text || historyLocked) return
+    setIsEditing(false)
+    void onEditResend?.(msg.id, text).then(accepted => { if (!accepted) setIsEditing(true) })
+  }
 
   /* 兄弟分支翻页器：‹ k/n ›，随操作按钮一起落在消息末尾的 footer 里 */
   const branchFlipper =
@@ -552,10 +560,7 @@ function MessageItemInner({
                       setIsEditing(false)
                     } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                       e.preventDefault()
-                      const t = editText.trim()
-                      if (t && !historyLocked) {
-                        void onEditResend?.(msg.id, t).then(accepted => { if (accepted) setIsEditing(false) })
-                      }
+                      submitEdit()
                     }
                   }}
                 />
@@ -572,12 +577,7 @@ function MessageItemInner({
                     variant="primary"
                     size="sm"
                     isDisabled={!editText.trim() || historyLocked}
-                    onClick={() => {
-                      const t = editText.trim()
-                      if (t && !historyLocked) {
-                        void onEditResend?.(msg.id, t).then(accepted => { if (accepted) setIsEditing(false) })
-                      }
-                    }}
+                    onClick={submitEdit}
                   />
                 </div>
               </div>

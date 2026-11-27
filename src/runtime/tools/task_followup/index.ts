@@ -1,7 +1,7 @@
 import { isSubagentWriteScope } from '../../../shared/run/types'
 import { WORKSPACE_CONFLICT_PREFIX } from '../../workspace'
 import type { SpawnSubagentPort } from '../../subagents'
-import { buildSubagentToolResult } from '../../subagents/resultText'
+import { buildSubagentToolResult, formatSubagentResultHeader } from '../../subagents/resultText'
 import { parseFollowupArguments } from '../../../shared/subagents'
 import type { ToolContext, ToolExecutor, ToolResult } from '../types'
 
@@ -78,7 +78,12 @@ export function createTaskFollowupTool(deps: TaskFollowupToolDeps): ToolExecutor
           }
         )
         return buildSubagentToolResult(
-          `[子代理续跑 / 会话 ${result.childSessionId} / run ${result.childRunId}]`,
+          formatSubagentResultHeader({
+            kind: 'followup',
+            nickname: result.nickname,
+            childSessionId: result.childSessionId,
+            childRunId: result.childRunId
+          }),
           result
         )
       } catch (error) {

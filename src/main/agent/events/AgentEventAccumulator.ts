@@ -33,7 +33,8 @@ function bindRuntimeInputSource(
   runId: string,
   sessionId: string
 ): void {
-  if (input.inputKind !== 'subagent_notification') return
+  // 用户直连补充通知不占用子 run 的终态投递绑定，避免阻塞子代理后续完成通知
+  if (input.inputKind !== 'subagent_notification' || input.subject === 'user_steer') return
   const coordinator = getRunCoordinator()
   const source = coordinator.getSnapshot(input.sourceRunId)
   if (!source) throw new Error(`runtime_input source run not found: ${input.sourceRunId}`)

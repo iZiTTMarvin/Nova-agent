@@ -1,63 +1,11 @@
-.subagent-activity-row__trigger,
-.subagent-communication-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  height: 28px;
-  padding: 0 4px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-  text-align: left;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.subagent-activity-row__trigger:hover,
-.subagent-communication-row:hover { background: var(--bg-sand); }
-
-.subagent-activity-row__trigger:focus-visible,
-.subagent-communication-row:focus-visible { outline: 1px solid var(--color-brand); }
-
-.subagent-activity-row__dot {
-  display: inline-block;
-  flex: 0 0 7px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text-muted);
-}
-.subagent-activity-row--running .subagent-activity-row__dot { background: var(--color-brand); }
-.subagent-activity-row--attention .subagent-activity-row__dot { background: var(--color-warning); }
-.subagent-activity-row--success .subagent-activity-row__dot { background: var(--color-success); }
-.subagent-activity-row--error .subagent-activity-row__dot { background: var(--color-error); }
-
-.subagent-activity-row__agent,
-.subagent-activity-row__model,
-.subagent-activity-row__activity {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.subagent-activity-row__agent { max-width: 32%; font-weight: 600; color: var(--text-primary); }
-.subagent-activity-row__model { max-width: 28%; color: var(--text-muted); }
-.subagent-activity-row__activity { flex: 1; }
-.subagent-activity-row__elapsed { flex-shrink: 0; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.subagent-activity-row__trigger > svg, .subagent-communication-row > svg { flex-shrink: 0; }
-.subagent-activity-row__permission { margin: 4px 0 8px; }
-.subagent-model-part + .subagent-model-part { margin-inline-start: 6px; }
-
 .subagent-diff-card {
   display: flex;
   flex-direction: column;
   gap: 4px;
   margin: 2px 2px 0;
   padding: 6px 8px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-cream);
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
 }
 
@@ -172,7 +120,7 @@
 
 .subagent-diff-card__viewer {
   margin-top: 2px;
-  border-top: 1px dashed var(--border-cream);
+  border-top: 1px dashed var(--border-subtle);
   padding-top: 6px;
 }
 
@@ -180,5 +128,3 @@
   color: var(--color-error);
   font-size: 12px;
 }
-
-/* ── 并行批次行（SubagentBatchRow 复用本文件样式） ───────────── */

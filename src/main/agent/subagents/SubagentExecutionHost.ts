@@ -3,6 +3,7 @@ import type { ResumeSubagentCommand, ResumeSubagentResult } from '../../../share
 import type { BrowserWindow } from 'electron'
 import {
   SubagentExecutionService,
+  SubagentNicknameAllocator,
   type SpawnSubagentContext,
   type SubagentFollowupImage,
   type SpawnSubagentPort,
@@ -20,12 +21,29 @@ export interface SubagentExecutionHostDeps extends Omit<SubagentExecutionService
   readonly refreshAvailableSessions: () => void
 }
 
+type HostSessionStore = SubagentExecutionServiceDeps['sessionStore']
+
+/** 同一 SessionStore 下的所有执行宿主共用同一个名字分配器，防止并行回合或嵌套派发抢名。 */
+const nicknameAllocatorByStore = new WeakMap<HostSessionStore, SubagentNicknameAllocator>()
+
+function getNicknameAllocator(sessionStore: HostSessionStore): SubagentNicknameAllocator {
+  let allocator = nicknameAllocatorByStore.get(sessionStore)
+  if (!allocator) {
+    allocator = new SubagentNicknameAllocator({
+      listSessions: () => sessionStore.listInternal()
+    })
+    nicknameAllocatorByStore.set(sessionStore, allocator)
+  }
+  return allocator
+}
+
 /** Electron 装配壳：执行仍归 runtime service，主进程只广播子代理投影失效。 */
 export class SubagentExecutionHost implements SpawnSubagentPort {
   private readonly service: SubagentExecutionService
 
   constructor(deps: SubagentExecutionHostDeps) {
     const { getMainWindow, refreshAvailableSessions, sessionStore, ...serviceDeps } = deps
+    const nicknameAllocator = serviceDeps.nicknameAllocator ?? getNicknameAllocator(sessionStore)
     const broadcastProjectionChanged = (parentSessionId: string, childSessionId: string): void => {
       const win = getMainWindow()
       if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return
@@ -34,6 +52,7 @@ export class SubagentExecutionHost implements SpawnSubagentPort {
     this.service = new SubagentExecutionService({
       ...serviceDeps,
       sessionStore,
+      nicknameAllocator,
       onLinked: ({ childSession, created }) => {
         if (!created) return
         try {

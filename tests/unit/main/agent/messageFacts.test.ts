@@ -885,4 +885,141 @@ describe('task_wait 消费事实持久化', () => {
     expect(sessionStore.loadActivePath(session.id)!.messages.map(m => m.id)).toEqual(['u1', 'a-stopped'])
     expect(runStore.loadSnapshot(run.runId)!.turnDraft).toBeNull()
   })
+
+  it('用户直连补充通知不占用子 run 终态投递绑定，跨父回合仍正常交付子代理完成通知', async () => {
+    const { root, session, run, feed, ctx } = setup()
+    sessionStore.appendMessageFast(session.id, {
+      id: 'parent-user-1', role: 'user', content: '先派发子任务', timestamp: 1
+    })
+    const childSessionId = deriveChildSessionId('task_tool:user-steer-coexist')
+    sessionStore.createChildIfAbsent({
+      childSessionId,
+      workspaceRoot: root,
+      mode: 'default',
+      permissionMode: 'request_approval',
+      task: 'inspect backend',
+      subagent: {
+        lineage: {
+          parentSessionId: session.id,
+          parentRunId: run.runId,
+          rootRunId: run.runId,
+          depth: 1,
+          spawnKey: 'task_tool:user-steer-coexist',
+          spawnRunId: 'child-steer-run',
+          origin: {
+            kind: 'task_tool',
+            parentMessageId: 'parent-msg-1',
+            parentToolCallId: 'call-steer-coexist'
+          }
+        },
+        profile: {
+          profileId: 'explore',
+          name: 'explore',
+          description: 'read only',
+          systemPrompt: 'inspect',
+          toolNames: ['read'],
+          permissionCeiling: 'read_only',
+          maxToolRounds: 20,
+          configHash: 'a'.repeat(64)
+        },
+        presentation: {
+          nickname: '柠檬',
+          title: '梳理后端'
+        }
+      }
+    })
+    coordinator.startRun({
+      kind: 'agent',
+      runId: 'child-steer-run',
+      workspaceId: root,
+      sessionId: childSessionId,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: session.id,
+        parentRunId: run.runId,
+        parentMessageId: 'parent-msg-1',
+        execution: 'background_read_only',
+        topParentSessionId: session.id,
+        originUserMessageId: 'parent-user-1'
+      }
+    })
+    coordinator.markRunning('child-steer-run', 'child-msg-1')
+
+    const delivery = new SubagentDeliveryCoordinator({
+      runCoordinator: coordinator,
+      sessionStore,
+      isRunExecutionActive: () => false
+    })
+    delivery.noteUserSteerAccepted({
+      parentSessionId: session.id,
+      childSessionId,
+      childRunId: 'child-steer-run',
+      submissionId: 'sub-1',
+      content: '重点看迁移边界'
+    })
+
+    // 父回合 1 在安全边界吸收 user_steer 通知
+    coordinator.markRunning(run.runId, 'parent-msg-1')
+    feed({ type: 'message_start', messageId: 'parent-msg-1' })
+    const receiver1 = delivery.createActiveTurnReceiver({
+      sessionId: session.id,
+      runId: () => run.runId,
+      persistence: {
+        persist: (messageId, input) => persistRuntimeInputFact({ messageId, input }, ctx)
+      }
+    })
+    const turn1Messages = await receiver1.receive({ messageId: 'parent-msg-1', afterStep: -1 })
+    expect(turn1Messages).toHaveLength(1)
+    expect(turn1Messages[0]?.content).toContain('[用户直接补充]')
+    expect(coordinator.getSnapshot('child-steer-run')?.deliveryBinding?.boundRunId).toBeUndefined()
+    feed({ type: 'text_delta', messageId: 'parent-msg-1', delta: '收到补充' })
+    feed({ type: 'message_end', messageId: 'parent-msg-1', interrupted: false })
+    coordinator.commitTerminal({ runId: run.runId, status: 'completed' })
+
+    // 子代理稍后完成，父回合 2（不同 runId）仍能正常收到终态完成通知且不被绑定冲突阻断
+    sessionStore.appendMessageFast(childSessionId, {
+      id: 'child-msg-1',
+      role: 'assistant',
+      content: '迁移边界核对完毕',
+      timestamp: 5
+    })
+    coordinator.commitTerminal({
+      runId: 'child-steer-run',
+      status: 'completed',
+      terminalTransitionId: 'term-1'
+    })
+    delivery.noteTerminal(coordinator.getSnapshot('child-steer-run')!)
+
+    const run2 = coordinator.startRun({ kind: 'agent', sessionId: session.id, workspaceId: root })
+    coordinator.bindExecutionGeneration(run2.runId, 2)
+    coordinator.markRunning(run2.runId, 'parent-msg-2')
+    const ctx2: MessageContext = { ...ctx, runId: run2.runId, executionGeneration: 2 }
+    accumulateStreamEvent(session.id, { type: 'message_start', messageId: 'parent-msg-2' }, ctx2)
+    const receiver2 = delivery.createActiveTurnReceiver({
+      sessionId: session.id,
+      runId: () => run2.runId,
+      persistence: {
+        persist: (messageId, input) => persistRuntimeInputFact({ messageId, input }, ctx2)
+      }
+    })
+    const turn2Messages = await receiver2.receive({ messageId: 'parent-msg-2', afterStep: -1 })
+    expect(turn2Messages).toHaveLength(1)
+    expect(turn2Messages[0]?.content).toContain('[后台子任务通知]')
+    expect(turn2Messages[0]?.content).toContain('nickname: 柠檬')
+    expect(coordinator.getSnapshot('child-steer-run')?.deliveryBinding?.boundRunId).toBe(run2.runId)
+    accumulateStreamEvent(session.id, { type: 'text_delta', messageId: 'parent-msg-2', delta: '已汇总' }, ctx2)
+    accumulateStreamEvent(session.id, { type: 'message_end', messageId: 'parent-msg-2', interrupted: false }, ctx2)
+
+    expect(sessionStore.findRuntimeInputFact(session.id, 'steer_ntf_child-steer-run_sub-1')?.input).toMatchObject({
+      subject: 'user_steer',
+      childSessionId,
+      nickname: '柠檬',
+      userMessage: '重点看迁移边界'
+    })
+    expect(sessionStore.findRuntimeInputFact(session.id, 'ntf_child-steer-run_term-1')?.input).toMatchObject({
+      inputKind: 'subagent_notification',
+      sourceRunId: 'child-steer-run'
+    })
+  })
 })

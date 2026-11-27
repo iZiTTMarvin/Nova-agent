@@ -11,6 +11,8 @@ export {
   type ThinkingBlock,
   type TextBlock,
   type ToolBlock,
+  type SubagentNotificationSubject,
+  type SubagentNotificationInput,
   type RuntimeInputBlock,
   type MessageBlock
 } from './types'

@@ -65,6 +65,8 @@ describe('shared subagent contracts', () => {
         name: profile.name,
         permissionCeiling: profile.permissionCeiling
       },
+      nickname: '柠檬',
+      title: 'Inspect persistence boundaries',
       status: 'completed',
       startedAt: 1,
       completedAt: 2,

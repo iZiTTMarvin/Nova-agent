@@ -71,7 +71,8 @@ export interface SubagentActivityProjection {
     readonly occurrence: number
   }
   readonly profile: SubagentProfileProjection
-  readonly taskLabel: string
+  readonly nickname: string
+  readonly title: string
   readonly status: SubagentActivityStatus
   /** 对应 RunSnapshot 的单调序号；record_missing 时省略。 */
   readonly sequence?: number

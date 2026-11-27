@@ -2,8 +2,9 @@ import { REASONING_EFFORT_VALUES, isReasoningEffort, type ReasoningEffort } from
 import { isSubagentWriteScope } from '../../../shared/run/types'
 import { WORKSPACE_CONFLICT_PREFIX } from '../../workspace'
 import { BUILTIN_SUBAGENT_IDS } from '../../../shared/subagents/presetIdentity'
+import { normalizeSubagentTitle } from '../../../shared/subagents'
 import { SUBAGENT_WALL_CLOCK_TIMEOUT_MS, type SpawnSubagentPort } from '../../subagents'
-import { buildSubagentToolResult } from '../../subagents/resultText'
+import { buildSubagentToolResult, formatSubagentResultHeader } from '../../subagents/resultText'
 import type { ToolContext, ToolExecutor, ToolResult } from '../types'
 
 function failure(error: string): ToolResult {
@@ -33,12 +34,16 @@ export interface TaskToolDeps {
 export function createTaskTool(deps: TaskToolDeps): ToolExecutor {
   return {
     name: 'task',
-    description: 'Launch a subagent asynchronously by default. Continue unrelated work immediately. Use task_wait only if the next step truly depends on the result. Assign non-overlapping write_scope paths and ask each writer to list changed files. Review its changes and diff before integrating and verifying. Prefer explore/code/review for specialized tasks; general-purpose is only for mixed tasks that do not fit pure exploration/coding/review. Use critic to challenge a proposed plan and inspector for independent verification.',
+    description: 'Launch a subagent asynchronously by default. Continue unrelated work immediately. Use task_wait only if the next step truly depends on the result. Assign non-overlapping write_scope paths and ask each writer to list changed files. Review its changes and diff before integrating and verifying. Prefer explore/code/review for specialized tasks; general-purpose is only for mixed tasks that do not fit pure exploration/coding/review. Use critic to challenge a proposed plan and inspector for independent verification. Always pass description: a 3-8 character label of what this subagent does, in the user\'s language (e.g. 梳理后端基础设施). The user sees each subagent as an assigned nickname plus your label. When speaking to the user, refer to subagents by their nickname (e.g. 柠檬已完成梳理); keep using session IDs and run IDs in tool calls.',
     parameters: {
       type: 'object',
       properties: {
         subagent_type: { type: 'string', description: 'The subagent type, e.g. explore / code / review / general-purpose / critic / inspector' },
         task: { type: 'string', description: 'The subtask description' },
+        description: {
+          type: 'string',
+          description: 'A short 3-8 character label of what this subagent does, in the user\'s language (e.g. 梳理后端基础设施)'
+        },
         background: {
           type: 'boolean',
           default: true,
@@ -67,10 +72,13 @@ export function createTaskTool(deps: TaskToolDeps): ToolExecutor {
     executionMode: 'sequential',
     async execute(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
       const extraKeys = Object.keys(args).filter(
-        key => !['subagent_type', 'task', 'background', 'write_scope', 'model', 'reasoningEffort'].includes(key)
+        key => !['subagent_type', 'task', 'description', 'background', 'write_scope', 'model', 'reasoningEffort'].includes(key)
       )
       if (extraKeys.length > 0) {
         return failure(`未知字段：${extraKeys.join(', ')}`)
+      }
+      if (args.description !== undefined && typeof args.description !== 'string') {
+        return failure('description 必须是字符串')
       }
       if (args.background !== undefined && typeof args.background !== 'boolean') {
         return failure('background 必须是布尔值')
@@ -82,6 +90,10 @@ export function createTaskTool(deps: TaskToolDeps): ToolExecutor {
       const task = String(args.task ?? '').trim()
       if (!profileId) return failure('子代理类型不能为空')
       if (!task) return failure('子任务描述不能为空')
+      const title =
+        typeof args.description === 'string' && args.description.trim().length > 0
+          ? normalizeSubagentTitle(args.description, task)
+          : undefined
       let modelOverride: { providerId: string; modelEntryId: string } | undefined
       try {
         modelOverride = parseModelOverride(args.model)
@@ -115,6 +127,7 @@ export function createTaskTool(deps: TaskToolDeps): ToolExecutor {
             },
             profileId,
             task,
+            ...(title !== undefined ? { title } : {}),
             workingDirectory: context.workingDir,
             isolation:
               profileId === BUILTIN_SUBAGENT_IDS.explore ||
@@ -134,7 +147,13 @@ export function createTaskTool(deps: TaskToolDeps): ToolExecutor {
         )
         // 表头暴露 childSessionId：父模型凭它对同一子代理发起 task_followup 续跑
         return buildSubagentToolResult(
-          `[子代理 ${profileId} / 会话 ${spawnResult.childSessionId} / run ${spawnResult.childRunId}]`,
+          formatSubagentResultHeader({
+            kind: 'task',
+            profileId,
+            nickname: spawnResult.nickname,
+            childSessionId: spawnResult.childSessionId,
+            childRunId: spawnResult.childRunId
+          }),
           spawnResult
         )
       } catch (error) {
