@@ -12,18 +12,41 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { atomicWriteFileSync } from '../storage/atomicFile'
 import {
+  isHardTerminalRunStatus,
   isTerminalRunStatus,
   isTurnTruncationReason,
   type RunEventRecord,
   type RunSnapshot,
+  type ToolCommitPhase,
   decodeSubagentRunDispatch,
   decodeSubagentDeliveryBinding,
   decodeSubagentRelayTrigger
 } from '../../shared/run/types'
 
+/** 事件日志已追加并 fsync，但 snapshot.json 原子替换失败。 */
+export class RunSnapshotWriteError extends Error {
+  readonly runId: string
+  readonly eventsAppended = true as const
+  readonly cause: unknown
+  readonly code?: string
+
+  constructor(runId: string, cause: unknown) {
+    const message = cause instanceof Error ? cause.message : String(cause)
+    super(message)
+    this.name = 'RunSnapshotWriteError'
+    this.runId = runId
+    this.cause = cause
+    if (cause instanceof Error && 'code' in cause && typeof cause.code === 'string') {
+      this.code = cause.code
+    }
+  }
+}
+
 export interface RunStoreOptions {
   /** 运行快照根目录，通常为 userData/runs */
   runsRoot: string
+  /** 可选快照写入端口（默认原子写盘），用于故障注入测试而不篡改全局 fs */
+  writeSnapshot?: (filePath: string, content: string, options?: { bestEffort?: boolean }) => void
 }
 
 /** runId 安全校验：禁止路径穿越与绝对路径 */
@@ -40,10 +63,17 @@ export function assertSafeRunId(runId: string): void {
 
 export class RunStore {
   private readonly runsRoot: string
+  private readonly writeSnapshot: (filePath: string, content: string, options?: { bestEffort?: boolean }) => void
   private readonly pendingReplay = new Set<string>()
+  private readonly replayedSequenceByRun = new Map<string, number>()
+  private readonly pendingSnapshotByRun = new Map<string, RunSnapshot>()
 
   constructor(opts: RunStoreOptions) {
     this.runsRoot = opts.runsRoot
+    this.writeSnapshot =
+      opts.writeSnapshot ??
+      ((filePath, content, options) =>
+        atomicWriteFileSync(filePath, content, 'utf8', options?.bestEffort ? { retryDelaysMs: [] } : undefined))
     if (!fs.existsSync(this.runsRoot)) {
       fs.mkdirSync(this.runsRoot, { recursive: true })
     }
@@ -105,8 +135,12 @@ export class RunStore {
   ): RunEventRecord[] {
     if (events.length === 0) return []
     assertSafeRunId(nextSnapshot.runId)
-    if (this.pendingReplay.has(nextSnapshot.runId)) {
-      throw new Error(`run ${nextSnapshot.runId} 的事件尚未完成恢复，拒绝写入旧快照`)
+    const alreadyPending = this.pendingReplay.has(nextSnapshot.runId)
+    if (alreadyPending) {
+      const replayedSequence = this.replayedSequenceByRun.get(nextSnapshot.runId)
+      if (replayedSequence === undefined || events[0]!.sequence !== replayedSequence + 1) {
+        throw new Error(`run ${nextSnapshot.runId} 的事件尚未完成恢复，拒绝写入旧快照`)
+      }
     }
     const last = events[events.length - 1]
     if (last.sequence !== nextSnapshot.sequence) {
@@ -134,12 +168,22 @@ export class RunStore {
       payload: event.payload
     }))
 
+    this.appendEventsFsynced(records)
     try {
-      this.appendEventsFsynced(records)
-      atomicWriteFileSync(this.snapshotPath(nextSnapshot.runId), JSON.stringify(nextSnapshot, null, 2))
+      // 快照已处于锁盘滞后时只做单次非阻塞尝试，避免同一次收尾连续触发多次同步等锁
+      this.writeSnapshot(
+        this.snapshotPath(nextSnapshot.runId),
+        JSON.stringify(nextSnapshot, null, 2),
+        alreadyPending ? { bestEffort: true } : undefined
+      )
+      this.pendingReplay.delete(nextSnapshot.runId)
+      this.replayedSequenceByRun.delete(nextSnapshot.runId)
+      this.pendingSnapshotByRun.delete(nextSnapshot.runId)
     } catch (error) {
       this.pendingReplay.add(nextSnapshot.runId)
-      throw error
+      this.replayedSequenceByRun.set(nextSnapshot.runId, nextSnapshot.sequence)
+      this.pendingSnapshotByRun.set(nextSnapshot.runId, structuredClone(nextSnapshot))
+      throw new RunSnapshotWriteError(nextSnapshot.runId, error)
     }
     return records
   }
@@ -246,16 +290,22 @@ export class RunStore {
   loadSnapshotWithReplay(runId: string): RunSnapshot | null {
     assertSafeRunId(runId)
     this.pendingReplay.add(runId)
-    const base = this.readSnapshot(runId)
-    if (!base) {
+    const diskBase = this.readSnapshot(runId)
+    const pendingBase = this.pendingSnapshotByRun.get(runId)
+    if (!diskBase && !pendingBase) {
       this.pendingReplay.delete(runId)
       return null
     }
+    const base =
+      pendingBase && (!diskBase || pendingBase.sequence >= diskBase.sequence)
+        ? structuredClone(pendingBase)
+        : { ...diskBase! }
+    const diskSequence = diskBase?.sequence ?? -1
     const { events, truncatedByCorruption } = this.loadEvents(runId)
     if (truncatedByCorruption) {
       console.warn(`[RunStore] runId=${runId} 事件流中间损坏，仅重放到损坏点前`)
     }
-    let snap = { ...base }
+    let snap = base
     for (const ev of events) {
       if (ev.sequence <= base.sequence) continue
       // 重放时只推进 sequence / updatedAt；具体字段由事件类型可选合并
@@ -266,12 +316,45 @@ export class RunStore {
         ...(typeof ev.payload === 'object' && ev.payload ? reduceEventPayload(snap, ev) : {})
       }
     }
-    // 若事件领先 snapshot，把重放结果写回，使磁盘一致
-    if (snap.sequence > base.sequence) {
-      atomicWriteFileSync(this.snapshotPath(runId), JSON.stringify(snap, null, 2))
+    // 若事件或已提交内存快照领先磁盘 snapshot，单次非阻塞尝试写回；被占用时保留待补写快照
+    if (snap.sequence > diskSequence) {
+      try {
+        this.writeSnapshot(this.snapshotPath(runId), JSON.stringify(snap, null, 2), { bestEffort: true })
+        this.pendingReplay.delete(runId)
+        this.replayedSequenceByRun.delete(runId)
+        this.pendingSnapshotByRun.delete(runId)
+      } catch (err) {
+        console.warn(`[RunStore] 重放写回 snapshot 暂缓 runId=${runId}:`, err)
+        this.pendingReplay.add(runId)
+        this.replayedSequenceByRun.set(runId, snap.sequence)
+        this.pendingSnapshotByRun.set(runId, structuredClone(snap))
+      }
+    } else {
+      this.pendingReplay.delete(runId)
+      this.replayedSequenceByRun.delete(runId)
+      this.pendingSnapshotByRun.delete(runId)
     }
-    this.pendingReplay.delete(runId)
     return snap
+  }
+
+  /** 将因短暂文件占用延后的 snapshot 重新落盘；成功返回 true。 */
+  flushPendingSnapshot(runId: string, snapshot?: RunSnapshot): boolean {
+    if (!this.pendingReplay.has(runId)) return true
+    const pending = this.pendingSnapshotByRun.get(runId)
+    const target =
+      snapshot && (!pending || snapshot.sequence >= pending.sequence)
+        ? snapshot
+        : (pending ?? this.loadSnapshotWithReplay(runId))
+    if (!target) return false
+    try {
+      this.writeSnapshot(this.snapshotPath(runId), JSON.stringify(target, null, 2), { bestEffort: true })
+      this.pendingReplay.delete(runId)
+      this.replayedSequenceByRun.delete(runId)
+      this.pendingSnapshotByRun.delete(runId)
+      return true
+    } catch {
+      return false
+    }
   }
 
   /** 列出磁盘上所有 runId（过滤非法名） */
@@ -371,6 +454,9 @@ export class RunStore {
 
   /** 删除 run 目录（可选清理） */
   deleteRun(runId: string): void {
+    this.pendingReplay.delete(runId)
+    this.replayedSequenceByRun.delete(runId)
+    this.pendingSnapshotByRun.delete(runId)
     const dir = this.runDir(runId)
     if (!fs.existsSync(dir)) return
     try {
@@ -388,6 +474,38 @@ function reduceEventPayload(
 ): Partial<RunSnapshot> {
   const p = ev.payload ?? {}
   switch (ev.type) {
+    case 'turn_started':
+      return {
+        ...(typeof p.messageId === 'string' && p.messageId ? { messageId: p.messageId } : {}),
+        ...(typeof p.turnStartedAt === 'number' ? { turnStartedAt: p.turnStartedAt } : {})
+      }
+    case 'message_bound':
+      return typeof p.messageId === 'string' ? { messageId: p.messageId } : {}
+    case 'tool_phase': {
+      const toolCallId = typeof p.toolCallId === 'string' ? p.toolCallId : ''
+      const toolName = typeof p.toolName === 'string' ? p.toolName : ''
+      if (!toolCallId || !toolName || !isToolCommitPhase(p.phase)) {
+        return {}
+      }
+      const phase: ToolCommitPhase = p.phase
+      const commits = snap.toolCommits ? snap.toolCommits.map(c => ({ ...c })) : []
+      const idx = commits.findIndex(c => c.toolCallId === toolCallId)
+      const record = {
+        toolCallId,
+        toolName,
+        phase,
+        idempotent: typeof p.idempotent === 'boolean' ? p.idempotent : (idx >= 0 ? commits[idx]!.idempotent : false),
+        updatedAt: ev.at
+      }
+      if (idx >= 0) {
+        commits[idx] = { ...commits[idx]!, ...record }
+      } else {
+        commits.push(record)
+      }
+      return { toolCommits: commits }
+    }
+    case 'cancelling':
+      return isHardTerminalRunStatus(snap.status) ? {} : { status: 'cancelling' }
     case 'terminal':
       return {
         status: (typeof p.status === 'string' ? p.status : snap.status) as RunSnapshot['status'],
@@ -424,4 +542,8 @@ function reduceEventPayload(
     default:
       return {}
   }
+}
+
+function isToolCommitPhase(value: unknown): value is ToolCommitPhase {
+  return value === 'prepared' || value === 'executing' || value === 'committed' || value === 'failed'
 }

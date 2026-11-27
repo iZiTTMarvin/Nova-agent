@@ -10,6 +10,7 @@ import { SettingsSelect } from './settingsKit'
 import { LlmProviderEditor } from './LlmProviderEditor'
 import { useSettingsUnsavedGuard } from './settingsUnsavedGuard'
 import { ChevronIcon, PlusIcon } from '../../components/Icons'
+import { normalizeOpenAIBaseUrl } from '../../../shared/config/types'
 import {
   type LlmRegistry,
   type PresetProviderId,
@@ -173,7 +174,7 @@ export const LlmSettingsPanel: React.FC = () => {
   const handleSave = async () => {
     if (!editing) return
     const { draft } = editing
-    const baseUrl = draft.baseUrl.trim()
+    const baseUrl = normalizeOpenAIBaseUrl(draft.baseUrl)
     if (!draft.name.trim()) return setSubmitError('请填写服务商名称')
     if (!/^https?:\/\/.+/.test(baseUrl)) return setSubmitError('接口地址需以 http:// 或 https:// 开头')
     if (!draft.apiKey.trim()) return setSubmitError('请填写 API 密钥')

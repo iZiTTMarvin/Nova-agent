@@ -366,7 +366,9 @@ describe('StreamProcessor：重试横幅与 attempt_failed 门闩', () => {
   it('远端结果未知的流读取失败在步骤预算内重放，并显示重试中', async () => {
     const client = new MockModelClient()
     client.chat = async function* () {
-      throw new Error('fetch failed')
+      throw new Error('fetch failed', {
+        cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })
+      })
     }
     const { processor, emitted } = createProcessor(client)
     const result = await runOnce(processor)
@@ -388,7 +390,9 @@ describe('StreamProcessor：重试横幅与 attempt_failed 门闩', () => {
       for await (const ev of iter) {
         yield ev
         if (ev.type === 'thinking_delta') {
-          throw new Error('fetch failed')
+          throw new Error('fetch failed', {
+            cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })
+          })
         }
       }
     }

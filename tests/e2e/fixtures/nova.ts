@@ -268,7 +268,19 @@ export async function launchNova(
     await expect(
       page.getByRole('button', { name: /^(中断生成|正在停止|强制终止)$/ })
     ).toHaveCount(0)
-    await expect(page.getByLabel('消息输入')).toBeEditable()
+    const input = page.getByLabel('消息输入')
+    await expect(input).toBeEditable()
+    const box = await input.boundingBox()
+    const viewport = page.viewportSize()
+    expect(box, '输入框应具备非零几何尺寸').not.toBeNull()
+    if (box && viewport) {
+      expect(box.width).toBeGreaterThan(20)
+      expect(box.height).toBeGreaterThan(10)
+      expect(box.x).toBeGreaterThanOrEqual(-1)
+      expect(box.y).toBeGreaterThanOrEqual(-1)
+      expect(box.x + box.width).toBeLessThanOrEqual(viewport.width + 1)
+      expect(box.y + box.height).toBeLessThanOrEqual(viewport.height + 1)
+    }
   }
 
   // 跑一轮对话到权威终态并返回该快照，供异常注入用例作公共前置。

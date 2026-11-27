@@ -8,6 +8,8 @@ import type { ChatStoreApi } from './storeApi'
 
 function upsertSessionSummary(sessions: Session[], detail: SessionDetail): Session[] {
   const current = sessions.find(session => session.id === detail.id)
+  const title = detail.title ?? current?.title
+  const pinned = current ? current.pinned : detail.pinned
   const base = {
     id: detail.id,
     workspaceRoot: detail.workspaceRoot,
@@ -16,6 +18,8 @@ function upsertSessionSummary(sessions: Session[], detail: SessionDetail): Sessi
     createdAt: detail.createdAt,
     updatedAt: detail.updatedAt,
     messageCount: detail.messageCount,
+    ...(title !== undefined ? { title } : {}),
+    ...(pinned ? { pinned: true as const } : {}),
     memoryOptOut: current?.memoryOptOut ?? detail.memoryOptOut,
     memorySnapshot: current?.memorySnapshot ?? detail.memorySnapshot
   }

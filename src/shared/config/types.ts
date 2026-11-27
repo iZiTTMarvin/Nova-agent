@@ -15,6 +15,19 @@ export const REASONING_EFFORT_VALUES: readonly ReasoningEffort[] = [
   'auto', 'enabled', 'none', 'low', 'medium', 'high', 'xhigh', 'max'
 ]
 
+/**
+ * 规范化 OpenAI 兼容服务商的根地址：去除末尾斜杠，并自动剥离误粘贴的
+ * `/chat/completions` 或 `/models` 端点后缀，使模型列表与对话接口使用同一根地址。
+ */
+export function normalizeOpenAIBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '')
+  if (!trimmed) return ''
+  return trimmed
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/models$/i, '')
+    .replace(/\/+$/, '')
+}
+
 export function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return typeof value === 'string' && REASONING_EFFORT_VALUES.some(effort => effort === value)
 }

@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
-import { atomicWriteFileSync } from '../../../../src/runtime/storage/atomicFile'
+import { atomicWriteFile, atomicWriteFileSync } from '../../../../src/runtime/storage/atomicFile'
 
 describe('atomicWriteFileSync', () => {
   let tmpDir: string
@@ -12,6 +12,7 @@ describe('atomicWriteFileSync', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     fs.rmSync(tmpDir, { recursive: true, force: true })
   })
 
@@ -19,7 +20,7 @@ describe('atomicWriteFileSync', () => {
     const target = path.join(tmpDir, 'data.json')
     atomicWriteFileSync(target, '{"ok":true}', 'utf8')
     expect(fs.readFileSync(target, 'utf8')).toBe('{"ok":true}')
-    expect(fs.existsSync(`${target}.tmp`)).toBe(false)
+    expect(fs.readdirSync(tmpDir).filter(name => name.endsWith('.tmp'))).toEqual([])
   })
 
   it('空内容原子写入可被读取为空', () => {
@@ -28,14 +29,65 @@ describe('atomicWriteFileSync', () => {
     expect(fs.readFileSync(target, 'utf8')).toBe('')
   })
 
-  it('写入过程中留下 .tmp 且 rename 失败时不覆盖原文件', () => {
-    const target = path.join(tmpDir, 'keep.jsonl')
+  it('短暂 EPERM/EBUSY 占用时有界重试并最终成功，不遗留临时文件', () => {
+    const target = path.join(tmpDir, 'retry.json')
+    fs.writeFileSync(target, '{"v":1}', 'utf8')
+    let attempts = 0
+    const waited: number[] = []
+    atomicWriteFileSync(target, '{"v":2}', 'utf8', {
+      retryDelaysMs: [10, 20, 40],
+      wait: ms => waited.push(ms),
+      renameSync: (from, to) => {
+        attempts += 1
+        if (attempts <= 2) {
+          throw Object.assign(new Error('EPERM: locked'), { code: attempts === 1 ? 'EPERM' : 'EBUSY' })
+        }
+        fs.renameSync(from, to)
+      }
+    })
+
+    expect(attempts).toBe(3)
+    expect(waited).toEqual([10, 20])
+    expect(fs.readFileSync(target, 'utf8')).toBe('{"v":2}')
+    expect(fs.readdirSync(tmpDir).filter(name => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('重试耗尽时保留原文件、清理临时文件并抛出原始错误', () => {
+    const target = path.join(tmpDir, 'keep.json')
     fs.writeFileSync(target, 'original\n', 'utf8')
 
-    const tmpPath = `${target}.tmp`
-    fs.writeFileSync(tmpPath, 'partial', 'utf8')
-    // 模拟崩溃：仅有 .tmp、未完成 rename
+    expect(() =>
+      atomicWriteFileSync(target, 'updated\n', 'utf8', {
+        retryDelaysMs: [5, 10],
+        wait: () => {},
+        renameSync: () => {
+          throw Object.assign(new Error('EPERM: still locked'), { code: 'EPERM' })
+        }
+      })
+    ).toThrow(/EPERM/)
     expect(fs.readFileSync(target, 'utf8')).toBe('original\n')
-    expect(fs.existsSync(tmpPath)).toBe(true)
+    expect(fs.readdirSync(tmpDir).filter(name => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('异步原子写遇到短暂 EPERM 重试后成功且无残留临时文件', async () => {
+    const target = path.join(tmpDir, 'async.json')
+    fs.writeFileSync(target, '{"v":1}', 'utf8')
+    let attempts = 0
+
+    await atomicWriteFile(target, '{"v":2}', 'utf8', {
+      retryDelaysMs: [5, 10],
+      wait: async () => {},
+      rename: async (from, to) => {
+        attempts += 1
+        if (attempts === 1) {
+          throw Object.assign(new Error('EPERM: busy'), { code: 'EPERM' })
+        }
+        await fs.promises.rename(from, to)
+      }
+    })
+
+    expect(attempts).toBe(2)
+    expect(fs.readFileSync(target, 'utf8')).toBe('{"v":2}')
+    expect(fs.readdirSync(tmpDir).filter(name => name.endsWith('.tmp'))).toEqual([])
   })
 })

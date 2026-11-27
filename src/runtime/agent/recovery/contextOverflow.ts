@@ -8,11 +8,19 @@
 const STRONG_PHRASES = [
   'context length',
   'context_length_exceeded',
+  'context window',
+  'context_window_exceeded',
   'maximum context',
   'maximum input length',
+  'maximum request token limit',
+  'request token limit',
+  'input token limit',
+  'too many input tokens',
   'prompt is too long',
+  'prompt too long',
   'input is too long',
   'exceeds the maximum context',
+  'exceeds the maximum number of tokens',
   "exceeds the model's context",
   "exceeds the model's maximum",
   'reduce the length of the input',
@@ -20,6 +28,13 @@ const STRONG_PHRASES = [
   'reduce the length of your',
   'reduce the length of the prompt',
   'range of input length',
+  'max_prompt_tokens',
+  '上下文超限',
+  '上下文长度',
+  '超过最大上下文',
+  '超出最大长度',
+  '输入过长',
+  '提示词过长',
 ]
 
 /**
@@ -34,6 +49,7 @@ const NON_CONTEXT_OVERFLOW_PATTERNS: readonly RegExp[] = [
   /(?:output|completion|max_tokens)\b[^.]{0,60}(?:too many tokens|token limit exceeded)/i,
   /(?:too many tokens|token limit exceeded)[^.]{0,60}\b(?:output|completion|max_tokens)/i,
   /(?:output|completion)\s+token\s+(?:count|limit)[^.]{0,40}exceed/i,
+  /(?:maximum\s+)?(?:output|completion)\s+token\s+limit/i,
   /too many (?:output|completion|max_tokens)[^.]{0,20}tokens/i,
   /\b(?:output|completion|max_tokens)\s+tokens?\b[^.]{0,20}exceed/i,
 ]

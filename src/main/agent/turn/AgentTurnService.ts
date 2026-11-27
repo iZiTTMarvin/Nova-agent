@@ -79,8 +79,10 @@ import {
 import {
   accumulateStreamEvent,
   disposeTurnStreams,
-  forwardEventToRenderer
+  forwardEventToRenderer,
+  persistLocalFailureNotice
 } from '../events'
+import { encodeLocalPersistenceError } from '../../../shared/session/terminalErrorBlocks'
 import {
   prepareAgentRuntime,
   prepareSubagentRuntime,
@@ -987,6 +989,8 @@ export async function sendAgentMessage(
     }
   })
 
+  let persistenceFailure: { error: unknown; messageId: string } | null = null
+
   eventBus.on((event: AgentEvent) => {
     handleAgentEvent(event, {
       runCoordinator,
@@ -1001,10 +1005,29 @@ export async function sendAgentMessage(
       eventBus,
       getMainWindow,
       stallMark,
+      isPersistenceFailed: () => persistenceFailure !== null,
+      onPersistenceFailure: (error, failedEvent) => {
+        if (persistenceFailure) return
+        const messageId =
+          'messageId' in failedEvent && typeof failedEvent.messageId === 'string'
+            ? failedEvent.messageId
+            : ''
+        persistenceFailure = { error, messageId }
+        console.error(
+          `[AgentTurnService] 运行状态持久化失败，中止本轮 session=${capturedSessionId} run=${runRefs.runId}:`,
+          error
+        )
+        loopForRun.cancel()
+      },
       ...(params.internalResume && session.currentLeafId ? { continuationParentId: session.currentLeafId } : {})
     })
-    if (onQueuedInputAccepted && event.type === 'user_delivery' && event.facts.userMessageId === turnUserMessageId &&
-        runCoordinator.getSnapshot(runRefs.runId)?.turnDraft?.userDelivery?.userMessageId === turnUserMessageId) {
+    if (
+      !persistenceFailure &&
+      onQueuedInputAccepted &&
+      event.type === 'user_delivery' &&
+      event.facts.userMessageId === turnUserMessageId &&
+      runCoordinator.getSnapshot(runRefs.runId)?.turnDraft?.userDelivery?.userMessageId === turnUserMessageId
+    ) {
       onQueuedInputAccepted()
     }
   })
@@ -1058,6 +1081,29 @@ export async function sendAgentMessage(
         }
         agentLoopsByRunId.set(context.runId, loopForRun)
       },
+      resolveOutcome: (outcome, context) => {
+        if (!persistenceFailure) return outcome
+        const encoded = encodeLocalPersistenceError(persistenceFailure.error)
+        const errorMessageId =
+          persistenceFailure.messageId ||
+          context.snapshot.messageId ||
+          `msg_err_${Date.now()}`
+        forwardEventToRenderer(getMainWindow(), {
+          type: 'error',
+          messageId: errorMessageId,
+          error: encoded,
+          sessionId: capturedSessionId
+        })
+        try {
+          persistLocalFailureNotice(capturedSessionId, errorMessageId, encoded, {
+            runId: context.runId,
+            executionGeneration: context.executionGeneration
+          })
+        } catch (persistError) {
+          console.error('[AgentTurnService] 本地失败提示落盘失败:', persistError)
+        }
+        return { status: 'interrupted', reason: encoded }
+      },
       afterOutcome: (outcome) => {
         // incomplete 轮次同样已结束（被停止策略截断），对话内容照样值得固化
         if (outcome.status === 'completed' || outcome.status === 'incomplete') {
@@ -1089,7 +1135,16 @@ export async function sendAgentMessage(
     } else {
       loopForRun.dispose()
     }
-    const snapshot = runCoordinator.getSnapshot(runRefs.runId)
+    const snapshot = runRefs.runId
+      ? (() => {
+          try {
+            return runCoordinator.getSnapshot(runRefs.runId)
+          } catch (err) {
+            console.error('[AgentTurnService] 终态读取 run 快照失败:', err)
+            return null
+          }
+        })()
+      : null
     if (snapshot?.status === 'failed') pauseSessionInputQueue(params.sessionId, 'run_failed')
     else if (snapshot?.status === 'interrupted') pauseSessionInputQueue(params.sessionId, 'run_interrupted')
     if (snapshot?.status === 'completed') dispatchNextTurn(params.sessionId, deps)
@@ -1542,6 +1597,8 @@ interface ForwardAgentEventContext {
 interface HandleAgentEventContext extends ForwardAgentEventContext {
   readonly runCoordinator: ReturnType<typeof getRunCoordinator>
   readonly resourceOwnerRunId: string
+  readonly isPersistenceFailed?: () => boolean
+  readonly onPersistenceFailure?: (error: unknown, event: AgentEvent) => void
 }
 
 /** 普通与 delegated turn 共用同一套 Run 投影和既有 renderer 事件顺序。 */
@@ -1549,24 +1606,33 @@ function handleAgentEvent(
   event: AgentEvent,
   context: HandleAgentEventContext
 ): void {
+  if (context.isPersistenceFailed?.()) return
   if (!context.runCoordinator.isExecutionCurrent(context.runId, context.executionGeneration)) return
-  applyAgentEventToRun(
-    {
-      runCoordinator: context.runCoordinator,
-      runId: context.runId,
-      resourceOwnerRunId: context.resourceOwnerRunId,
-      sessionId: context.sessionId
-    },
-    event,
-    () => {
-      try {
-        context.runCoordinator.touchHeartbeat(context.runId)
-      } catch {
-        // 事件投影不能因并发终态导致 renderer 事件丢失。
+  try {
+    applyAgentEventToRun(
+      {
+        runCoordinator: context.runCoordinator,
+        runId: context.runId,
+        resourceOwnerRunId: context.resourceOwnerRunId,
+        sessionId: context.sessionId
+      },
+      event,
+      () => {
+        try {
+          context.runCoordinator.touchHeartbeat(context.runId)
+        } catch {
+          // 事件投影不能因并发终态导致 renderer 事件丢失。
+        }
+        forwardAgentEvent(event, context)
       }
-      forwardAgentEvent(event, context)
+    )
+  } catch (error) {
+    if (context.onPersistenceFailure) {
+      context.onPersistenceFailure(error, event)
+      return
     }
-  )
+    throw error
+  }
 }
 
 function forwardAgentEvent(

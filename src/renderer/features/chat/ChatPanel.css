@@ -1475,7 +1475,10 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
 ────────────────────────────────────────────────────────── */
 .input-queue {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   gap: 4px;
   margin-bottom: 6px;
   pointer-events: auto;
@@ -1485,9 +1488,12 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
 .input-queue__steering,
 .input-queue__queued,
 .input-queue__status {
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--border-cream);
   border-radius: 12px;
   background: var(--bg-card);
+  box-sizing: border-box;
 }
 
 .input-queue__steering {
@@ -1497,15 +1503,36 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
 .input-queue__steering,
 .input-queue__queued {
   max-block-size: min(35vh, 220px);
+  overflow-x: hidden;
   overflow-y: auto;
+}
+
+.input-queue__entry {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .input-queue__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
   min-height: 32px;
   padding: 2px 8px;
+  box-sizing: border-box;
+}
+
+.input-queue__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex: 0 0 auto;
+  margin-left: auto;
+  max-width: 100%;
 }
 
 .input-queue__entry + .input-queue__entry {
@@ -1515,7 +1542,7 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
 .input-queue__text,
 .input-queue__expand {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 110px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

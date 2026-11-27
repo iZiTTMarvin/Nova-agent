@@ -14,8 +14,21 @@ describe('RecoveryStateMachine', () => {
     if (s.kind === 'retrying') expect(s.attempt).toBe(1)
   })
 
-  it('context overflow 进入 recovering', () => {
-    expect(rsm.classify('context overflow detected', 0).kind).toBe('recovering')
+  it('错误字符串中的溢出关键词不再抢在结构化失败之前返回 recovering', () => {
+    expect(rsm.classify('context overflow detected', 0).kind).toBe('failed')
+    expect(
+      rsm.classify(
+        "Invalid 'max_tokens': maximum output token limit of 8192",
+        0,
+        { kind: 'unknown', retryable: false, message: 'maximum output token limit' }
+      ).kind
+    ).toBe('failed')
+    const rateLimited = rsm.classify(
+      'Rate limit reached on tokens per min (TPM): Limit 30000',
+      0,
+      { kind: 'rate_limit', retryable: true, message: 'TPM limit', retryAfterMs: 30_000 }
+    )
+    expect(rateLimited.kind).toBe('retrying')
   })
 
   it('熔断错误进入 failed', () => {
@@ -41,8 +54,8 @@ describe('RecoveryStateMachine', () => {
   })
 
   it('recovering 状态 hint 提及压缩', () => {
-    const s = rsm.classify('token limit', 0)
-    expect(rsm.buildRecoveryHint(s)).toContain('压缩')
+    const hint = rsm.buildRecoveryHint({ kind: 'recovering', fromMessageId: '', snapshot: [] })
+    expect(hint).toContain('压缩')
   })
 
   it('continuing 返回空 hint', () => {

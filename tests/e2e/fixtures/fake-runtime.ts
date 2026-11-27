@@ -48,6 +48,13 @@ export type FakeTurn =
       kind: 'drop'
       chunks: string[]
     }
+  | {
+      /** 原样返回任意 HTTP 状态、Content-Type 与响应体，用于验证非标准 SSE/代理页等对抗输入 */
+      kind: 'raw_response'
+      status?: number
+      contentType: string
+      body: string
+    }
 
 export interface RecordedRequest {
   path: string
@@ -260,7 +267,26 @@ export class FakeRuntime {
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (req.method !== 'POST' || !req.url?.endsWith('/chat/completions')) {
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      if (
+        this.expectedApiKey !== undefined &&
+        req.headers.authorization !== `Bearer ${this.expectedApiKey}`
+      ) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'invalid api key' } }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          object: 'list',
+          data: [{ id: 'nova-e2e-model', object: 'model' }]
+        })
+      )
+      return
+    }
+
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
       res.writeHead(404, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ error: { message: 'not found' } }))
       return
@@ -309,6 +335,12 @@ export class FakeRuntime {
     const override = (await Promise.resolve(this.turnFactory?.(record) ?? null)) ?? null
     const lane = this.lanes.find(candidate => raw.includes(candidate.marker) && candidate.turns.length > 0)
     const turn = override ?? lane?.turns.shift() ?? this.turns.shift() ?? { kind: 'text', text: 'NOVA_E2E_DEFAULT' }
+
+    if (turn.kind === 'raw_response') {
+      res.writeHead(turn.status ?? 200, { 'content-type': turn.contentType })
+      res.end(turn.body)
+      return
+    }
 
     if (turn.kind === 'error') {
       res.writeHead(turn.status, {

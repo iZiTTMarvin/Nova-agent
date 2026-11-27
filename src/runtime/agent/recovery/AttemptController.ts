@@ -31,7 +31,6 @@ import { REMOTE_RESULT_UNKNOWN_NOTICE } from '../../../shared/session/terminalEr
 export type AttemptDecision =
   | { action: 'retry'; attemptId: string; attempt: number; hint: string; backoffMs: number }
   | { action: 'fallback'; attemptId: string; nextFallbackIndex: number; reason: string; modelId: string; fallbackIndex: number }
-  | { action: 'recover_context'; state: RecoveryState }
   | { action: 'fail'; error: string; kind: ModelFailureKind }
 
 /** 「费用不确定」失败每个模型步骤的重放上限；按步骤计数，长任务每步都有独立额度 */
@@ -149,10 +148,6 @@ export class AttemptController {
 
     if (this.totalAttempts > this.maxTotalAttempts) {
       return { action: 'fail', error: `已达全 run attempt 预算上限（${this.totalAttempts}）`, kind: failure?.kind ?? 'unknown' }
-    }
-
-    if (errState.kind === 'recovering') {
-      return { action: 'recover_context', state: errState }
     }
 
     // 重试门闩：retryable + 未超限 + 本次 attempt 无可观察输出。

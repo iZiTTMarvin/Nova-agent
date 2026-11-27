@@ -87,6 +87,80 @@ describe('turnLifecycleSlice', () => {
     expect(useChatStore.getState().sessions[0]).toMatchObject({ memoryOptOut: true, memorySnapshot: summary.memorySnapshot })
   })
 
+  it('终态对账保留会话标题与置顶标记，发消息后不回落为新会话', async () => {
+    const summary = {
+      id: 'sess-titled',
+      kind: 'primary' as const,
+      workspaceRoot: '/tmp/project',
+      mode: 'default' as const,
+      permissionMode: 'auto' as const,
+      createdAt: 1,
+      updatedAt: 1,
+      messageCount: 2,
+      title: '供应商故障排查',
+      pinned: true
+    }
+    useChatStore.setState({ currentSessionId: summary.id, sessions: [summary] })
+    // 即使 detail 未携带 title/pinned（旧载荷）也应保留既有摘要；携带新标题时应更新
+    mockInvoke.mockResolvedValueOnce({
+      id: summary.id,
+      kind: 'primary',
+      workspaceRoot: summary.workspaceRoot,
+      mode: summary.mode,
+      permissionMode: summary.permissionMode,
+      createdAt: 1,
+      updatedAt: 2,
+      messageCount: 4,
+      messages: []
+    })
+    await reconcileFocusedSession(useChatStore, summary.id)
+    expect(useChatStore.getState().sessions[0]).toMatchObject({
+      title: '供应商故障排查',
+      pinned: true,
+      messageCount: 4
+    })
+
+    mockInvoke.mockResolvedValueOnce({
+      id: summary.id,
+      kind: 'primary',
+      workspaceRoot: summary.workspaceRoot,
+      mode: summary.mode,
+      permissionMode: summary.permissionMode,
+      createdAt: 1,
+      updatedAt: 3,
+      messageCount: 6,
+      title: '供应商恢复复盘',
+      pinned: true,
+      messages: []
+    })
+    await reconcileFocusedSession(useChatStore, summary.id)
+    expect(useChatStore.getState().sessions[0]).toMatchObject({
+      title: '供应商恢复复盘',
+      pinned: true
+    })
+  })
+
+  it('handleRunTerminal 遇到空 messageId 终态快照也清理运行中状态，避免界面永久转圈', async () => {
+    useChatStore.setState({
+      currentSessionId: 'sess-1',
+      sendInFlight: true,
+      currentGeneratingMessageId: 'msg_pending',
+      activeAgentSessionId: 'sess-1'
+    })
+    await useChatStore.getState().handleRunTerminal(
+      makeRunSnapshot({
+        sessionId: 'sess-1',
+        status: 'interrupted',
+        messageId: '',
+        terminalReason: 'LocalPersistenceError: EPERM'
+      })
+    )
+    const state = useChatStore.getState()
+    expect(state.sendInFlight).toBe(false)
+    expect(state.currentGeneratingMessageId).toBeNull()
+    expect(state.activeAgentSessionId).toBeNull()
+  })
+
   it('handleMessageEnd 封存显示但不终止权威运行', async () => {
     publishRunSnapshot(makeRunSnapshot({ sessionId: 'sess-1' }))
     useChatStore.getState().handleMessageStart('msg_1')

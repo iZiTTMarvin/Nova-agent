@@ -4,6 +4,7 @@ export {
   markActiveStreamsCancelled,
   disposeTurnStreams,
   accumulateStreamEvent,
-  persistRuntimeInputFact
+  persistRuntimeInputFact,
+  persistLocalFailureNotice
 } from './AgentEventAccumulator'
 export { forwardEventToRenderer } from './AgentEventForwarder'

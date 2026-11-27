@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto'
+import { encodeLocalPersistenceError } from '../../shared/session/terminalErrorBlocks'
 import type { SubagentInteractCommand, SubagentSteerCommand, TaskSteerOutcome } from '../../shared/subagents/interaction'
 import { hasPendingRunInteraction } from '../../shared/run/canResume'
 import type { ResumeSubagentCommand, ResumeSubagentResult } from '../../shared/subagents/recovery'
@@ -1216,22 +1217,33 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       agentLoop: prepared.agentLoop,
       ...(continuation ? { continuation } : {})
     })
+    let persistenceFailure: unknown = null
     const unsubscribe = prepared.eventBus.on((event) => {
+      if (persistenceFailure) return
       const currentContext = eventContext()
       const adapted = this.deps.adaptEvent?.(event, currentContext) ?? event
-      applyAgentEventToRun(
-        {
-          runCoordinator: this.deps.runCoordinator,
-          runId: currentContext.runId,
-          resourceOwnerRunId: currentContext.resourceOwnerRunId,
-          sessionId: currentContext.childSessionId
-        },
-        adapted,
-        () => {
-          this.deps.runCoordinator.touchHeartbeat(currentContext.runId)
-          this.deps.onEvent?.(adapted, currentContext)
-        }
-      )
+      try {
+        applyAgentEventToRun(
+          {
+            runCoordinator: this.deps.runCoordinator,
+            runId: currentContext.runId,
+            resourceOwnerRunId: currentContext.resourceOwnerRunId,
+            sessionId: currentContext.childSessionId
+          },
+          adapted,
+          () => {
+            this.deps.runCoordinator.touchHeartbeat(currentContext.runId)
+            this.deps.onEvent?.(adapted, currentContext)
+          }
+        )
+      } catch (error) {
+        persistenceFailure = error
+        console.error(
+          `[SubagentExecutionService] 子代理运行状态持久化失败，中止执行 run=${currentContext.runId}:`,
+          error
+        )
+        prepared.agentLoop.cancel()
+      }
     })
     let timedOut = false
     let parentCancelled = false
@@ -1283,6 +1295,10 @@ export class SubagentExecutionService implements SpawnSubagentPort {
         ...(continuation ? { continueFromHistory: true } : { userMessageId: executionUserMessage.id }),
         ...(plan.dispatch ? { dispatch: plan.dispatch } : {}),
         onStarted: () => this.deps.onExecutionStarted?.(eventContext()),
+        resolveOutcome: (outcome) => {
+          if (!persistenceFailure) return outcome
+          return { status: 'interrupted', reason: encodeLocalPersistenceError(persistenceFailure) }
+        },
         afterOutcome: () => {
           if (!timedOut) return
           const snapshot = this.deps.runCoordinator.getSnapshot(identity.spawnRunId)

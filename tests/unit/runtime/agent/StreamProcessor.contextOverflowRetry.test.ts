@@ -248,40 +248,30 @@ describe('StreamProcessor 溢出恢复的取消终态', () => {
   })
 })
 
-describe('StreamProcessor 溢出恢复：分类为 failed 的文案', () => {
-  // 'prompt is too long' 被客户端识别为溢出，但不匹配 RecoveryStateMachine.OVERFLOW_PATTERNS
-  const failedOverflow = 'prompt is too long'
+describe('StreamProcessor 溢出恢复：任意服务商溢出文案均进入结构化恢复', () => {
+  const anthropicOverflow = 'prompt is too long'
 
-  it('降级先手不剥夺 failed 分类的唯一一次压缩链机会', async () => {
+  it('结构化 context_overflow 不依赖英文关键词白名单，照常触发降级与压缩并在上限终止', async () => {
     const modes: string[] = []
-    const { processor } = createProcessor({
-      overflowError: failedOverflow,
+    const { processor, emitted } = createProcessor({
+      overflowError: anthropicOverflow,
       compactionResult: async () => true,
       onCompaction: mode => modes.push(mode)
     })
     expect((await runOnce(processor, { requestOverflowImageDegradation: () => true })).kind).toBe('retry')
     expect(modes).toEqual([])
-    // 集合已非空（降级回调 false）后仍走标准压缩，而不是直接 error
     expect((await runOnce(processor, { requestOverflowImageDegradation: () => false })).kind).toBe('retry')
     expect(modes).toEqual(['standard'])
-    // 压缩链已试过仍溢出 → 终止
+    expect((await runOnce(processor, { requestOverflowImageDegradation: () => false })).kind).toBe('retry')
+    expect(modes).toEqual(['standard', 'standard'])
+    // 第 4 次达到 MAX_CONTEXT_OVERFLOW_RETRIES 上限 → 终止
     const r = await runOnce(processor, { requestOverflowImageDegradation: () => false })
     expect(r.kind).toBe('error')
     expect(parseModelFailureError((r as { error: string }).error)).toEqual({
       kind: 'context_overflow',
-      message: failedOverflow
+      message: anthropicOverflow
     })
-  })
-
-  it('无可降级对象时维持既有语义：首次即压缩、二次终止', async () => {
-    const modes: string[] = []
-    const { processor } = createProcessor({
-      overflowError: failedOverflow,
-      compactionResult: async () => true,
-      onCompaction: mode => modes.push(mode)
-    })
-    expect((await runOnce(processor, { requestOverflowImageDegradation: () => false })).kind).toBe('retry')
-    expect(modes).toEqual(['standard'])
-    expect((await runOnce(processor, { requestOverflowImageDegradation: () => false })).kind).toBe('error')
+    expect(emitted.some(e => e.type === 'recovery_state' && e.state.kind === 'recovering')).toBe(true)
+    expect(emitted.some(e => e.type === 'recovery_hint')).toBe(true)
   })
 })

@@ -3,6 +3,7 @@
  */
 import type { TransportFetchImpl } from './types'
 import type { LlmRegistry } from '../../shared/config/llmRegistry'
+import { normalizeOpenAIBaseUrl } from '../../shared/config/types'
 import { isMaskedApiKey } from '../../shared/config/apiKeyMask'
 
 /**
@@ -15,8 +16,9 @@ export function resolveFetchApiKey(
 ): string {
   if (!isMaskedApiKey(params.apiKey)) return params.apiKey
   const saved = onDisk?.providers.find(p => p.id === params.providerId)
-  const normalize = (url: string): string => url.trim().replace(/\/+$/, '')
-  return saved && normalize(saved.baseUrl) === normalize(params.baseUrl) ? saved.apiKey : params.apiKey
+  return saved && normalizeOpenAIBaseUrl(saved.baseUrl) === normalizeOpenAIBaseUrl(params.baseUrl)
+    ? saved.apiKey
+    : params.apiKey
 }
 
 export interface FetchModelsParams {
@@ -43,7 +45,7 @@ export type FetchModelsResponse = FetchModelsResult | FetchModelsError
  * baseUrl 通常以 /v1 结尾，会自动拼接 /models。
  */
 export async function fetchProviderModels(params: FetchModelsParams): Promise<FetchModelsResponse> {
-  const baseUrl = params.baseUrl.trim().replace(/\/+$/, '')
+  const baseUrl = normalizeOpenAIBaseUrl(params.baseUrl)
   const apiKey = params.apiKey.trim()
 
   if (!baseUrl || !/^https?:\/\/.+/.test(baseUrl)) {

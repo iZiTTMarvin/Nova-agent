@@ -86,10 +86,19 @@ export const createTurnLifecycleSlice: ChatSliceCreator<TurnLifecycleSliceState>
 
   handleRunTerminal: async snapshot => {
     if (get().currentSessionId !== snapshot.sessionId) return
-    set({ sendInFlight: false, branchForkInProgress: false })
+    set(state => ({
+      sendInFlight: false,
+      branchForkInProgress: false,
+      ...(!snapshot.messageId && state.activeAgentSessionId === snapshot.sessionId
+        ? { currentGeneratingMessageId: null, activeAgentSessionId: null }
+        : {})
+    }))
     const messageId = snapshot.messageId
     if (!messageId) return
-    await (snapshot.status === 'failed'
+    const isLocalPersistenceInterruption =
+      snapshot.status === 'interrupted' &&
+      Boolean(snapshot.terminalReason?.startsWith('LocalPersistenceError:'))
+    await (snapshot.status === 'failed' || isLocalPersistenceInterruption
       ? get().handleError(messageId, snapshot.terminalReason ?? '执行失败')
       : get().handleMessageEnd(messageId, snapshot.status === 'cancelled' || snapshot.status === 'interrupted'))
   },

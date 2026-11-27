@@ -181,6 +181,48 @@ describe('ModelFailure 前缀协议', () => {
     expect(textBlock.content).not.toContain('ModelFailure:')
     expect(textBlock.content).toContain('API Key')
   })
+
+  it('4xx 拒绝、非 SSE 响应、确定性网络失败与本地落盘失败均可往返拆分并保留动作按钮', () => {
+    const cases = [
+      {
+        error: encodeModelFailureError('unknown', 'http_fatal: API 错误 400: {"error":{"message":"max_tokens invalid"}}'),
+        mustContain: 'HTTP 400：max_tokens invalid',
+        expectedActions: ['open-settings', 'export-diagnostics']
+      },
+      {
+        error: encodeModelFailureError('unknown', 'http_fatal: 服务端返回非 SSE 响应（text/html）：Proxy Denied'),
+        mustContain: 'text/html：Proxy Denied',
+        expectedActions: ['open-settings', 'export-diagnostics']
+      },
+      {
+        error: encodeModelFailureError('network', 'network_fatal: net::ERR_CERT_AUTHORITY_INVALID'),
+        mustContain: 'net::ERR_CERT_AUTHORITY_INVALID',
+        expectedActions: ['open-settings', 'retry']
+      },
+      {
+        error: 'LocalPersistenceError: EPERM: operation not permitted',
+        mustContain: '本地运行状态保存失败',
+        expectedActions: ['retry', 'export-diagnostics']
+      }
+    ] as const
+
+    for (const item of cases) {
+      const display = formatTerminalErrorMessage(item.error)
+      expect(display).toContain(item.mustContain)
+      expect(isTerminalErrorNoticeText(display)).toBe(true)
+      expect(resolveTerminalErrorActions(item.error)).toEqual(item.expectedActions)
+      expect(resolveTerminalErrorActionsForNotice(display)).toEqual(item.expectedActions)
+
+      const blocks = appendTerminalErrorToBlocks([{ type: 'text', content: '已有正文' }], item.error)
+      const split = extractTerminalErrorNotice(blocks)
+      expect(split?.notice).toBe(display)
+      expect(split?.blocks).toEqual([{ type: 'text', content: '已有正文' }])
+    }
+
+    const rateLimitDisplay = formatTerminalErrorMessage(encodeModelFailureError('rate_limit', '429'))
+    expect(rateLimitDisplay).toContain('自动重试已停止')
+    expect(rateLimitDisplay).not.toContain('稍等会自动重试')
+  })
 })
 
 describe('extractTerminalErrorNotice：落盘提示的读侧', () => {

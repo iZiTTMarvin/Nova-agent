@@ -1,5 +1,6 @@
 import type { AgentEvent } from '../types'
 import type { RunCoordinator } from '../../run/RunCoordinator'
+import { RunSnapshotWriteError } from '../../run/RunStore'
 import { writerLeaseRegistry } from '../../workspace'
 import { isToolFailureText } from '../../../shared/toolResultStatus'
 
@@ -104,12 +105,17 @@ export function projectAgentEventToRun(
       break
     }
     case 'message_end':
-      if (!event.interrupted && runCoordinator.getSnapshot(runId)?.status === 'retrying') {
-        runCoordinator.markRunning(runId, event.messageId)
+      try {
+        if (!event.interrupted && runCoordinator.getSnapshot(runId)?.status === 'retrying') {
+          runCoordinator.markRunning(runId, event.messageId)
+        }
+        runCoordinator.heartbeat(runId, {
+          label: event.interrupted ? 'interrupted' : '完成一轮回复'
+        })
+      } catch (err) {
+        if (!(err instanceof RunSnapshotWriteError)) throw err
+        // WAL 已记录，仅 snapshot.json 短暂被占用：放行后续正式消息落盘与终态后台补写
       }
-      runCoordinator.heartbeat(runId, {
-        label: event.interrupted ? 'interrupted' : '完成一轮回复'
-      })
       break
     default:
       break

@@ -92,26 +92,28 @@ export function InputQueuePanel({ sessionId, running, blocked, waitingFor, onEdi
               <span className="input-queue__count">+{steering.length - 1}</span>
             </button>
           ) : <span className="input-queue__text" title={text}>{text}</span>}
-          {steer && waitingFor && !paused && (
-            <Button variant="ghost" size="sm" label={`发给 ${waitingFor.profile.name}`} isDisabled={disabled || blocked || transferring}
-              onClick={() => void transfer(item.id)} />
-          )}
-          {index !== undefined && queued.length > 1 && (
-            <>
-              <IconButton label="上移" icon={<span aria-hidden="true">↑</span>} variant="ghost" size="sm"
-                isDisabled={disabled || index === 0 || queued[index - 1].status === 'sending'}
-                onClick={() => void apply({ action: 'reorder', id: item.id, beforeId: queued[index - 1].id })} />
-              <IconButton label="下移" icon={<span aria-hidden="true">↓</span>} variant="ghost" size="sm"
-                isDisabled={disabled || index === queued.length - 1}
-                onClick={() => void apply({ action: 'reorder', id: item.id, beforeId: queued[index + 2]?.id ?? null })} />
-            </>
-          )}
-          <Button variant="ghost" size="sm" label={steer ? '转排队' : '立即引导'} isDisabled={disabled || blocked}
-            onClick={() => void apply({ action: 'set_mode', id: item.id, mode: steer ? 'queue' : 'steer' })} />
-          <Button variant="ghost" size="sm" label="编辑" isDisabled={disabled || blocked}
-            onClick={() => void apply({ action: 'take_for_edit', id: item.id })} />
-          <IconButton variant="ghost" size="sm" label="移除待发送消息" tooltip="移除" isDisabled={disabled}
-            icon={<span aria-hidden="true">×</span>} onClick={() => void apply({ action: 'remove', id: item.id })} />
+          <div className="input-queue__actions">
+            {steer && waitingFor && !paused && (
+              <Button variant="ghost" size="sm" label={`发给 ${waitingFor.profile.name}`} isDisabled={disabled || blocked || transferring}
+                onClick={() => void transfer(item.id)} />
+            )}
+            {index !== undefined && queued.length > 1 && (
+              <>
+                <IconButton label="上移" icon={<span aria-hidden="true">↑</span>} variant="ghost" size="sm"
+                  isDisabled={disabled || index === 0 || queued[index - 1].status === 'sending'}
+                  onClick={() => void apply({ action: 'reorder', id: item.id, beforeId: queued[index - 1].id })} />
+                <IconButton label="下移" icon={<span aria-hidden="true">↓</span>} variant="ghost" size="sm"
+                  isDisabled={disabled || index === queued.length - 1}
+                  onClick={() => void apply({ action: 'reorder', id: item.id, beforeId: queued[index + 2]?.id ?? null })} />
+              </>
+            )}
+            <Button variant="ghost" size="sm" label={steer ? '转排队' : '立即引导'} isDisabled={disabled || blocked}
+              onClick={() => void apply({ action: 'set_mode', id: item.id, mode: steer ? 'queue' : 'steer' })} />
+            <Button variant="ghost" size="sm" label="编辑" isDisabled={disabled || blocked}
+              onClick={() => void apply({ action: 'take_for_edit', id: item.id })} />
+            <IconButton variant="ghost" size="sm" label="移除待发送消息" tooltip="移除" isDisabled={disabled}
+              icon={<span aria-hidden="true">×</span>} onClick={() => void apply({ action: 'remove', id: item.id })} />
+          </div>
         </div>
         {item.error && <p role="alert" className="input-queue__note">{item.error}</p>}
       </div>
@@ -123,10 +125,14 @@ export function InputQueuePanel({ sessionId, running, blocked, waitingFor, onEdi
     <div className="input-queue" aria-label="待发送消息">
       {(paused || (!running && (head || queued.length > 0))) && (
         <div className="input-queue__row input-queue__status">
-          <span className="input-queue__text">{paused ? PAUSE_LABELS[paused.reason] : '待发送消息'}</span>
-          <Button variant="secondary" size="sm" label="继续发送" isDisabled={blocked}
-            onClick={() => void apply({ action: 'resume_paused' })} />
-          {paused && <Button variant="ghost" size="sm" label="清空" onClick={() => void apply({ action: 'clear' })} />}
+          <span className="input-queue__text" title={paused ? PAUSE_LABELS[paused.reason] : '待发送消息'}>
+            {paused ? PAUSE_LABELS[paused.reason] : '待发送消息'}
+          </span>
+          <div className="input-queue__actions">
+            <Button variant="secondary" size="sm" label="继续发送" isDisabled={blocked}
+              onClick={() => void apply({ action: 'resume_paused' })} />
+            {paused && <Button variant="ghost" size="sm" label="清空" onClick={() => void apply({ action: 'clear' })} />}
+          </div>
         </div>
       )}
       {head && (

@@ -10,8 +10,17 @@ export const CONTEXT_BUDGET_EXCEEDED_NOTICE =
 export const REMOTE_RESULT_UNKNOWN_NOTICE = '远端结果与费用未知，已停止自动重试。'
 /** 执行权被新请求接管：不是失败，不给重试动作 */
 export const AUTHORITY_TAKEN_OVER_NOTICE = '本轮执行已被新的请求接管，历史保持不变。'
+/** 本地运行状态落盘失败的机器前缀与统一提示文案 */
+export const LOCAL_PERSISTENCE_ERROR_PREFIX = 'LocalPersistenceError:'
+export const LOCAL_PERSISTENCE_NOTICE =
+  '本地运行状态保存失败（文件可能正被其他程序占用或磁盘不可写），本轮已停止。请稍后重试。'
 /** 上下文恢复失败家族的统一收尾；读侧据此认出落盘的历史提示 */
 const CONTEXT_RECOVERY_NOTICE_SUFFIX = '，本轮已停止。原始记录已保留，可重试继续任务。'
+
+export function encodeLocalPersistenceError(error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error ?? '未知写入错误')
+  return `${LOCAL_PERSISTENCE_ERROR_PREFIX} ${detail}`
+}
 
 /** 错误恢复动作：展示侧据此渲染按钮，语义跨端一致 */
 export type TerminalErrorAction =
@@ -21,11 +30,18 @@ export type TerminalErrorAction =
   | 'new-session'
   | 'export-diagnostics'
 
+const NON_SSE_NOTICE_PREFIX = '服务商返回了非预期的响应格式（'
+const NON_SSE_NOTICE_SUFFIX = '），请检查接口地址或代理设置。'
+const CLIENT_HTTP_NOTICE_PREFIX = '请求被服务商拒绝（'
+const CLIENT_HTTP_NOTICE_SUFFIX = '），请检查模型配置或导出诊断包排查。'
+const DETERMINISTIC_NETWORK_NOTICE_PREFIX = '无法连接服务商（'
+const DETERMINISTIC_NETWORK_NOTICE_SUFFIX = '），请检查接口地址、证书或代理设置。'
+
 /** 每类失败的用户文案与建议动作；文案说人话，动作可执行 */
 const MODEL_FAILURE_PRESENTATIONS: Record<ModelFailureKind, { text: string; actions: TerminalErrorAction[] }> = {
   auth: { text: 'API Key 不对或已失效，请到设置里检查服务商配置。', actions: ['open-settings'] },
   provider_billing: { text: '服务商账户余额不足或已欠费，充值后即可恢复。', actions: ['open-settings'] },
-  rate_limit: { text: '触发了服务商限流，稍等会自动重试；也可以先换个模型。', actions: ['retry', 'switch-model'] },
+  rate_limit: { text: '触发了服务商限流，自动重试已停止；可以稍后重试或先换个模型。', actions: ['retry', 'switch-model'] },
   network: { text: '网络连不上服务商，请检查网络或代理设置后重试。', actions: ['retry'] },
   timeout: { text: '服务商响应超时了，重试通常可以解决。', actions: ['retry'] },
   context_overflow: { text: CONTEXT_BUDGET_EXCEEDED_NOTICE, actions: ['new-session'] },
@@ -36,6 +52,58 @@ const MODEL_FAILURE_PRESENTATIONS: Record<ModelFailureKind, { text: string; acti
 
 function isRemoteResultUnknown(message: string): boolean {
   return message.includes(REMOTE_RESULT_UNKNOWN_NOTICE)
+}
+
+function sanitizeDisplaySnippet(raw: string): string {
+  return raw
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer ***')
+    .replace(/sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}/g, '***')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function formatSpecificModelFailure(kind: ModelFailureKind, message: string): {
+  text: string
+  actions: TerminalErrorAction[]
+} | null {
+  const cleaned = sanitizeDisplaySnippet(
+    message.replace(/^(?:http_retryable|http_fatal|network_reset|network_fatal|timeout_connect|timeout_first_byte|timeout_idle|timeout_total|unknown):\s*/i, '')
+  )
+  if (kind === 'unknown') {
+    const nonSseMatch = /服务端返回非 SSE 响应（([^）]+)）(?:[：:]\s*(.*))?$/.exec(cleaned)
+    if (nonSseMatch) {
+      const contentType = nonSseMatch[1]!.trim()
+      const detail = nonSseMatch[2]?.trim() ?? ''
+      const brief = detail.length > 100 ? `${detail.slice(0, 100)}…` : detail
+      const summary = brief ? `${contentType}：${brief}` : contentType
+      return {
+        text: `${NON_SSE_NOTICE_PREFIX}${summary}${NON_SSE_NOTICE_SUFFIX}`,
+        actions: ['open-settings', 'export-diagnostics']
+      }
+    }
+    const httpMatch = /API\s*错误\s*(4\d{2})\s*[:：]\s*(.*)$/.exec(cleaned)
+    if (httpMatch) {
+      const status = httpMatch[1]!
+      const body = httpMatch[2]?.trim() ?? ''
+      const extracted = extractInlineErrorSummary(body) ?? (body && !body.startsWith('<') ? body : '')
+      const brief = extracted.length > 120 ? `${extracted.slice(0, 120)}…` : extracted
+      const summary = brief ? `HTTP ${status}：${brief}` : `HTTP ${status}`
+      return {
+        text: `${CLIENT_HTTP_NOTICE_PREFIX}${summary}${CLIENT_HTTP_NOTICE_SUFFIX}`,
+        actions: ['open-settings', 'export-diagnostics']
+      }
+    }
+  }
+  if (kind === 'network' && /^network_fatal:/i.test(message.trim())) {
+    const brief = cleaned.length > 120 ? `${cleaned.slice(0, 120)}…` : cleaned
+    if (brief) {
+      return {
+        text: `${DETERMINISTIC_NETWORK_NOTICE_PREFIX}${brief}${DETERMINISTIC_NETWORK_NOTICE_SUFFIX}`,
+        actions: ['open-settings', 'retry']
+      }
+    }
+  }
+  return null
 }
 
 /** 将内部预算错误转换为用户可执行的提示，其他错误保留原文。 */
@@ -49,6 +117,8 @@ export function formatTerminalErrorMessage(error: string): string {
       if (inner !== modelFailure.message) return inner
     }
     if (isRemoteResultUnknown(modelFailure.message)) return REMOTE_RESULT_UNKNOWN_NOTICE
+    const specific = formatSpecificModelFailure(modelFailure.kind, modelFailure.message)
+    if (specific) return specific.text
     return MODEL_FAILURE_PRESENTATIONS[modelFailure.kind].text
   }
   if (error.startsWith('ContextRecoveryFailed:')) {
@@ -64,6 +134,9 @@ export function formatTerminalErrorMessage(error: string): string {
       : '历史摘要请求失败'
     return `${detail}${CONTEXT_RECOVERY_NOTICE_SUFFIX}`
   }
+  if (error.startsWith(LOCAL_PERSISTENCE_ERROR_PREFIX)) {
+    return LOCAL_PERSISTENCE_NOTICE
+  }
   return error.startsWith('ContextBudgetExceeded:')
     ? CONTEXT_BUDGET_EXCEEDED_NOTICE
     : error
@@ -75,6 +148,7 @@ export function resolveTerminalErrorActions(error: string): TerminalErrorAction[
   if (!modelFailure) {
     // 旧家族前缀没有 ModelFailure 分类，但语义明确：与文案翻译保持同一映射
     if (error.startsWith('ContextBudgetExceeded:')) return ['new-session']
+    if (error.startsWith(LOCAL_PERSISTENCE_ERROR_PREFIX)) return ['retry', 'export-diagnostics']
     return []
   }
   if (isRemoteResultUnknown(modelFailure.message)) return []
@@ -84,6 +158,8 @@ export function resolveTerminalErrorActions(error: string): TerminalErrorAction[
     const innerActions = resolveTerminalErrorActions(modelFailure.message)
     if (innerActions.length > 0) return innerActions
   }
+  const specific = formatSpecificModelFailure(modelFailure.kind, modelFailure.message)
+  if (specific) return specific.actions
   return MODEL_FAILURE_PRESENTATIONS[modelFailure.kind].actions
 }
 
@@ -197,7 +273,8 @@ const KNOWN_NOTICE_TEXTS = new Set<string>([
   ...Object.values(MODEL_FAILURE_PRESENTATIONS).map(presentation => presentation.text),
   CONTEXT_BUDGET_EXCEEDED_NOTICE,
   REMOTE_RESULT_UNKNOWN_NOTICE,
-  AUTHORITY_TAKEN_OVER_NOTICE
+  AUTHORITY_TAKEN_OVER_NOTICE,
+  LOCAL_PERSISTENCE_NOTICE
 ])
 
 /** 提示文案 → 建议动作：与 resolveTerminalErrorActions 同源，供落盘历史重建动作按钮 */
@@ -207,18 +284,41 @@ const NOTICE_ACTIONS: ReadonlyMap<string, readonly TerminalErrorAction[]> = new 
   ),
   [CONTEXT_BUDGET_EXCEEDED_NOTICE, ['new-session']],
   [REMOTE_RESULT_UNKNOWN_NOTICE, []],
-  [AUTHORITY_TAKEN_OVER_NOTICE, []]
+  [AUTHORITY_TAKEN_OVER_NOTICE, []],
+  [LOCAL_PERSISTENCE_NOTICE, ['retry', 'export-diagnostics']]
 ])
 
 /** 从已落盘的提示文案取回建议动作；认不出的文案没有按钮 */
 export function resolveTerminalErrorActionsForNotice(notice: string): TerminalErrorAction[] {
-  return [...(NOTICE_ACTIONS.get(notice.trim()) ?? [])]
+  const trimmed = notice.trim()
+  const exact = NOTICE_ACTIONS.get(trimmed)
+  if (exact) return [...exact]
+  if (
+    (trimmed.startsWith(NON_SSE_NOTICE_PREFIX) && trimmed.endsWith(NON_SSE_NOTICE_SUFFIX)) ||
+    (trimmed.startsWith(CLIENT_HTTP_NOTICE_PREFIX) && trimmed.endsWith(CLIENT_HTTP_NOTICE_SUFFIX))
+  ) {
+    return ['open-settings', 'export-diagnostics']
+  }
+  if (
+    trimmed.startsWith(DETERMINISTIC_NETWORK_NOTICE_PREFIX) &&
+    trimmed.endsWith(DETERMINISTIC_NETWORK_NOTICE_SUFFIX)
+  ) {
+    return ['open-settings', 'retry']
+  }
+  return []
 }
 
 /** 判断一段文本是否就是终态错误提示（不含 ⚠️ 前缀） */
 export function isTerminalErrorNoticeText(text: string): boolean {
   const trimmed = text.trim()
-  return KNOWN_NOTICE_TEXTS.has(trimmed) || trimmed.endsWith(CONTEXT_RECOVERY_NOTICE_SUFFIX)
+  return (
+    KNOWN_NOTICE_TEXTS.has(trimmed) ||
+    trimmed.endsWith(CONTEXT_RECOVERY_NOTICE_SUFFIX) ||
+    (trimmed.startsWith(NON_SSE_NOTICE_PREFIX) && trimmed.endsWith(NON_SSE_NOTICE_SUFFIX)) ||
+    (trimmed.startsWith(CLIENT_HTTP_NOTICE_PREFIX) && trimmed.endsWith(CLIENT_HTTP_NOTICE_SUFFIX)) ||
+    (trimmed.startsWith(DETERMINISTIC_NETWORK_NOTICE_PREFIX) &&
+      trimmed.endsWith(DETERMINISTIC_NETWORK_NOTICE_SUFFIX))
+  )
 }
 
 function splitTerminalErrorNotice(content: string): { body: string; notice: string } | null {

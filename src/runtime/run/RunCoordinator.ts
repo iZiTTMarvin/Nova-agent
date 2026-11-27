@@ -9,7 +9,7 @@
  */
 import { randomUUID } from 'crypto'
 import { InteractionInbox } from './InteractionInbox'
-import { RunStore } from './RunStore'
+import { RunSnapshotWriteError, RunStore } from './RunStore'
 import {
   isHardTerminalRunStatus,
   isTerminalRunStatus,
@@ -71,7 +71,9 @@ export class RunCoordinator {
   readonly inbox: InteractionInbox
   /** 嵌套 batch 合并到外层；depth=0 时才落盘。 */
   private readonly batchDepthByRun = new Map<string, number>()
-  private readonly pendingBatchEvents = new Map<string, PendingRunEvent[]>
+  private readonly pendingBatchEvents = new Map<string, PendingRunEvent[]>()
+  /** 快照因短暂文件占用延后写回时的有界后台重试句柄（unref，不阻塞进程退出）。 */
+  private readonly pendingSnapshotFlushTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   constructor(opts: RunCoordinatorOptions) {
     this.store = opts.store
@@ -145,7 +147,7 @@ export class RunCoordinator {
     return snapshot ? cloneSnapshot(snapshot) : null
   }
 
-  /** 按会话取最新 snapshot（含终态）；优先非终态 */
+  /** 按会话取最新 snapshot（含终态）；优先非终态，内存权威状态覆盖磁盘旧快照 */
   getSnapshotForSession(sessionId: string): RunSnapshot | null {
     const activeIds = this.sessionIndex.get(sessionId)
     if (activeIds) {
@@ -154,12 +156,18 @@ export class RunCoordinator {
         if (snap && !isTerminalRunStatus(snap.status)) return cloneSnapshot(snap)
       }
     }
-    const fromDisk = this.store.findSnapshotsBySession(sessionId)
-    if (fromDisk.length === 0) return null
-    const nonTerminal = fromDisk.find(s => !isTerminalRunStatus(s.status))
-    // 草稿恢复和终态 hook 会更新旧 run，不能据此把旧轮当成最新一轮。
-    const latest = fromDisk.reduce((current, candidate) => candidate.createdAt > current.createdAt ? candidate : current)
-    return cloneSnapshot(nonTerminal ?? latest)
+    const snapshots = this.listSnapshotsForSession(sessionId)
+    if (snapshots.length === 0) return null
+    let nonTerminal: RunSnapshot | null = null
+    for (const snap of snapshots) {
+      if (!isTerminalRunStatus(snap.status)) {
+        if (!nonTerminal || snap.updatedAt >= nonTerminal.updatedAt) {
+          nonTerminal = snap
+        }
+      }
+    }
+    // 草稿恢复和终态 hook 会更新旧 run，不能据此把旧轮当成最新一轮；listSnapshotsForSession 已按 createdAt 升序。
+    return nonTerminal ?? snapshots[snapshots.length - 1]!
   }
 
   /** 按会话列举全部 run 快照（内存优先覆盖磁盘，按 createdAt 升序、同刻按 runId 稳定排序）。 */
@@ -485,17 +493,51 @@ export class RunCoordinator {
       }
     }
 
-    this.commit(snap, 'terminal', {
+    const terminalPayload: Record<string, unknown> = {
       status: params.status,
       reason: params.reason,
       terminalTransitionId: transitionId,
       ...(snap.incompleteReason ? { incompleteReason: snap.incompleteReason } : {})
-    })
+    }
+    try {
+      this.commit(snap, 'terminal', terminalPayload)
+    } catch (error) {
+      if (error instanceof RunSnapshotWriteError) {
+        // WAL（events.jsonl）已持久化终态事件，仅 snapshot.json 因短暂占用未替换：
+        // 保留内存终态并广播以解除界面运行态，同时后台补写快照。
+        const event: RunEventRecord = {
+          sequence: snap.sequence,
+          runId: snap.runId,
+          type: 'terminal',
+          at: snap.updatedAt,
+          payload: terminalPayload
+        }
+        this.runs.set(snap.runId, snap)
+        this.indexSession(snap.sessionId, snap.runId)
+        this.publishSnapshot(snap, event)
+        this.scheduleSnapshotFlush(snap.runId)
+      } else {
+        // 磁盘完全不可写时仍发布内存终态，避免运行已退出但界面长期卡在运行中
+        const event: RunEventRecord = {
+          sequence: snap.sequence,
+          runId: snap.runId,
+          type: 'terminal',
+          at: snap.updatedAt,
+          payload: terminalPayload
+        }
+        this.runs.set(snap.runId, snap)
+        this.indexSession(snap.sessionId, snap.runId)
+        this.publishSnapshot(snap, event)
+        throw error
+      }
+    }
 
     // exactly-once terminal hooks
     const hookName = mapTerminalToHook(params.status)
     if (hookName) {
-      void this.fireTerminalHook(params.runId, transitionId, hookName, snap)
+      void this.fireTerminalHook(params.runId, transitionId, hookName, snap).catch(err => {
+        console.error(`[RunCoordinator] fireTerminalHook ${hookName} 失败 runId=${params.runId}:`, err)
+      })
     }
 
     return cloneSnapshot(snap)
@@ -978,7 +1020,7 @@ export class RunCoordinator {
       const list = snap.terminalOutbox ?? (snap.terminalOutbox = [])
       list.push(entry)
       this.runs.set(runId, snap)
-      this.commit(snap, 'terminal_outbox_pending', { key, hookName })
+      this.commitTerminalOutbox(snap, 'terminal_outbox_pending', { key, hookName })
     }
 
     const handlers = this.terminalHookHandlers.get(hookName)
@@ -1011,7 +1053,7 @@ export class RunCoordinator {
     entry.status = 'delivering'
     entry.at = Date.now()
     this.runs.set(runId, snap)
-    this.commit(snap, 'terminal_outbox_delivering', { key })
+    this.commitTerminalOutbox(snap, 'terminal_outbox_delivering', { key })
 
     const ctx: TerminalHookContext = {
       runId,
@@ -1036,7 +1078,7 @@ export class RunCoordinator {
       entry.lastError = errors.join('; ').slice(0, 500)
       entry.at = Date.now()
       this.runs.set(runId, snap)
-      this.commit(snap, 'terminal_outbox_failed', { key, error: entry.lastError })
+      this.commitTerminalOutbox(snap, 'terminal_outbox_failed', { key, error: entry.lastError })
       return
     }
 
@@ -1045,7 +1087,26 @@ export class RunCoordinator {
     entry.lastError = undefined
     this.firedTerminalHooks.add(key)
     this.runs.set(runId, snap)
-    this.commit(snap, 'terminal_outbox_delivered', { key })
+    this.commitTerminalOutbox(snap, 'terminal_outbox_delivered', { key })
+  }
+
+  /** 终态 outbox 写入：若 WAL 已落盘而 snapshot.json 暂被占用，保留内存终态并排程补写。 */
+  private commitTerminalOutbox(
+    snap: RunSnapshot,
+    eventType: string,
+    payload: Record<string, unknown>
+  ): void {
+    try {
+      this.commit(snap, eventType, payload)
+    } catch (error) {
+      if (error instanceof RunSnapshotWriteError) {
+        this.runs.set(snap.runId, snap)
+        this.indexSession(snap.sessionId, snap.runId)
+        this.scheduleSnapshotFlush(snap.runId)
+        return
+      }
+      throw error
+    }
   }
 
   /**
@@ -1195,6 +1256,22 @@ export class RunCoordinator {
     }
     const last = records[records.length - 1]
     if (last) this.publishSnapshot(snap, last)
+  }
+
+  private scheduleSnapshotFlush(runId: string, attempt = 0): void {
+    const delaysMs = [300, 700, 1500, 3000]
+    if (attempt >= delaysMs.length) return
+    const existing = this.pendingSnapshotFlushTimers.get(runId)
+    if (existing) clearTimeout(existing)
+    const timer = setTimeout(() => {
+      this.pendingSnapshotFlushTimers.delete(runId)
+      const latest = this.runs.get(runId)
+      if (!this.store.flushPendingSnapshot(runId, latest)) {
+        this.scheduleSnapshotFlush(runId, attempt + 1)
+      }
+    }, delaysMs[attempt]!)
+    timer.unref?.()
+    this.pendingSnapshotFlushTimers.set(runId, timer)
   }
 
   /**

@@ -28,8 +28,6 @@ const PROVIDER_RETRY_BASE_DELAY_MS = 1_000
 const PROVIDER_RETRY_MAX_DELAY_MS = 32_000
 const PROVIDER_RETRY_JITTER_FACTOR = 0.25
 
-/** context overflow 触发恢复的特征（recovery 路径独立于重试门闩，正交保留） */
-const OVERFLOW_PATTERNS = [/context.?overflow/i, /token.*limit/i, /maximum context/i, /context length/i]
 const FUSE_PATTERNS = [/已自动中断/, /连续失败/]
 
 export class RecoveryStateMachine {
@@ -37,9 +35,7 @@ export class RecoveryStateMachine {
    * 根据失败与当前尝试次数分类恢复状态。
    *
    * 优先消费结构化 failure（retryable）；当 failure 缺失时回退到错误字符串的
-   * 正则分类——这是把旧调用路径（如流读取异常未携带 failure）补齐为可重试的兜底。
-   *
-   * context overflow 走独立的 recovering 态，与重试门闩正交，不在此处消费 failure。
+   * 正则分类。上下文溢出仅由客户端结构化 context_overflow 事件触发，不在此处用字符串猜测。
    *
    * @param error 错误信息
    * @param attempt 已重试次数（从 0 起）
@@ -48,9 +44,6 @@ export class RecoveryStateMachine {
   classify(error: string, attempt: number, failure?: ModelFailure): RecoveryState {
     if (FUSE_PATTERNS.some(p => p.test(error))) {
       return { kind: 'failed', error }
-    }
-    if (OVERFLOW_PATTERNS.some(p => p.test(error))) {
-      return { kind: 'recovering', fromMessageId: '', snapshot: [] }
     }
     const retryable = failure ? failure.retryable : isLegacyTransientString(error)
     if (retryable) {

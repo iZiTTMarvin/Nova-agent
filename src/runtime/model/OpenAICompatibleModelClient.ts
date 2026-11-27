@@ -1,4 +1,4 @@
-import { resolveContextWindow } from '../../shared/config/types'
+import { normalizeOpenAIBaseUrl, resolveContextWindow } from '../../shared/config/types'
 import { measureRequestBudget, type RequestBudgetMeasurement } from './requestBudget'
 /**
  * OpenAI-compatible 模型客户端
@@ -366,9 +366,8 @@ export class OpenAICompatibleModelClient implements ModelClient {
     tools?: ToolDefinition[],
     options?: ChatOptions
   ): AsyncIterable<ChatEvent> {
-    // baseUrl 应为完整 API 根地址（如 https://api.openai.com/v1），
-    // 只需拼接路径后缀 /chat/completions
-    const url = `${this.config.baseUrl.replace(/\/+$/, '')}/chat/completions`
+    // baseUrl 规范化为 API 根地址（自动剥离误粘贴的 /chat/completions 或 /models）
+    const url = `${normalizeOpenAIBaseUrl(this.config.baseUrl)}/chat/completions`
 
     // 网关级禁用能力（直接读实例态）：同一网关对所有请求行为一致，
     // 并发 turn 共享同一底层 client 时共享同一份降级记忆是正确语义。
@@ -622,13 +621,16 @@ export class OpenAICompatibleModelClient implements ModelClient {
       attempt
     })
     const decoder = new TextDecoder()
+    const responseContentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
+    const isSseContentType = responseContentType === '' || responseContentType === 'text/event-stream'
     let buffer = ''
     let sawAnySseData = false
     let nonSsePreview = ''
     const MAX_NON_SSE_PREVIEW_CHARS = 4096
 
     try {
-      while (true) {
+      let eof = false
+      while (!eof) {
         if (options?.abortSignal?.aborted) {
           break
         }
@@ -640,36 +642,48 @@ export class OpenAICompatibleModelClient implements ModelClient {
           yield transportErrorEvent(err)
           return
         }
-        if (readResult.done) break
-        const value = readResult.value
-        if (!value) continue
-
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        // 保留最后一行（可能不完整）
-        buffer = lines.pop() ?? ''
+        let lines: string[]
+        if (readResult.done) {
+          eof = true
+          buffer += decoder.decode()
+          lines = buffer.length > 0 ? buffer.split('\n') : []
+          buffer = ''
+        } else {
+          const value = readResult.value
+          if (!value) continue
+          buffer += decoder.decode(value, { stream: true })
+          lines = buffer.split('\n')
+          // 保留最后一行（可能不完整）
+          buffer = lines.pop() ?? ''
+        }
 
         for (const line of lines) {
           const trimmed = line.trim()
           if (!trimmed) continue
-          if (trimmed === 'data: [DONE]') {
-            sawAnySseData = true
-            sawDone = true
-            bodyReader.markSemanticEvent()
-            continue
-          }
-          if (!trimmed.startsWith('data: ')) {
-            if (!sawAnySseData && nonSsePreview.length < MAX_NON_SSE_PREVIEW_CHARS) {
+          const sseData = parseSseDataPayload(line)
+          if (sseData === null) {
+            // text/event-stream 下的注释/心跳/控制行（: keepalive、event: 等）属于合法 SSE 帧，不得误判为非 SSE 响应
+            if (
+              !sawAnySseData &&
+              !(isSseContentType && isSseFramingLine(trimmed)) &&
+              nonSsePreview.length < MAX_NON_SSE_PREVIEW_CHARS
+            ) {
               nonSsePreview += `${trimmed}\n`
             }
             continue
           }
           sawAnySseData = true
+          if (sseData.trim() === '[DONE]') {
+            sawDone = true
+            bodyReader.markSemanticEvent()
+            continue
+          }
 
           try {
-            const chunk = JSON.parse(trimmed.slice(6))
+            const chunk = JSON.parse(sseData)
             const choice = chunk.choices?.[0]
             const delta = choice?.delta
+            const contentDelta = extractDeltaTextContent(delta?.content)
             const hasBaseRespError =
               isRecord(chunk.base_resp) &&
               typeof chunk.base_resp.status_code === 'number' &&
@@ -679,7 +693,7 @@ export class OpenAICompatibleModelClient implements ModelClient {
               chunk.error ||
               hasBaseRespError ||
               choice?.finish_reason ||
-              delta?.content ||
+              contentDelta ||
               delta?.reasoning_content ||
               delta?.reasoning ||
               (Array.isArray(delta?.tool_calls) && delta.tool_calls.length > 0)
@@ -728,9 +742,9 @@ export class OpenAICompatibleModelClient implements ModelClient {
               yield { type: 'thinking_delta', delta: reasoningDelta }
             }
 
-            // 文本增量（经过 think 标签状态机处理）
-            if (delta?.content) {
-              for (const seg of thinkTagParser.feed(delta.content)) {
+            // 文本增量（支持字符串与分段数组，经过 think 标签状态机处理）
+            if (contentDelta) {
+              for (const seg of thinkTagParser.feed(contentDelta)) {
                 yield {
                   type: seg.type === 'thinking' ? 'thinking_delta' : 'text_delta',
                   delta: seg.content
@@ -817,7 +831,7 @@ export class OpenAICompatibleModelClient implements ModelClient {
       return
     }
     if (!sawAnySseData) {
-      const trailing = `${nonSsePreview}${buffer}`.trim()
+      const trailing = nonSsePreview.trim()
       const inlineError = extractNonSseJsonError(trailing)
       if (inlineError) {
         const classified = classifyInlineBodyError(inlineError.error, inlineError.source)
@@ -825,6 +839,20 @@ export class OpenAICompatibleModelClient implements ModelClient {
           yield { type: 'context_overflow', rawError: classified.rawError }
         } else {
           yield { type: 'error', error: classified.error, failure: classified.failure }
+        }
+        return
+      }
+      if (trailing.length > 0 || (responseContentType && responseContentType !== 'text/event-stream')) {
+        const summary = summarizeNonSseBody(trailing)
+        const typeLabel = responseContentType || 'unknown'
+        const detail = summary
+          ? `服务端返回非 SSE 响应（${typeLabel}）：${summary}`
+          : `服务端返回非 SSE 响应（${typeLabel}）`
+        const message = formatTransportError('http_fatal', detail)
+        yield {
+          type: 'error',
+          error: message,
+          failure: { kind: 'unknown', retryable: false, message }
         }
         return
       }
@@ -1089,4 +1117,50 @@ function normalizeRawUsageDetails(raw: Record<string, unknown>): Record<string, 
     ...raw,
     prompt_tokens_details: { ...(details ?? {}), cached_tokens: raw.cached_tokens }
   }
+}
+
+/**
+ * 解析单行 SSE `data:` 字段：按 WHATWG EventSource 规范允许冒号后有 0 或 1 个可选空格。
+ */
+function parseSseDataPayload(line: string): string | null {
+  const withoutCr = line.endsWith('\r') ? line.slice(0, -1) : line
+  const leadingTrimmed = withoutCr.trimStart()
+  if (!leadingTrimmed.startsWith('data:')) return null
+  const afterColon = leadingTrimmed.slice(5)
+  return afterColon.startsWith(' ') ? afterColon.slice(1) : afterColon
+}
+
+/** SSE 注释/心跳与事件控制行（`: keepalive`、`event:`、`id:`、`retry:`），在 text/event-stream 中不算非 SSE 正文。 */
+function isSseFramingLine(trimmed: string): boolean {
+  return trimmed.startsWith(':') || /^(?:event|id|retry):/i.test(trimmed)
+}
+
+/**
+ * 从 delta.content 提取文本增量：兼容标准字符串与分段对象数组，避免数组被强转为 [object Object]。
+ */
+function extractDeltaTextContent(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  let text = ''
+  for (const part of content) {
+    if (typeof part === 'string') {
+      text += part
+    } else if (isRecord(part)) {
+      if (typeof part.text === 'string') text += part.text
+      else if (typeof part.content === 'string') text += part.content
+    }
+  }
+  return text
+}
+
+/** 从非 SSE 响应体（如代理 HTML 拦截页或纯文本报错）提取简短可读摘要。 */
+function summarizeNonSseBody(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(trimmed)
+  const candidate = titleMatch
+    ? titleMatch[1]!.replace(/\s+/g, ' ').trim()
+    : trimmed.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!candidate) return ''
+  return candidate.length > 160 ? `${candidate.slice(0, 160)}…` : candidate
 }

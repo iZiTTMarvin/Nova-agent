@@ -1180,7 +1180,7 @@ export const ChatPanel: React.FC = () => {
             composer 不使用随渲染运行的 layout 动画，改为普通 div。
           */}
           <div
-            className="w-full flex flex-col items-center pointer-events-none"
+            className="w-full min-w-0 flex flex-col items-center pointer-events-none"
           >
             <ComposerNoticeBanner notice={composerNotice} onDismiss={dismissComposerNotice} />
             {/* Agent 恢复 / Hook 状态条：贴近输入框，对齐主流 Agent IDE 的 composer 状态区 */}

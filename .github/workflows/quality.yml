@@ -51,6 +51,12 @@ jobs:
       - name: Electron smoke and lifecycle
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: npm --prefix tests/e2e run test:main
+      - name: Electron core fault gate
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: npm --prefix tests/e2e run test:fault:gate
+      - name: Real HTTP transport timeout windows
+        if: github.event_name == 'schedule'
+        run: npm run test:transport
       - name: Electron fault injection
         if: github.event_name == 'schedule'
         run: npm --prefix tests/e2e run test:fault

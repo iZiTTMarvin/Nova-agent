@@ -84,6 +84,8 @@ function toSessionDetail(
     permissionMode: data.permissionMode,
     createdAt: data.createdAt,
     updatedAt: data.updatedAt,
+    ...(data.title !== undefined ? { title: data.title } : {}),
+    ...(data.pinned ? { pinned: true as const } : {}),
     ...(data.memoryOptOut !== undefined ? { memoryOptOut: data.memoryOptOut } : {}),
     ...(data.memorySnapshot ? { memorySnapshot: getSessionMemorySnapshotSummary(data) } : {}),
     messageCount: totalCount,

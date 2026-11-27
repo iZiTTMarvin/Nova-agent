@@ -6,56 +6,165 @@
  */
 import * as fs from 'fs'
 import * as path from 'path'
+import { randomBytes } from 'crypto'
 
 const TMP_SUFFIX = '.tmp'
+const TRANSIENT_RENAME_ERROR_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+const DEFAULT_SYNC_RETRY_DELAYS_MS: readonly number[] = [15, 30, 60, 100, 150]
+const DEFAULT_ASYNC_RETRY_DELAYS_MS: readonly number[] = [20, 40, 80, 150, 250]
+
+export interface AtomicWriteSyncOptions {
+  retryDelaysMs?: readonly number[]
+  wait?: (ms: number) => void
+  renameSync?: (oldPath: string, newPath: string) => void
+}
+
+export interface AtomicWriteAsyncOptions {
+  retryDelaysMs?: readonly number[]
+  wait?: (ms: number) => Promise<void>
+  rename?: (oldPath: string, newPath: string) => Promise<void>
+}
+
+function getErrorCode(error: unknown): string | undefined {
+  return error instanceof Error && 'code' in error && typeof error.code === 'string'
+    ? error.code
+    : undefined
+}
+
+function isTransientRenameError(error: unknown): boolean {
+  const code = getErrorCode(error)
+  return code !== undefined && TRANSIENT_RENAME_ERROR_CODES.has(code)
+}
+
+function buildTempPath(filePath: string): string {
+  return `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}${TMP_SUFFIX}`
+}
+
+function defaultSyncWait(ms: number): void {
+  if (ms <= 0) return
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+function defaultAsyncWait(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
 
 /** 原子写入文本或二进制内容到目标路径 */
 export function atomicWriteFileSync(
   filePath: string,
   content: string | Buffer,
-  encoding: BufferEncoding = 'utf8'
+  encoding: BufferEncoding = 'utf8',
+  options?: AtomicWriteSyncOptions
 ): void {
   const dir = path.dirname(filePath)
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true })
   }
 
-  const tmpPath = `${filePath}${TMP_SUFFIX}`
-  const fd = fs.openSync(tmpPath, 'w')
+  const tmpPath = buildTempPath(filePath)
+  const retryDelaysMs = options?.retryDelaysMs ?? DEFAULT_SYNC_RETRY_DELAYS_MS
+  const wait = options?.wait ?? defaultSyncWait
+  const renameSync = options?.renameSync ?? fs.renameSync
+  let fd: number | undefined
+  let tempCreated = false
   try {
+    fd = fs.openSync(tmpPath, 'w')
+    tempCreated = true
     if (typeof content === 'string') {
       fs.writeFileSync(fd, content, encoding)
     } else {
       fs.writeFileSync(fd, content)
     }
     fs.fsyncSync(fd)
-  } finally {
     fs.closeSync(fd)
+    fd = undefined
+
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(tmpPath, filePath)
+        tempCreated = false
+        return
+      } catch (error) {
+        if (attempt >= retryDelaysMs.length || !isTransientRenameError(error)) {
+          throw error
+        }
+        wait(retryDelaysMs[attempt]!)
+      }
+    }
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd)
+      } catch {
+        // 避免掩盖原始写入错误
+      }
+    }
+    if (tempCreated) {
+      try {
+        fs.unlinkSync(tmpPath)
+      } catch {
+        // 清理失败交由启动扫描回收，不掩盖原始错误
+      }
+    }
   }
-  fs.renameSync(tmpPath, filePath)
 }
 
 /** 主进程热路径使用的异步原子写入，协议与同步版本一致。 */
 export async function atomicWriteFile(
   filePath: string,
   content: string | Buffer,
-  encoding: BufferEncoding = 'utf8'
+  encoding: BufferEncoding = 'utf8',
+  options?: AtomicWriteAsyncOptions
 ): Promise<void> {
   const dir = path.dirname(filePath)
   await fs.promises.mkdir(dir, { recursive: true })
-  const tmpPath = `${filePath}${TMP_SUFFIX}`
-  const handle = await fs.promises.open(tmpPath, 'w')
+  const tmpPath = buildTempPath(filePath)
+  const retryDelaysMs = options?.retryDelaysMs ?? DEFAULT_ASYNC_RETRY_DELAYS_MS
+  const wait = options?.wait ?? defaultAsyncWait
+  const rename = options?.rename ?? fs.promises.rename
+  let handle: fs.promises.FileHandle | undefined
+  let tempCreated = false
   try {
+    handle = await fs.promises.open(tmpPath, 'w')
+    tempCreated = true
     if (typeof content === 'string') {
       await handle.writeFile(content, { encoding })
     } else {
       await handle.writeFile(content)
     }
     await handle.sync()
-  } finally {
     await handle.close()
+    handle = undefined
+
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(tmpPath, filePath)
+        tempCreated = false
+        return
+      } catch (error) {
+        if (attempt >= retryDelaysMs.length || !isTransientRenameError(error)) {
+          throw error
+        }
+        await wait(retryDelaysMs[attempt]!)
+      }
+    }
+  } finally {
+    if (handle !== undefined) {
+      try {
+        await handle.close()
+      } catch {
+        // 避免掩盖原始写入错误
+      }
+    }
+    if (tempCreated) {
+      try {
+        await fs.promises.unlink(tmpPath)
+      } catch {
+        // 清理失败交由启动扫描回收，不掩盖原始错误
+      }
+    }
   }
-  await fs.promises.rename(tmpPath, filePath)
 }
 
 /**

@@ -2,7 +2,7 @@
  * novaSettings 持久化与损坏文件回退
  */
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { loadNovaSettings, saveNovaSettings } from '../../../../src/runtime/settings/novaSettings'
@@ -218,17 +218,21 @@ describe('novaSettings', () => {
     expect(loadNovaSettings()).toMatchObject({ maxToolRounds: null, editorFontSize: 16, memorySearchLimit: 20 })
   })
 
-  it('临时文件无法写入时保留已保存的设置，后续可重试', () => {
+  it('原子写入失败时保留已保存的设置，后续可重试', () => {
     saveNovaSettings({ theme: 'dark', editorFontSize: 15 })
-    const settingsPath = join(mockHome, '.nova', 'settings.json')
+    const settingsDir = join(mockHome, '.nova')
+    const settingsPath = join(settingsDir, 'settings.json')
     const before = readFileSync(settingsPath, 'utf8')
-    mkdirSync(`${settingsPath}.tmp`)
+    const lockedTarget = process.platform === 'win32' ? settingsPath : settingsDir
+    chmodSync(lockedTarget, process.platform === 'win32' ? 0o444 : 0o555)
+    try {
+      expect(() => saveNovaSettings({ theme: 'light' })).toThrow()
+      expect(readFileSync(settingsPath, 'utf8')).toBe(before)
+      expect(loadNovaSettings()).toMatchObject({ theme: 'dark', editorFontSize: 15 })
+    } finally {
+      chmodSync(lockedTarget, process.platform === 'win32' ? 0o666 : 0o755)
+    }
 
-    expect(() => saveNovaSettings({ theme: 'light' })).toThrow()
-    expect(readFileSync(settingsPath, 'utf8')).toBe(before)
-    expect(loadNovaSettings()).toMatchObject({ theme: 'dark', editorFontSize: 15 })
-
-    rmSync(`${settingsPath}.tmp`, { recursive: true })
     saveNovaSettings({ theme: 'light' })
     expect(loadNovaSettings()).toMatchObject({ theme: 'light', editorFontSize: 15 })
   })

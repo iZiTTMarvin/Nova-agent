@@ -834,7 +834,11 @@ export class AgentLoop {
         })
       }
 
-      outcome = await this.runTurn(content, route, messageId, options?.userMessageId, options?.recordDeliveredInput === true, options?.continueFromHistory === true)
+      if (this.cancelled) {
+        outcome = { status: 'cancelled' }
+      } else {
+        outcome = await this.runTurn(content, route, messageId, options?.userMessageId, options?.recordDeliveredInput === true, options?.continueFromHistory === true)
+      }
     } catch (err) {
       if (this.cancelled) {
         // 取消引发的执行中断（abort 拒绝等）按取消收尾，不伪装成失败

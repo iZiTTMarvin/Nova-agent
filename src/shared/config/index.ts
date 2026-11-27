@@ -49,7 +49,13 @@ export {
   resolveActiveModelAfterSave
 } from './llmRegistry'
 
-export { resolveSupportsVision, resolveContextWindow, inferContextWindow, DEFAULT_CONTEXT_WINDOW } from './types'
+export {
+  resolveSupportsVision,
+  resolveContextWindow,
+  inferContextWindow,
+  DEFAULT_CONTEXT_WINDOW,
+  normalizeOpenAIBaseUrl
+} from './types'
 export { REASONING_EFFORT_VALUES, isReasoningEffort } from './types'
 export {
   resolveReasoningCapability, resolveReasoningSelection, normalizeReasoningEffort,
