@@ -332,6 +332,15 @@ function splitTerminalErrorNotice(content: string): { body: string; notice: stri
 }
 
 /**
+ * 读侧投影：剥掉文本末尾的终态错误提示，保留正文。
+ * 未认出提示时原样返回；提示独占整段时返回空串。供模型上下文收敛复用同一识别口径。
+ */
+export function stripTerminalErrorNoticeText(content: string): string {
+  const split = splitTerminalErrorNotice(content)
+  return split ? split.body : content
+}
+
+/**
  * appendTerminalErrorToBlocks 的读侧：把末尾文本块里的提示拆出来，让正文与提示分开渲染。
  * 未认出提示时返回 null，调用方须保留原数组引用（流式渲染按引用复用前缀）。
  */

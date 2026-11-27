@@ -765,6 +765,11 @@ export class RunCoordinator {
     return cloneSnapshot(snap)
   }
 
+  /** 把无法安全归档的残留草稿留证到 run 目录（诊断用，不改运行状态）。 */
+  quarantineTurnDraft(runId: string, payload: unknown): void {
+    this.store.quarantineDraft(runId, payload)
+  }
+
   /** 终态后清除草稿（仅在 SessionStore 已幂等写入后调用） */
   clearTurnDraft(runId: string): void {
     const snap = this.runs.get(runId) ?? this.store.loadSnapshot(runId)

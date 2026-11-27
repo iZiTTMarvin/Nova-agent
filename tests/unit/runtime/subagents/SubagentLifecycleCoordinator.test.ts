@@ -883,4 +883,59 @@ describe('SubagentLifecycleCoordinator', () => {
       })
     ])
   })
+
+  it('最近父轮已正常完成后，早先轮次的中断子任务不再重放（已接替不注入）', () => {
+    createRun('run-parent-old', parentSessionId)
+    const stale = createChild(parentSessionId, 'run-parent-old', 'run-stale', 1, 'background_read_only')
+    coordinator.commitTerminal({ runId: 'run-stale', status: 'interrupted', reason: 'process_exit' })
+    coordinator.commitTerminal({ runId: 'run-parent-old', status: 'completed' })
+    // 最近一次父轮正常完成：早先轮次遗留的中断子任务视为已接替，不再注入
+    createRun('run-parent-new', parentSessionId)
+    coordinator.commitTerminal({ runId: 'run-parent-new', status: 'completed' })
+    const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
+    const recoverable = lifecycle.listRecoverableChildrenForParent(parentSessionId, 'run-parent-new')
+    expect(recoverable.resumeSuggested.map(c => c.resumeRunId)).not.toContain('run-stale')
+    expect(recoverable.informOnly.map(c => c.resumeRunId)).not.toContain('run-stale')
+    expect(stale.id).toBeTruthy()
+  })
+
+  it('父轮仍中断时，早先轮次的中断子任务保留供崩溃恢复', () => {
+    createRun('run-parent-old', parentSessionId)
+    createChild(parentSessionId, 'run-parent-old', 'run-stale', 1, 'background_read_only')
+    coordinator.commitTerminal({ runId: 'run-stale', status: 'interrupted', reason: 'process_exit' })
+    coordinator.commitTerminal({ runId: 'run-parent-old', status: 'interrupted', reason: 'process_exit' })
+    const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
+    const recoverable = lifecycle.listRecoverableChildrenForParent(parentSessionId, 'run-parent-old')
+    expect(recoverable.resumeSuggested.map(c => c.resumeRunId)).toContain('run-stale')
+  })
+
+  it('超过时间窗口的陈旧中断子任务不再重放，当前轮不受窗口限制', () => {
+    createRun('run-parent-old', parentSessionId)
+    createChild(parentSessionId, 'run-parent-old', 'run-stale', 1, 'background_read_only')
+    coordinator.commitTerminal({ runId: 'run-stale', status: 'interrupted', reason: 'process_exit' })
+    coordinator.commitTerminal({ runId: 'run-parent-old', status: 'interrupted', reason: 'process_exit' })
+    // 当前轮的中断子任务
+    createChild(parentSessionId, 'run-parent', 'run-current', 1, 'background_read_only')
+    coordinator.commitTerminal({ runId: 'run-current', status: 'interrupted', reason: 'process_exit' })
+    const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
+    const now = Date.now()
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(now + 25 * 60 * 60 * 1000)
+    const recoverable = lifecycle.listRecoverableChildrenForParent(parentSessionId, 'run-parent')
+    spy.mockRestore()
+    // 陈旧（早先轮次且超窗）被丢弃；当前轮保留
+    expect(recoverable.resumeSuggested.map(c => c.resumeRunId)).not.toContain('run-stale')
+    expect(recoverable.resumeSuggested.map(c => c.resumeRunId)).toContain('run-current')
+  })
+
+  it('每组中断子任务有数量上限，保留最近的而非无上限堆进父上下文', () => {
+    coordinator.commitTerminal({ runId: 'run-parent', status: 'interrupted', reason: 'process_exit' })
+    for (let i = 0; i < 12; i++) {
+      createChild(parentSessionId, 'run-parent', `run-batch-${i}`, 1, 'background_read_only')
+      coordinator.commitTerminal({ runId: `run-batch-${i}`, status: 'interrupted', reason: 'process_exit' })
+    }
+    const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
+    const recoverable = lifecycle.listRecoverableChildrenForParent(parentSessionId, 'run-parent')
+    expect(recoverable.resumeSuggested.length).toBeLessThanOrEqual(8)
+    expect(recoverable.resumeSuggested.length).toBe(8)
+  })
 })

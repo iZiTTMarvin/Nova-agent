@@ -24,6 +24,14 @@ interface RecoverableChild {
   uncertainTools: readonly UncertainSubagentTool[]
 }
 
+/**
+ * 中断恢复提示的上下文卫生：过时中断子任务不得长期占用父会话 token 并反复误导模型恢复旧工作。
+ * 非当前轮的中断子任务只在父轮未正常完成（中断/取消/失败）时保留；父轮已正常完成即视为已接替，不再重放。
+ * 再叠加时间窗口与数量上限，保证任意历史时间点的中断子任务不会每轮无上限注入。
+ */
+const RECOVERABLE_CHILD_MAX_AGE_MS = 24 * 60 * 60 * 1000
+const RECOVERABLE_CHILD_MAX_PER_GROUP = 8
+
 export interface CancelSubagentTreeResult {
   readonly requestedRunIds: readonly string[]
   readonly cancelledRunIds: readonly string[]
@@ -58,6 +66,11 @@ export class SubagentLifecycleCoordinator {
     if (children.length === 0) return { resumeSuggested, informOnly }
     const runs = this.runCoordinator.listSnapshotsForSessions(new Set(children.map(child => child.id)))
     const latestBySession = new Map(runs.map(run => [run.sessionId, run]))
+    // 父轮未正常完成时，早先轮次的中断子任务才可能是同一次故障的遗留；父轮已完成即视为已接替。
+    const parentRun = lastParentRunId ? this.runCoordinator.getSnapshot(lastParentRunId) : null
+    const parentTurnUnsettled = parentRun != null && parentRun.status !== 'completed'
+    const now = Date.now()
+    const candidates: Array<{ item: RecoverableChild; group: 'resume' | 'inform'; updatedAt: number }> = []
     for (const child of children) {
       if (child.kind !== 'subagent') continue
       const run = latestBySession.get(child.id)
@@ -66,6 +79,10 @@ export class SubagentLifecycleCoordinator {
       if (run.status === 'cancelled' &&
           run.deliveryBinding?.invalidatedReason !== `control_intent:stop:${lastParentRunId}`) continue
       const currentTurn = dispatch.parentRunId === lastParentRunId
+      // 分支隔离 + 已接替不重放：非当前轮的中断子任务，父轮已正常完成时不再注入。
+      if (!currentTurn && !parentTurnUnsettled) continue
+      // 时间窗口：超过窗口的陈旧中断不再重放（当前轮崩溃恢复不受窗口限制）。
+      if (!currentTurn && now - run.updatedAt > RECOVERABLE_CHILD_MAX_AGE_MS) continue
       const session = this.sessionStore.load(child.id)
       if (!session) continue
       const task = getSessionActiveMessages(session).find(message => message.role === 'user')?.content
@@ -82,10 +99,17 @@ export class SubagentLifecycleCoordinator {
         committedTools: (run.toolCommits ?? []).filter(commit => commit.phase === 'committed').length,
         uncertainTools: listUncertainSubagentTools(run, session, true)
       }
-      if (run.status === 'interrupted' || currentTurn) resumeSuggested.push(item)
-      else informOnly.push(item)
+      const group = run.status === 'interrupted' || currentTurn ? 'resume' : 'inform'
+      candidates.push({ item, group, updatedAt: run.updatedAt })
     }
-    return { resumeSuggested, informOnly }
+    // 数量上限：每组保留最近的中断子任务，避免历史批量中断无上限堆进父上下文。
+    const capGroup = (group: 'resume' | 'inform'): RecoverableChild[] =>
+      candidates
+        .filter(candidate => candidate.group === group)
+        .sort((a, b) => b.updatedAt - a.updatedAt || a.item.resumeRunId.localeCompare(b.item.resumeRunId))
+        .slice(0, RECOVERABLE_CHILD_MAX_PER_GROUP)
+        .map(candidate => candidate.item)
+    return { resumeSuggested: capGroup('resume'), informOnly: capGroup('inform') }
   }
 
   getRootRunId(runId: string): string {

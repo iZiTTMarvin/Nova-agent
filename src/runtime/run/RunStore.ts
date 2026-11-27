@@ -452,6 +452,19 @@ export class RunStore {
     return result
   }
 
+  /**
+   * 把无法安全归档的残留草稿留证到 run 目录，供事后诊断。
+   * 只写诊断文件，不改快照/事件；失败仅记日志，不阻断调用方的清草稿放行。
+   */
+  quarantineDraft(runId: string, payload: unknown): void {
+    try {
+      const file = path.join(this.runDir(runId), 'quarantined-draft.json')
+      atomicWriteFileSync(file, JSON.stringify(payload, null, 2), 'utf8')
+    } catch (err) {
+      console.error(`[RunStore] 草稿隔离留证失败 runId=${runId}:`, err)
+    }
+  }
+
   /** 删除 run 目录（可选清理） */
   deleteRun(runId: string): void {
     this.pendingReplay.delete(runId)

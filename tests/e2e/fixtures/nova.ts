@@ -390,11 +390,17 @@ export async function launchNova(
   return harness
 }
 
-export const test = base.extend<{ nova: NovaHarness; recordTrace: boolean; toolPresentationMode: ToolPresentationMode }>({
+export const test = base.extend<{
+  nova: NovaHarness
+  recordTrace: boolean
+  skipViewportResize: boolean
+  toolPresentationMode: ToolPresentationMode
+}>({
   recordTrace: [true, { option: true }],
+  skipViewportResize: [false, { option: true }],
   toolPresentationMode: ['direct', { option: true }],
-  nova: async ({ recordTrace, toolPresentationMode }, use, testInfo) => {
-    const nova = await launchNova(testInfo, { recordTrace, toolPresentationMode })
+  nova: async ({ recordTrace, skipViewportResize, toolPresentationMode }, use, testInfo) => {
+    const nova = await launchNova(testInfo, { recordTrace, skipViewportResize, toolPresentationMode })
     try {
       await use(nova)
     } finally {

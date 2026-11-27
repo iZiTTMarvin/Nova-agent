@@ -117,7 +117,10 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
     onSessionCaptureCleanup: (sessionId) => {
       cleanupObservationCaptureSession(sessionId)
     },
-    onSessionDeleted: clearMemoryExtractSession,
+    onSessionDeleted: (sessionId) => {
+      getBrowserSessionHost()?.disposeSession(sessionId)
+      clearMemoryExtractSession(sessionId)
+    },
     settleQueuedRelayReservations: (sessionIds) => {
       getSubagentDeliveryCoordinator().settleQueuedRelayReservationsForSessions(sessionIds)
     },

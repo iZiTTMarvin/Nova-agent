@@ -16,6 +16,7 @@ import {
   projectGuestLoadError,
   readGuestFaviconArgs,
   readGuestLoadFailureArgs,
+  type BrowserAttachIpcParams,
   type BrowserAttachResult,
   type BrowserClaimResult,
   type BrowserCloseResult,
@@ -62,7 +63,7 @@ const CONTROL_UNAVAILABLE = browserNotApplied('unsupported', '页面观察与操
 export interface BrowserSessionHostDeps {
   readonly resolveWorkspaceKey: (sessionId: string) => string | null
   readonly lookupGuest: (webContentsId: number) => BrowserGuestContents | undefined
-  /** 校验上报的 guest 确实属于某 partition；用户页配对绑定的安全前提。 */
+  /** 核对挂载回执中的 guest 所属隔离资料。 */
   readonly isGuestOfPartition: (webContentsId: number, partition: string) => boolean
   readonly delay?: (ms: number) => Promise<void>
   readonly onSnapshot?: (snapshot: BrowserSurfaceSnapshot) => void
@@ -89,18 +90,9 @@ export interface BrowserBindingInspection {
   readonly lifecycle: BrowserLifecycleStatus
 }
 
-interface BrowserAttachParams {
-  readonly sessionId: string | null
-  readonly browserId: string
-  readonly webContentsId: number
-}
-
 export interface BrowserSessionHost extends BrowserPort {
   openEvidence(sessionId: string, target: EvidenceBrowserTarget): Promise<BrowserNavigateResult>
-  attach(params: BrowserAttachParams): Promise<BrowserAttachResult>
-  attachPartition(partition: string, webContentsId: number): Promise<BrowserAttachResult>
-  /** 用户页 guest 配对：界面按它创建的 webview 指认归属，主进程校验 partition。 */
-  attachUserGuest(browserId: string, webContentsId: number): Promise<BrowserAttachResult>
+  attach(params: BrowserAttachIpcParams): Promise<BrowserAttachResult>
   hide(browserId: string, sessionId: string | null): Promise<BrowserNavigateResult>
   restore(browserId: string, sessionId: string | null): Promise<BrowserNavigateResult>
   noteRendererReloading(): void
@@ -116,6 +108,7 @@ export interface BrowserSessionHost extends BrowserPort {
   cancelRun(runId: string): void
   releaseAgent(runId: string): void
   revokeSession(sessionId: string): void
+  disposeSession(sessionId: string): void
 }
 
 interface SerialJob {
@@ -476,6 +469,16 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
     }
     revokePendingOpens(browserNotApplied('taken_over', '已离开该会话'), { sessionId })
     if (changed) emit()
+  }
+
+  /** 会话被删除：它的 AI 页必须真正关闭并归还名额，只撤权会把槽永久占住。 */
+  function disposeSession(sessionId: string): void {
+    for (const [browserId, record] of [...pages]) {
+      if (record.sessionId !== sessionId || record.lifecycle === 'closing') continue
+      void close({ browserId }, { sessionId }).catch((error) => {
+        console.error('删除会话时关闭浏览器页失败:', error)
+      })
+    }
   }
 
   function unbindGuest(record: PageRecord): void {
@@ -872,6 +875,12 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
           previewGrants.release(browserId)
           const timeout = browserNotApplied('timeout', '页面未能在时限内挂载')
           failAttachWaiters(record, timeout)
+          // 从未挂载的页面不成页：退役身份并归还名额，否则失败一次就永久占掉一个 AI 页槽
+          ledger.retire(browserId)
+          pages.delete(browserId)
+          void deps.releasePartition?.(browserId).catch((error) => {
+            console.error('浏览器隔离资料槽归还失败:', error)
+          })
           emit()
           return timeout
         }
@@ -904,17 +913,19 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
     return { status: 'applied', page: project(latest.value, record) }
   }
 
-  async function attach(params: BrowserAttachParams): Promise<BrowserAttachResult> {
-    const identity = ledger.inspect(params.browserId, params.sessionId)
-    if (!identity.ok) return browserNotApplied(identity.code, '页面不属于当前会话或已关闭')
-    const record = pages.get(params.browserId)
+  async function attach({ browserId, webContentsId }: BrowserAttachIpcParams): Promise<BrowserAttachResult> {
+    const record = pages.get(browserId)
     if (!record) return browserNotApplied('page_closed', '页面记录已不存在')
+    const { sessionId } = record
     const stale = rejectStaleAttach(record)
     if (stale) return stale
     return enqueueSerial(record, undefined, async () => {
       const rejected = rejectStaleAttach(record)
       if (rejected) return rejected
-      const guest = deps.lookupGuest(params.webContentsId)
+      if (!deps.isGuestOfPartition(webContentsId, record.partition)) {
+        return browserNotApplied('unavailable', '页面进程与该页面的资料不匹配')
+      }
+      const guest = deps.lookupGuest(webContentsId)
       if (!guest) {
         return browserNotApplied('unavailable', '找不到对应的页面进程')
       }
@@ -935,16 +946,16 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
         return browserNotApplied('unavailable', '拒绝非 webview 页面进程')
       }
       const boundTo = findOwnerByGuestId(guest.id)
-      if (boundTo !== undefined && boundTo !== params.browserId) {
+      if (boundTo !== undefined && boundTo !== browserId) {
         return browserNotApplied('unavailable', '该页面进程已绑定其它标签')
       }
       if (record.guest && record.guest.id === guest.id) {
-        return finishAttach(params.browserId, params.sessionId, record)
+        return finishAttach(browserId, sessionId, record)
       }
       if (record.guest && !safeDestroyed(record.guest)) {
         return browserNotApplied('unavailable', '旧页面进程仍在，拒绝抢绑')
       }
-      bindGuest(params.browserId, record, guest, params.sessionId)
+      bindGuest(browserId, record, guest, sessionId)
       record.loading = safeLoading(guest)
       try {
         record.url = guest.getURL() || record.url
@@ -952,29 +963,8 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
       } catch {
         // ignore
       }
-      return finishAttach(params.browserId, params.sessionId, record)
+      return finishAttach(browserId, sessionId, record)
     })
-  }
-
-  async function attachPartition(partition: string, webContentsId: number): Promise<BrowserAttachResult> {
-    for (const [browserId, record] of pages) {
-      if (record.partition !== partition || record.lifecycle === 'closing') continue
-      // 用户页共享 partition，无法按 partition 唯一定位，只能走配对上报
-      if (record.partition === userPartition) continue
-      return attach({ sessionId: record.sessionId, browserId, webContentsId })
-    }
-    return browserNotApplied('not_owner', '隔离资料槽没有所属页面')
-  }
-
-  async function attachUserGuest(browserId: string, webContentsId: number): Promise<BrowserAttachResult> {
-    const record = pages.get(browserId)
-    if (!record || record.sessionId !== null) {
-      return browserNotApplied('not_owner', '没有这个用户页面')
-    }
-    if (!deps.isGuestOfPartition(webContentsId, record.partition)) {
-      return browserNotApplied('unavailable', '页面进程与该页面的资料不匹配')
-    }
-    return attach({ sessionId: null, browserId, webContentsId })
   }
 
   function findOwnerByGuestId(webContentsId: number): string | undefined {
@@ -1045,6 +1035,12 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
       const url = safeGuestUrl(guest)
       if (!safeLoading(guest) && url.length > 0 && url !== 'about:blank') return null
       await pollPause(signal)
+    }
+    // 长连接 / 流式响应会让加载一直不结束；只要文档已提交就允许降级观测，
+    // 不能把已经可交互的页面判成超时。
+    if (!safeDestroyed(guest)) {
+      const url = safeGuestUrl(guest)
+      if (url.length > 0 && url !== 'about:blank') return null
     }
     return browserNotApplied('timeout', '页面还没有完成当前加载')
   }
@@ -1651,8 +1647,6 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
     claim,
     release,
     attach,
-    attachPartition,
-    attachUserGuest,
     hide: (browserId, sessionId) => setVisible(browserId, sessionId, false),
     restore: (browserId, sessionId) => setVisible(browserId, sessionId, true),
     noteRendererReloading,
@@ -1665,6 +1659,7 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
     livePageCount,
     cancelRun,
     releaseAgent,
-    revokeSession
+    revokeSession,
+    disposeSession
   }
 }

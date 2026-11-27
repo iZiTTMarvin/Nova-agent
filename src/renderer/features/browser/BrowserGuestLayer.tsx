@@ -1,6 +1,5 @@
 /**
- * 按宿主 guest 描述挂载 <webview>。会话页由主进程按隔离槽绑定；
- * 用户页共用持久 partition，由本层按自己创建的 webview 上报配对（主进程校验 partition）。
+ * 按宿主描述挂载 <webview>，并用页面身份上报挂载结果。
  * 位置跟随当前会话的浏览舞台；其它会话的 guest 只隐藏不卸载。
  */
 import { useEffect, useRef, type ReactNode } from 'react'
@@ -163,22 +162,21 @@ function createGuestNode(spec: BrowserGuestMount): WebviewGuest {
   node.setAttribute('allowpopups', 'true')
   node.setAttribute('data-browser-id', spec.browserId)
   node.className = 'browser-guest is-hidden'
-  if (spec.sessionId === null) {
-    // 用户页共用 partition，主进程无法按 partition 定位归属，这里指认配对
-    let reported = false
-    const report = (): void => {
-      if (reported) return
-      try {
-        const webContentsId = node.getWebContentsId?.()
-        if (typeof webContentsId !== 'number' || !Number.isInteger(webContentsId) || webContentsId < 1) return
-        reported = true
-        void window.api.invoke(BROWSER_ATTACH, { browserId: spec.browserId, webContentsId })
-      } catch {
-        reported = false
-      }
+  let reported = false
+  const report = (): void => {
+    if (reported) return
+    let webContentsId: number | undefined
+    try {
+      webContentsId = node.getWebContentsId?.()
+    } catch {
+      // did-attach 早于 Electron 分配 ID 时，等 dom-ready 再上报。
+      return
     }
-    node.addEventListener('did-attach', report)
-    node.addEventListener('dom-ready', report)
+    if (webContentsId === undefined || !Number.isInteger(webContentsId) || webContentsId < 1) return
+    reported = true
+    void window.api.invoke(BROWSER_ATTACH, { browserId: spec.browserId, webContentsId })
   }
+  node.addEventListener('did-attach', report)
+  node.addEventListener('dom-ready', report)
   return node
 }

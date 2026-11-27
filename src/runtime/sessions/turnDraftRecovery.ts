@@ -56,7 +56,27 @@ export function recoverSessionTurnDrafts(
   for (const snapshot of coordinator.listSnapshotsForSession(sessionId)) {
     const draft = snapshot.turnDraft
     if (!isTerminalRunStatus(snapshot.status) || !draft) continue
-    if (draft.messageId !== snapshot.messageId) throw new Error('中断记录身份不一致，原始草稿已保留')
+    if (draft.messageId !== snapshot.messageId) {
+      // 崩溃窗口（原地续跑改绑消息后、首个草稿落盘前再次终止）会留下身份不一致的残留草稿。
+      // 它无法安全归档进会话树，但绝不能让每次发送都抛错把整个会话锁死：
+      // 留证隔离后清草稿放行新发送。正常身份一致的草稿仍走下方完整恢复。
+      console.warn(
+        `[turnDraftRecovery] 草稿身份不一致，隔离留证后放行 session=${sessionId} run=${snapshot.runId}` +
+        ` draftMessage=${draft.messageId} runMessage=${snapshot.messageId}`
+      )
+      coordinator.quarantineTurnDraft(snapshot.runId, {
+        reason: 'draft_identity_mismatch',
+        sessionId,
+        runId: snapshot.runId,
+        runMessageId: snapshot.messageId,
+        draftMessageId: draft.messageId,
+        status: snapshot.status,
+        quarantinedAt: Date.now(),
+        draft
+      })
+      coordinator.clearTurnDraft(snapshot.runId)
+      continue
+    }
     const anchorId = draft.continuationParentId ?? draft.userDelivery?.userMessageId ?? resolveFallbackUserMessageId(sessionId, store)
     if (!anchorId) {
       // 坐标永久缺失时重试无意义：丢弃孤儿草稿解除会话阻断，避免每次打开/发送都报错

@@ -20,6 +20,8 @@ export interface AtomicWriteSyncOptions {
 }
 
 export interface AtomicWriteAsyncOptions {
+  mode?: number
+  beforeRename?: () => void | Promise<void>
   retryDelaysMs?: readonly number[]
   wait?: (ms: number) => Promise<void>
   rename?: (oldPath: string, newPath: string) => Promise<void>
@@ -126,18 +128,20 @@ export async function atomicWriteFile(
   let handle: fs.promises.FileHandle | undefined
   let tempCreated = false
   try {
-    handle = await fs.promises.open(tmpPath, 'w')
+    handle = await fs.promises.open(tmpPath, 'wx', options?.mode)
     tempCreated = true
     if (typeof content === 'string') {
       await handle.writeFile(content, { encoding })
     } else {
       await handle.writeFile(content)
     }
+    if (options?.mode !== undefined) await handle.chmod(options.mode)
     await handle.sync()
     await handle.close()
     handle = undefined
 
     for (let attempt = 0; ; attempt++) {
+      if (options?.beforeRename) await options.beforeRename()
       try {
         await rename(tmpPath, filePath)
         tempCreated = false

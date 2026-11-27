@@ -43,25 +43,26 @@ export function getShellConfig(customShellPath?: string): ShellConfig {
   return resolveUnixShell()
 }
 
+const POWERSHELL_ARGS = ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command']
+
 function resolveWindowsShell(): ShellConfig {
-  const candidates: Array<{ shell: string; args: string[]; name: string }> = [
+  const systemRoot = process.env['SystemRoot'] ?? 'C:/Windows'
+  const candidates: ShellConfig[] = [
     {
       shell: join(process.env['ProgramFiles'] ?? 'C:/Program Files', 'PowerShell', '7', 'pwsh.exe'),
-      args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command'],
+      args: POWERSHELL_ARGS,
       name: 'pwsh'
     },
+    // Windows PowerShell 5.1 不认 && / ||，而模型习惯写 POSIX 串联；
+    // 装了 Git Bash 就优先用它，方言与退出码都与工具描述一致。
+    ...gitBashCandidates(),
     {
-      shell: join(process.env['SystemRoot'] ?? 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-      args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command'],
+      shell: join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      args: POWERSHELL_ARGS,
       name: 'powershell'
     },
     {
-      shell: 'C:/Program Files/Git/bin/bash.exe',
-      args: ['-c'],
-      name: 'bash'
-    },
-    {
-      shell: join(process.env['SystemRoot'] ?? 'C:/Windows', 'System32', 'cmd.exe'),
+      shell: join(systemRoot, 'System32', 'cmd.exe'),
       args: ['/d', '/s', '/c'],
       name: 'cmd'
     }
@@ -74,11 +75,21 @@ function resolveWindowsShell(): ShellConfig {
   }
 
   // 兜底：直接交给 spawn 拼 cmd.exe
-  return {
-    shell: candidates[candidates.length - 1].shell,
-    args: candidates[candidates.length - 1].args,
-    name: 'cmd'
-  }
+  return candidates[candidates.length - 1]
+}
+
+function gitBashCandidates(): ShellConfig[] {
+  const localAppData = process.env['LOCALAPPDATA']
+  const roots = [
+    process.env['ProgramFiles'] ?? 'C:/Program Files',
+    process.env['ProgramFiles(x86)'] ?? 'C:/Program Files (x86)',
+    ...(localAppData ? [join(localAppData, 'Programs')] : [])
+  ]
+  return roots.map(root => ({
+    shell: join(root, 'Git', 'bin', 'bash.exe'),
+    args: ['-c'],
+    name: 'bash'
+  }))
 }
 
 function resolveUnixShell(): ShellConfig {
@@ -93,7 +104,7 @@ function buildConfigForCustom(shellPath: string): ShellConfig {
   if (lower.endsWith('pwsh') || lower.endsWith('pwsh.exe') || lower.includes('powershell')) {
     return {
       shell: shellPath,
-      args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command'],
+      args: POWERSHELL_ARGS,
       name: lower.includes('pwsh') ? 'pwsh' : 'powershell'
     }
   }
@@ -353,11 +364,24 @@ export function spawnShell(
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal
 ): ChildProcess {
-  const child = spawn(config.shell, [...config.args, command], buildSpawnOptions(env, cwd, { signal }))
+  const child = spawn(config.shell, [...config.args, shellPayload(config, command)], buildSpawnOptions(env, cwd, { signal }))
   // stdin 不立即关闭：让出为持久会话后仍可写入。不读 stdin 的命令在进程退出时
   // 管道随之关闭，行为不受影响（waitForChildProcess 等 close 已兜底）。
   // 子进程退出瞬间若有未完成写入会触发 EPIPE——预期现象，吞掉避免成为
   // 未处理流错误炸掉宿主进程。
   child.stdin?.on('error', () => {})
   return child
+}
+
+function shellPayload(config: ShellConfig, command: string): string {
+  if (config.name !== 'pwsh' && config.name !== 'powershell') return command
+  // $? 反映最终语句的状态。PowerShell 错误存在时，旧的原生退出码归属不明确。
+  return [
+    '& {',
+    command,
+    'if ($?) { exit 0 }',
+    "if ($LASTEXITCODE -and ($Error.Count -eq 0 -or $Error[0].FullyQualifiedErrorId -like 'NativeCommandError*')) { exit $LASTEXITCODE }",
+    'exit 1',
+    '}'
+  ].join('\n')
 }

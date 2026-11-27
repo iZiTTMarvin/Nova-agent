@@ -4,6 +4,7 @@
  * 覆盖：小输出完整收集 / 大输出截断 + 临时文件 / UTF-8 跨 chunk / 行边界
  */
 import { describe, it, expect } from 'vitest'
+import iconv from 'iconv-lite'
 import { OutputAccumulator } from '@runtime/tools/bash/output-accumulator'
 
 describe('OutputAccumulator', () => {
@@ -101,6 +102,43 @@ describe('OutputAccumulator', () => {
       expect(snap.fullOutputPath).toBeTruthy()
       expect(snap.fullOutputPath!.startsWith(dir)).toBe(true)
       expect(existsSync(snap.fullOutputPath!)).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('OutputAccumulator 非 UTF-8 控制台代码页', () => {
+  it('cp936 字节按任意边界切开都解码正确', () => {
+    const buf = iconv.encode('中文输出第一行\n中文输出第二行\n', 'cp936')
+    for (let i = 0; i <= buf.byteLength; i++) {
+      const acc = new OutputAccumulator({ maxBytes: 50_000, encoding: 'cp936' })
+      acc.append(buf.subarray(0, i))
+      acc.append(buf.subarray(i))
+      acc.finish()
+      expect(acc.snapshot().content).toBe('中文输出第一行\n中文输出第二行\n')
+    }
+  })
+
+  it('溢出文件统一落 UTF-8，read 工具不会读到混编字节', async () => {
+    const { mkdtempSync, rmSync, readFileSync } = await import('fs')
+    const { join } = await import('path')
+    const { tmpdir } = await import('os')
+    const dir = mkdtempSync(join(tmpdir(), 'nova-acc-gbk-'))
+    try {
+      const acc = new OutputAccumulator({ maxBytes: 64, targetDir: dir, encoding: 'cp936' })
+      // 跨过溢出阈值后继续喂中文，最后一个字符被切在 chunk 边界上
+      const head = iconv.encode('中'.repeat(60) + '\n', 'cp936')
+      const tail = iconv.encode('尾部中文\n', 'cp936')
+      acc.append(head)
+      acc.append(tail.subarray(0, 3))
+      acc.append(tail.subarray(3))
+      acc.finish()
+      const snap = acc.snapshot()
+      await acc.closeTempFile()
+      expect(snap.fullOutputPath).toBeTruthy()
+      const written = readFileSync(snap.fullOutputPath!, 'utf8')
+      expect(written).toBe('中'.repeat(60) + '\n尾部中文\n')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

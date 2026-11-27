@@ -90,4 +90,25 @@ describe('atomicWriteFileSync', () => {
     expect(fs.readFileSync(target, 'utf8')).toBe('{"v":2}')
     expect(fs.readdirSync(tmpDir).filter(name => name.endsWith('.tmp'))).toEqual([])
   })
+
+  it('重试替换前重新确认写入权限，拒绝后保留外部内容并清理临时文件', async () => {
+    const target = path.join(tmpDir, 'changed.txt')
+    fs.writeFileSync(target, 'original', 'utf8')
+
+    await expect(atomicWriteFile(target, 'replacement', 'utf8', {
+      retryDelaysMs: [5],
+      wait: async () => { await fs.promises.writeFile(target, 'external', 'utf8') },
+      beforeRename: async () => {
+        if (await fs.promises.readFile(target, 'utf8') !== 'original') {
+          throw new Error('write no longer current')
+        }
+      },
+      rename: async () => {
+        throw Object.assign(new Error('EPERM: busy'), { code: 'EPERM' })
+      }
+    })).rejects.toThrow('write no longer current')
+
+    expect(fs.readFileSync(target, 'utf8')).toBe('external')
+    expect(fs.readdirSync(tmpDir)).toEqual(['changed.txt'])
+  })
 })

@@ -12,6 +12,7 @@ import {
   setPersistentShellEnabled
 } from '@runtime/tools/bash'
 import type { BashOperations } from '@runtime/tools/bash/types'
+import * as consoleCodePage from '@runtime/tools/bash/consoleCodePage'
 import { processRegistry } from '@runtime/process'
 import { MAX_ACTIVE_PROCESSES_PER_SESSION } from '@runtime/process'
 import type { RegisterProcessInput } from '@runtime/process'
@@ -134,6 +135,25 @@ describe('bashTool 持久会话（让出边界）', () => {
     vi.restoreAllMocks()
   })
 
+  it('停止发生在码页探测期间时，不启动执行后端', async () => {
+    const { ops, sessions } = createFakeBackend()
+    setBashOperations(ops)
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController()
+      vi.spyOn(consoleCodePage, 'resolveOutputEncoding').mockImplementationOnce(async () => {
+        controller.abort()
+        return 'utf-8'
+      })
+      const result = await bashTool.execute(
+        { command: 'echo hi' },
+        createContext({ abortSignal: controller.signal })
+      )
+      expect(result).toMatchObject({ success: false, error: '命令已被用户取消' })
+    }
+    expect(sessions).toEqual([])
+  })
+
   it.each([0, 1, 'yield'] as const)('写命令 %s 结束调用后归还全仓锁，写集仍可预留', async outcome => {
     const { ops, sessions } = createFakeBackend()
     setBashOperations(ops)
@@ -208,7 +228,7 @@ describe('bashTool 持久会话（让出边界）', () => {
   it('边界竞态：child 已退出但 exec 未 resolve → 不注册，内联返回退出码', async () => {    const { ops, sessions } = createFakeBackend()
     setBashOperations(ops)
     const promise = bashTool.execute({ command: 'race' }, createContext())
-    await vi.waitFor(() => expect(sessions.length).toBe(1))
+    await vi.waitFor(() => expect(sessions.length).toBe(1), { interval: 5 })
 
     // 20ms：先置 child.exitCode（不 resolve exec）；50ms 边界触发时进程已退出
     setTimeout(() => { sessions[0].child.exitCode = 0 }, 20)

@@ -5,7 +5,7 @@ import { getSessionStore } from '../services/SessionStoreHost'
 import { isDevelopmentMode } from '../../shared/session/mode'
 import { getFilesDir, getForwardDir, getManifestPath, readManifest } from '../../runtime/checkpoints/manifest'
 import type { CheckpointManifest } from '../../runtime/checkpoints/types'
-import { decodeFileBuffer, generateUnifiedPatch } from '../../runtime/tools/editDiff'
+import { decodeFileBuffer, generateUnifiedPatch, lineDiff } from '../../runtime/tools/editDiff'
 import {
   LARGE_CHANGE_FILE_THRESHOLD,
   summarizeChangedFilesByDirectory,
@@ -107,7 +107,7 @@ function buildDiff(manifest: CheckpointManifest, checkpointRoot: string): Pick<L
       budget.omittedLineCount += lineCount
       continue
     }
-    const patch = generateUnifiedPatch(filePath, before, after)
+    const patch = generateUnifiedPatch(filePath, lineDiff(before, after))
     if (!patch) continue
     const lines = patch.split('\n')
     const available = Math.min(

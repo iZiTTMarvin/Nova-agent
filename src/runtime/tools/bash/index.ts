@@ -34,6 +34,7 @@ import { OutputSink } from '../OutputSink'
 import { sha256File, buildArtifactRef } from '../../artifacts/artifactRef'
 import { processRegistry, ProcessSessionError } from '../../process'
 import { StreamOutputSanitizer } from './outputSanitizer'
+import { resolveOutputEncoding } from './consoleCodePage'
 import type { BashOperations, BashToolParams } from './types'
 import { resolveToolArg } from '../toolArgResolver'
 import { isDestructiveBashCommand } from './classifyCommand'
@@ -145,6 +146,10 @@ export const bashTool: ToolExecutor = {
 
     const shellConfig = getShellConfig(context.shellPath)
     const env = getShellEnv(context.binDirs ?? [])
+    const outputEncoding = await resolveOutputEncoding(shellConfig.name)
+    if (context.abortSignal?.aborted) {
+      return { success: false, output: '', error: '命令已被用户取消' }
+    }
 
     const destructive = isDestructiveBashCommand(command)
     const lock = destructive ? await acquireWorkspaceWriteLock(context) : undefined
@@ -170,7 +175,7 @@ export const bashTool: ToolExecutor = {
       const targetDir = context.artifactStore && context.sessionId
         ? context.artifactStore.getArtifactsDir(context.sessionId)
         : undefined
-      const accumulator = new OutputAccumulator({ targetDir })
+      const accumulator = new OutputAccumulator({ targetDir, encoding: outputEncoding })
 
       // 终止原因追踪
       let terminationReason: 'timeout' | 'cancelled' | null = null
@@ -247,7 +252,7 @@ export const bashTool: ToolExecutor = {
           } else {
             // 登记为持久会话。先同步切换喂送目标再收尾 accumulator：
             // closeTempFile 的 await 窗口内到达的输出进 backlog，绝不丢弃
-            const sanitizer = new StreamOutputSanitizer()
+            const sanitizer = new StreamOutputSanitizer(outputEncoding)
             let backlog = ''
             let sessionTarget: ReturnType<typeof processRegistry.register> | null = null
             feed = (chunk) => {

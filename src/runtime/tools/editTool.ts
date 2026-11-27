@@ -352,59 +352,6 @@ export function findActualString(fileContent: string, searchString: string): str
   return fileContent.substring(idx, idx + searchString.length)
 }
 
-function applyCurlyDoubleQuotes(text: string): string {
-  let result = ''
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]
-    if (ch !== '"') {
-      result += ch
-      continue
-    }
-    const prev = i > 0 ? text[i - 1] : ''
-    const isClosing = prev && /[\w\p{L}]/u.test(prev)
-    result += isClosing ? '\u201D' : '\u201C'
-  }
-  return result
-}
-
-function applyCurlySingleQuotes(text: string): string {
-  let result = ''
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]
-    if (ch !== "'") {
-      result += ch
-      continue
-    }
-    const prev = i > 0 ? text[i - 1] : ''
-    const next = i + 1 < text.length ? text[i + 1] : ''
-    const prevIsLetter = prev && /[\w\p{L}]/u.test(prev)
-    const nextIsLetter = next && /[\w\p{L}]/u.test(next)
-    if (prevIsLetter && nextIsLetter) {
-      result += "'"
-    } else {
-      const isClosing = prevIsLetter
-      result += isClosing ? '\u2019' : '\u2018'
-    }
-  }
-  return result
-}
-
-export function preserveQuoteStyle(modelOld: string, actualOld: string, modelNew: string): string {
-  if (modelOld === actualOld) return modelNew
-
-  const hasCurlyDouble = /[\u201C\u201D]/.test(actualOld)
-  const hasCurlySingle = /[\u2018\u2019]/.test(actualOld)
-
-  let result = modelNew
-  if (hasCurlyDouble) {
-    result = applyCurlyDoubleQuotes(result)
-  }
-  if (hasCurlySingle) {
-    result = applyCurlySingleQuotes(result)
-  }
-  return result
-}
-
 // ── desanitizeMatch ───────────────────────────────────────────────────────────
 
 const DESANITIZATIONS: Array<[string, string]> = [
@@ -535,7 +482,6 @@ export function resolveEdits(
       const found = findActualString(original, edit.oldText)
       if (found !== null) {
         actualOldText = found
-        actualNewText = preserveQuoteStyle(edit.oldText, found, edit.newText)
         matchedVia = 'quote'
       }
     }
@@ -601,6 +547,19 @@ async function readFileForEdit(ops: EditOperations, path: string): Promise<ReadF
   return { originalBuffer: buf, encoding, bom, lineEnding, normalized }
 }
 
+export function assertUnchangedSinceRead(
+  path: string,
+  previousContent: string,
+  currentContent: string | undefined,
+  action: 'editing' | 'writing',
+): void {
+  if (currentContent !== previousContent) {
+    throw new Error(
+      `${WORKSPACE_CONFLICT_PREFIX}: File "${path}" was modified externally after your last read. Read it again before ${action}.`
+    )
+  }
+}
+
 async function safetyGate(
   path: string,
   rs: ReadState,
@@ -622,16 +581,7 @@ async function safetyGate(
     throw new Error(`File "${path}" no longer exists. Read it again to confirm.`)
   }
 
-  if (stat.mtimeMs > lastRead.timestamp) {
-    if (currentNormalizedContent !== lastRead.content) {
-      // 文件在 read 之后被外部修改：不再以硬错误中断 turn，
-      // 而是抛出带冲突前缀的错误，由 editTool 捕获后转为结构化 WORKSPACE_CONFLICT 结果，
-      // 让 agent 重新读取并重新规划（保持「禁止盲目覆盖」的安全语义）。
-      throw new Error(
-        `${WORKSPACE_CONFLICT_PREFIX}: File "${path}" was modified externally after your last read. Read it again before editing.`
-      )
-    }
-  }
+  assertUnchangedSinceRead(path, lastRead.content, currentNormalizedContent, 'editing')
 
   if (stat.size > MAX_EDIT_FILE_SIZE) {
     throw new Error(
@@ -839,7 +789,7 @@ export const editTool: ToolExecutor = {
 
         const diff = lineDiff(readResult.normalized, newContent)
         const diffStr = renderLineDiff(diff)
-        const patch = generateUnifiedPatch(input.filePath, readResult.normalized, newContent)
+        const patch = generateUnifiedPatch(input.filePath, diff)
         const firstChangedLine = computeFirstChangedLine(readResult.normalized, newContent)
         const snippet = extractSnippet(newContent, resolved)
 

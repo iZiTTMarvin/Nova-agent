@@ -14,9 +14,44 @@
  *
  * 总标记点 = 1(system) + 2(消息) + 1(工具) = 4，刚好在 Anthropic 的 4 断点限制内
  */
+import { stripTerminalErrorNoticeText } from '../../shared/session/terminalErrorBlocks'
 import type { CacheMarker } from './cacheProfile'
 import type { ChatMessage } from './types'
 import { extractTextFromContent } from './types'
+
+function withoutTerminalErrorNotice(content: ChatMessage['content']): ChatMessage['content'] {
+  if (typeof content === 'string') return stripTerminalErrorNoticeText(content)
+  if (!Array.isArray(content)) return content
+  for (let i = content.length - 1; i >= 0; i--) {
+    const block = content[i]
+    if (block.type !== 'text') continue
+    const text = stripTerminalErrorNoticeText(block.text)
+    if (text === block.text) break
+    const result = content.slice()
+    if (text.trim()) result[i] = { ...block, text }
+    else result.splice(i, 1)
+    return result
+  }
+  return content
+}
+
+/** 只在请求序列化时收敛终态提示，保留归档与压缩账本使用的消息坐标。 */
+export function projectTerminalErrorNotices(messages: ChatMessage[]): ChatMessage[] {
+  let latestFound = false
+  let projected: ChatMessage[] | undefined
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.role !== 'assistant') continue
+    const content = withoutTerminalErrorNotice(message.content)
+    if (content === message.content) continue
+    if (latestFound) {
+      projected ??= messages.slice()
+      projected[i] = { ...message, content }
+    }
+    latestFound = true
+  }
+  return projected ?? messages
+}
 
 /**
  * 规整工具调用消息，强制满足 OpenAI 严格协议的配对不变量。

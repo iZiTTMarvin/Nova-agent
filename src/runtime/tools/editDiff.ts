@@ -130,16 +130,34 @@ interface DiffLine {
   line: string
 }
 
-function lcsDiff(a: readonly string[], b: readonly string[]): DiffLine[] {
+// DP 表按行数平方增长，且这一步在写盘之后同步跑在主进程上；
+// 超出规模时中段退化为整块替换，保证耗时与内存有界。
+const MAX_DIFF_MATRIX_CELLS = 4_000_000
+
+function replaceBlock(a: readonly string[], b: readonly string[]): DiffLine[] {
+  const result: DiffLine[] = []
+  for (const line of a) result.push({ op: '-', line })
+  for (const line of b) result.push({ op: '+', line })
+  return result
+}
+
+function diffMiddle(a: readonly string[], b: readonly string[]): DiffLine[] {
   const m = a.length
   const n = b.length
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0))
+  if (m === 0 || n === 0 || (m + 1) * (n + 1) > MAX_DIFF_MATRIX_CELLS) {
+    return replaceBlock(a, b)
+  }
 
+  const width = n + 1
+  const dp = new Int32Array((m + 1) * width)
   for (let i = 1; i <= m; i++) {
+    const row = i * width
+    const prev = row - width
+    const line = a[i - 1]
     for (let j = 1; j <= n; j++) {
-      dp[i][j] = a[i - 1] === b[j - 1]
-        ? dp[i - 1][j - 1] + 1
-        : Math.max(dp[i - 1][j], dp[i][j - 1])
+      dp[row + j] = line === b[j - 1]
+        ? dp[prev + j - 1] + 1
+        : Math.max(dp[prev + j], dp[row + j - 1])
     }
   }
 
@@ -152,7 +170,7 @@ function lcsDiff(a: readonly string[], b: readonly string[]): DiffLine[] {
       result.push({ op: ' ', line: a[i - 1] })
       i--
       j--
-    } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
+    } else if (j > 0 && (i === 0 || dp[i * width + j - 1] >= dp[(i - 1) * width + j])) {
       result.push({ op: '+', line: b[j - 1] })
       j--
     } else {
@@ -162,6 +180,23 @@ function lcsDiff(a: readonly string[], b: readonly string[]): DiffLine[] {
   }
 
   result.reverse()
+  return result
+}
+
+function lcsDiff(a: readonly string[], b: readonly string[]): DiffLine[] {
+  let prefix = 0
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++
+  let endA = a.length
+  let endB = b.length
+  while (endA > prefix && endB > prefix && a[endA - 1] === b[endB - 1]) {
+    endA--
+    endB--
+  }
+
+  const result: DiffLine[] = []
+  for (let i = 0; i < prefix; i++) result.push({ op: ' ', line: a[i] })
+  for (const d of diffMiddle(a.slice(prefix, endA), b.slice(prefix, endB))) result.push(d)
+  for (let i = endA; i < a.length; i++) result.push({ op: ' ', line: a[i] })
   return result
 }
 
@@ -191,10 +226,8 @@ const CONTEXT_LINES = 3
 
 export function generateUnifiedPatch(
   path: string,
-  original: string,
-  newContent: string,
+  diff: readonly DiffLine[],
 ): string {
-  const diff = lcsDiff(original.split('\n'), newContent.split('\n'))
   if (diff.every(d => d.op === ' ')) return ''
 
   const hunks = buildHunks(diff)
@@ -215,7 +248,7 @@ interface Hunk {
   lines: string[]
 }
 
-function buildHunks(diff: DiffLine[]): Hunk[] {
+function buildHunks(diff: readonly DiffLine[]): Hunk[] {
   const changeIndices: number[] = []
   for (let i = 0; i < diff.length; i++) {
     if (diff[i].op !== ' ') changeIndices.push(i)
@@ -233,13 +266,17 @@ function buildHunks(diff: DiffLine[]): Hunk[] {
     }
   }
 
-  return ranges.map(([start, end]) => {
-    let oldLine = 1
-    let newLine = 1
-    for (let k = 0; k < start; k++) {
-      if (diff[k].op === ' ') { oldLine++; newLine++ }
-      else if (diff[k].op === '-') { oldLine++ }
-      else { newLine++ }
+  const hunks: Hunk[] = []
+  let cursor = 0
+  let oldLine = 1
+  let newLine = 1
+
+  for (const [start, end] of ranges) {
+    while (cursor < start) {
+      const op = diff[cursor].op
+      if (op !== '+') oldLine++
+      if (op !== '-') newLine++
+      cursor++
     }
 
     const oldStart = oldLine
@@ -263,8 +300,13 @@ function buildHunks(diff: DiffLine[]): Hunk[] {
       }
     }
 
-    return { oldStart, oldCount, newStart, newCount, lines }
-  })
+    hunks.push({ oldStart, oldCount, newStart, newCount, lines })
+    cursor = end + 1
+    oldLine += oldCount
+    newLine += newCount
+  }
+
+  return hunks
 }
 
 // ── snippet ───────────────────────────────────────────────────────────────────

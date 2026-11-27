@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'fs'
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, utimesSync, chmodSync, statSync } from 'fs'
 import { join } from 'path'
 import { editTool, createReadState } from '../../../../src/runtime/tools/editTool'
 import { writeTool } from '../../../../src/runtime/tools/writeTool'
@@ -231,6 +231,48 @@ describe('写入工具', () => {
       expect(result.success).toBe(false)
       expect(result.error).toMatch(/generation 已失效/)
       expect(readFileSync(join(TMP, 'hello.txt'), 'utf-8')).toBe('hello world\n')
+    })
+
+    it.each(['write', 'edit'] as const)('%s 拒绝覆盖修改时间未变的外部改动', async (tool) => {
+      const ctx = createContext()
+      const target = join(TMP, 'hello.txt')
+      const originalTime = new Date('2025-01-01T00:00:00Z')
+      utimesSync(target, originalTime, originalTime)
+      await readTool.execute({ path: 'hello.txt' }, ctx)
+      writeFileSync(target, 'other world\n')
+      utimesSync(target, originalTime, originalTime)
+
+      const result = tool === 'write'
+        ? await writeTool.execute({ path: 'hello.txt', content: 'model overwrite\n' }, ctx)
+        : await editTool.execute({ path: 'hello.txt', old: 'world', new: 'Nova' }, ctx)
+      expect(result.success).toBe(false)
+      expect(result.error).toContain('WORKSPACE_CONFLICT')
+      expect(readFileSync(target, 'utf-8')).toBe('other world\n')
+    })
+
+    it('read 之后未被改动：正常覆盖', async () => {
+      const ctx = createContext()
+      await readTool.execute({ path: 'hello.txt' }, ctx)
+      const result = await writeTool.execute({ path: 'hello.txt', content: 'model rewrite\n' }, ctx)
+      expect(result.success).toBe(true)
+      expect(readFileSync(join(TMP, 'hello.txt'), 'utf-8')).toBe('model rewrite\n')
+    })
+
+    it('write 之后再次 write 不误报冲突（readState 已回种）', async () => {
+      const ctx = createContext()
+      await writeTool.execute({ path: 'hello.txt', content: 'first\n' }, ctx)
+      const second = await writeTool.execute({ path: 'hello.txt', content: 'second\n' }, ctx)
+      expect(second.success).toBe(true)
+      expect(readFileSync(join(TMP, 'hello.txt'), 'utf-8')).toBe('second\n')
+    })
+
+    it.skipIf(process.platform === 'win32')('原子覆盖保留原文件权限位', async () => {
+      const target = join(TMP, 'script.sh')
+      writeFileSync(target, '#!/bin/sh\necho old\n')
+      chmodSync(target, 0o755)
+      const result = await writeTool.execute({ path: 'script.sh', content: '#!/bin/sh\necho new\n' }, createContext())
+      expect(result.success).toBe(true)
+      expect(statSync(target).mode & 0o777).toBe(0o755)
     })
   })
 })

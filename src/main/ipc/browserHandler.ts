@@ -111,7 +111,7 @@ export function registerBrowserHandler(deps: BrowserHandlerDeps): void {
     if (!parsed.ok) return invalidBrowserRequest(parsed.detail)
     const host = deps.getHost?.() ?? null
     if (!host) return HOST_UNAVAILABLE
-    return host.attachUserGuest(parsed.value.browserId, parsed.value.webContentsId)
+    return host.attach(parsed.value)
   })
 
   handle(BROWSER_OBSERVE, async (_event, raw: unknown) => {

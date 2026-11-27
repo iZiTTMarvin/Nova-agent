@@ -207,7 +207,7 @@ describe('editTool 集成测试', () => {
     expect(readFileSync(join(TMP, 'json.ts'), 'utf-8')).toContain('baz bar')
   })
 
-  it('弯引号容错匹配', async () => {
+  it('弯引号容错只用于定位，newText 逐字写入', async () => {
     writeFileSync(join(TMP, 'quote.ts'), 'const s = \u201Chello\u201D\n')
     await readTool.execute({ path: 'quote.ts' }, createContext())
 
@@ -220,7 +220,7 @@ describe('editTool 集成测试', () => {
     )
     expect(result.success).toBe(true)
     const content = readFileSync(join(TMP, 'quote.ts'), 'utf-8')
-    expect(content).toContain('\u201Cworld\u201D')
+    expect(content).toBe('const s = "world"\n')
   })
 
   it('所有 oldText 匹配原始文件（非增量）', async () => {
