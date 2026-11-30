@@ -222,7 +222,11 @@ describe('Sidebar 子代理会话退出列表', () => {
     const rows = Array.from(renderer.container.querySelectorAll('.sidebar-session-row'))
     const rowOf = (title: string) => rows.find((row) => row.textContent?.includes(title))
     const grid = rowOf('Parent task')?.querySelector('.sidebar-session-row__running-gutter .sidebar-running-grid')
-    expect(grid?.querySelectorAll('.sidebar-running-grid__cell')).toHaveLength(9)
+    const cells = Array.from(grid?.querySelectorAll<HTMLElement>('.sidebar-running-grid__cell') ?? [])
+    expect(cells).toHaveLength(25)
+    // 5×5 方螺旋每格拥有唯一负延迟，保证挂载即处于运行态且沿 25 步螺旋推进
+    const delays = new Set(cells.map((cell) => cell.style.animationDelay))
+    expect(delays.size).toBe(25)
     expect(rowOf('Idle task')?.querySelector('.sidebar-running-grid')).toBeNull()
     expect(rowOf('Focused task')?.querySelector('.sidebar-running-grid')).toBeNull()
     expect(renderer.container.querySelector('.sidebar-status-dot')).toBeNull()

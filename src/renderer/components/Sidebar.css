@@ -702,23 +702,25 @@
 }
 
 /*
- * 运行中像素格：嵌套会话行没有前导图标，格子落在缩进槽里，与上方项目文件夹图标左对齐；
- * 置顶行直接占用图标位。减弱动效时冻结在暗态。
+ * 运行中 5×5 顺时针方螺旋：与原有 15px 槽位同尺寸，与上方项目文件夹图标左对齐；
+ * 置顶行直接占用图标位。减弱动效时冻结在柔紫暗态。
  */
 .sidebar-running-grid {
+  --sidebar-spiral-idle: light-dark(rgba(124, 58, 237, 0.16), rgba(167, 139, 250, 0.18));
+  --sidebar-spiral-tail: light-dark(#7c3aed, #a78bfa);
+  --sidebar-spiral-head: light-dark(#5b21b6, #f5f0ff);
   display: grid;
-  grid-template-columns: repeat(3, 4px);
-  gap: 1.5px;
+  grid-template-columns: repeat(5, 2.2px);
+  gap: 1px;
   flex-shrink: 0;
 }
 
 .sidebar-running-grid__cell {
-  width: 4px;
-  height: 4px;
-  border-radius: 1px;
-  background-color: var(--text-primary);
-  opacity: 0.18;
-  animation: sidebar-running-cell 650ms ease-in-out infinite;
+  width: 2.2px;
+  height: 2.2px;
+  border-radius: 50%;
+  background-color: var(--sidebar-spiral-idle);
+  animation: sidebar-running-cell 1750ms linear infinite;
 }
 
 .sidebar-session-row__running-gutter {
@@ -733,14 +735,26 @@
 
 @keyframes sidebar-running-cell {
   0%,
-  100% {
-    opacity: 0.18;
-  }
-  25% {
+  7% {
+    background-color: var(--sidebar-spiral-head);
     opacity: 1;
+    transform: scale(1.12);
   }
-  60% {
-    opacity: 0.18;
+  16% {
+    background-color: var(--sidebar-spiral-tail);
+    opacity: 0.92;
+    transform: scale(1.02);
+  }
+  34% {
+    background-color: var(--sidebar-spiral-tail);
+    opacity: 0.34;
+    transform: scale(1);
+  }
+  42%,
+  100% {
+    background-color: var(--sidebar-spiral-idle);
+    opacity: 1;
+    transform: scale(1);
   }
 }
 

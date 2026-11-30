@@ -205,12 +205,36 @@ function SidebarStatusDot({
   )
 }
 
-/** 会话运行中的 3×3 像素格：波前由左上向右下推进，延迟取自格子的 (列 + 与中行的距离) */
-const RUNNING_GRID_DELAYS_MS = Array.from({ length: 9 }, (_, index) => {
-  const row = Math.floor(index / 3)
-  const col = index % 3
-  return (col + Math.abs(row - 1)) * 90
-})
+/** 会话运行中的 5×5 顺时针内旋方螺旋：每格按螺旋步序错开负延迟，零 JS 循环即可无缝起跑 */
+const RUNNING_SPIRAL_SIZE = 5
+const RUNNING_SPIRAL_STEP_MS = 70
+const RUNNING_SPIRAL_CYCLE_MS = RUNNING_SPIRAL_SIZE * RUNNING_SPIRAL_SIZE * RUNNING_SPIRAL_STEP_MS
+
+const RUNNING_GRID_DELAYS_MS: readonly number[] = (() => {
+  const stepByCell = new Array<number>(RUNNING_SPIRAL_SIZE * RUNNING_SPIRAL_SIZE).fill(0)
+  let top = 0
+  let bottom = RUNNING_SPIRAL_SIZE - 1
+  let left = 0
+  let right = RUNNING_SPIRAL_SIZE - 1
+  let step = 0
+
+  while (top <= bottom && left <= right) {
+    for (let x = left; x <= right; x += 1) stepByCell[top * RUNNING_SPIRAL_SIZE + x] = step++
+    top += 1
+    for (let y = top; y <= bottom; y += 1) stepByCell[y * RUNNING_SPIRAL_SIZE + right] = step++
+    right -= 1
+    if (top <= bottom) {
+      for (let x = right; x >= left; x -= 1) stepByCell[bottom * RUNNING_SPIRAL_SIZE + x] = step++
+      bottom -= 1
+    }
+    if (left <= right) {
+      for (let y = bottom; y >= top; y -= 1) stepByCell[y * RUNNING_SPIRAL_SIZE + left] = step++
+      left += 1
+    }
+  }
+
+  return stepByCell.map((spiralStep) => -(RUNNING_SPIRAL_CYCLE_MS - spiralStep * RUNNING_SPIRAL_STEP_MS))
+})()
 
 function SidebarRunningGrid() {
   return (
