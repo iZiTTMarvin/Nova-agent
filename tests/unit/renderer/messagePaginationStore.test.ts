@@ -168,22 +168,37 @@ describe('useChatStore 消息分页', () => {
     expect(state.suspendHeadTrim).toBe(false)
   })
 
-  it('当前会话补载失败时结束 loading', async () => {
+  it('当前会话补载失败时结束 loading 并保留原因，重试成功后清除', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     useChatStore.setState({
       currentSessionId: 'sess_1',
+      messages: [
+        { id: 'msg_20', sessionId: 'sess_1', role: 'user', content: 'b', timestamp: 2, _revision: 0 }
+      ],
+      messageIndexById: { msg_20: 0 },
       hasMoreMessagesAbove: true,
-      oldestLoadedMessageId: 'msg_1'
+      oldestLoadedMessageId: 'msg_20'
     })
     mockInvoke.mockRejectedValue(new Error('page unavailable'))
 
     try {
+      await useChatStore.getState().loadOlderMessages()
+      // 已加载的消息保持可用，失败原因就地可见
+      expect(useChatStore.getState().messages.map(m => m.id)).toEqual(['msg_20'])
+      expect(useChatStore.getState().olderMessagesError).toBe('page unavailable')
+
+      mockInvoke.mockResolvedValue({
+        messages: [{ id: 'msg_18', sessionId: 'sess_1', role: 'user', content: 'a1', timestamp: 0 }],
+        hasMore: false
+      })
       await useChatStore.getState().loadOlderMessages()
     } finally {
       consoleError.mockRestore()
     }
 
     expect(useChatStore.getState().isLoadingOlderMessages).toBe(false)
+    expect(useChatStore.getState().olderMessagesError).toBeNull()
+    expect(useChatStore.getState().messages.map(m => m.id)).toEqual(['msg_18', 'msg_20'])
   })
 
   it('切换后的迟到错误不能清掉新会话的 loading', async () => {

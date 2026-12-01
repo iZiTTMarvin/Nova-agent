@@ -17,6 +17,17 @@
   background-color: var(--surface-sidebar);
 }
 
+.app-init-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 8px 16px;
+  font-size: 0.8125rem;
+  color: var(--color-error);
+  background: var(--surface-danger);
+}
+
 .app-workspace__body {
   --chat-panel-min-width: 248px;
   /* 高亮只亮卡片左缘这一段；与卡片圆角同裁切 */

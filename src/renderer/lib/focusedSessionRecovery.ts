@@ -1,6 +1,6 @@
 import type { RunSnapshot } from '../../shared/run/types'
+import { decodeDisplayToolBlock } from '../../shared/run/rendererProjection'
 import { decodeRuntimeInputBlock, type MessageBlock } from '../../shared/session/types'
-import { sanitizeToolInput, sanitizeToolOutput } from '../../shared/tool-input-sanitizer'
 import type { ExtendedMessage } from '../stores/types'
 
 export function createAssistantMessage(
@@ -26,7 +26,9 @@ function parseTurnDraftBlock(input: unknown): MessageBlock | null {
   if (!input || typeof input !== 'object') return null
   const value = input as Record<string, unknown>
   if (value.type === 'text' && typeof value.content === 'string') {
-    return { type: 'text', content: value.content }
+    return { type: 'text', content: value.content,
+      ...(typeof value.responseStep === 'number' && Number.isSafeInteger(value.responseStep)
+        ? { responseStep: value.responseStep } : {}) }
   }
   if (value.type === 'thinking' && typeof value.content === 'string') {
     return {
@@ -38,23 +40,7 @@ function parseTurnDraftBlock(input: unknown): MessageBlock | null {
         : {})
     }
   }
-  if (
-    value.type === 'tool' &&
-    typeof value.toolCallId === 'string' &&
-    typeof value.toolName === 'string' &&
-    !!value.arguments &&
-    typeof value.arguments === 'object' &&
-    (value.status === 'running' || value.status === 'success' || value.status === 'error')
-  ) {
-    return {
-      type: 'tool',
-      toolCallId: value.toolCallId,
-      toolName: value.toolName,
-      arguments: value.arguments as Record<string, unknown>,
-      status: value.status,
-      ...(typeof value.result === 'string' ? { result: value.result } : {})
-    }
-  }
+  if (value.type === 'tool') return decodeDisplayToolBlock(value)
   if (
     value.type === 'runtime_input'
   ) {
@@ -122,39 +108,22 @@ export function restoreTurnDraftMessage(
       return {
         id: block.toolCallId,
         name: block.toolName,
-        arguments: sanitizeToolInput(block.toolName, block.arguments),
+        arguments: block.arguments,
         status: isError
           ? 'error' as const
           : block.status === 'running'
             ? 'running' as const
             : 'success' as const,
-        ...(block.result !== undefined
-          ? { result: sanitizeToolOutput(block.toolName, block.result, isError) }
-          : {})
+        ...(block.result !== undefined ? { result: block.result } : {})
       }
     })
-
-  const restoredBlocks = blocks.map(block => {
-    if (block.type !== 'tool') return block
-    const isError =
-      block.status === 'error' ||
-      block.result?.startsWith('工具执行失败') ||
-      block.result?.startsWith('权限拒绝:')
-    return {
-      ...block,
-      arguments: sanitizeToolInput(block.toolName, block.arguments),
-      ...(block.result !== undefined
-        ? { result: sanitizeToolOutput(block.toolName, block.result, isError) }
-        : {})
-    }
-  })
 
   return {
     ...message,
     content,
     thinking,
     toolCalls,
-    blocks: restoredBlocks
+    blocks
   }
 }
 

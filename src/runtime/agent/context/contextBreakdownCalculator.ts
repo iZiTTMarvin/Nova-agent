@@ -12,7 +12,7 @@ import { estimateTokens, estimateChatMessageTokens } from '../tokenEstimator'
 import { SystemPromptBuilder } from '../promptBuilder/SystemPromptBuilder'
 import { getStableSystemPrompt, normalizeFrozenSystemPrompt } from '../promptBuilder/modePrompt'
 import { buildSkillContext } from '../promptBuilder/buildSkillContext'
-import { discoverProjectRules } from './projectRulesDiscovery'
+import { resolveSessionRuleText } from './projectRulesDiscovery'
 import { renderBaseRules, renderMinimalEngineeringPolicy } from '../promptRenderer'
 import { buildConversationContext } from '../../sessions'
 import type { SessionData } from '../../sessions'
@@ -20,17 +20,6 @@ import type { SkillManifest } from '../../skills/types'
 import type { ChatMessage } from '../../model/types'
 import type { ContextBreakdown } from '../../../shared/agent/contextBreakdown'
 import { getSessionMemorySnapshotText } from '../../sessions/memorySnapshot'
-
-/** 从冻结 system prompt 中提取 SystemPromptBuilder 某层正文 */
-function extractPromptLayer(frozenPrompt: string, layerTitle: string): string {
-  const marker = `=== ${layerTitle} ===`
-  const idx = frozenPrompt.indexOf(marker)
-  if (idx === -1) return ''
-  const start = idx + marker.length
-  let end = frozenPrompt.indexOf('\n=== ', start)
-  if (end === -1) end = frozenPrompt.length
-  return frozenPrompt.slice(start, end).replace(/^\n/, '').trimEnd()
-}
 
 export interface BreakdownInputs {
   /** 当前会话数据（历史消息、模式、工作区） */
@@ -65,13 +54,13 @@ export function calculateContextBreakdown(inputs: BreakdownInputs): BreakdownRes
 
   const fullSystemPrompt = normalizeFrozenSystemPrompt(session.frozenSystemPrompt)
   const skillsTokens = skills === undefined
-    ? estimateTokens(extractPromptLayer(fullSystemPrompt, 'Skills'))
+    ? estimateTokens(SystemPromptBuilder.readLayer(fullSystemPrompt, 'skillContext'))
     : typeof skills === 'number'
     ? Math.max(0, skills)
     : estimateTokens(buildSkillContext(skills))
 
   // tools 桶从 frozen prompt 的 Available Tools 层提取，避免与 JSON schema 重复计算
-  const toolSummaryText = extractPromptLayer(fullSystemPrompt, 'Available Tools')
+  const toolSummaryText = SystemPromptBuilder.readLayer(fullSystemPrompt, 'toolSummary')
   const toolsTokens = toolSummaryText
     ? estimateTokens(toolSummaryText)
     : toolDefinitions.length > 0
@@ -131,7 +120,7 @@ export function buildFrozenSystemPromptForSession(
   return SystemPromptBuilder.build({
     agentRole: getStableSystemPrompt(),
     baseRules: renderBaseRules(),
-    projectRules: discoverProjectRules(session.workspaceRoot)?.text ?? '',
+    projectRules: resolveSessionRuleText(session.workspaceRoot, session.frozenSystemPrompt),
     skillContext,
     modeInstruction: '',
     taskPolicy: renderMinimalEngineeringPolicy(),

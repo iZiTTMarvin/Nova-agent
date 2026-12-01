@@ -31,6 +31,7 @@ const repoRoot = path.resolve(__dirname, '../../..')
 interface LaunchOptions {
   executablePath?: string
   skipWorkspaceSetup?: boolean
+  expectSessionLoadError?: boolean
   skipViewportResize?: boolean
   codeIndexEnabled?: boolean
   codeFileCount?: number
@@ -241,7 +242,11 @@ export async function launchNova(
 
   const getWorkspace = () => invoke(WORKSPACE_GET)
   const workspace = await getWorkspace()
-  await expect(page.getByLabel(workspace.currentMode === 'learn' ? '学习提问' : '消息输入')).toBeVisible()
+  if (options.expectSessionLoadError) {
+    await expect(page.getByText('无法读取这个会话', { exact: true })).toBeVisible()
+  } else {
+    await expect(page.getByLabel(workspace.currentMode === 'learn' ? '学习提问' : '消息输入')).toBeVisible()
+  }
 
   const getRunSnapshot = async (sessionId?: string): Promise<RunSnapshot | null> => {
     const workspace = sessionId ? null : await getWorkspace()

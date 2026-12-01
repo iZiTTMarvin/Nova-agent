@@ -305,6 +305,34 @@ html[data-pane-dragging='true'] .chat-workspace :is(
   letter-spacing: 0.02em;
 }
 
+/* ── 会话历史读取失败 ───────────────────────────────── */
+.chat-session-error {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+}
+
+.chat-session-error__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.chat-session-error__reason {
+  margin: 0 0 4px;
+  max-width: 46ch;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-error);
+}
+
 /* 消息行对齐/头像 slot 由 Astryx ChatMessage 拥有；用户气泡几何
    （radius/padding/max-width/背景/边框）由 ChatMessageBubble + theme components hook 拥有。
    .chat-msg 只保留 Nova body 区域的定位上下文。 */

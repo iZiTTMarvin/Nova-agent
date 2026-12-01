@@ -534,6 +534,15 @@
   background-color: var(--sidebar-row-hover);
 }
 
+/* 读不出来的会话：淡显但仍可从菜单删除 */
+.sidebar-session-row--unreadable :is(button, a).astryx-side-nav-item {
+  color: var(--text-muted) !important;
+}
+
+.sidebar-session-row--unreadable .sidebar-session-row__meta {
+  opacity: 0.6;
+}
+
 /* 置顶会话/项目拖拽重排幽灵态与 2px 品牌色落点指示线 */
 .sidebar-row--dragging {
   opacity: 0.45;

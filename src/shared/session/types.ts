@@ -298,6 +298,8 @@ interface SessionBase {
   pinned?: boolean
   memoryOptOut?: boolean
   memorySnapshot?: import('../memory/types').MemorySnapshotSummary
+  /** 存在即表示这条会话读不出来，只能查看原因或删除，不能打开 */
+  loadError?: import('./loadError').SessionLoadErrorCategory
 }
 
 /** 普通会话摘要不携带 child lineage。 */

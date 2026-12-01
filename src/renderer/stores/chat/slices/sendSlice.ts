@@ -1,9 +1,22 @@
 import { selectSessionIsRunning, useRunStore } from '../../useRunStore'
 import type { MessageBlock } from '../../../../shared/session/types'
+import { assertSessionDetail } from '../../../../shared/session/loadError'
 import type { ExtendedMessage } from '../types'
 import { commitMessageList } from '../internal'
 import { slashRejectionText } from '../../../../shared/commands/slashRejection'
-import type { ChatSliceCreator, SendSliceState } from '../types'
+import type { IpcCommands } from '../../../../shared/ipc/types'
+import type { ChatSliceCreator, ChatState, SendMessageResult, SendSliceState } from '../types'
+
+function getSendBlockReason(state: ChatState): string | null {
+  if (state.sessionHydration.sessionId === state.currentSessionId && state.sessionHydration.status === 'error') {
+    return '请先重新读取当前会话'
+  }
+  if (state.branchForkInProgress) return '正在切换对话分支，请稍后再试'
+  if (state.sendInFlight || selectSessionIsRunning(useRunStore.getState(), state.currentSessionId)) {
+    return '会话正在运行，请稍后再试'
+  }
+  return null
+}
 
 export function initialSendState(): Pick<SendSliceState, 'sendInFlight' | 'sendRequestId'> {
   return { sendInFlight: false, sendRequestId: null }
@@ -19,18 +32,18 @@ export function resetSendOnSessionSwitch(): Pick<SendSliceState, 'sendInFlight' 
 export const createSendSlice: ChatSliceCreator<SendSliceState> = (set, get) => ({
   ...initialSendState(),
 
-  sendMessage: async (content, images, options): Promise<boolean> => {
-    const { currentSessionId, sendInFlight, branchForkInProgress } = get()
-    if (selectSessionIsRunning(useRunStore.getState(), currentSessionId) || sendInFlight) return false
-    if (branchForkInProgress) return false
+  sendMessage: async (content, images, options): Promise<SendMessageResult> => {
+    const { currentSessionId } = get()
+    const blocked = getSendBlockReason(get())
+    if (blocked) return { status: 'rejected', reason: blocked }
 
     // project 路径统一从 workspace store 读取（单一事实源）
     const { useWorkspaceStore } = await import('../../useWorkspaceStore')
     const currentProject = useWorkspaceStore.getState().currentProjectPath
-    if (!currentProject) return false
+    if (!currentProject) return { status: 'rejected', reason: '请先选择工作区' }
     const latest = get()
-    if (latest.currentSessionId !== currentSessionId || selectSessionIsRunning(useRunStore.getState(), currentSessionId) || latest.sendInFlight) return false
-    if (latest.branchForkInProgress) return false
+    const reason = latest.currentSessionId !== currentSessionId ? '会话已切换' : getSendBlockReason(latest)
+    if (reason) return { status: 'rejected', reason }
 
     const activeSessionId = currentSessionId || 'session_default'
     const requestId = crypto.randomUUID()
@@ -77,77 +90,69 @@ export const createSendSlice: ChatSliceCreator<SendSliceState> = (set, get) => (
     })
 
     options?.onAccepted?.()
+    const removeOptimisticMessage = (clearAgent: boolean) => set(state => ({
+      ...commitMessageList(state, {
+        nextMessages: state.messages.filter(message => message.id !== userMsg.id),
+        skipWindowTrim: true
+      }),
+      sendInFlight: false,
+      ...(clearAgent ? { activeAgentSessionId: null } : {})
+    }))
+    const reject = async (reason: string): Promise<SendMessageResult> => {
+      if (isCurrentRequest()) {
+        removeOptimisticMessage(true)
+        options?.onRejected?.(content)
+        await get().handleError('msg_err_' + Date.now(), reason, { skipReconcile: true })
+      }
+      return { status: 'rejected', reason }
+    }
+    const submit = () => window.api.invoke('send-message', {
+      sessionId: activeSessionId,
+      content,
+      userMessageId: userMsg.id,
+      ...(options?.mode ? { mode: options.mode } : {}),
+      images: images?.map(img => ({
+        fileName: img.fileName,
+        data: img.dataUrl,
+        mimeType: img.mimeType
+      }))
+    })
     try {
-      // 2. 异步发起 IPC：普通消息进入 Agent 循环，本地命令由主进程直接完成
-      const result = await window.api.invoke('send-message', {
-        sessionId: activeSessionId,
-        content,
-        userMessageId: userMsg.id,
-        ...(options?.mode ? { mode: options.mode } : {}),
-        images: images?.map(img => ({
-          fileName: img.fileName,
-          data: img.dataUrl,
-          mimeType: img.mimeType
-        }))
-      })
-      if (!isCurrentRequest()) return true
-      if (result.accepted && result.queued) {
-        set(state => ({
-          ...commitMessageList(state, {
-            nextMessages: state.messages.filter(message => message.id !== userMsg.id),
-            skipWindowTrim: true
-          }),
-          sendInFlight: false
-        }))
-        return true
+      let result: IpcCommands['send-message']['result']
+      try {
+        result = await submit()
+      } catch (error) {
+        if (!isCurrentRequest()) return { status: 'unknown' }
+        const reason = error instanceof Error ? error.message : String(error)
+        const selected = get().sessions.find(session => session.id === activeSessionId)
+        if (selected?.kind === 'primary' && selected.isDraft) {
+          try {
+            const detail = assertSessionDetail(await window.api.invoke('load-session', { sessionId: activeSessionId }))
+            // 主进程仍持有草稿时，首条消息未落盘。
+            if (detail.kind === 'primary' && detail.isDraft) return await reject(reason)
+          } catch (reloadError) {
+            console.error('[sendMessage] 首发提交状态读取失败:', reloadError)
+          }
+        }
+        if (isCurrentRequest()) {
+          set({ sendInFlight: false, activeAgentSessionId: null })
+          await get().handleError('msg_err_' + Date.now(), reason)
+        }
+        return { status: 'unknown' }
       }
       if (!result.accepted) {
-        set(state => ({
-          ...commitMessageList(state, {
-            nextMessages: state.messages.filter(message => message.id !== userMsg.id),
-            skipWindowTrim: true
-          }),
-          sendInFlight: false,
-          activeAgentSessionId: null
-        }))
-        options?.onRejected?.(content)
-        await get().handleError('msg_err_' + Date.now(),
-          'queueError' in result ? result.queueError : slashRejectionText(result.rejection), { skipReconcile: true })
-        return true
+        return await reject('queueError' in result ? result.queueError : slashRejectionText(result.rejection))
       }
-      if (result.completion) {
-        // 本地命令已完成，持久化消息由 messagesRevision 广播刷新，不等待 Agent 轮次。
-        set({ sendInFlight: false, activeAgentSessionId: null })
-        return true
+      if (result.queued) {
+        if (isCurrentRequest()) removeOptimisticMessage(false)
+        return { status: 'queued' }
       }
-      // IPC 在轮次结束或入队后才返回 accepted，发送锁不能再依赖快照到达。
-      if (isCurrentRequest()) set({ sendInFlight: false })
-    } catch (err) {
-      if (!isCurrentRequest()) return true
-      const selected = get().sessions.find(session => session.id === activeSessionId)
-      if (selected?.kind === 'primary' && selected.isDraft) {
-        try {
-          const detail = await window.api.invoke('load-session', { sessionId: activeSessionId })
-          if (!isCurrentRequest()) return true
-          // 仍是草稿证明首发未提交；结果未知或已持久化时不能恢复成待重发输入。
-          if (detail.kind === 'primary' && detail.isDraft) {
-            set(state => ({
-              ...commitMessageList(state, { nextMessages: state.messages.filter(message => message.id !== userMsg.id), skipWindowTrim: true }),
-              sendInFlight: false, activeAgentSessionId: null
-            }))
-            options?.onRejected?.(content)
-            await get().handleError('msg_err_' + Date.now(), (err as Error).message, { skipReconcile: true })
-            return true
-          }
-        } catch (reloadError) {
-          console.error('[sendMessage] 首发提交状态读取失败:', reloadError)
-        }
+      if (isCurrentRequest()) {
+        set({ sendInFlight: false, ...(result.completion ? { activeAgentSessionId: null } : {}) })
       }
-      set({ sendInFlight: false, activeAgentSessionId: null })
-      await get().handleError('msg_err_' + Date.now(), (err as Error).message)
+      return { status: 'sent' }
     } finally {
       if (isCurrentRequest()) set({ sendRequestId: null })
     }
-    return true
   }
 })

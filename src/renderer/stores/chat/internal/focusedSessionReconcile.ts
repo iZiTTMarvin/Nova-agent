@@ -1,4 +1,5 @@
 import type { Session, SessionDetail } from '../../../../shared/session/types'
+import { assertSessionDetail } from '../../../../shared/session/loadError'
 import { mergeFocusedSessionMessages } from '../../../lib/focusedSessionRecovery'
 import { foldLiveTurnIntoMessages } from './liveTurn'
 import { commitMessageList } from './commitMessages'
@@ -39,7 +40,7 @@ function upsertSessionSummary(sessions: Session[], detail: SessionDetail): Sessi
 export async function reconcileFocusedSession(api: ChatStoreApi, sessionId: string): Promise<void> {
   const epoch = getHydrationEpoch()
   const messageIdsAtRequest = new Set(api.getState().messages.map(message => message.id))
-  const detail: SessionDetail = await window.api.invoke('load-session', { sessionId })
+  const detail: SessionDetail = assertSessionDetail(await window.api.invoke('load-session', { sessionId }))
   if (api.getState().currentSessionId !== sessionId || !isHydrationEpochCurrent(epoch)) return
 
   const restored = restoreSessionMessages(detail.messages)

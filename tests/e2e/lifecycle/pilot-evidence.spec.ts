@@ -2,7 +2,7 @@ import { rmSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
-import { expect, test } from '../fixtures/nova'
+import { expect, launchNova, test, type NovaHarness } from '../fixtures/nova'
 import { BROWSER_OPEN, WORKSPACE_SET_PERMISSION_MODE } from '../../../src/shared/ipc/channels'
 
 function toolText(body: unknown): string {
@@ -93,5 +93,60 @@ test('证据卡展示真实截图与日志，刷新恢复，切会话不串，�
   } finally {
     nova.provider.setTurnFactory(null)
     await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})
+
+test('运行中的证据卡经过切会话、连续刷新和进程重启仍可打开原日志', async ({}, testInfo) => {
+  test.setTimeout(120_000)
+  const nova = await launchNova(testInfo)
+  let restarted: NovaHarness | undefined
+  try {
+    const sessionId = (await nova.getWorkspace()).currentSessionId!
+    await nova.invoke(WORKSPACE_SET_PERMISSION_MODE, { sessionId, permissionMode: 'full_access' })
+    let step = 0
+    nova.provider.setTurnFactory(record => {
+      switch (step++) {
+        case 0:
+          return { kind: 'tool', name: 'bash', arguments: {
+            command: `node -e "process.stdout.write('LIVE_EVIDENCE_LOG'.repeat(6000))"`
+          }, callId: 'live-evidence-source' }
+        case 1:
+          return { kind: 'tool', name: 'present_evidence', arguments: { items: [{
+            kind: 'artifact',
+            artifactId: /artifact:\/\/([a-z0-9-]+)/.exec(toolText(record.body))?.[1] ?? '',
+            description: '运行过程的日志'
+          }] }, callId: 'live-evidence-card' }
+        default:
+          return { kind: 'hold', id: 'live-evidence-tail', text: 'NOVA_EVIDENCE_TAIL' }
+      }
+    })
+    const openEvidence = async (harness: NovaHarness) => {
+      const card = harness.page.getByTestId('evidence-card')
+      await expect(card).toContainText('运行过程的日志')
+      await card.getByRole('button', { name: '查看日志' }).click()
+      await expect(card.locator('pre')).toContainText('LIVE_EVIDENCE_LOG')
+    }
+
+    await nova.sendPrompt('生成证据后保持运行')
+    await nova.provider.waitForRequestCount(3)
+    await nova.createSession()
+    await expect(nova.page.getByTestId('evidence-card')).toHaveCount(0)
+    await nova.selectSession(sessionId)
+    await openEvidence(nova)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await nova.page.reload()
+      await openEvidence(nova)
+      expect((await nova.getRunSnapshot(sessionId))?.status).toBe('running')
+    }
+
+    await nova.app.close()
+    nova.provider.setTurnFactory(null)
+    restarted = await launchNova(testInfo, { skipWorkspaceSetup: true }, nova)
+    await restarted.selectSession(sessionId)
+    await openEvidence(restarted)
+    expect(restarted.pageErrors).toEqual([])
+  } finally {
+    nova.provider.setTurnFactory(null)
+    await (restarted ?? nova).cleanup()
   }
 })

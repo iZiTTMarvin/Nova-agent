@@ -353,4 +353,89 @@ describe('chat workspace sync reset ownership', () => {
     // 加载态由 workspace store 收敛，不允许卡在「正在加载会话」旋标
     expect(useWorkspaceStore.getState().isSessionLoading).toBe(false)
   })
+
+  describe('会话历史读取状态', () => {
+    const sessionSummary = (id: string) => ({ id, workspaceRoot: 'w', mode: 'default', createdAt: 1, updatedAt: 1, messageCount: 0 })
+    const sessionDetail = (id: string) => ({ ...sessionSummary(id), permissionMode: 'request_approval', kind: 'primary', messages: [] })
+    const loadFailure = { loadError: { category: 'corrupt-messages', message: 'raw reason' } }
+
+    function mockLoadSession(load: (sessionId: string) => unknown): void {
+      vi.mocked(window.api.invoke).mockImplementation((channel: string, params: unknown) => {
+        const p = params as { sessionId?: string } | undefined
+        if (channel === 'load-session') return load(p?.sessionId ?? '')
+        if (channel === 'run:get-snapshot') return Promise.resolve({ snapshot: null, waitingSessions: [] })
+        return Promise.resolve(undefined)
+      })
+    }
+
+    it('读不出会话时记为当前会话的 error；重试只读取当前会话并恢复 ready', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      let broken = true
+      mockLoadSession(
+        sessionId => Promise.resolve(broken
+          ? loadFailure
+          : { ...sessionDetail(sessionId), messages: [{ id: 'm1', sessionId, role: 'user', content: 'hello', timestamp: 1 }] })
+      )
+      useChatStore.setState({ currentSessionId: 'session-a', lastMessagesRevision: 0 })
+      useChatStore.getState().syncFromWorkspace({ currentSessionId: 'session-a', availableSessions: [], messagesRevision: 1 })
+      await vi.waitFor(() => {
+        expect(useChatStore.getState().sessionHydration).toEqual({
+          sessionId: 'session-a', status: 'error', error: '会话记录的消息文件已损坏'
+        })
+      })
+      // 读取失败不伪装成空会话
+      expect(useChatStore.getState().messages).toEqual([])
+
+      await useChatStore.getState().retrySessionHydration()
+      expect(useChatStore.getState().sessionHydration.status).toBe('error')
+      broken = false
+      await useChatStore.getState().retrySessionHydration()
+      await vi.waitFor(() => {
+        expect(useChatStore.getState().sessionHydration).toEqual({ sessionId: 'session-a', status: 'ready', error: null })
+      })
+      expect(useChatStore.getState().messages.map(message => message.id)).toEqual(['m1'])
+    })
+
+    it('失败后切到其他会话再切回：状态跟随当前会话，切回时重新读取', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      let broken = true
+      mockLoadSession(sessionId => Promise.resolve(broken ? loadFailure : sessionDetail(sessionId)))
+      useChatStore.setState({ currentSessionId: 'session-a', lastMessagesRevision: 0 })
+
+      useChatStore.getState().syncFromWorkspace({ currentSessionId: 'session-a', availableSessions: [], messagesRevision: 1 })
+      await vi.waitFor(() => {
+        expect(useChatStore.getState().sessionHydration.status).toBe('error')
+      })
+
+      broken = false
+      useChatStore.getState().syncFromWorkspace({ currentSessionId: 'session-b', availableSessions: [], messagesRevision: 2 })
+      await vi.waitFor(() => {
+        expect(useChatStore.getState().sessionHydration).toEqual({ sessionId: 'session-b', status: 'ready', error: null })
+      })
+
+      useChatStore.getState().syncFromWorkspace({ currentSessionId: 'session-a', availableSessions: [], messagesRevision: 3 })
+      await vi.waitFor(() => {
+        expect(useChatStore.getState().sessionHydration).toEqual({ sessionId: 'session-a', status: 'ready', error: null })
+      })
+      expect(useChatStore.getState().messages).toEqual([])
+    })
+
+    it('两个会话交错失败：旧会话迟到的失败不改写新会话的状态', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      let rejectA!: (reason: Error) => void
+      const pendingA = new Promise((_resolve, reject) => { rejectA = reject })
+      mockLoadSession(sessionId => sessionId === 'session-a' ? pendingA : Promise.resolve(sessionDetail(sessionId)))
+      useChatStore.setState({ currentSessionId: 'session-a', lastMessagesRevision: 0 })
+
+      useChatStore.getState().syncFromWorkspace({ currentSessionId: 'session-a', availableSessions: [], messagesRevision: 1 })
+      useChatStore.getState().syncFromWorkspace({ currentSessionId: 'session-b', availableSessions: [], messagesRevision: 2 })
+      await vi.waitFor(() => {
+        expect(useChatStore.getState().sessionHydration).toEqual({ sessionId: 'session-b', status: 'ready', error: null })
+      })
+
+      rejectA(new Error('session-a read failed'))
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(useChatStore.getState().sessionHydration).toEqual({ sessionId: 'session-b', status: 'ready', error: null })
+    })
+  })
 })

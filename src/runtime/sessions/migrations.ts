@@ -12,6 +12,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import type { SessionData, SessionMessage } from './types'
+import { SessionFileError } from './sessionFileError'
 import {
   SUBAGENT_NICKNAME_MAX_LENGTH,
   type SubagentOrigin,
@@ -35,6 +36,8 @@ import {
 import { computeActivePath, resolveCurrentLeafId } from './tree'
 import { decodeMemorySnapshot } from './memorySnapshot'
 import { loadNovaSettings, saveNovaSettings } from '../settings/novaSettings'
+import { atomicCreateFileSync, atomicWriteFileSync } from '../storage/atomicFile'
+import { inspectSessionMessages, requireReadableMessages } from './messageJsonl'
 
 /** 当前 schema 版本 */
 export const CURRENT_SESSION_SCHEMA_VERSION = 23
@@ -712,142 +715,184 @@ function normalizeMemoryFields(session: SessionData, raw: Record<string, unknown
   else if (raw.memoryOptOut !== undefined) console.warn('[SessionStore] invalid memory opt-out ignored')
 }
 
-/**
- * 迁移会话文件（带备份）。
- *
- * 流程：
- * 1. 读取 session.json 原始内容。
- * 2. 若已是当前版本，直接返回（不写盘、不备份，避免无谓 IO）。
- * 3. 复制原文件为 session.json.backup（固定名覆盖式，只保留最新一份）。
- * 4. 迁移 + 写回。
- * 5. 迁移失败时保留原文件，向上抛错。
- *
- * @returns 迁移后的 SessionData；文件不存在返回 null
- */
+export interface SessionMigrationIo {
+  readFile(filePath: string): string
+  atomicWrite(filePath: string, content: string): void
+  copyFile(source: string, destination: string): void
+}
+
+const defaultMigrationIo: SessionMigrationIo = {
+  readFile: filePath => fs.readFileSync(filePath, 'utf8'),
+  atomicWrite: (filePath, content) => atomicWriteFileSync(filePath, content, 'utf8'),
+  copyFile: (source, destination) => atomicCreateFileSync(destination, fs.readFileSync(source))
+}
+
+function errorCode(error: unknown): string | undefined {
+  return error !== null && typeof error === 'object' && 'code' in error &&
+    typeof error.code === 'string'
+    ? error.code
+    : undefined
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** 备份只在首次迁移创建；中断重跑不得用已迁移内容覆盖原始备份。 */
+function backupBeforeMigration(
+  io: SessionMigrationIo,
+  source: string,
+  destination: string,
+  sessionId: string,
+  label: string
+): void {
+  try {
+    io.copyFile(source, destination)
+  } catch (error) {
+    if (errorCode(error) === 'EEXIST') return
+    throw new SessionFileError(
+      'io-error',
+      `会话 ${sessionId} 迁移前备份 ${label} 失败，已中止: ${errorMessage(error)}`
+    )
+  }
+}
+
+function migrateMetadataOrCorrupt(sessionId: string, input: unknown): SessionData {
+  try {
+    return migrateSessionData(input)
+  } catch (error) {
+    throw new SessionFileError('corrupt-metadata', `会话 ${sessionId} 的元数据不合法: ${errorMessage(error)}`)
+  }
+}
+
+/** 消息文件先落盘，元数据版本号最后提交；旧元数据可安全驱动重跑。 */
 export function migrateSessionFile(
   sessionsDir: string,
-  sessionId: string
+  sessionId: string,
+  io: SessionMigrationIo = defaultMigrationIo
 ): SessionData | null {
   if (!sessionId || sessionId.includes('..') || sessionId.includes('/') || sessionId.includes('\\')) {
     throw new Error(`非法 sessionId，拒绝迁移: ${sessionId}`)
   }
-  const filePath = path.join(sessionsDir, sessionId, SESSION_DATA_FILE)
-  if (!fs.existsSync(filePath)) return null
+  const sessionDir = path.join(sessionsDir, sessionId)
+  const filePath = path.join(sessionDir, SESSION_DATA_FILE)
 
   let rawText: string
   try {
-    rawText = fs.readFileSync(filePath, 'utf8')
-  } catch {
-    return null
+    rawText = io.readFile(filePath)
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return null
+    throw new SessionFileError('io-error', `会话 ${sessionId} 的元数据读取失败: ${errorMessage(error)}`)
   }
 
   let parsed: unknown
   try {
     parsed = JSON.parse(rawText)
-  } catch (err) {
-    // JSON 损坏：无法迁移，交给上层处理（SessionStore.load 返回 null）
-    throw new Error(`会话 ${sessionId} 的 JSON 解析失败，无法迁移: ${(err as Error).message}`)
+  } catch (error) {
+    throw new SessionFileError(
+      'corrupt-metadata',
+      `会话 ${sessionId} 的 JSON 解析失败，无法迁移: ${errorMessage(error)}`
+    )
   }
 
-  const rawObj = (parsed ?? {}) as Record<string, unknown>
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new SessionFileError('corrupt-metadata', `会话 ${sessionId} 的元数据必须是对象`)
+  }
+  const rawObj = parsed as Record<string, unknown>
   const rawVersion = typeof rawObj.schemaVersion === 'number' ? rawObj.schemaVersion : 0
-
-  // v3+ 消息体在 messages.jsonl：迁移前合并进内存，供 v3→v4 补 parentId
-  let inputForMigration: unknown = parsed
-  if (rawVersion < CURRENT_SESSION_SCHEMA_VERSION) {
-    const inlineMessages = Array.isArray(rawObj.messages) ? rawObj.messages : []
-    if (inlineMessages.length === 0) {
-      const fromJsonl = readMessagesJsonlForMigration(sessionsDir, sessionId)
-      if (fromJsonl.length > 0) {
-        inputForMigration = { ...rawObj, messages: fromJsonl }
-      }
-    }
+  if (rawVersion > CURRENT_SESSION_SCHEMA_VERSION) {
+    throw new SessionFileError(
+      'version-too-new',
+      `会话 ${sessionId} 的 schemaVersion ${rawVersion} 高于当前支持的 ${CURRENT_SESSION_SCHEMA_VERSION}，拒绝降级读取`
+    )
+  }
+  if (typeof rawObj.id !== 'string' || rawObj.id !== sessionId ||
+      typeof rawObj.workspaceRoot !== 'string' || !rawObj.workspaceRoot ||
+      !Number.isSafeInteger(rawVersion) || rawVersion < 0) {
+    throw new SessionFileError('corrupt-metadata', `会话 ${sessionId} 的元数据身份或版本不合法`)
   }
 
-  // 已经是当前版本：不写盘（messageCount 缺失时补算并写回元数据）
-  if (rawVersion >= CURRENT_SESSION_SCHEMA_VERSION) {
-    const migrated = migrateSessionData(inputForMigration)
+  const inlineMessages = Array.isArray(rawObj.messages) ? rawObj.messages : []
+  const shouldReadMessages = rawVersion < CURRENT_SESSION_SCHEMA_VERSION ||
+    typeof rawObj.messageCount !== 'number'
+  const jsonl = shouldReadMessages
+    ? inspectSessionMessages(path.join(sessionDir, SESSION_MESSAGES_FILE), io.readFile)
+    : undefined
+  const onDiskMessages = jsonl ? requireReadableMessages(sessionId, jsonl) : []
+
+  let inputForMigration: unknown = parsed
+  if (inlineMessages.length === 0 && onDiskMessages.length > 0) {
+    inputForMigration = { ...rawObj, messages: onDiskMessages }
+  }
+
+  if (rawVersion === CURRENT_SESSION_SCHEMA_VERSION) {
+    const migrated = migrateMetadataOrCorrupt(sessionId, inputForMigration)
     if (typeof migrated.messageCount !== 'number') {
-      const messages = readMessagesJsonlForMigration(sessionsDir, sessionId)
-      const leafId = resolveCurrentLeafId(messages, migrated.currentLeafId)
-      const messageCount = computeActivePath(messages, leafId).length
-      const withCount = { ...migrated, messageCount }
+      const leafId = resolveCurrentLeafId(migrated.messages, migrated.currentLeafId)
+      const withCount = {
+        ...migrated,
+        messageCount: computeActivePath(migrated.messages, leafId).length
+      }
       try {
         const { messages: _messages, ...metadata } = withCount
-        fs.writeFileSync(filePath, JSON.stringify(metadata, null, 2), 'utf8')
+        io.atomicWrite(filePath, JSON.stringify(metadata, null, 2))
       } catch {
-        // 写回失败不阻断，list() 仍会按原算法兜底
+        // 列表仍可从消息树重算，缓存补写失败不阻断读取。
       }
       return withCount
     }
     return migrated
   }
 
-  // 迁移前备份（固定文件名覆盖式写入：同一 session 重复迁移只保留最新备份，避免堆积）
-  const backupPath = path.join(sessionsDir, sessionId, SESSION_BACKUP_FILE)
-  try {
-    fs.copyFileSync(filePath, backupPath)
-  } catch (err) {
-    throw new Error(`会话 ${sessionId} 迁移前备份失败，已中止: ${(err as Error).message}`)
+  const messagesPath = path.join(sessionDir, SESSION_MESSAGES_FILE)
+  backupBeforeMigration(io, filePath, path.join(sessionDir, SESSION_BACKUP_FILE), sessionId, SESSION_DATA_FILE)
+  if (jsonl && jsonl.status !== 'missing') {
+    backupBeforeMigration(
+      io,
+      messagesPath,
+      `${messagesPath}.backup`,
+      sessionId,
+      SESSION_MESSAGES_FILE
+    )
   }
 
-  // 执行迁移：migrateSessionData 会把任意旧版本补齐为完整 SessionData（含 messages）
-  const migrated = migrateSessionData(inputForMigration)
-
-  // 需要把 messages 拆出到 messages.jsonl（无论原始版本是 v0/v1/v2，migrated.messages 都完整）
+  const migrated = migrateMetadataOrCorrupt(sessionId, inputForMigration)
   const messages = migrated.messages
+  const leafId = resolveCurrentLeafId(messages, migrated.currentLeafId)
+  migrated.messageCount = computeActivePath(messages, leafId).length
 
-  // 写回 session.json（不含 messages，只保留元数据；含 messageCount 缓存）
-  try {
-    const messages = readMessagesJsonlForMigration(sessionsDir, sessionId)
-    const leafId = resolveCurrentLeafId(messages, migrated.currentLeafId)
-    migrated.messageCount = computeActivePath(messages, leafId).length
-    const { messages: _messages, ...metadata } = migrated
-    fs.writeFileSync(filePath, JSON.stringify(metadata, null, 2), 'utf8')
-  } catch (err) {
-    throw new Error(`会话 ${sessionId} 迁移后写盘失败，原文件已备份: ${(err as Error).message}`)
+  const nextMessagesContent = messages.length > 0
+    ? messages.map(message => JSON.stringify(message)).join('\n') + '\n'
+    : ''
+  if (inlineMessages.length > 0 &&
+      (jsonl?.status === 'trailing-truncated' ||
+        (jsonl?.status === 'valid' && jsonl.content !== nextMessagesContent))) {
+    throw new SessionFileError('corrupt-messages', `会话 ${sessionId} 的内联消息与消息文件不一致，已保留两份记录`)
   }
-
-  // 拆出 messages.jsonl
-  if (messages && messages.length > 0) {
-    const messagesPath = path.join(sessionsDir, sessionId, SESSION_MESSAGES_FILE)
+  const shouldWriteMessages = (rawVersion <= 3 || inlineMessages.length > 0) && jsonl?.status !== 'trailing-truncated' &&
+    (jsonl?.status !== 'missing' || messages.length > 0) &&
+    nextMessagesContent !== (jsonl && 'content' in jsonl ? jsonl.content : null)
+  if (shouldWriteMessages) {
     try {
-      const lines = messages.map(m => JSON.stringify(m)).join('\n')
-      fs.writeFileSync(messagesPath, lines + '\n', 'utf8')
-    } catch (err) {
-      throw new Error(
-        `会话 ${sessionId} 迁移后拆出 messages.jsonl 失败: ${(err as Error).message}`
+      io.atomicWrite(messagesPath, nextMessagesContent)
+    } catch (error) {
+      throw new SessionFileError(
+        'io-error',
+        `会话 ${sessionId} 迁移后写入 messages.jsonl 失败，元数据尚未提交: ${errorMessage(error)}`
       )
     }
   }
 
-  return migrated
-}
-
-/** 迁移时从 messages.jsonl 读取消息（与 SessionStore 读逻辑同构，避免循环依赖） */
-function readMessagesJsonlForMigration(
-  sessionsDir: string,
-  sessionId: string
-): SessionMessage[] {
-  const filePath = path.join(sessionsDir, sessionId, SESSION_MESSAGES_FILE)
-  if (!fs.existsSync(filePath)) return []
-
   try {
-    const content = fs.readFileSync(filePath, 'utf8')
-    if (!content.trim()) return []
-
-    const messages: SessionMessage[] = []
-    for (const line of content.split('\n')) {
-      if (!line.trim()) continue
-      try {
-        messages.push(JSON.parse(line) as SessionMessage)
-      } catch {
-        // 损坏行跳过
-      }
-    }
-    return messages
-  } catch {
-    return []
+    const { messages: _messages, ...metadata } = migrated
+    io.atomicWrite(filePath, JSON.stringify(metadata, null, 2))
+  } catch (error) {
+    throw new SessionFileError(
+      'io-error',
+      `会话 ${sessionId} 迁移后提交元数据失败，可重新迁移恢复: ${errorMessage(error)}`
+    )
   }
+
+  return migrated
 }
 

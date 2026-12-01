@@ -56,6 +56,7 @@ import { exportSession } from '../features/chat/exportSession'
 import { deleteSessionWithConfirmation } from '../features/chat/deleteSessionWithConfirmation'
 import { confirmDialog } from '../features/confirm/confirmDialog'
 import type { AppUpdateSnapshot } from '../../shared/update'
+import { SESSION_LOAD_ERROR_LABELS } from '../../shared/session/loadError'
 import { UpdateIndicator } from '../features/update/UpdateIndicator'
 import { useDraggableReorderList } from '../hooks/useDraggableReorderList'
 import { useScrollFadeMask } from '../hooks/useScrollFadeMask'
@@ -521,6 +522,7 @@ const SidebarSessions = React.memo(function SidebarSessions() {
   const projectGroups = useMemo(() => {
     const groups = rootSessions.reduce((acc, session) => {
       const p = session.workspaceRoot
+      if (!p) return acc
       if (!acc[p]) acc[p] = []
       acc[p].push(session)
       return acc
@@ -664,7 +666,7 @@ const SidebarSessions = React.memo(function SidebarSessions() {
   }
   const matchedRootSessions = rootSessions.filter(filterSessionMatch)
   const filteredSessionCount = matchedRootSessions.length
-  const firstMatchedSession = matchedRootSessions[0] ?? null
+  const firstMatchedSession = matchedRootSessions.find(session => !session.loadError) ?? null
 
   /** 单条高密度会话行（ThreadItem） */
   const renderSessionRow = (
@@ -687,6 +689,8 @@ const SidebarSessions = React.memo(function SidebarSessions() {
     const runningGrid = showRunning && !showWaiting ? <SidebarRunningGrid /> : null
     const dragState = dragOptions?.dragState
     const dragProps = !isEditing ? dragOptions?.dragProps : undefined
+    // 读不出来的会话只展示原因，不能打开；菜单里的删除、重命名仍可用
+    const unreadableReason = session.loadError ? SESSION_LOAD_ERROR_LABELS[session.loadError] : null
 
     return (
       <div
@@ -695,9 +699,10 @@ const SidebarSessions = React.memo(function SidebarSessions() {
           'sidebar-session-row',
           isActive ? 'sidebar-session-row--active' : '',
           openMenuSessionId === session.id ? 'sidebar-session-row--menu-open' : '',
+          unreadableReason ? 'sidebar-session-row--unreadable' : '',
           dragState?.isDragging ? 'sidebar-row--dragging' : ''
         ].filter(Boolean).join(' ')}
-        title={showWaiting ? '等待你处理' : detailTitle}
+        title={unreadableReason ? `无法打开：${unreadableReason}` : showWaiting ? '等待你处理' : detailTitle}
         {...dragProps}
       >
         {dragState?.dropPosition === 'before' && (
@@ -726,7 +731,9 @@ const SidebarSessions = React.memo(function SidebarSessions() {
             icon={runningGrid && leadingIcon ? runningGrid : leadingIcon}
             size="sm"
             isSelected={isActive}
+            isDisabled={Boolean(unreadableReason)}
             onClick={() => {
+              if (unreadableReason) return
               void selectSession(session.id)
             }}
             endContent={(
@@ -1295,6 +1302,7 @@ const SidebarSessions = React.memo(function SidebarSessions() {
               )}
             </div>
           )}
+          {matchedRootSessions.filter(session => !session.workspaceRoot).map(session => renderSessionRow(session))}
           {rootSessions.length === 0 ? (
             <div className="sidebar-filter-empty" role="status" aria-live="polite">
               暂无会话

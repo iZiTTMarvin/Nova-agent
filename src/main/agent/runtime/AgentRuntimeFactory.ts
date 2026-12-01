@@ -9,7 +9,7 @@ import {
   EventBus,
   renderModeToolInventory,
   estimateTokens,
-  discoverProjectRules,
+  resolveSessionRuleText,
   projectEffectiveToolDefinitions,
   projectBaselineToolDefinitions,
   applyLedgerToolVisibility,
@@ -231,7 +231,7 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
 
   const skillRegistry = ensureSkillRegistryForWorkspace(projectPath)
 
-  const projectRules = discoverProjectRules(projectPath)?.text ?? ''
+  const projectRules = resolveSessionRuleText(projectPath, session.frozenSystemPrompt)
 
   // 记忆层为固定 policy 文本：记忆数据变化不改变稳定 system prefix（缓存前缀契约）；
   // 动态记忆通过 memory_search 工具结果进入追加式历史。learn 会话不进入通用记忆体系。

@@ -66,6 +66,9 @@ import { assertSessionModeMutable, parseStrictMode } from '../../shared/session/
 import type { ActiveModelRef, ReasoningEffort } from '../../shared/config/llmRegistry'
 import type { TodoItem } from '../../shared/todo/types'
 import { CURRENT_SESSION_SCHEMA_VERSION, migrateSessionFile, migrateSessionData } from './migrations'
+import { SessionFileError } from './sessionFileError'
+import { decodeSessionMessageLine, inspectSessionMessages, readSessionHistory, requireReadableMessages } from './messageJsonl'
+import type { SessionLoadError, SessionLoadErrorCategory } from '../../shared/session/loadError'
 import {
   computeActivePath,
   computeMessageCount,
@@ -109,6 +112,14 @@ export interface SessionDisplayLoad {
   session: SessionData
   hasMore: boolean
   subagentTask?: string
+}
+
+/** 加载失败的原因归类；迁移入口以外抛出的错误按读写失败处理 */
+function toSessionLoadError(error: unknown): SessionLoadError {
+  return {
+    category: error instanceof SessionFileError ? error.category : 'io-error',
+    message: error instanceof Error ? error.message : String(error)
+  }
 }
 
 export function deriveChildSessionId(spawnKey: string): string {
@@ -683,11 +694,12 @@ export class SessionStore {
    * 打开会话用的展示页：元数据 + 激活路径尾页（含分叉元信息）。
    * 走与 load() 相同的迁移入口，但不读完整 messages.jsonl；索引失败时回退全量 load 再裁尾。
    * messageCount 为激活路径总数，不是尾页 length。
+   * 返回 null 仅表示会话不存在；读得出来但加载失败时返回带原因的 loadError。
    */
   loadForDisplay(
     sessionId: string,
     options: { tailLimit: number }
-  ): SessionDisplayLoad | null {
+  ): SessionDisplayLoad | { loadError: SessionLoadError } | null {
     if (this.drafts.has(sessionId)) return { session: this.load(sessionId)!, hasMore: false }
     let sessionDir: string
     try {
@@ -695,14 +707,10 @@ export class SessionStore {
     } catch {
       return null
     }
-    const filePath = path.join(sessionDir, SESSION_DATA_FILE)
-    if (!fs.existsSync(filePath)) return null
-
     const tailLimit = options.tailLimit
     try {
-      const migrated = migrateSessionFile(this.sessionsDir, sessionId)
-      const metadata: SessionData = migrated
-        ?? (migrateSessionData(JSON.parse(fs.readFileSync(filePath, 'utf8'))) as SessionData)
+      const metadata = migrateSessionFile(this.sessionsDir, sessionId)
+      if (!metadata) return null
 
       try {
         const viaIndex = this.loadMessagesPageViaIndex(sessionDir, metadata, { limit: tailLimit })
@@ -735,10 +743,10 @@ export class SessionStore {
         )
       }
 
-      return this.loadForDisplayViaFullRead(sessionId, tailLimit)
+      return this.loadForDisplayViaFullRead(sessionDir, metadata, tailLimit)
     } catch (err) {
       console.error(`[SessionStore] 加载会话展示页 ${sessionId} 失败:`, err)
-      return null
+      return { loadError: toSessionLoadError(err) }
     }
   }
 
@@ -876,7 +884,7 @@ export class SessionStore {
     const entries = fs.readdirSync(this.sessionsDir, { withFileTypes: true })
 
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue
+      if (!entry.isDirectory() || !SESSION_ID_PATTERN.test(entry.name)) continue
 
       try {
         // list 也走迁移，确保侧边栏展示的会话都是最新结构
@@ -922,8 +930,9 @@ export class SessionStore {
         } else {
           summaries.push({ ...baseSummary, kind: 'primary' })
         }
-      } catch {
-        // 损坏的会话文件静默跳过
+      } catch (error) {
+        const unreadable = this.describeUnreadableSession(entry.name, error)
+        if (unreadable) summaries.push(unreadable)
       }
     }
 
@@ -932,6 +941,48 @@ export class SessionStore {
       const byUpdated = b.updatedAt - a.updatedAt
       return byUpdated !== 0 ? byUpdated : b.createdAt - a.createdAt
     })
+  }
+
+  /** 从元数据或备份读取可展示的归属。 */
+  private describeUnreadableSession(sessionId: string, error: unknown): InternalSessionSummary | null {
+    const sessionDir = path.join(this.sessionsDir, sessionId)
+    let raw: Record<string, unknown> | null = null
+    for (const name of [SESSION_DATA_FILE, SESSION_BACKUP_FILE]) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(sessionDir, name), 'utf8')) as unknown
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          raw = parsed as Record<string, unknown>
+          if (typeof raw.workspaceRoot === 'string' && raw.workspaceRoot) break
+        }
+      } catch {
+        // 换下一个来源
+      }
+    }
+    if (raw?.kind === 'subagent') return null
+    raw ??= {}
+    const timestamp = (value: unknown): number =>
+      typeof value === 'number' && Number.isFinite(value) ? value : 0
+    let mode: Mode = 'default'
+    try {
+      mode = parseStrictMode(raw.mode)
+    } catch {
+      // 旧值非法时按默认姿态展示
+    }
+    const permissionMode = raw.permissionMode === 'auto' || raw.permissionMode === 'full_access'
+      ? raw.permissionMode
+      : 'request_approval'
+    return {
+      id: sessionId,
+      kind: 'primary',
+      workspaceRoot: typeof raw.workspaceRoot === 'string' ? raw.workspaceRoot : '',
+      mode,
+      permissionMode,
+      createdAt: timestamp(raw.createdAt),
+      updatedAt: timestamp(raw.updatedAt) || timestamp(raw.createdAt),
+      messageCount: 0,
+      title: typeof raw.title === 'string' && raw.title ? raw.title : `无法读取的会话（${sessionId}）`,
+      loadError: toSessionLoadError(error).category
+    }
   }
 
   /**
@@ -1098,14 +1149,8 @@ export class SessionStore {
     const messageWithParent: SessionMessage = normalizedAppend
     const jsonlPath = path.join(dir, SESSION_MESSAGES_FILE)
 
-    let fileSize = 0
-    try {
-      if (fs.existsSync(jsonlPath)) fileSize = fs.statSync(jsonlPath).size
-    } catch {
-      fileSize = 0
-    }
-
     // 唯一性 + activeCount：优先 SQLite；失败则只读旧索引 / 全量扫
+    const fileSize = prepareMessagesAppend(jsonlPath, sessionId)
     let previousActiveCount: number
     let alreadyExists = false
     try {
@@ -1824,11 +1869,18 @@ export class SessionStore {
    * list() 用：读 metadata.messageCount；缺失时按 SQLite activeCount（或旧算法）回算并写回。
    */
   private resolveMessageCountForList(sessionId: string, data: SessionData): number {
-    if (typeof data.messageCount === 'number' && data.messageCount > 0) {
-      return data.messageCount
-    }
     const sessionDir = this.resolveSessionDir(sessionId)
     const jsonlPath = path.join(sessionDir, SESSION_MESSAGES_FILE)
+    if (typeof data.messageCount === 'number' && data.messageCount > 0) {
+      const stat = fs.statSync(jsonlPath, { throwIfNoEntry: false })
+      if (!stat?.isFile() || stat.size === 0) {
+        throw new SessionFileError('corrupt-messages', `会话 ${sessionId} 的消息文件缺少历史记录`)
+      }
+      const metadataStat = fs.statSync(path.join(sessionDir, SESSION_DATA_FILE))
+      // 消息先于元数据提交。消息文件较新时验证其内容，正常列表无需扫描历史。
+      if (stat.mtimeMs > metadataStat.mtimeMs) readMessagesJsonl(sessionDir)
+      return data.messageCount
+    }
     let fileSize = 0
     let jsonlNonEmpty = false
     try {
@@ -2001,10 +2053,10 @@ export class SessionStore {
         )
       }
 
-      const allMessages = applyMessagePatches(
+      const allMessages = ensureMessageParentChain(applyMessagePatches(
         readMessagesJsonl(sessionDir),
         readMessagePatches(sessionDir)
-      ).map(normalizeMessageToBlocksSource)
+      )).map(normalizeMessageToBlocksSource)
       const currentLeafId = resolveCurrentLeafId(allMessages, metadata.currentLeafId)
       const activePath = computeActivePath(allMessages, currentLeafId)
       const page = sliceMessagesPage(activePath, options)
@@ -2014,6 +2066,7 @@ export class SessionStore {
       }
     } catch (err) {
       console.error(`[SessionStore] 分页读取会话 ${sessionId} 消息失败:`, err)
+      if (err instanceof SessionFileError) throw err
       return null
     }
   }
@@ -2031,10 +2084,11 @@ export class SessionStore {
     const leafId = metadata.currentLeafId ?? null
     const sqlite = ensureSessionIndexFresh(sessionDir, fileSize, leafId)
     if (!sqlite.isFresh(fileSize)) {
-      sqlite.rebuildFromMessagesJsonl(sessionDir)
+      return null
     }
 
     const activeCount = sqlite.activeCount()
+    if (activeCount === 0 && (metadata.messageCount ?? 0) > 0) return null
     const activeRows = sqlite.queryActivePathRange(0, activeCount)
     const activeMessages = this.readAndHydrateMessages(sessionDir, activeRows)
 
@@ -2063,10 +2117,11 @@ export class SessionStore {
     const leafId = metadata.currentLeafId ?? null
     const sqlite = ensureSessionIndexFresh(sessionDir, fileSize, leafId)
     if (!sqlite.isFresh(fileSize)) {
-      sqlite.rebuildFromMessagesJsonl(sessionDir)
+      return null
     }
 
     const activeCount = sqlite.activeCount()
+    if (activeCount === 0 && (metadata.messageCount ?? 0) > 0) return null
     if (activeCount === 0 || options.limit <= 0) {
       return { messages: [], hasMore: false, totalCount: activeCount }
     }
@@ -2106,17 +2161,22 @@ export class SessionStore {
   }
 
   private loadForDisplayViaFullRead(
-    sessionId: string,
+    sessionDir: string,
+    metadata: SessionData,
     tailLimit: number
-  ): SessionDisplayLoad | null {
-    const full = this.load(sessionId)
-    if (!full) return null
-    const allMessages = ensureMessageParentChain(full.messages)
-    const currentLeafId = resolveCurrentLeafId(allMessages, full.currentLeafId)
+  ): SessionDisplayLoad {
+    const persisted = readMessagesJsonl(sessionDir)
+    if (persisted.length === 0 && (metadata.messageCount ?? 0) > 0) {
+      throw new SessionFileError('corrupt-messages', `会话 ${metadata.id} 的消息文件缺少历史记录`)
+    }
+    const allMessages = ensureMessageParentChain(applyMessagePatches(
+      persisted, readMessagePatches(sessionDir)
+    )).map(normalizeMessageToBlocksSource)
+    const currentLeafId = resolveCurrentLeafId(allMessages, metadata.currentLeafId)
     const active = computeActivePath(allMessages, currentLeafId)
     const page = sliceMessagesPage(active, { limit: tailLimit })
     const session: SessionData = {
-      ...full,
+      ...metadata,
       messages: attachBranchMeta(page.messages, allMessages),
       currentLeafId,
       messageCount: active.length
@@ -2181,9 +2241,11 @@ export class SessionStore {
     )
     // 保持与 rows 顺序一致（按 activeDepth）
     const byId = new Map(raw.map(m => [m.id, m]))
-    const ordered = rows
-      .map(r => byId.get(r.messageId))
-      .filter((m): m is SessionMessage => m !== undefined)
+    const ordered = rows.map(row => {
+      const message = byId.get(row.messageId)
+      if (!message) throw new Error(`消息索引偏移与消息文件不一致: ${row.messageId}`)
+      return message
+    })
 
     const patches = readMessagePatches(sessionDir)
     const idSet = new Set(ordered.map(m => m.id))
@@ -2258,11 +2320,7 @@ function readMessagesByRanges(
       __jsonlRangeBytesRead += bytesRead
       const text = buf.subarray(0, bytesRead).toString('utf8').replace(/\n$/, '')
       if (!text.trim()) continue
-      try {
-        messages.push(JSON.parse(text) as SessionMessage)
-      } catch (err) {
-        console.warn('[SessionStore] messages.jsonl 范围读损坏已跳过:', err)
-      }
+      messages.push(decodeSessionMessageLine(text))
     }
     return messages
   } finally {
@@ -2270,34 +2328,33 @@ function readMessagesByRanges(
   }
 }
 
-/**
- * 读取 messages.jsonl，逐行解析为 SessionMessage 数组。
- * 损坏行跳过，不阻塞整条会话加载。
- */
 function readMessagesJsonl(sessionDir: string): SessionMessage[] {
   __jsonlFullReads += 1
-  const filePath = path.join(sessionDir, SESSION_MESSAGES_FILE)
-  if (!fs.existsSync(filePath)) return []
+  return readSessionHistory(sessionDir)
+}
 
+/** 提交新消息前单独处理缺少换行的末行，保留被截断的原始字节。 */
+function prepareMessagesAppend(filePath: string, sessionId: string): number {
+  const size = fs.statSync(filePath, { throwIfNoEntry: false })?.size ?? 0
+  if (size === 0) return 0
+  const lastByte = Buffer.alloc(1)
+  const fd = fs.openSync(filePath, 'r')
   try {
-    const content = fs.readFileSync(filePath, 'utf8')
-    if (!content.trim()) return []
-
-    const messages: SessionMessage[] = []
-    const lines = content.split('\n')
-    for (const line of lines) {
-      if (!line.trim()) continue
-      try {
-        messages.push(JSON.parse(line) as SessionMessage)
-      } catch (err) {
-        console.warn('[SessionStore] messages.jsonl 损坏行已跳过:', err)
-      }
-    }
-    return messages
-  } catch (err) {
-    console.error('[SessionStore] 读取 messages.jsonl 失败:', err)
-    return []
+    if (fs.readSync(fd, lastByte, 0, 1, size - 1) === 1 && lastByte[0] === 10) return size
+  } finally {
+    fs.closeSync(fd)
   }
+  const original = fs.readFileSync(filePath)
+  const result = inspectSessionMessages(filePath, () => original.toString('utf8'))
+  requireReadableMessages(sessionId, result)
+  if (result.status === 'trailing-truncated') {
+    const end = original.lastIndexOf(10) + 1
+    atomicWriteFileSync(`${filePath}.truncated-${randomUUID()}.backup`, original.subarray(end))
+    atomicWriteFileSync(filePath, original.subarray(0, end))
+    return end
+  }
+  fs.appendFileSync(filePath, '\n')
+  return original.length + 1
 }
 
 /**

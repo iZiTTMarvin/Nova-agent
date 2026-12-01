@@ -5,7 +5,7 @@ import { AgentLoop, EventBus, createAssistantCompletionPolicy } from '../runtime
 import { agentRoute } from '../runtime/agent/turn'
 import {
   buildStableSystemPrompt,
-  discoverProjectRules,
+  resolveSessionRuleText,
   getHeadlessExecutionInstruction,
   renderBaseRules,
   renderModeToolInventory,
@@ -225,7 +225,7 @@ async function main(): Promise<void> {
       surface: 'headless'
     }),
     baseRules: renderBaseRules(),
-    projectRules: discoverProjectRules(options.workdir)?.text ?? '',
+    projectRules: resolveSessionRuleText(options.workdir),
     modeInstruction: '',
     taskPolicy: taskPolicy.systemLayerText
   }

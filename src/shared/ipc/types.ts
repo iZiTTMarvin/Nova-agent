@@ -4,7 +4,7 @@ import type { InputQueueImage } from '../session/inputQueue'
  * IPC 命令和事件的类型定义
  * 保证 renderer → main 命令和 main → renderer 事件的端到端类型安全
  */
-import type { Mode, Message, Session, SessionDetail } from '../session'
+import type { Mode, Message, Session, SessionDetail, SessionLoadFailure } from '../session'
 import type { PermissionDecision, PathAccessKind } from '../permissions/types'
 import type { ModelConfig, LlmRegistry } from '../config'
 import type {
@@ -417,7 +417,8 @@ export interface IpcCommands {
   }
   'load-session': {
     params: { sessionId: string }
-    result: SessionDetail
+    /** 会话文件读不出来时返回 SessionLoadFailure（带原因类别），成功时是 SessionDetail */
+    result: SessionDetail | SessionLoadFailure
   }
   'load-session-messages': {
     params: { sessionId: string; beforeId?: string; limit: number }

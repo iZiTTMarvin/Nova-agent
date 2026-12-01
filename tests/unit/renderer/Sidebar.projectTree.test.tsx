@@ -165,6 +165,25 @@ describe('Sidebar 项目树交互与悬浮窗优化', () => {
     renderer.unmount()
   })
 
+  it('读不出来的会话仍列在项目下并标注原因，正常会话不受影响', () => {
+    const unreadable: PrimarySession = {
+      ...sampleSession, id: 'sess-bad', title: '损坏的会话', updatedAt: 3, loadError: 'corrupt-metadata'
+    }
+    useChatStore.setState({ sessions: [sampleSession, unreadable], currentSessionId: sampleSession.id })
+    useSettingsStore.setState({ currentProject: 'D:/test-workspace' })
+
+    const renderer = renderDom(<Sidebar />)
+    const rows = Array.from(renderer.container.querySelectorAll('.sidebar-session-row'))
+    expect(rows).toHaveLength(2)
+    const marked = rows.filter(row => row.classList.contains('sidebar-session-row--unreadable'))
+    expect(marked).toHaveLength(1)
+    expect(marked[0]?.getAttribute('title')).toBe('无法打开：会话记录的元数据已损坏')
+    const readable = rows.filter(row => !row.classList.contains('sidebar-session-row--unreadable'))
+    expect(readable).toHaveLength(1)
+    expect(readable[0]?.getAttribute('title')).not.toContain('无法打开')
+    renderer.unmount()
+  })
+
   it('Composer 内 Ctrl+N 新建会话，模态框输入与 IME 组合键仍归当前控件', () => {
     const createNewSession = vi.fn().mockResolvedValue(undefined)
     useChatStore.setState({ createNewSession })

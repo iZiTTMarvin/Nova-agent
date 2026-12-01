@@ -255,6 +255,20 @@ export class WorkspaceService {
     }
   }
 
+  /**
+   * 已打开过的工作区根目录：有会话或草稿的项目，加上当前项目路径。
+   * 主进程据此判定打开目录、读写项目规则的操作范围，不采用渲染页自报的项目根。
+   */
+  getRegisteredWorkspaceRoots(): string[] {
+    const roots = new Set<string>()
+    for (const session of this.getState().availableSessions) {
+      if (session.kind === 'primary' && !session.loadError) roots.add(session.workspaceRoot)
+    }
+    const current = this.state.availableSessions.find(session => session.id === this.state.currentSessionId)
+    if (this.state.currentProjectPath && !current?.loadError) roots.add(this.state.currentProjectPath)
+    return [...roots]
+  }
+
   private defaultDevelopmentMode(): Mode {
     return loadNovaSettings().defaultMode
   }
@@ -266,14 +280,16 @@ export class WorkspaceService {
   initOnStartup(): void {
     const store = this.deps.getSessionStore()
     const sessions = store.list()
-    let selected: SessionSummary | null = sessions[0] ?? null
+    let selected: SessionSummary | null = sessions.find(session => session.workspaceRoot) ?? null
     const visited = new Set<string>()
     while (selected?.kind === 'subagent' && !visited.has(selected.id)) {
       visited.add(selected.id)
       const parentId: string = selected.subagent.lineage.parentSessionId
       selected = sessions.find(session => session.id === parentId) ?? null
     }
-    if (selected?.kind !== 'primary') selected = sessions.find(session => session.kind === 'primary') ?? null
+    if (selected?.kind !== 'primary') {
+      selected = sessions.find(session => session.kind === 'primary' && session.workspaceRoot) ?? null
+    }
     const previousRoot = this.state.currentProjectPath
     // 选中详情只读元数据（白名单与思考强度），不读对话正文
     const selectedDetail = this.normalizeSessionReasoning(selected ? store.loadMetadata(selected.id) : null)
@@ -612,23 +628,24 @@ export class WorkspaceService {
   selectSession(sessionId: string): WorkspaceState {
     const store = this.deps.getSessionStore()
     const previousRoot = this.state.currentProjectPath
-    this.maybeLeaveCurrentSession(store, sessionId)
     const meta = this.normalizeSessionReasoning(store.loadMetadata(sessionId))
-    if (!meta) {
+    const selected = meta ?? this.state.availableSessions.find(session => session.id === sessionId && session.workspaceRoot)
+    if (!selected) {
       throw new Error(`会话 ${sessionId} 不存在`)
     }
+    this.maybeLeaveCurrentSession(store, sessionId)
 
     // readState 已按会话隔离，切换不清空：切到正在后台跑的会话若清空 readState，
     // 会让该 turn 后续 edit 全部撞「File has not been read yet」。
     this.state = {
-      currentSessionId: meta.id,
-      currentProjectPath: meta.workspaceRoot,
-      currentMode: meta.mode,
-      reasoningEffortOverride: meta.reasoningEffortOverride ?? null,
-      activeModelRef: this.resolveEffectiveModelRef(meta),
-      availableSessions: this.retainAvailableSessions(meta)
+      currentSessionId: selected.id,
+      currentProjectPath: selected.workspaceRoot,
+      currentMode: selected.mode,
+      reasoningEffortOverride: meta?.reasoningEffortOverride ?? null,
+      activeModelRef: this.resolveEffectiveModelRef(meta ?? undefined),
+      availableSessions: meta ? this.retainAvailableSessions(meta) : store.list()
     }
-    this.notifyWorkspaceRootChanged(previousRoot, meta.workspaceRoot)
+    this.notifyWorkspaceRootChanged(previousRoot, selected.workspaceRoot)
     this.broadcast()
     hydrateSessionWhitelistFromSession(meta)
     return this.getState()

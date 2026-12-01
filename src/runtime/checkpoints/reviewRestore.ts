@@ -1,8 +1,9 @@
-/** 审阅拒绝恢复：整批预检后写入，失败时用写前字节补偿。 */
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs'
+/** 审阅拒绝恢复：整批预检，执行时先隔离核对再写入，失败只用实际移走的字节补偿。 */
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'fs'
 import { randomBytes } from 'crypto'
 import { dirname, join } from 'path'
-import { canonicalizeTargetPath } from '../permissions/pathAccess'
+import { canonicalizeTargetPath, isPathWithinRoot } from '../permissions/pathAccess'
+import { atomicCreateFileSync } from '../storage/atomicFile'
 import type { CheckpointManifest } from './types'
 import { digestFileBytes } from './fileDigest'
 import { getFilesDir, getForwardDir, readManifest, writeManifest } from './manifest'
@@ -26,8 +27,8 @@ interface PlannedFileOp {
   action: 'restore' | 'remove'
   /** restore 的目标字节（checkpoint 备份内容） */
   content: Buffer | null
-  /** 执行前工作区字节快照；null 表示文件原本不存在，补偿时删除 */
-  beforeImage: Buffer | null
+  /** 执行时再次核对，预检摘要不能替代写入前的并发校验 */
+  expectedDigest: string | null
 }
 
 export interface ReviewRestorePlan {
@@ -52,10 +53,12 @@ export const REVIEW_CONFLICT_MESSAGE =
 export interface ReviewRestoreIo {
   /** 读取文件字节；不存在返回 null */
   readFile(absPath: string): Buffer | null
-  /** 独占创建并写入（'wx'），路径已存在时抛错 */
+  /** 原子发布新文件，路径已存在时抛错 */
   createFileExclusive(absPath: string, bytes: Buffer): void
-  /** 同目录 rename 覆盖目标 */
+  /** 同目录内移入隔离名 */
   rename(from: string, to: string): void
+  /** 发布隔离文件，原位置被占用时不得覆盖 */
+  linkFileExclusive(from: string, to: string): void
   /** 删除文件；不存在时静默 */
   removeFile(absPath: string): void
   /** 递归创建目录 */
@@ -70,20 +73,11 @@ export function createDefaultReviewRestoreIo(checkpointRoot: string): ReviewRest
     readFile(absPath) {
       return existsSync(absPath) ? readFileSync(absPath) : null
     },
-    createFileExclusive(absPath, bytes) {
-      const fd = openSync(absPath, 'wx')
-      try {
-        writeFileSync(fd, bytes)
-        closeSync(fd)
-      } catch (err) {
-        try { closeSync(fd) } catch { /* 保留原始错误 */ }
-        try { unlinkSync(absPath) } catch { /* 失败由上层报告 */ }
-        throw err
-      }
-    },
+    createFileExclusive: atomicCreateFileSync,
     rename(from, to) {
       renameSync(from, to)
     },
+    linkFileExclusive: linkSync,
     removeFile(absPath) {
       if (existsSync(absPath)) unlinkSync(absPath)
     },
@@ -193,7 +187,7 @@ export function planReviewReject(
       }
     }
 
-    ops.push({ filePath: relPath, action, content, beforeImage })
+    ops.push({ filePath: relPath, action, content, expectedDigest: target.expectedDigest })
   }
 
   if (failures.length > 0) return { ok: false, failures }
@@ -224,7 +218,7 @@ export function planReviewReject(
 }
 
 /**
- * 执行期失败。compensated 为 true 表示已动过的文件全部回滚到 before-image；
+ * 执行期失败。compensated 为 true 表示已动过的文件全部回滚到执行前；
  * 为 false 时 unrecoveredPaths 列出未能回滚的路径（文案不得声称已全部回滚）。
  */
 export class ReviewRestoreError extends Error {
@@ -240,39 +234,171 @@ export class ReviewRestoreError extends Error {
   }
 }
 
-/** 写回后目标已含新字节（rename 已生效或校验不过）；区别于写前就失败的错误 */
-class TargetWrittenError extends Error {}
+class ReviewConflictError extends Error {
+  constructor(message = REVIEW_CONFLICT_MESSAGE) {
+    super(message)
+    this.name = 'ReviewConflictError'
+  }
+}
 
-/** Windows junction 上独占创建临时文件可能误报 EEXIST，先解析到真实目标目录。 */
-function writeVerified(io: ReviewRestoreIo, absPath: string, bytes: Buffer, ownTemps: Set<string>): void {
-  io.ensureDir(dirname(absPath))
-  const resolved = canonicalizeTargetPath(absPath)
-  if (!resolved.ok) throw new Error(resolved.reason)
-  const targetPath = resolved.path
-  const dir = dirname(targetPath)
-  const tmpPath = join(dir, `.nova-restore-${randomBytes(8).toString('hex')}.tmp`)
-  ownTemps.add(tmpPath)
-  let created = false
+/** 目标位置已被外部内容占用，本操作换走的字节放不回去 */
+class TargetOccupiedError extends ReviewConflictError {
+  constructor() {
+    super()
+    this.name = 'TargetOccupiedError'
+  }
+}
+
+/** 失败但工作区没有留下本次操作的痕迹 */
+class UntouchedError extends Error {
+  constructor(readonly cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause))
+    this.name = 'UntouchedError'
+  }
+}
+
+/** 已完成的单个文件操作；actualBefore 为实际移走的执行前字节，null 表示执行前不存在 */
+interface AppliedOp {
+  op: PlannedFileOp
+  targetPath: string
+  actualBefore: Buffer | null
+}
+
+function resolveRestoreTarget(io: ReviewRestoreIo, workspaceRoot: string, filePath: string): string {
+  const root = canonicalizeTargetPath(workspaceRoot)
+  const resolved = canonicalizeTargetPath(join(workspaceRoot, filePath))
+  if (!root.ok || !resolved.ok || !isPathWithinRoot(root.path, resolved.path)) {
+    throw new UntouchedError(new Error('恢复路径已离开工作区'))
+  }
   try {
-    io.createFileExclusive(tmpPath, bytes)
-    created = true
-    io.rename(tmpPath, targetPath)
-  } finally {
-    ownTemps.delete(tmpPath)
-    // rename 失败等情况：只删本操作创建出的临时文件（独占创建失败时该路径不属于我们）
-    if (created) io.removeFile(tmpPath)
+    io.ensureDir(dirname(resolved.path))
+  } catch (error) {
+    throw new UntouchedError(error)
   }
-  let written: Buffer | null
+  return resolved.path
+}
+
+function newQuarantinePath(targetPath: string): string {
+  return join(dirname(targetPath), `.nova-quarantine-${randomBytes(8).toString('hex')}.tmp`)
+}
+
+function discardQuarantine(io: ReviewRestoreIo, quarantinePath: string, ownTemps: Set<string>): void {
   try {
-    written = io.readFile(targetPath)
-  } catch (err) {
-    throw new TargetWrittenError(
-      `写回后读取失败：${absPath}（${err instanceof Error ? err.message : String(err)}）`
-    )
+    io.removeFile(quarantinePath)
+    ownTemps.delete(quarantinePath)
+  } catch (error) {
+    throw new Error(`隔离文件清理失败：${quarantinePath}（${error instanceof Error ? error.message : String(error)}）`)
   }
-  if (written === null || !written.equals(bytes)) {
-    throw new TargetWrittenError(`写回后校验失败：${absPath}`)
+}
+
+/** 隔离文件放回原处；放不回去时抛错，隔离文件留在 ownTemps 等待上报。 */
+function putBack(io: ReviewRestoreIo, quarantinePath: string, targetPath: string, ownTemps: Set<string>): void {
+  try {
+    io.linkFileExclusive(quarantinePath, targetPath)
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new ReviewConflictError(`${REVIEW_CONFLICT_MESSAGE} 换走的文件保留在 ${quarantinePath}（${reason}）`)
   }
+  discardQuarantine(io, quarantinePath, ownTemps)
+}
+
+/**
+ * 目标当前字节的摘要必须等于 expectedDigest。先移入同目录隔离名，再对实际移走的字节核对；
+ * 核对不过就放回原处并报冲突，不搬动外部的新内容。
+ */
+function quarantineVerified(
+  io: ReviewRestoreIo,
+  targetPath: string,
+  expectedDigest: string,
+  ownTemps: Set<string>
+): { quarantinePath: string; before: Buffer } {
+  const current = io.readFile(targetPath)
+  if (current === null || digestFileBytes(current) !== expectedDigest) {
+    throw new UntouchedError(new ReviewConflictError())
+  }
+  const quarantinePath = newQuarantinePath(targetPath)
+  try {
+    io.rename(targetPath, quarantinePath)
+  } catch (error) {
+    throw new UntouchedError(error)
+  }
+  ownTemps.add(quarantinePath)
+  const before = io.readFile(quarantinePath)
+  if (before !== null && digestFileBytes(before) === expectedDigest) return { quarantinePath, before }
+  putBack(io, quarantinePath, targetPath, ownTemps)
+  throw new UntouchedError(new ReviewConflictError())
+}
+
+/** 独占创建；目标已被外部内容占用时抛 TargetOccupiedError，绝不覆盖。 */
+function createExclusive(io: ReviewRestoreIo, targetPath: string, bytes: Buffer): void {
+  try {
+    io.createFileExclusive(targetPath, bytes)
+  } catch (error) {
+    if (io.readFile(targetPath) === null) throw error
+    throw new TargetOccupiedError()
+  }
+}
+
+/**
+ * 把目标处摘要为 expectedDigest 的字节换成 next（null 表示删除）。
+ * 返回实际换走的字节和待调用方丢弃的隔离文件；目标被外部内容占用时换走的字节随之丢弃。
+ */
+function swapVerified(
+  io: ReviewRestoreIo,
+  targetPath: string,
+  expectedDigest: string,
+  next: Buffer | null,
+  ownTemps: Set<string>
+): { before: Buffer; quarantinePath: string } {
+  const { quarantinePath, before } = quarantineVerified(io, targetPath, expectedDigest, ownTemps)
+  try {
+    if (next === null) {
+      if (io.readFile(targetPath) !== null) throw new TargetOccupiedError()
+    } else {
+      createExclusive(io, targetPath, next)
+    }
+  } catch (error) {
+    if (error instanceof TargetOccupiedError) {
+      try {
+        discardQuarantine(io, quarantinePath, ownTemps)
+      } catch {
+        // 清理失败的隔离文件留在 ownTemps，随错误上报
+      }
+    } else {
+      putBack(io, quarantinePath, targetPath, ownTemps)
+      throw new UntouchedError(error)
+    }
+    throw error
+  }
+  return { before, quarantinePath }
+}
+
+/** 执行单个文件。抛 UntouchedError 表示工作区未被改动，其余错误都可能留有痕迹。 */
+function applyOp(
+  io: ReviewRestoreIo,
+  op: PlannedFileOp,
+  targetPath: string,
+  ownTemps: Set<string>,
+  touched: AppliedOp[]
+): void {
+  if (op.expectedDigest === null) {
+    // 执行前不存在：只能独占创建，目标被外部创建即冲突
+    if (op.action === 'remove') {
+      if (io.readFile(targetPath) !== null) throw new UntouchedError(new ReviewConflictError())
+      return
+    }
+    try {
+      createExclusive(io, targetPath, op.content!)
+    } catch (error) {
+      throw new UntouchedError(error)
+    }
+    touched.push({ op, targetPath, actualBefore: null })
+    return
+  }
+  const next = op.action === 'remove' ? null : op.content!
+  const { before, quarantinePath } = swapVerified(io, targetPath, op.expectedDigest, next, ownTemps)
+  touched.push({ op, targetPath, actualBefore: before })
+  discardQuarantine(io, quarantinePath, ownTemps)
 }
 
 /**
@@ -281,18 +407,21 @@ function writeVerified(io: ReviewRestoreIo, absPath: string, bytes: Buffer, ownT
  * compensated=true；补偿自身失败时 compensated=false 且列出未回滚路径。
  */
 export function executeReviewRestore(plan: ReviewRestorePlan, io: ReviewRestoreIo): void {
-  const touched: PlannedFileOp[] = []
+  const touched: AppliedOp[] = []
   const ownTemps = new Set<string>()
 
+  // 只还原目标仍是本次写入内容的文件；被外部改过的保留现状并上报
   const compensate = (): string[] => {
     const unrecovered: string[] = []
-    for (const op of [...touched].reverse()) {
-      const absPath = join(plan.workspaceRoot, op.filePath)
+    for (const { op, targetPath, actualBefore } of [...touched].reverse()) {
       try {
-        if (op.beforeImage === null) {
-          io.removeFile(absPath)
+        if (op.action === 'remove') {
+          createExclusive(io, targetPath, actualBefore!)
         } else {
-          writeVerified(io, absPath, op.beforeImage, ownTemps)
+          const { quarantinePath } = swapVerified(
+            io, targetPath, digestFileBytes(op.content!), actualBefore, ownTemps
+          )
+          discardQuarantine(io, quarantinePath, ownTemps)
         }
       } catch {
         unrecovered.push(op.filePath)
@@ -301,33 +430,24 @@ export function executeReviewRestore(plan: ReviewRestorePlan, io: ReviewRestoreI
     return unrecovered
   }
 
-  const fail = (opFilePath: string | null, cause: unknown): never => {
-    for (const tmp of ownTemps) {
-      try {
-        io.removeFile(tmp)
-      } catch {
-        // 临时文件清理失败不掩盖主错误
-      }
-    }
-    const reason = cause instanceof Error ? cause.message : String(cause)
-    const unrecovered = compensate()
-    for (const tmp of ownTemps) {
-      try {
-        io.removeFile(tmp)
-      } catch {
-        // 同上
-      }
-    }
+  const fail = (opFilePath: string | null, error: unknown): never => {
+    const reason = error instanceof Error ? error.message : String(error)
+    const subject = opFilePath ? `拒绝 ${opFilePath} 改动失败` : '拒绝改动失败'
+    const unrecovered = [...new Set([
+      ...(opFilePath && !(error instanceof UntouchedError) ? [opFilePath] : []),
+      ...compensate(),
+      ...ownTemps
+    ])]
     if (unrecovered.length > 0) {
       throw new ReviewRestoreError(
-        `拒绝改动失败：${reason}；且回滚未完成，以下文件可能处于中间状态：${unrecovered.join(', ')}`,
+        `${subject}：${reason}；且回滚未完成，以下文件可能处于中间状态：${unrecovered.join(', ')}`,
         false,
         unrecovered,
         opFilePath
       )
     }
     throw new ReviewRestoreError(
-      `拒绝改动失败：${reason}（已回滚本次修改的文件，工作区未改变）`,
+      `${subject}：${reason}（已回滚本次修改的文件，工作区未改变）`,
       true,
       [],
       opFilePath
@@ -335,27 +455,15 @@ export function executeReviewRestore(plan: ReviewRestorePlan, io: ReviewRestoreI
   }
 
   for (const op of plan.ops) {
-    const absPath = join(plan.workspaceRoot, op.filePath)
     try {
-      if (op.action === 'remove') {
-        io.removeFile(absPath)
-      } else {
-        writeVerified(io, absPath, op.content!, ownTemps)
-      }
-      touched.push(op)
-    } catch (err) {
-      // rename 已生效或读回核对不过时目标已含备份字节，同样要补偿；
-      // 删除失败后目标可能仍是原字节，补偿写回 before-image 也是安全原状
-      if (err instanceof TargetWrittenError || op.action === 'remove') {
-        touched.push(op)
-      }
-      fail(op.filePath, err)
+      applyOp(io, op, resolveRestoreTarget(io, plan.workspaceRoot, op.filePath), ownTemps, touched)
+    } catch (error) {
+      fail(op.filePath, error)
     }
   }
-
   try {
     io.writeManifest(plan.nextManifest)
-  } catch (err) {
-    fail(null, err)
+  } catch (error) {
+    fail(null, error)
   }
 }

@@ -78,6 +78,8 @@ interface SessionSummaryBase {
    * 只作用于主会话；子代理的模型记录在自身 header 中。
    */
   modelOverride?: ActiveModelRef
+  /** 存在即表示这条会话读不出来（文件损坏、版本过新等），只能展示原因 */
+  loadError?: import('../../shared/session/loadError').SessionLoadErrorCategory
 }
 
 /** 普通会话列表项不携带 child metadata。 */

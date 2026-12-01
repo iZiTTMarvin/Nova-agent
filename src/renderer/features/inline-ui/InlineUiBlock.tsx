@@ -89,12 +89,16 @@ function inlineUiFailure(code: string): { line: number; reason: string } {
 }
 
 const InlineUiFailure: React.FC<{ code: string }> = ({ code }) => {
-  const [requested, setRequested] = useState(false)
+  const [status, setStatus] = useState<'idle' | 'pending' | 'sent' | 'queued' | 'unknown'>('idle')
+  const repairLocked = useRef(false)
   const [notice, setNotice] = useState<string | null>(null)
   const submitter = useVisualizationMessageSubmitter()
   const failure = inlineUiFailure(code)
   const requestRepair = (): void => {
-    setRequested(true)
+    if (repairLocked.current) return
+    repairLocked.current = true
+    setStatus('pending')
+    setNotice(null)
     const prefix = `${formatVisualizationRepairMessage('学习小组件', [
       `第 ${failure.line} 行：${failure.reason}`
     ])}\n\n出错脚本：\n\`\`\`text\n`
@@ -104,20 +108,31 @@ const InlineUiFailure: React.FC<{ code: string }> = ({ code }) => {
     const message = `${prefix}${source}${suffix}`
     void submitter(message, 'repair').then(result => {
       if (result.status === 'blocked') {
-        setRequested(false)
+        repairLocked.current = false
+        setStatus('idle')
         setNotice(result.notice)
+      } else {
+        setStatus(result.status)
+        if (result.status === 'unknown') setNotice(result.notice)
       }
+    }, () => {
+      setStatus('unknown')
+      setNotice('结果未知，请查看对话')
     })
   }
+  const label = {
+    idle: '让 Nova 重画', pending: '正在请求重画', sent: '已请求重画',
+    queued: '重画已排队', unknown: '重画结果未知'
+  }[status]
   return (
     <div className="inline-ui inline-ui--failed" role="alert">
       <div className="inline-ui__failure-line">
         <span>这个交互组件没画出来（第 {failure.line} 行：{failure.reason}）</span>
         <Button
-          label={requested ? '已请求重画' : '让 Nova 重画'}
+          label={label}
           variant="secondary"
           size="sm"
-          isDisabled={requested}
+          isDisabled={status !== 'idle'}
           onClick={requestRepair}
         />
       </div>
@@ -235,7 +250,7 @@ const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interac
     if (now - lastAskAtRef.current < ASK_MIN_INTERVAL_MS) return
     lastAskAtRef.current = now
     void submitter(formatVisualizationEventMessage(label, 'explore', { prompt }), 'event').then(result => {
-      if (result.status === 'blocked') showNotice(result.notice)
+      if (result.status === 'blocked' || result.status === 'unknown') showNotice(result.notice)
     })
   }
 

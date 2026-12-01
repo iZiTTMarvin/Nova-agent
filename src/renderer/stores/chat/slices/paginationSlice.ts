@@ -18,13 +18,14 @@ function isPaginationRequestCurrent(
 
 export function initialPaginationState(): Pick<
   PaginationSliceState,
-  'hasMoreMessagesAbove' | 'isLoadingOlderMessages' | 'oldestLoadedMessageId' | 'suspendHeadTrim'
+  'hasMoreMessagesAbove' | 'isLoadingOlderMessages' | 'oldestLoadedMessageId' | 'suspendHeadTrim' | 'olderMessagesError'
 > {
   return {
     hasMoreMessagesAbove: false,
     isLoadingOlderMessages: false,
     oldestLoadedMessageId: null,
-    suspendHeadTrim: false
+    suspendHeadTrim: false,
+    olderMessagesError: null
   }
 }
 
@@ -45,7 +46,7 @@ export const createPaginationSlice: ChatSliceCreator<PaginationSliceState> = (se
 
     const sessionIdAtStart = currentSessionId
     const generation = paginationGeneration
-    set({ isLoadingOlderMessages: true })
+    set({ isLoadingOlderMessages: true, olderMessagesError: null })
 
     try {
       const result = await window.api.invoke('load-session-messages', {
@@ -77,7 +78,11 @@ export const createPaginationSlice: ChatSliceCreator<PaginationSliceState> = (se
     } catch (err) {
       console.error('[useChatStore] loadOlderMessages 失败:', err)
       if (isPaginationRequestCurrent(generation, sessionIdAtStart, get().currentSessionId)) {
-        set({ isLoadingOlderMessages: false })
+        // 就地显示原因并允许重试；已加载的消息保持可用
+        set({
+          isLoadingOlderMessages: false,
+          olderMessagesError: err instanceof Error ? err.message : String(err)
+        })
       }
     }
   }

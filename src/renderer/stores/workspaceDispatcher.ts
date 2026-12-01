@@ -41,7 +41,7 @@ export function dispatchWorkspaceChange(state: WorkspaceState): void {
   const workspaceChanged = previousWorkspaceRoot !== state.currentProjectPath
 
   // 0. workspace store：更新事实源（幂等）
-  useWorkspaceStore.setState({ ...state, initialized: true })
+  useWorkspaceStore.setState({ ...state, initialized: true, initError: null })
   useSubagentProjectionStore.getState().syncSessionList(state.availableSessions)
   if (workspaceChanged) useFileTreeStore.getState().reset()
 

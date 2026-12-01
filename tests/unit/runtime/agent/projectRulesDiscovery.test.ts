@@ -1,15 +1,22 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdirSync, writeFileSync, rmSync } from 'fs'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
-import { discoverProjectRules, discoverProjectRulesFile } from '../../../../src/runtime/agent/context/projectRulesDiscovery'
+import { resolveSessionRules } from '../../../../src/runtime/agent/context/projectRulesDiscovery'
+import { listRuleFiles } from '../../../../src/runtime/agent/context/rulesDiscovery'
+import { getNovaHomeDir } from '../../../../src/runtime/settings/novaSettings'
+
+vi.mock('../../../../src/runtime/settings/novaSettings', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../src/runtime/settings/novaSettings')>(),
+  getNovaHomeDir: vi.fn()
+}))
 
 describe('projectRulesDiscovery', () => {
   let workspace: string
 
   beforeEach(() => {
-    workspace = join(tmpdir(), `nova-rules-${Date.now()}`)
-    mkdirSync(workspace, { recursive: true })
+    workspace = mkdtempSync(join(tmpdir(), 'nova-rules-'))
+    vi.mocked(getNovaHomeDir).mockReturnValue(join(workspace, 'home', '.nova'))
   })
 
   afterEach(() => {
@@ -18,10 +25,9 @@ describe('projectRulesDiscovery', () => {
 
   it('当前目录 AGENTS.md 可读', () => {
     writeFileSync(join(workspace, 'AGENTS.md'), 'agents rules')
-    const result = discoverProjectRules(workspace)
+    const result = resolveSessionRules(workspace)
     expect(result?.text).toContain('agents rules')
     expect(result?.text).toContain('<!-- AGENTS.md (depth=0):')
-    expect(discoverProjectRulesFile(workspace)).toBe('AGENTS.md')
   })
 
   it('monorepo packages/app 能加载 app 与 repo root 两层规则', () => {
@@ -32,7 +38,7 @@ describe('projectRulesDiscovery', () => {
     writeFileSync(join(root, 'CLAUDE.md'), 'root claude rules')
     writeFileSync(join(appDir, 'AGENTS.md'), 'app agents rules')
 
-    const result = discoverProjectRules(appDir)
+    const result = resolveSessionRules(appDir)
     expect(result).not.toBeNull()
     expect(result!.segments).toHaveLength(2)
     expect(result!.text).toContain('app agents rules')
@@ -52,7 +58,7 @@ describe('projectRulesDiscovery', () => {
     writeFileSync(join(root, 'CLAUDE.md'), shared)
     writeFileSync(join(sub, 'AGENTS.md'), shared)
 
-    const result = discoverProjectRules(sub)
+    const result = resolveSessionRules(sub)
     expect(result).not.toBeNull()
     expect(result!.segments).toHaveLength(1)
     expect(result!.text.match(/shared rules content/g)).toHaveLength(1)
@@ -62,21 +68,41 @@ describe('projectRulesDiscovery', () => {
   })
 
   it('都不存在返回 null', () => {
-    expect(discoverProjectRules(workspace)).toBeNull()
-    expect(discoverProjectRulesFile(workspace)).toBeNull()
+    expect(resolveSessionRules(workspace)).toBeNull()
   })
 
   it('空文件返回 null', () => {
     writeFileSync(join(workspace, 'AGENTS.md'), '   ')
-    expect(discoverProjectRules(workspace)).toBeNull()
+    expect(resolveSessionRules(workspace)).toBeNull()
   })
 
   it('同目录多个规则文件均收集', () => {
     writeFileSync(join(workspace, 'AGENTS.md'), 'agents')
     writeFileSync(join(workspace, '.cursorrules'), 'cursor')
-    const result = discoverProjectRules(workspace)
+    const result = resolveSessionRules(workspace)
     expect(result!.segments).toHaveLength(2)
     expect(result!.text).toContain('agents')
     expect(result!.text).toContain('cursor')
+  })
+
+  it('按约定文件、项目规则、全局规则加载，项目间隔离且正文去重', () => {
+    const project = join(workspace, 'project')
+    const projectRules = join(project, '.nova', 'rules')
+    const other = join(workspace, 'other', '.nova', 'rules')
+    const globalRules = join(getNovaHomeDir(), 'rules')
+    for (const dir of [projectRules, other, globalRules]) mkdirSync(dir, { recursive: true })
+    writeFileSync(join(project, 'AGENTS.md'), '约定规则')
+    writeFileSync(join(projectRules, 'z.md'), '最后一条项目规则')
+    writeFileSync(join(projectRules, 'a.md'), '第一条项目规则')
+    writeFileSync(join(other, 'a.md'), '其他项目规则')
+    writeFileSync(join(globalRules, 'b.md'), '全局规则')
+    writeFileSync(join(globalRules, 'duplicate.md'), '第一条项目规则')
+
+    expect(resolveSessionRules(project)?.segments.map(segment => segment.content)).toEqual([
+      '约定规则', '第一条项目规则', '最后一条项目规则', '全局规则'
+    ])
+    expect(listRuleFiles(project).map(entry => entry.relativePath)).toEqual([
+      'AGENTS.md', '.nova/rules/a.md', '.nova/rules/z.md', '.nova/rules/b.md', '.nova/rules/duplicate.md'
+    ])
   })
 })

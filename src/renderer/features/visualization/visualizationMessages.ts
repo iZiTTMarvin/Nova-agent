@@ -13,6 +13,7 @@ export type VisualizationMessageKind = 'event' | 'repair'
 export type VisualizationSubmitOutcome =
   | { readonly status: 'sent' | 'queued' }
   | { readonly status: 'blocked'; readonly notice: string }
+  | { readonly status: 'unknown'; readonly notice: string }
 
 export type VisualizationMessageSubmitter = (
   text: string,
@@ -44,13 +45,20 @@ export const submitVisualizationMessage: VisualizationMessageSubmitter = async t
   const chat = useChatStore.getState()
   const sessionId = chat.currentSessionId
   if (!sessionId) return { status: 'blocked', notice: '请先选择会话' }
+  if (chat.sessionHydration.sessionId === sessionId && chat.sessionHydration.status === 'error') {
+    return { status: 'blocked', notice: '请先重新读取当前会话' }
+  }
   try {
     if (!selectSessionIsRunning(useRunStore.getState(), sessionId) && !chat.sendInFlight) {
-      if (await chat.sendMessage(text)) return { status: 'sent' }
+      const result = await chat.sendMessage(text)
+      if (result.status === 'rejected') return { status: 'blocked', notice: result.reason }
+      if (result.status === 'unknown') return { status: 'unknown', notice: '结果未知，请查看对话' }
+      return { status: result.status }
     }
     const outcome = await submitQueuedInput(sessionId, text, 'queue')
-    return { status: outcome === 'queued' ? 'queued' : 'sent' }
-  } catch (error) {
-    return { status: 'blocked', notice: error instanceof Error ? error.message : String(error) }
+    if (outcome.kind === 'rejected') return { status: 'blocked', notice: outcome.message }
+    return { status: outcome.kind === 'queued' ? 'queued' : 'sent' }
+  } catch {
+    return { status: 'unknown', notice: '结果未知，请查看对话' }
   }
 }

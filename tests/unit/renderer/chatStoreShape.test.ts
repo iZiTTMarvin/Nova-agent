@@ -7,7 +7,8 @@ const CHAT_STATE_KEYS = [
   'currentGeneratingMessageId', 'activeAgentSessionId', 'sendInFlight', 'sendRequestId', 'streamingToolArgs',
   'messageDiffs', 'loadingDiffs', 'loadingDiffPlaceholders',
   'recoveryState', 'hookErrors', 'rollbackErrors', 'hasMoreMessagesAbove',
-  'isLoadingOlderMessages', 'oldestLoadedMessageId', 'suspendHeadTrim', 'liveTurn',
+  'isLoadingOlderMessages', 'oldestLoadedMessageId', 'suspendHeadTrim', 'olderMessagesError', 'liveTurn',
+  'sessionHydration', 'retrySessionHydration',
   'loadSessions', 'selectSession', 'deleteSession', 'renameSession', 'setSessionPinned', 'createNewSession',
   'sendMessage', 'regenerateAssistant', 'switchBranch', 'editResend', 'acceptFile',
   'rejectFile', 'acceptAllFiles', 'rejectAllFiles', 'loadMessageDiffs', 'clearMessageDiffs',
@@ -80,6 +81,8 @@ describe('chat store shape baseline', () => {
     expect(state.isLoadingOlderMessages).toBe(false)
     expect(state.oldestLoadedMessageId).toBeNull()
     expect(state.suspendHeadTrim).toBe(false)
+    expect(state.olderMessagesError).toBeNull()
+    expect(state.sessionHydration).toEqual({ sessionId: null, status: 'idle', error: null })
     expect(state.liveTurn).toEqual({})
     expect(state.loadingDiffs).not.toBe(firstSet)
   })

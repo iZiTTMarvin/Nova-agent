@@ -198,6 +198,8 @@ export function registerSessionHandler(): void {
     if (!display) {
       throw new Error(`会话 ${params.sessionId} 不存在`)
     }
+    // 文件损坏、版本过新等读得出来原因的失败按结构返回；不存在与其他异常仍抛错
+    if ('loadError' in display) return { loadError: display.loadError }
     hydrateSessionWhitelistFromSession(display.session)
     getWorkspaceService().scheduleContextBreakdown(params.sessionId)
     return {

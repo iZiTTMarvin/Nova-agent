@@ -1,124 +1,90 @@
-/**
- * projectRulesDiscovery — 从 workspaceRoot 向上发现项目规则文件
- *
- * 收集 AGENTS.md / CLAUDE.md / .cursorrules，按 depth 升序，
- * 字节级去重（相同内容只保留最浅的一份）。
- */
-import { existsSync, readFileSync } from 'fs'
-import { join, dirname, resolve } from 'path'
+import { readdirSync, readFileSync, statSync } from 'fs'
+import { dirname, join, resolve } from 'path'
+import type { RuleScope } from '../../../shared/settings/types'
+import { getNovaHomeDir } from '../../settings/novaSettings'
+import { SystemPromptBuilder } from '../promptBuilder/SystemPromptBuilder'
 
-/** 规则文件名（各目录均可存在，向上合并） */
-const RULE_FILES = ['AGENTS.md', 'CLAUDE.md', '.cursorrules'] as const
+export const PROJECT_RULE_FILES = ['AGENTS.md', 'CLAUDE.md', '.cursorrules'] as const
 
-/** 单段规则元数据 */
-export interface ProjectRulesSegment {
+interface RuleSource {
   file: string
   depth: number
   absolutePath: string
+  scope: RuleScope
+}
+
+interface ProjectRulesSegment extends RuleSource {
   content: string
 }
 
-/** 向上发现结果 */
-export interface ProjectRulesResult {
-  /** 拼接后的规则正文（含 depth 注释） */
-  text: string
-  segments: ProjectRulesSegment[]
+function isFile(path: string): boolean {
+  return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false
 }
 
-interface RawSegment extends ProjectRulesSegment {
-  /** 内容哈希键（字节级去重用） */
-  contentKey: string
-}
-
-/** 从 workspaceRoot 向上遍历直到文件系统根 */
-function* walkUpDirectories(startDir: string): Generator<{ dir: string; depth: number }> {
-  let current = resolve(startDir)
-  let depth = 0
-  const seen = new Set<string>()
-
-  while (true) {
-    if (seen.has(current)) break
-    seen.add(current)
-    yield { dir: current, depth }
-
-    const parent = dirname(current)
-    if (parent === current) break
-    current = parent
-    depth++
-  }
-}
-
-/** 读取单个规则文件；不存在或空文件返回 null */
-function readRuleFile(dir: string, file: string): string | null {
-  const fullPath = join(dir, file)
-  if (!existsSync(fullPath)) return null
+function listNovaRules(directory: string, scope: RuleScope): RuleSource[] {
   try {
-    const content = readFileSync(fullPath, 'utf-8').trim()
-    return content || null
+    return readdirSync(directory, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith('.md'))
+      .map(entry => entry.name)
+      .sort()
+      .map(name => ({
+        file: `.nova/rules/${name}`,
+        absolutePath: join(directory, name),
+        scope,
+        depth: 0
+      }))
   } catch {
-    return null
+    return []
   }
 }
 
-/** 格式化单段规则（含 HTML 注释标头） */
+export function resolveRuleSources(workspaceRoot?: string | null): RuleSource[] {
+  const sources: RuleSource[] = []
+  if (workspaceRoot) {
+    const root = resolve(workspaceRoot)
+    let directory = root
+    for (let depth = 0; ; depth++) {
+      for (const file of PROJECT_RULE_FILES) {
+        const absolutePath = join(directory, file)
+        try {
+          if (isFile(absolutePath)) sources.push({ file, depth, absolutePath, scope: 'workspace' })
+        } catch {
+          // 不可访问的约定文件不影响其他规则。
+        }
+      }
+      const parent = dirname(directory)
+      if (parent === directory) break
+      directory = parent
+    }
+    sources.push(...listNovaRules(join(root, '.nova', 'rules'), 'workspace'))
+  }
+  sources.push(...listNovaRules(join(getNovaHomeDir(), 'rules'), 'global'))
+  return sources
+}
+
 function formatSegment(segment: ProjectRulesSegment): string {
   return `<!-- ${segment.file} (depth=${segment.depth}): ${segment.absolutePath} -->\n${segment.content}`
 }
 
-/**
- * 从 workspaceRoot 向上发现项目规则。
- * 无规则文件时返回 null。
- */
-export function discoverProjectRules(workspaceRoot: string): ProjectRulesResult | null {
-  const raw: RawSegment[] = []
-
-  for (const { dir, depth } of walkUpDirectories(workspaceRoot)) {
-    for (const file of RULE_FILES) {
-      const content = readRuleFile(dir, file)
-      if (!content) continue
-      raw.push({
-        file,
-        depth,
-        absolutePath: join(dir, file),
-        content,
-        contentKey: content
-      })
-    }
-  }
-
-  if (raw.length === 0) return null
-
-  // 按 depth 升序；同 depth 按 RULE_FILES 顺序
-  raw.sort((a, b) => {
-    if (a.depth !== b.depth) return a.depth - b.depth
-    return RULE_FILES.indexOf(a.file as typeof RULE_FILES[number]) -
-      RULE_FILES.indexOf(b.file as typeof RULE_FILES[number])
-  })
-
-  // 字节级去重：相同 content 只保留 depth 最浅（已排序，首次出现即最浅）
-  const seenContent = new Set<string>()
+export function resolveSessionRules(workspaceRoot: string): { text: string; segments: ProjectRulesSegment[] } | null {
   const segments: ProjectRulesSegment[] = []
-
-  for (const item of raw) {
-    if (seenContent.has(item.contentKey)) continue
-    seenContent.add(item.contentKey)
-    segments.push({
-      file: item.file,
-      depth: item.depth,
-      absolutePath: item.absolutePath,
-      content: item.content
-    })
+  const seen = new Set<string>()
+  for (const source of resolveRuleSources(workspaceRoot)) {
+    let content: string
+    try {
+      content = readFileSync(source.absolutePath, 'utf8').trim()
+    } catch {
+      continue
+    }
+    if (!content || seen.has(content)) continue
+    seen.add(content)
+    segments.push({ ...source, content })
   }
-
-  if (segments.length === 0) return null
-
-  const text = segments.map(formatSegment).join('\n\n')
-  return { text, segments }
+  return segments.length ? { text: segments.map(formatSegment).join('\n\n'), segments } : null
 }
 
-/** 返回最浅层命中的规则文件名（测试 / 诊断用） */
-export function discoverProjectRulesFile(workspaceRoot: string): string | null {
-  const result = discoverProjectRules(workspaceRoot)
-  if (!result || result.segments.length === 0) return null
-  return result.segments[0].file
+export function resolveSessionRuleText(workspaceRoot: string, frozenPrompt?: string): string {
+  return frozenPrompt
+    ? SystemPromptBuilder.readLayer(frozenPrompt, 'projectRules')
+    : resolveSessionRules(workspaceRoot)?.text ?? ''
 }

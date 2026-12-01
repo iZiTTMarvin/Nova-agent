@@ -165,6 +165,14 @@ export const ChatPanel: React.FC = () => {
   const showMemoryNotice = !isSessionLoading && currentSession?.kind === 'primary' && currentSession.mode !== 'learn'
     && !currentSession.memoryOptOut && memoryCount > 0 && !dismissedMemoryNotices.has(memoryNoticeKey)
   const sendMessage = useChatStore(state => state.sendMessage)
+  // 历史读取失败时显示原因与重试，并停用发送、编辑、分支；旧会话的失败不影响新会话
+  const sessionLoadError = useChatStore(state =>
+    state.sessionHydration.sessionId === state.currentSessionId && state.sessionHydration.status === 'error'
+      ? state.sessionHydration.error ?? '无法读取这个会话'
+      : null
+  )
+  const retrySessionHydration = useChatStore(state => state.retrySessionHydration)
+  const olderMessagesError = useChatStore(state => state.olderMessagesError)
   const regenerateAssistant = useChatStore(state => state.regenerateAssistant)
   const switchBranch = useChatStore(state => state.switchBranch)
   const editResend = useChatStore(state => state.editResend)
@@ -831,7 +839,8 @@ export const ChatPanel: React.FC = () => {
       if (queueSubmitting.current === sendingSessionId) return
       queueSubmitting.current = sendingSessionId
       try {
-        await submitQueuedInput(sendingSessionId, text, mode, images)
+        const result = await submitQueuedInput(sendingSessionId, text, mode, images)
+        if (result.kind === 'rejected') throw new Error(result.message)
         // 草稿写入按 sessionId 绑定，切走后也要清掉已确认入队的那一份。
         setInputVal(current => current === inputVal ? '' : current)
         setImageAttachments(current => current === images ? [] : current)
@@ -846,7 +855,10 @@ export const ChatPanel: React.FC = () => {
       return
     }
 
-    await sendMessage(text, images, { mode, onAccepted: clearAcceptedDraft, onRejected: restoreRejectedDraft })
+    const result = await sendMessage(text, images, { mode, onAccepted: clearAcceptedDraft, onRejected: restoreRejectedDraft })
+    if (result.status === 'unknown' && useChatStore.getState().currentSessionId === sendingSessionId) {
+      showToast('结果未知，请查看对话')
+    }
   }
 
   const editQueueItem = (item: InputQueueItemView) => {
@@ -997,7 +1009,7 @@ export const ChatPanel: React.FC = () => {
   }, [])
 
   // ── 空状态引导界面 ─────────────────────────────────────────
-  const isEmptyState = messages.length === 0 && !isSessionLoading
+  const isEmptyState = messages.length === 0 && !isSessionLoading && !sessionLoadError
 
   useLayoutEffect(() => {
     const stack = composerStackRef.current
@@ -1041,8 +1053,14 @@ export const ChatPanel: React.FC = () => {
         </div>
       )}
 
-      {/* 会话切换加载中等待状态 */}
-      {isSessionLoading ? (
+      {/* 历史读取失败：说明原因并提供重试，不落到空会话 */}
+      {sessionLoadError ? (
+        <div className="chat-session-error" role="alert">
+          <p className="chat-session-error__title">无法读取这个会话</p>
+          <p className="chat-session-error__reason">{sessionLoadError}</p>
+          <Button label="重试" variant="secondary" size="sm" onClick={() => void retrySessionHydration()} />
+        </div>
+      ) : isSessionLoading ? (
         <div className="chat-session-loading" role="status" aria-live="polite">
           <div className="chat-session-loading__spinner" aria-hidden="true" />
           <span className="chat-session-loading__text">加载中...</span>
@@ -1063,9 +1081,14 @@ export const ChatPanel: React.FC = () => {
                 variant="ghost" size="sm" onClick={() => setDismissedMemoryNotices(previous => new Set([...previous, memoryNoticeKey]))} />
             </div>
           )}
-          {(isLoadingOlderMessages || hasMoreMessagesAbove) && (
+          {(isLoadingOlderMessages || hasMoreMessagesAbove || olderMessagesError) && (
             <div className="chat-messages__history-hint" aria-live="polite">
-              {isLoadingOlderMessages ? '正在加载更早的消息…' : '向上滚动加载更早的消息'}
+              {olderMessagesError ? (
+                <>
+                  <span>加载更早的消息失败：{olderMessagesError}</span>
+                  <Button label="重试" variant="ghost" size="sm" onClick={() => void loadOlderMessages()} />
+                </>
+              ) : isLoadingOlderMessages ? '正在加载更早的消息…' : '向上滚动加载更早的消息'}
             </div>
           )}
 
@@ -1186,14 +1209,14 @@ export const ChatPanel: React.FC = () => {
             {/* Agent 恢复 / Hook 状态条：贴近输入框，对齐主流 Agent IDE 的 composer 状态区 */}
             <RecoveryBanner messageId={currentGeneratingMessageId} />
 
-            {currentSessionId && currentSession?.kind === 'primary' && currentMode !== 'learn' && (
+            {!sessionLoadError && currentSessionId && currentSession?.kind === 'primary' && currentMode !== 'learn' && (
               <InputQueuePanel key={currentSessionId} sessionId={currentSessionId} running={isGenerating}
                 blocked={cancellingForCurrentSession} waitingFor={waitingForSubagent} onEdit={editQueueItem} />
             )}
 
             {isEmptyState && <WelcomeHero hasDraft={Boolean(inputVal.trim())} />}
 
-            {currentSession?.kind === 'subagent' ? null : planReviewForCurrentSession ? (
+            {sessionLoadError || currentSession?.kind === 'subagent' ? null : planReviewForCurrentSession ? (
               /* 计划审批 dock：替换输入区（同 ZCode 形态），审批期间不再排队输入 */
               <div className="plan-approval-dock w-full">
                 <PlanApprovalCard review={planReviewForCurrentSession} />
@@ -1312,7 +1335,7 @@ export const ChatPanel: React.FC = () => {
       )}
 
       {/* 阅读区宽度手柄：贴阅读柱左缘的隐形热区，空会话（尚无消息）不挂载 */}
-      <ChatContentWidthHandle enabled={!isEmptyState} />
+      <ChatContentWidthHandle enabled={!isEmptyState && !sessionLoadError} />
     </div>
   )
 }

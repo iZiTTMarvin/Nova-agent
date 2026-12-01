@@ -178,13 +178,17 @@ export interface SessionSliceState {
   createNewSession: (workspaceRoot?: string) => Promise<void>
 }
 
+export type SendMessageResult =
+  | { status: 'sent' | 'queued' | 'unknown' }
+  | { status: 'rejected'; reason: string }
+
 /** sendSlice 拥有的发送请求状态。 */
 export interface SendSliceState {
   /** 发送请求已发出、尚未收到首个流式事件（防连点） */
   sendInFlight: boolean
   /** 当前发送 IPC 的身份；快照接管 busy 后仍用于拒绝迟到回执。 */
   sendRequestId: string | null
-  /** 发送用户消息（含图片）。返回 false 表示被守卫拦截未发出。 */
+  /** 发送用户消息（含图片），并返回主进程回执。 */
   sendMessage: (
     content: string,
     images?: ImageAttachment[],
@@ -194,7 +198,7 @@ export interface SendSliceState {
       /** 主进程在接纳前拒绝时恢复草稿 */
       onRejected?: (text: string) => void
     }
-  ) => Promise<boolean>
+  ) => Promise<SendMessageResult>
 }
 
 /** branchSlice 拥有的会话树分叉状态与分支操作。 */
@@ -253,9 +257,19 @@ export interface PaginationSliceState {
    * 未上滚时若流式累计触发头部裁剪，游标由 paginationPatchAfterHeadTrim 同步到新窗口首条。
    */
   suspendHeadTrim: boolean
+  /** 上滚补载失败的原因；存在时在消息列表顶部就地显示重试 */
+  olderMessagesError: string | null
 
   /** 上滚到顶时加载更早一页消息并 prepend 到视窗 */
   loadOlderMessages: () => Promise<void>
+}
+
+/** 当前会话历史的水合状态；sessionId 与 currentSessionId 不一致时视为尚未开始。 */
+export interface SessionHydrationState {
+  sessionId: string | null
+  status: 'idle' | 'loading' | 'ready' | 'error'
+  /** status 为 error 时的用户可读原因 */
+  error: string | null
 }
 
 /** workspaceSyncSlice 拥有 workspace 广播同步与会话水合生命周期。 */
@@ -265,6 +279,8 @@ export interface WorkspaceSyncSliceState {
    * 用于检测「同会话内消息序列变化」（回退/切分支），据此绕过 sessionChanged 守卫重拉消息。
    */
   lastMessagesRevision: number
+  /** 当前会话历史的读取状态；读取失败时界面据此显示原因与重试，而不是空会话 */
+  sessionHydration: SessionHydrationState
 
   /**
    * 把 workspace store 广播的工作区状态同步到本 store。
@@ -277,6 +293,9 @@ export interface WorkspaceSyncSliceState {
     /** 同会话内消息序列版本号；与上次不同则强制重拉消息（回退/切分支用，绕过 sessionChanged 守卫） */
     messagesRevision: number
   }) => void
+
+  /** 读取失败后对当前会话重新拉取历史；与正常水合走同一条路径 */
+  retrySessionHydration: () => Promise<void>
 }
 
 export interface ChatState

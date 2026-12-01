@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
+  constants as fsConstants,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,7 +19,14 @@ import {
   migrateV16ToV17,
   CURRENT_SESSION_SCHEMA_VERSION
 } from '../../../../src/runtime/sessions/migrations'
-import { SESSION_DATA_FILE, decodeSessionControlIntent } from '../../../../src/runtime/sessions/types'
+import type { SessionMigrationIo } from '../../../../src/runtime/sessions/migrations'
+import { atomicWriteFileSync } from '../../../../src/runtime/storage/atomicFile'
+import {
+  SESSION_DATA_FILE,
+  SESSION_BACKUP_FILE,
+  SESSION_MESSAGES_FILE,
+  decodeSessionControlIntent
+} from '../../../../src/runtime/sessions/types'
 import { SESSION_MIGRATED_EMPTY_TITLE } from '../../../../src/shared/session/title'
 
 describe('migrateSessionData', () => {
@@ -802,5 +811,244 @@ describe('migrateSessionData', () => {
     expect(() => migrateSessionData({ schemaVersion: CURRENT_SESSION_SCHEMA_VERSION + 1 })).toThrow(
       `会话 schemaVersion ${CURRENT_SESSION_SCHEMA_VERSION + 1} 高于当前支持的 ${CURRENT_SESSION_SCHEMA_VERSION}，拒绝降级读取`
     )
+  })
+})
+
+describe('migrateSessionFile 数据完整性', () => {
+  const messages = [
+    { id: 'm1', role: 'user', content: '第一条', timestamp: 1 },
+    { id: 'm2', role: 'assistant', content: '第二条', timestamp: 2 }
+  ]
+  const v22Messages = [
+    { ...messages[0], parentId: null },
+    { ...messages[1], parentId: 'm1' }
+  ]
+
+  function createSession(
+    schemaVersion: number,
+    options: { inlineMessages?: unknown[]; jsonl?: string } = {}
+  ) {
+    const sessionsDir = mkdtempSync(join(tmpdir(), 'nova-session-migration-integrity-'))
+    const sessionId = `sess_v${schemaVersion}`
+    const sessionDir = join(sessionsDir, sessionId)
+    mkdirSync(sessionDir)
+    writeFileSync(
+      join(sessionDir, SESSION_DATA_FILE),
+      JSON.stringify({
+        schemaVersion,
+        kind: 'primary',
+        id: sessionId,
+        workspaceRoot: '/ws',
+        mode: 'default',
+        permissionMode: 'auto',
+        codeIndexEnabled: false,
+        ...(options.inlineMessages ? { messages: options.inlineMessages } : {}),
+        currentLeafId: 'm2',
+        createdAt: 1,
+        updatedAt: 2
+      }),
+      'utf8'
+    )
+    if (options.jsonl !== undefined) {
+      writeFileSync(join(sessionDir, SESSION_MESSAGES_FILE), options.jsonl, 'utf8')
+    }
+    return { sessionsDir, sessionId, sessionDir }
+  }
+
+  it('v2 内联消息拆出后按迁移后的消息树写入叶节点与计数', () => {
+    const { sessionsDir, sessionId, sessionDir } = createSession(2, { inlineMessages: messages })
+    try {
+      const migrated = migrateSessionFile(sessionsDir, sessionId)
+      expect(migrated?.messages.map(message => message.id)).toEqual(['m1', 'm2'])
+      expect(migrated?.messages.map(message => message.parentId)).toEqual([null, 'm1'])
+      expect(migrated?.currentLeafId).toBe('m2')
+      expect(migrated?.messageCount).toBe(2)
+      const metadata = JSON.parse(readFileSync(join(sessionDir, SESSION_DATA_FILE), 'utf8')) as {
+        messageCount?: number
+        currentLeafId?: string
+      }
+      expect(metadata).toMatchObject({ messageCount: 2, currentLeafId: 'm2' })
+      expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8').trim().split('\n'))
+        .toHaveLength(2)
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  it('v3 JSONL 补 parentId 后保留原消息备份并计算激活路径计数', () => {
+    const originalJsonl = messages.map(message => JSON.stringify(message)).join('\n') + '\n'
+    const { sessionsDir, sessionId, sessionDir } = createSession(3, { jsonl: originalJsonl })
+    try {
+      const migrated = migrateSessionFile(sessionsDir, sessionId)
+      expect(migrated?.messages.map(message => message.parentId)).toEqual([null, 'm1'])
+      expect(migrated?.messageCount).toBe(2)
+      const persisted = readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')
+        .trim().split('\n').map(line => JSON.parse(line) as { parentId?: string | null })
+      expect(persisted.map(message => message.parentId)).toEqual([null, 'm1'])
+      expect(readFileSync(join(sessionDir, `${SESSION_MESSAGES_FILE}.backup`), 'utf8')).toBe(originalJsonl)
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  it('v22 纯元数据迁移不改写消息文件字节', () => {
+    const originalJsonl = v22Messages.map(message => `  ${JSON.stringify(message)}  `).join('\n')
+    const { sessionsDir, sessionId, sessionDir } = createSession(22, { jsonl: originalJsonl })
+    try {
+      const migrated = migrateSessionFile(sessionsDir, sessionId)
+      expect(migrated?.messages.map(message => message.id)).toEqual(['m1', 'm2'])
+      expect(migrated?.messageCount).toBe(2)
+      expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')).toBe(originalJsonl)
+      expect(readFileSync(join(sessionDir, `${SESSION_MESSAGES_FILE}.backup`), 'utf8')).toBe(originalJsonl)
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  it('v22 中间坏行使迁移失败且两个事实文件保持原字节', () => {
+    const originalJsonl = `${JSON.stringify(messages[0])}\nnot-json\n${JSON.stringify(messages[1])}\n`
+    const { sessionsDir, sessionId, sessionDir } = createSession(22, { jsonl: originalJsonl })
+    const metadataPath = join(sessionDir, SESSION_DATA_FILE)
+    const originalMetadata = readFileSync(metadataPath, 'utf8')
+    try {
+      expect(() => migrateSessionFile(sessionsDir, sessionId)).toThrow(new RegExp(sessionId))
+      expect(readFileSync(metadataPath, 'utf8')).toBe(originalMetadata)
+      expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')).toBe(originalJsonl)
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  it('v22 末行截断沿用运行时跳过语义但绝不重写原消息文件', () => {
+    const originalJsonl = `${JSON.stringify(v22Messages[0])}\n${JSON.stringify(v22Messages[1])}\n{"id":"cut"`
+    const { sessionsDir, sessionId, sessionDir } = createSession(22, { jsonl: originalJsonl })
+    try {
+      const migrated = migrateSessionFile(sessionsDir, sessionId)
+      expect(migrated?.messages.map(message => message.id)).toEqual(['m1', 'm2'])
+      expect(migrated?.messageCount).toBe(2)
+      expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')).toBe(originalJsonl)
+      migrateSessionFile(sessionsDir, sessionId)
+      expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')).toBe(originalJsonl)
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  it('未来版本不做任何写盘或备份', () => {
+    const originalJsonl = messages.map(message => JSON.stringify(message)).join('\n') + '\n'
+    const { sessionsDir, sessionId, sessionDir } = createSession(
+      CURRENT_SESSION_SCHEMA_VERSION + 1,
+      { jsonl: originalJsonl }
+    )
+    const metadataPath = join(sessionDir, SESSION_DATA_FILE)
+    const originalMetadata = readFileSync(metadataPath, 'utf8')
+    try {
+      expect(() => migrateSessionFile(sessionsDir, sessionId)).toThrow(/高于当前支持/)
+      expect(readFileSync(metadataPath, 'utf8')).toBe(originalMetadata)
+      expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')).toBe(originalJsonl)
+      expect(existsSync(join(sessionDir, `${SESSION_DATA_FILE}.backup`))).toBe(false)
+      expect(existsSync(join(sessionDir, `${SESSION_MESSAGES_FILE}.backup`))).toBe(false)
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  const realIo: SessionMigrationIo = {
+    readFile: filePath => readFileSync(filePath, 'utf8'),
+    atomicWrite: (filePath, content) => atomicWriteFileSync(filePath, content, 'utf8'),
+    copyFile: (source, destination) => copyFileSync(source, destination, fsConstants.COPYFILE_EXCL)
+  }
+
+  it('消息读取失败连续两个周期都保持事实文件不变并报告会话与原因', () => {
+    const originalJsonl = v22Messages.map(message => JSON.stringify(message)).join('\n') + '\n'
+    const { sessionsDir, sessionId, sessionDir } = createSession(22, { jsonl: originalJsonl })
+    const metadataPath = join(sessionDir, SESSION_DATA_FILE)
+    const originalMetadata = readFileSync(metadataPath, 'utf8')
+    const io: SessionMigrationIo = {
+      ...realIo,
+      readFile: filePath => {
+        if (filePath.endsWith(SESSION_MESSAGES_FILE)) {
+          const error = new Error('injected read failure') as Error & { code?: string }
+          error.code = 'EIO'
+          throw error
+        }
+        return realIo.readFile(filePath)
+      }
+    }
+    try {
+      for (let cycle = 0; cycle < 2; cycle++) {
+        expect(() => migrateSessionFile(sessionsDir, sessionId, io))
+          .toThrow(new RegExp(`${sessionId}.*injected read failure`))
+        expect(readFileSync(metadataPath, 'utf8')).toBe(originalMetadata)
+        expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')).toBe(originalJsonl)
+      }
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ['session-backup', SESSION_BACKUP_FILE],
+    ['messages-backup', `${SESSION_MESSAGES_FILE}.backup`],
+    ['messages-write', SESSION_MESSAGES_FILE],
+    ['metadata-write', SESSION_DATA_FILE]
+  ] as const)('写入边界 %s 中断后可恢复且重复迁移不再改写事实', (boundary, targetName) => {
+    const originalJsonl = messages.map(message => JSON.stringify(message)).join('\n') + '\n'
+    const actual = createSession(3, { jsonl: originalJsonl })
+    const expected = createSession(3, { jsonl: originalJsonl })
+    const roots = [actual.sessionsDir, expected.sessionsDir]
+    try {
+      migrateSessionFile(expected.sessionsDir, expected.sessionId, realIo)
+      let faultPending = true
+      const failingIo: SessionMigrationIo = {
+        ...realIo,
+        atomicWrite: (filePath, content) => {
+          if (faultPending && filePath.endsWith(targetName) &&
+            ((boundary === 'messages-write' && targetName === SESSION_MESSAGES_FILE) ||
+              (boundary === 'metadata-write' && targetName === SESSION_DATA_FILE))) {
+            faultPending = false
+            throw new Error(`injected ${boundary}`)
+          }
+          realIo.atomicWrite(filePath, content)
+        },
+        copyFile: (source, destination) => {
+          if (faultPending && destination.endsWith(targetName) &&
+            (boundary === 'session-backup' || boundary === 'messages-backup')) {
+            faultPending = false
+            throw new Error(`injected ${boundary}`)
+          }
+          realIo.copyFile(source, destination)
+        }
+      }
+      expect(() => migrateSessionFile(actual.sessionsDir, actual.sessionId, failingIo)).toThrow(boundary)
+
+      let messageWrites = 0
+      const retryIo: SessionMigrationIo = {
+        ...realIo,
+        atomicWrite: (filePath, content) => {
+          if (filePath.endsWith(SESSION_MESSAGES_FILE)) messageWrites += 1
+          realIo.atomicWrite(filePath, content)
+        }
+      }
+      migrateSessionFile(actual.sessionsDir, actual.sessionId, retryIo)
+      const names = [
+        SESSION_DATA_FILE,
+        SESSION_MESSAGES_FILE,
+        SESSION_BACKUP_FILE,
+        `${SESSION_MESSAGES_FILE}.backup`
+      ]
+      const snapshot = (sessionDir: string) => names.map(name =>
+        readFileSync(join(sessionDir, name), 'utf8'))
+      expect(snapshot(actual.sessionDir)).toEqual(snapshot(expected.sessionDir))
+      expect(readFileSync(join(actual.sessionDir, `${SESSION_MESSAGES_FILE}.backup`), 'utf8'))
+        .toBe(originalJsonl)
+      if (boundary === 'metadata-write') expect(messageWrites).toBe(0)
+
+      const committed = snapshot(actual.sessionDir)
+      migrateSessionFile(actual.sessionsDir, actual.sessionId, retryIo)
+      expect(snapshot(actual.sessionDir)).toEqual(committed)
+    } finally {
+      for (const root of roots) rmSync(root, { recursive: true, force: true })
+    }
   })
 })

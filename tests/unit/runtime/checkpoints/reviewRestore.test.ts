@@ -8,6 +8,9 @@ import { CheckpointManager } from '../../../../src/runtime/checkpoints/Checkpoin
 import { buildMessageDiffState } from '../../../../src/runtime/checkpoints/diffState'
 import {
   createDefaultReviewRestoreIo,
+  executeReviewRestore,
+  planReviewReject,
+  ReviewRestoreError,
   type ReviewRestoreIo
 } from '../../../../src/runtime/checkpoints/reviewRestore'
 import {
@@ -63,6 +66,24 @@ describe('审阅拒绝恢复事务', () => {
   function digestOf(relPath: string): string | null {
     const bytes = readWorkspace(relPath)
     return bytes === null ? null : digestFileBytes(bytes)
+  }
+
+  /** 恢复过程留在工作区的私有文件（隔离名、临时名） */
+  function privateLeftovers(): string[] {
+    return fs.readdirSync(workspaceRoot).filter(name => name.startsWith('.nova-'))
+  }
+
+  /** 批量拒绝并返回抛出的 ReviewRestoreError */
+  function rejectAllExpectingThrow(
+    io: ReviewRestoreIo,
+    targets: Array<{ filePath: string; expectedDigest: string | null }>
+  ): ReviewRestoreError {
+    try {
+      new DiffReviewService(store, io).rejectAllFiles(sessionId, 'm1', targets)
+    } catch (err) {
+      return err as ReviewRestoreError
+    }
+    throw new Error('预期 rejectAllFiles 抛出 ReviewRestoreError')
   }
 
   /** 登记一条 checkpoint：备份内容写入 files/，manifest 记录三类清单 */
@@ -159,15 +180,119 @@ describe('审阅拒绝恢复事务', () => {
     expect(manifestBytes('m1')?.equals(before!)).toBe(true)
   })
 
+  it('预检后 created 文件被外部保存：执行期报告冲突并保留新字节', () => {
+    writeWorkspace('new.txt', 'agent-created')
+    setupCheckpoint('m1', { created: ['new.txt'] })
+    const before = manifestBytes('m1')
+    const io = createDefaultReviewRestoreIo(checkpointRoot)
+    const result = planReviewReject({
+      checkpointRoot, workspaceRoot, sessionId, messageId: 'm1',
+      targets: [{ filePath: 'new.txt', expectedDigest: digestOf('new.txt') }],
+      isWithinWorkspace: () => true
+    }, io)
+    if (!result.ok) throw new Error('预检应通过')
+    writeWorkspace('new.txt', 'editor-saved')
+
+    expect(() => executeReviewRestore(result.plan, io)).toThrow(
+      expect.objectContaining({ filePath: 'new.txt', message: expect.stringContaining('又被修改过') })
+    )
+    expect(readWorkspace('new.txt')?.toString()).toBe('editor-saved')
+    expect(manifestBytes('m1')?.equals(before!)).toBe(true)
+    expect(privateLeftovers()).toEqual([])
+  })
+
+  it('预检后 modified 文件被外部保存：执行期报告冲突，不用备份覆盖新字节', () => {
+    writeWorkspace('a.txt', 'agent-after')
+    setupCheckpoint('m1', { modified: { 'a.txt': 'a-base' } })
+    const before = manifestBytes('m1')
+    // 外部保存落在文件移入隔离名之后、写回备份之前
+    const io = ioWith({
+      rename(from, to) {
+        fs.renameSync(from, to)
+        if (from.endsWith('a.txt') && to.includes('.nova-quarantine-')) fs.writeFileSync(from, 'editor-saved')
+      }
+    })
+
+    const error = rejectAllExpectingThrow(io, [{ filePath: 'a.txt', expectedDigest: digestOf('a.txt') }])
+
+    expect(error.compensated).toBe(false)
+    expect(error.filePath).toBe('a.txt')
+    expect(error.unrecoveredPaths).toContain('a.txt')
+    expect(error.message).toContain('又被修改过')
+    expect(error.message).not.toContain('已回滚')
+    expect(readWorkspace('a.txt')?.toString()).toBe('editor-saved')
+    expect(manifestBytes('m1')?.equals(before!)).toBe(true)
+    expect(privateLeftovers()).toEqual([])
+  })
+
+  it('预检后“原本不存在”的文件被外部创建：独占创建报冲突，不覆盖', () => {
+    setupCheckpoint('m1', { deleted: { 'gone.txt': 'was-deleted' } })
+    const before = manifestBytes('m1')
+    const base = createDefaultReviewRestoreIo(checkpointRoot)
+    const io = ioWith({
+      createFileExclusive(absPath, bytes) {
+        if (absPath.endsWith('gone.txt')) writeWorkspace('gone.txt', 'editor-recreated')
+        base.createFileExclusive(absPath, bytes)
+      }
+    })
+
+    const result = new DiffReviewService(store, io).rejectAllFiles(sessionId, 'm1', [
+      { filePath: 'gone.txt', expectedDigest: null }
+    ])
+
+    expect(result.restored).toEqual([])
+    expect(result.failed[0]).toMatchObject({ filePath: 'gone.txt' })
+    expect(result.failed[0]?.error).toContain('又被修改过')
+    expect(readWorkspace('gone.txt')?.toString()).toBe('editor-recreated')
+    expect(manifestBytes('m1')?.equals(before!)).toBe(true)
+    expect(privateLeftovers()).toEqual([])
+  })
+
+  it('第二个文件冲突触发补偿时，第一个文件的新编辑不被旧快照覆盖', () => {
+    writeWorkspace('a.txt', 'a-after')
+    writeWorkspace('b.txt', 'b-after')
+    setupCheckpoint('m1', { modified: { 'a.txt': 'a-base', 'b.txt': 'b-base' } })
+    const before = manifestBytes('m1')
+    // a 已恢复完成；写 b 之前外部同时保存了 a、b
+    const base = createDefaultReviewRestoreIo(checkpointRoot)
+    const io = ioWith({
+      createFileExclusive(absPath, bytes) {
+        if (absPath.endsWith('b.txt')) {
+          writeWorkspace('a.txt', 'a-editor-saved')
+          writeWorkspace('b.txt', 'b-editor-saved')
+        }
+        base.createFileExclusive(absPath, bytes)
+      }
+    })
+
+    const error = rejectAllExpectingThrow(io, [
+      { filePath: 'a.txt', expectedDigest: digestOf('a.txt') },
+      { filePath: 'b.txt', expectedDigest: digestOf('b.txt') }
+    ])
+
+    expect(error.compensated).toBe(false)
+    expect(error.filePath).toBe('b.txt')
+    expect(error.unrecoveredPaths).toHaveLength(2)
+    expect(error.unrecoveredPaths).toEqual(expect.arrayContaining(['a.txt', 'b.txt']))
+    expect(error.message).toContain('b.txt')
+    expect(error.message).toContain('a.txt')
+    expect(error.message).not.toContain('已回滚本次修改的文件')
+    expect(readWorkspace('a.txt')?.toString()).toBe('a-editor-saved')
+    expect(readWorkspace('b.txt')?.toString()).toBe('b-editor-saved')
+    expect(manifestBytes('m1')?.equals(before!)).toBe(true)
+    expect(privateLeftovers()).toEqual([])
+  })
+
   it('第二个文件写入异常：已恢复的 a 回到操作前，manifest 不变', () => {
     writeWorkspace('a.txt', 'a-after')
     writeWorkspace('b.txt', 'b-after')
     setupCheckpoint('m1', { modified: { 'a.txt': 'a-base', 'b.txt': 'b-base' } })
     const before = manifestBytes('m1')
+    const base = createDefaultReviewRestoreIo(checkpointRoot)
     const io = ioWith({
-      rename(from, to) {
-        if (to.endsWith('b.txt')) throw new Error('disk full')
-        fs.renameSync(from, to)
+      createFileExclusive(absPath, bytes) {
+        if (absPath.endsWith('b.txt')) throw new Error('disk full')
+        base.createFileExclusive(absPath, bytes)
       }
     })
 
@@ -181,6 +306,7 @@ describe('审阅拒绝恢复事务', () => {
     expect(readWorkspace('a.txt')?.toString()).toBe('a-after')
     expect(readWorkspace('b.txt')?.toString()).toBe('b-after')
     expect(manifestBytes('m1')?.equals(before!)).toBe(true)
+    expect(privateLeftovers()).toEqual([])
   })
 
   it('manifest 写入异常：所有已动文件补偿回操作前', () => {
@@ -282,8 +408,7 @@ describe('审阅拒绝恢复事务', () => {
     expect(readWorkspace('gone.txt')?.toString()).toBe('was-deleted')
     expect(readWorkspace('keep.tmp')?.toString()).toBe('user tmp file')
     // 不残留本操作的临时文件
-    const leftovers = fs.readdirSync(workspaceRoot).filter(n => n.startsWith('.nova-restore-'))
-    expect(leftovers).toEqual([])
+    expect(privateLeftovers()).toEqual([])
 
     expect(manifestWrites).toBe(1)
     const manifest = readManifest(checkpointRoot, sessionId, 'm1')!

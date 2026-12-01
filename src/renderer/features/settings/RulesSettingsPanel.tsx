@@ -55,7 +55,8 @@ export const RulesSettingsPanel: React.FC = () => {
 
   // 可编辑的项目：当前项目在前，其余来自会话历史（与侧栏、输入框工作区菜单同源）
   const projects = useMemo(() => {
-    const paths = listWorkspaceProjects(availableSessions, defaultWorkspacePath).map(project => project.path)
+    const paths = listWorkspaceProjects(availableSessions.filter(session => !session.loadError), defaultWorkspacePath)
+      .map(project => project.path)
     if (currentProject && !paths.includes(currentProject)) paths.unshift(currentProject)
     return paths
   }, [availableSessions, defaultWorkspacePath, currentProject])
@@ -200,8 +201,8 @@ export const RulesSettingsPanel: React.FC = () => {
   }
 
   const scopeHint = scope === 'workspace'
-    ? `仅对该项目生效（${projectRoot}）`
-    : '对所有项目生效（~/.nova/rules）'
+    ? `用于该项目的新会话（${projectRoot}）`
+    : '用于所有项目的新会话（~/.nova/rules）'
 
   return (
     <SettingsGlassPanel className="rules-panel">

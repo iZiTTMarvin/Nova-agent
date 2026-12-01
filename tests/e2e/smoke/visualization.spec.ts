@@ -86,6 +86,40 @@ test('openui 围栏在开发对话里只是代码块；学习会话里流式尾�
   expect(nova.pageErrors).toEqual([])
 })
 
+test('主进程拒绝重画后按钮可以重试，每次点击只交付一条新消息', async ({ nova }) => {
+  const sessionId = await createLearnSession(nova)
+  nova.provider.enqueue({
+    kind: 'text', text: '组件如下\n\n```openui\nroot = Card([Text("未闭合")\n```\n'
+  })
+  await sendLearningPrompt(nova, '生成一个学习组件')
+  await waitLearnTurnSettled(nova, sessionId)
+  const block = nova.page.locator('.inline-ui--failed')
+  const repair = block.getByRole('button', { name: '让 Nova 重画' })
+  await expect(repair).toBeEnabled()
+
+  // 模拟点击前磁盘会话身份发生变化，由真正的主进程入口拒绝学习命令。
+  const metadataPath = path.join(nova.profileRoot, 'userData', 'sessions', sessionId, 'session.json')
+  const stored = await readFile(metadataPath, 'utf8')
+  const metadata: Record<string, unknown> = JSON.parse(stored)
+  await writeFile(metadataPath, JSON.stringify({ ...metadata, mode: 'default' }))
+  try {
+    await repair.click({ trial: true })
+    await repair.click()
+    await expect(nova.page.getByText('目标会话不是学习会话', { exact: false }).first()).toBeVisible()
+    await expect(repair).toBeEnabled()
+    expect(nova.provider.requests).toHaveLength(1)
+  } finally {
+    await writeFile(metadataPath, stored)
+  }
+
+  nova.provider.enqueue({ kind: 'text', text: 'NOVA_WIDGET_REPAIR_ACCEPTED' })
+  await repair.click()
+  await expect(nova.page.getByText('NOVA_WIDGET_REPAIR_ACCEPTED', { exact: true })).toBeVisible()
+  await waitLearnTurnSettled(nova, sessionId)
+  expect(nova.provider.requests).toHaveLength(2)
+  expect(nova.pageErrors).toEqual([])
+})
+
 test('openui 支持 Diagram 架构图、可排序数值表与水平柱状图，放大弹窗同步状态且深浅主题下无横向溢出', async ({ nova }) => {
   const learn = await startLearnSession(nova)
   const flow = learningFlow(nova)

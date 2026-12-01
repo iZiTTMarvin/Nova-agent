@@ -32,6 +32,8 @@ export interface WorkspaceStoreState {
   availableSessions: Session[]
   /** 启动时是否已完成首次 workspace:get 拉取 */
   initialized: boolean
+  /** 首次 workspace:get 失败的原因；存在即显示可重试的初始化错误，此时 initialized 保持 false */
+  initError: string | null
   /** 会话切换或水合加载状态 */
   isSessionLoading: boolean
   /** 新会话动作的输入聚焦请求；仅属于 Renderer 交互。 */
@@ -73,6 +75,7 @@ export interface WorkspaceStoreState {
 }
 
 let reasoningEffortRequestVersion = 0
+let workspaceInitVersion = 0
 
 export const useWorkspaceStore = create<WorkspaceStoreState>(() => ({
   currentSessionId: null,
@@ -83,20 +86,25 @@ export const useWorkspaceStore = create<WorkspaceStoreState>(() => ({
   activeModelRef: null,
   availableSessions: [],
   initialized: false,
+  initError: null,
   isSessionLoading: false,
   composerFocusVersion: 0,
 
   setSessionLoading: (loading: boolean) => useWorkspaceStore.setState({ isSessionLoading: loading }),
 
   init: async () => {
+    const version = ++workspaceInitVersion
+    const isCurrent = () => version === workspaceInitVersion && !useWorkspaceStore.getState().initialized
     try {
       const state = await window.api.invoke('workspace:get')
       // 延迟导入避免循环依赖（dispatcher 导入本 store）
       const { dispatchWorkspaceChange } = await import('./workspaceDispatcher')
-      dispatchWorkspaceChange(state)
+      if (isCurrent()) dispatchWorkspaceChange(state)
     } catch (err) {
+      if (!isCurrent()) return
       console.error('[useWorkspaceStore] 初始化失败:', err)
-      useWorkspaceStore.setState({ initialized: true })
+      // 不标记为就绪：界面据此显示可重试的初始化错误，而不是空工作区
+      useWorkspaceStore.setState({ initError: err instanceof Error ? err.message : String(err) })
     }
   },
 
@@ -245,6 +253,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>(() => ({
 /** 重置整个 workspace store 到默认值。供测试 setup 复用。 */
 export function resetWorkspaceStoreForTests(): void {
   reasoningEffortRequestVersion += 1
+  workspaceInitVersion += 1
   useWorkspaceStore.setState({
     currentSessionId: null,
     currentProjectPath: null,
@@ -254,6 +263,7 @@ export function resetWorkspaceStoreForTests(): void {
     activeModelRef: null,
     availableSessions: [],
     initialized: false,
+    initError: null,
     isSessionLoading: false,
     composerFocusVersion: 0
   })

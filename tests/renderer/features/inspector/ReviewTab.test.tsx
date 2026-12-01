@@ -198,4 +198,42 @@ describe('ReviewTab', () => {
     renderer.unmount()
   })
 
+  it('批量撤销部分失败时展示失败文件与原因', async () => {
+    const conflict = '文件在你查看改动后又被修改过，已停止恢复。请查看最新改动后再决定。'
+    const rejectAllFiles = vi.fn().mockResolvedValue({
+      restored: [],
+      failed: [
+        {
+          filePath: 'src/app.ts',
+          error: `拒绝 src/app.ts 改动失败：${conflict}（已回滚本次修改的文件，工作区未改变）`
+        }
+      ]
+    })
+    useChatStore.setState({
+      currentSessionId: 'sess_1',
+      messageDiffs: {
+        msg_1: {
+          diffs: [makeDiff()],
+          reviews: {}
+        }
+      },
+      rejectAllFiles
+    })
+    useLayoutStore.getState().openReview({ messageId: 'msg_1', filePath: 'src/app.ts' })
+
+    const renderer = renderDom(<ReviewTab />)
+    const rejectAllBtn = Array.from(renderer.container.querySelectorAll('button')).find(
+      el => (el.textContent ?? '').includes('撤销本轮待审改动')
+    )
+    expect(rejectAllBtn).toBeTruthy()
+    await act(async () => {
+      rejectAllBtn?.click()
+    })
+
+    const alertText = renderer.container.querySelector('[role="alert"]')?.textContent ?? ''
+    expect(alertText).toContain('src/app.ts')
+    expect(alertText).toContain('又被修改过')
+    renderer.unmount()
+  })
+
 })

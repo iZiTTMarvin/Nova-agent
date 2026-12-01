@@ -13,7 +13,8 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import type { MemoryDb, MemoryDbStatement } from '../memory/MemoryDb'
-import { SESSION_DATA_FILE, SESSION_MESSAGES_FILE, type SessionMessage } from './types'
+import { SESSION_DATA_FILE, type SessionMessage } from './types'
+import { readSessionHistory } from './messageJsonl'
 import {
   buildMessageIndex,
   loadMessageIndex,
@@ -393,7 +394,7 @@ export class SessionIndexDb {
 
   /** 从 messages.jsonl 全量扫描重建（崩溃恢复） */
   rebuildFromMessagesJsonl(sessionDir: string): void {
-    const messages = readMessagesJsonlLocal(sessionDir)
+    const messages = readSessionHistory(sessionDir)
     const leafId = resolveLeafId(sessionDir, messages)
     const snap = buildMessageIndex(messages, leafId)
     this.replaceFromSnapshot(snap)
@@ -416,28 +417,6 @@ function entryToRow(
     length: entry.length,
     activeDepth: toNullableDepth(entry.activeDepth),
     indexedFileSize: fileSize
-  }
-}
-
-/** 本地读 jsonl，避免与 SessionStore 循环依赖 */
-function readMessagesJsonlLocal(sessionDir: string): SessionMessage[] {
-  const filePath = path.join(sessionDir, SESSION_MESSAGES_FILE)
-  if (!fs.existsSync(filePath)) return []
-  try {
-    const content = fs.readFileSync(filePath, 'utf8')
-    if (!content.trim()) return []
-    const messages: SessionMessage[] = []
-    for (const line of content.split('\n')) {
-      if (!line.trim()) continue
-      try {
-        messages.push(JSON.parse(line) as SessionMessage)
-      } catch {
-        /* 损坏行跳过 */
-      }
-    }
-    return messages
-  } catch {
-    return []
   }
 }
 

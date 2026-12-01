@@ -6,7 +6,8 @@ export function installWindowStartupSignal(): () => void {
   const notify = (): void => {
     cancelAnimationFrame(frame)
     const state = useWorkspaceStore.getState()
-    if (!state.initialized || state.isSessionLoading) return
+    // 首次拉取失败也要揭开窗口，否则用户看不到可重试的初始化错误
+    if ((!state.initialized && !state.initError) || state.isSessionLoading) return
     // 等待已有会话恢复后的提交与绘制，避免先揭开欢迎页。
     frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {

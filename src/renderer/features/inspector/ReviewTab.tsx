@@ -429,7 +429,12 @@ function ReviewTurnActions({ messageId }: { messageId: string }) {
     try {
       if (reject) {
         const result = await rejectAll(sessionId, messageId, pending)
-        if (result.failed.length > 0) setError(`部分文件回退失败：${result.failed.map(file => file.filePath).join('、')}`)
+        if (result.failed.length > 0) {
+          const reasons = [...new Set(result.failed.map(file => file.error))]
+          setError(
+            `部分文件回退失败：${result.failed.map(file => file.filePath).join('、')}\n${reasons.join('\n')}`
+          )
+        }
       } else await acceptAll(sessionId, messageId, pending)
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) }
     finally { setBusy(false) }

@@ -864,3 +864,86 @@ describe('ChatPanel → 阅读区宽度手柄只随阅读柱出现', () => {
     vi.restoreAllMocks()
   })
 })
+
+describe('ChatPanel → 历史读取失败', () => {
+  const session = (id: string) => ({
+    id, kind: 'primary' as const, mode: 'default' as const, permissionMode: 'auto' as const,
+    workspaceRoot: '/workspace', createdAt: 1, updatedAt: 1, messageCount: 0
+  })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    resetChatStoreForTests()
+    useRunStore.getState().resetForTests()
+    resetSettingsStoreForTests()
+    resetAgentStoreForTests()
+    mockInvoke.mockImplementation(defaultInvokeMock)
+    Object.assign(window, {
+      api: { invoke: mockInvoke, on: vi.fn(() => () => {}), removeAllListeners: vi.fn() },
+      nova: { skill: { onChange: vi.fn(() => () => {}), list: vi.fn(() => Promise.resolve({ skills: [], loading: false, error: null, refreshedAt: null, diagnostics: [] })), reload: vi.fn(() => Promise.resolve({ count: 0, errors: [] })) } }
+    })
+    act(() => { useWorkspaceStore.setState({ currentSessionId: null, isSessionLoading: false, initialized: true, availableSessions: [] }) })
+  })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('读取失败时显示原因与重试，不显示欢迎页和输入框；切到其他会话后输入框恢复', async () => {
+    const retrySessionHydration = vi.fn().mockResolvedValue(undefined)
+    act(() => {
+      useWorkspaceStore.setState({ currentSessionId: 'sess_bad', availableSessions: [session('sess_bad'), session('sess_ok')] })
+      useChatStore.setState({
+        currentSessionId: 'sess_bad',
+        sessions: [session('sess_bad'), session('sess_ok')],
+        messages: [],
+        retrySessionHydration,
+        sessionHydration: { sessionId: 'sess_bad', status: 'error', error: '会话记录的消息文件已损坏' }
+      })
+    })
+
+    const renderer = renderDom(React.createElement(ChatPanel))
+    const alert = renderer.container.querySelector('[role="alert"]')
+    expect(alert?.textContent).toContain('无法读取这个会话')
+    expect(alert?.textContent).toContain('会话记录的消息文件已损坏')
+    // 发送、编辑、分支都挂在输入框与消息列表上，二者都不渲染
+    expect(renderer.container.querySelector('.chat-composer-box')).toBeNull()
+    expect(renderer.container.querySelector('.chat-session-loading')).toBeNull()
+
+    const retry = Array.from(renderer.container.querySelectorAll('button')).find(button => button.textContent?.includes('重试'))
+    expect(retry).toBeDefined()
+    await act(async () => { retry!.click() })
+    expect(retrySessionHydration).toHaveBeenCalledTimes(1)
+
+    // 失败状态属于 sess_bad：切到 sess_ok 后不再是错误视图
+    act(() => {
+      useWorkspaceStore.setState({ currentSessionId: 'sess_ok' })
+      useChatStore.setState({ currentSessionId: 'sess_ok' })
+    })
+    expect(renderer.container.querySelector('.chat-session-error')).toBeNull()
+    expect(renderer.container.querySelector('.chat-composer-box')).not.toBeNull()
+    renderer.unmount()
+  })
+
+  it('加载更早的消息失败时在列表顶部显示原因并可重试', async () => {
+    const loadOlderMessages = vi.fn().mockResolvedValue(undefined)
+    act(() => {
+      useWorkspaceStore.setState({ currentSessionId: 'sess_1' })
+      useChatStore.setState({
+        currentSessionId: 'sess_1',
+        sessions: [session('sess_1')],
+        messages: [makeAssistantMessage('msg_1')],
+        hasMoreMessagesAbove: true,
+        oldestLoadedMessageId: 'msg_1',
+        olderMessagesError: '磁盘暂时不可读',
+        loadOlderMessages
+      })
+    })
+
+    const renderer = renderDom(React.createElement(ChatPanel))
+    const hint = renderer.container.querySelector('.chat-messages__history-hint')
+    expect(hint?.textContent).toContain('加载更早的消息失败：磁盘暂时不可读')
+
+    const retry = Array.from(renderer.container.querySelectorAll('button')).find(button => button.textContent?.includes('重试'))
+    await act(async () => { retry!.click() })
+    expect(loadOlderMessages).toHaveBeenCalledTimes(1)
+    renderer.unmount()
+  })
+})

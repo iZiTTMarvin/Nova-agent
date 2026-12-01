@@ -1,5 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { assertSessionDetail } from '../../../src/shared/session/loadError'
 import { expect, test, type NovaHarness } from '../fixtures/nova'
 
 async function completeFileTurn(nova: NovaHarness) {
@@ -51,7 +52,7 @@ test('拒绝编辑重发保留原分支、文件和编辑内容，改好后可�
   await expect(nova.page.getByRole('alert').filter({ hasText: invalid })).toBeVisible()
   await expect(editor).toHaveValue(invalid)
   expect(await readFile(file, 'utf8')).toBe('agent changes\n')
-  expect((await nova.invoke('load-session', { sessionId })).messages.map(message => message.content))
+  expect(assertSessionDetail(await nova.invoke('load-session', { sessionId })).messages.map(message => message.content))
     .toContain('ORIGINAL_BRANCH_ANSWER')
   expect(nova.provider.requests).toHaveLength(2)
 
@@ -107,7 +108,7 @@ test('会话自己的追问跨切换和刷新保留，在后台完成后发出�
   nova.provider.release('queue-owner')
   await nova.provider.waitForRequestCount(2)
   expect(JSON.stringify(nova.provider.requests[1]?.body.messages)).toContain(followUp)
-  await expect.poll(async () => (await nova.invoke('load-session', { sessionId: first })).messages.at(-1)?.content)
+  await expect.poll(async () => assertSessionDetail(await nova.invoke('load-session', { sessionId: first })).messages.at(-1)?.content)
     .toBe('FOLLOWUP_DONE')
   expect((await nova.getWorkspace()).currentSessionId).toBe(second)
   await expect(nova.page.getByText('FOLLOWUP_DONE', { exact: true })).toHaveCount(0)

@@ -58,6 +58,22 @@ test('已发布旧版可以检测、下载、安装新版并保留会话', async
     expect(await nova.app.evaluate(({ app }) => app.getVersion())).toBe(previousVersion)
     await nova.runTurnToCompletion({ prompt: '保留升级前的会话', text: 'NOVA_BEFORE_UPGRADE' })
     const sessionId = (await nova.getWorkspace()).currentSessionId
+    const legacyId = 'sess_legacy_upgrade'
+    const legacyDir = path.join(nova.profileRoot, 'userData', 'sessions', legacyId)
+    const legacyTimestamp = Date.now() - 60_000
+    await mkdir(legacyDir, { recursive: true })
+    await writeFile(path.join(legacyDir, 'session.json'), JSON.stringify({
+      id: legacyId,
+      workspaceRoot: nova.workspacePath,
+      schemaVersion: 2,
+      mode: 'default',
+      createdAt: legacyTimestamp,
+      updatedAt: legacyTimestamp,
+      messages: [
+        { id: 'legacy-user', role: 'user', content: '升级前的内联消息', timestamp: legacyTimestamp },
+        { id: 'legacy-assistant', role: 'assistant', content: 'NOVA_LEGACY_INLINE', timestamp: legacyTimestamp + 1 }
+      ]
+    }), 'utf8')
     await nova.invoke('app:update:check')
     await expect.poll(async () => (await nova!.invoke('app:update:get-state')).status).toBe('available')
     const available = await nova.invoke('app:update:get-state')
@@ -72,6 +88,7 @@ test('已发布旧版可以检测、下载、安装新版并保留会话', async
       expect(requests).toContain(`NovaAgent-Setup-${version}.exe`)
     }
     await testInfo.attach('update-snapshots', { body: JSON.stringify({ publicFeed, available, downloaded, requests }, null, 2), contentType: 'application/json' })
+    expect(JSON.parse(await readFile(path.join(legacyDir, 'session.json'), 'utf8')).schemaVersion).toBe(2)
     const closed = nova.app.waitForEvent('close')
     await nova.invoke('app:update:install')
     await closed
@@ -87,6 +104,11 @@ test('已发布旧版可以检测、下载、安装新版并保留会话', async
     expect((await resumed.getWorkspace()).currentSessionId).toBe(sessionId)
     await expect(resumed.page.getByText('NOVA_BEFORE_UPGRADE', { exact: false })).toBeVisible()
     await resumed.runTurnToCompletion({ prompt: '升级后继续会话', text: 'NOVA_AFTER_UPGRADE' })
+    expect((await resumed.getWorkspace()).availableSessions.find(session => session.id === legacyId)?.messageCount).toBe(2)
+    await resumed.selectSession(legacyId)
+    await expect(resumed.page.getByText('NOVA_LEGACY_INLINE', { exact: true })).toBeVisible()
+    await resumed.runTurnToCompletion({ prompt: '继续旧格式对话', text: 'NOVA_LEGACY_CONTINUED' })
+    expect(JSON.stringify(resumed.provider.requests.at(-1)?.body.messages)).toContain('NOVA_LEGACY_INLINE')
     expect(resumed.pageErrors).toEqual([])
   } finally {
     await stopInstalledApp()

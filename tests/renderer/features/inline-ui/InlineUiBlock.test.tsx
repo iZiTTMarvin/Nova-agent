@@ -139,6 +139,29 @@ describe('InlineUiBlock', () => {
     expect(sent[0]).toContain(invalid)
   })
 
+  it('重画被拒绝后可重试，回执未返回时连续点击只提交一次', async () => {
+    const submit = vi.fn<(text: string) => Promise<VisualizationSubmitOutcome>>()
+    const code = 'root = Card([Text("未闭合")'
+    view = renderDom(wrap('retry:message:0', code, true, submit))
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      let complete!: (outcome: VisualizationSubmitOutcome) => void
+      submit.mockReturnValue(new Promise(resolve => { complete = resolve }))
+      const button = view.container.querySelector<HTMLButtonElement>('button')!
+      await act(async () => { button.click(); button.click() })
+      expect(submit).toHaveBeenCalledTimes(attempt)
+      expect(button.disabled || button.getAttribute('aria-disabled') === 'true').toBe(true)
+      await act(async () => complete({ status: 'blocked', notice: '暂时不能重画' }))
+      expect(view.container.textContent).toContain('暂时不能重画')
+    }
+    const button = view.container.querySelector<HTMLButtonElement>('button')!
+    submit.mockResolvedValueOnce({ status: 'unknown', notice: '结果未知，请查看对话' })
+    await act(async () => button.click())
+    expect(view.container.textContent).toContain('结果未知，请查看对话')
+    expect(button.disabled || button.getAttribute('aria-disabled') === 'true').toBe(true)
+    expect(submit).toHaveBeenCalledTimes(3)
+  })
+
   it('同一段正文的多个组件中，修复消息准确携带损坏脚本', async () => {
     const sent: string[] = []
     const invalid = 'root = Card([Text("第二个组件")'

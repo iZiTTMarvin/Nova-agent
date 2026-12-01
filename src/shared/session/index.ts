@@ -45,3 +45,12 @@ export {
   retainCommittedBlocksForRetry,
   type RetryRetainableBlock
 } from './retainCommittedBlocksForRetry'
+
+export {
+  SESSION_LOAD_ERROR_LABELS,
+  assertSessionDetail,
+  isSessionLoadFailure,
+  type SessionLoadError,
+  type SessionLoadErrorCategory,
+  type SessionLoadFailure
+} from './loadError'

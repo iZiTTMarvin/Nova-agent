@@ -1,7 +1,48 @@
-import { expect, test } from '../fixtures/nova'
+import { expect, launchNova, test, type NovaHarness } from '../fixtures/nova'
 import { isTerminalRunStatus } from '../../../src/shared/run/types'
-import { readFile } from 'node:fs/promises'
+import { readFile, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+
+test('损坏历史启动后显示读取错误，两次重试仍可切换到正常会话', async ({}, testInfo) => {
+  const original = await launchNova(testInfo)
+  let restarted: NovaHarness | undefined
+  try {
+    await original.runTurnToCompletion({ prompt: '保留正常会话', text: 'NOVA_HEALTHY_HISTORY' })
+    const healthy = (await original.getWorkspace()).currentSessionId!
+    const broken = (await original.createSession()).currentSessionId!
+    await original.runTurnToCompletion({ prompt: '待损坏的会话', text: 'NOVA_BROKEN_HISTORY' })
+    await original.app.close()
+
+    const directory = path.join(original.profileRoot, 'userData', 'sessions', broken)
+    const metadataPath = path.join(directory, 'session.json')
+    const metadata: Record<string, unknown> = JSON.parse(await readFile(metadataPath, 'utf8'))
+    await writeFile(metadataPath, JSON.stringify({ ...metadata, title: '损坏会话', updatedAt: Date.now() + 1_000 }))
+    const messagesPath = path.join(directory, 'messages.jsonl')
+    const messages = await readFile(messagesPath, 'utf8')
+    await writeFile(messagesPath, `损坏行\n${messages}`)
+    const externallyChangedAt = new Date(Date.now() + 1_000)
+    await utimes(messagesPath, externallyChangedAt, externallyChangedAt)
+
+    restarted = await launchNova(testInfo, { skipWorkspaceSetup: true, expectSessionLoadError: true }, original)
+    const { page } = restarted
+    const alert = page.getByRole('alert').filter({ hasText: '无法读取这个会话' })
+    await expect(alert).toContainText('会话记录的消息文件已损坏')
+    await expect(page.getByLabel('消息输入')).toHaveCount(0)
+    await expect(page.locator('.sidebar-session-row--unreadable').filter({ hasText: '损坏会话' })).toBeVisible()
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const retry = alert.getByRole('button', { name: '重试' })
+      await retry.click({ trial: true })
+      await retry.click()
+      await expect(alert).toContainText('会话记录的消息文件已损坏')
+    }
+    await restarted.selectSession(healthy)
+    await expect(page.getByText('NOVA_HEALTHY_HISTORY', { exact: false })).toBeVisible()
+    await expect(page.getByLabel('消息输入')).toBeEditable()
+    expect(restarted.pageErrors).toEqual([])
+  } finally {
+    await (restarted ?? original).cleanup()
+  }
+})
 
 test('消息输入内 Ctrl+N 新建会话，主区轻量过渡且两个会话的草稿各自恢复', async ({ nova }) => {
   const input = nova.page.getByLabel('消息输入')

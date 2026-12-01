@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
+import { assertSessionDetail } from '../../../src/shared/session/loadError'
 import { expect, test, type NovaHarness } from '../fixtures/nova'
 import {
   EVIDENCE_OPEN_BROWSER,
@@ -775,7 +776,7 @@ test('真实截图和命令产物经过选择、IPC 读取与刷新恢复，失�
     await nova.sendPrompt('保留真实截图与命令输出供查看')
     await expect(nova.page.getByText('NOVA_EVIDENCE_STORAGE_OK', { exact: true })).toBeVisible()
     await nova.waitUntilIdle()
-    const before = await nova.invoke('load-session', { sessionId })
+    const before = assertSessionDetail(await nova.invoke('load-session', { sessionId }))
     const evidenceBlocks = before?.messages.flatMap(message => message.blocks ?? []).filter(block => block.type === 'tool' && block.toolName === 'present_evidence')
     expect(evidenceBlocks).toHaveLength(2)
     expect(JSON.stringify(evidenceBlocks)).not.toMatch(/resultImages|base64/)
@@ -790,7 +791,7 @@ test('真实截图和命令产物经过选择、IPC 读取与刷新恢复，失�
     expect(await loadImage()).toBe(true)
     await nova.page.reload()
     await expect(nova.page.getByText('NOVA_EVIDENCE_STORAGE_OK', { exact: true })).toBeVisible()
-    const after = await nova.invoke('load-session', { sessionId })
+    const after = assertSessionDetail(await nova.invoke('load-session', { sessionId }))
     expect(after?.messages.flatMap(message => message.blocks ?? []).filter(block => block.type === 'tool' && block.toolName === 'present_evidence')).toEqual(evidenceBlocks)
     expect(await loadImage()).toBe(true)
     expect(await nova.invoke(EVIDENCE_READ_ARTIFACT, { sessionId, id: artifactId })).toMatchObject({ status: 'available' })

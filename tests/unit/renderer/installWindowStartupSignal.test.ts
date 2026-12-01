@@ -77,4 +77,10 @@ describe('首次窗口通知复用工作区恢复状态', () => {
     useWorkspaceStore.setState({ isSessionLoading: true })
     expect(frames.size).toBe(0)
   })
+
+  it('首次工作区拉取失败也揭开窗口，让用户看到可重试的错误', () => {
+    useWorkspaceStore.setState({ initialized: false, initError: '主进程未响应' })
+    tick(); tick()
+    expect(invoke).toHaveBeenCalledWith('window:renderer-ready')
+  })
 })

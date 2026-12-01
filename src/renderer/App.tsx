@@ -13,6 +13,7 @@ import { BrowserGuestLayer } from './features/browser/BrowserGuestLayer'
 import { BrowserWorkspaceBody } from './features/browser/BrowserWorkspaceBody'
 import { startBrowserStore } from './features/browser/useBrowserStore'
 import { ContentTopBar } from './components/ContentTopBar'
+import { WorkspaceInitError } from './components/WorkspaceInitError'
 import { ConfirmDialogHost } from './features/confirm/ConfirmDialogHost'
 import { useTodoStore } from './features/todo/useTodoStore'
 import { useRunStore } from './stores/useRunStore'
@@ -51,6 +52,7 @@ const SettingsModal = lazy(() =>
  */
 function App(): React.ReactNode {
   const [updateSnapshot, setUpdateSnapshot] = useState<AppUpdateSnapshot | null>(null)
+  const workspaceInitFailed = useWorkspaceStore(state => state.initError !== null)
 
   // settings：仅稳定 action
   const loadModelConfig = useSettingsStore(state => state.loadModelConfig)
@@ -351,7 +353,7 @@ function App(): React.ReactNode {
       >
         <div className="app-workspace">
           <ContentTopBar />
-          <BrowserWorkspaceBody />
+          {workspaceInitFailed ? <WorkspaceInitError /> : <BrowserWorkspaceBody />}
         </div>
         <BrowserGuestLayer />
         {/* 模型参数配置模态窗：须叠在 guest 之上，DOM 合成才能挡住网页 */}

@@ -7,7 +7,7 @@ import type { SystemPromptLayers } from '../types'
 const LAYER_TITLES: Record<keyof SystemPromptLayers, string> = {
   agentRole: 'Agent Role',
   baseRules: 'Base Rules',
-  projectRules: 'Project Rules',
+  projectRules: 'Project Rules (from project)',
   memoryContext: 'Memory Policy',
   skillContext: 'Skills',
   modeInstruction: 'Mode',
@@ -37,10 +37,7 @@ export class SystemPromptBuilder {
     for (const key of ordered) {
       const content = layers[key]
       if (!content?.trim()) continue
-      const title = key === 'projectRules' && layers.projectRules
-        ? `${LAYER_TITLES[key]} (from project)`
-        : LAYER_TITLES[key]
-      parts.push(SystemPromptBuilder.buildLayer(title, content))
+      parts.push(SystemPromptBuilder.buildLayer(LAYER_TITLES[key], content))
     }
     return parts.join('\n\n')
   }
@@ -52,6 +49,20 @@ export class SystemPromptBuilder {
    */
   static buildLayer(name: string, content: string): string {
     return `=== ${name} ===\n${content.trim()}`
+  }
+
+  static readLayer(prompt: string, key: keyof SystemPromptLayers): string {
+    const marker = `=== ${LAYER_TITLES[key]} ===\n`
+    const separator = prompt.indexOf(`\n\n${marker}`)
+    if (separator === -1 && !prompt.startsWith(marker)) return ''
+    const start = (separator === -1 ? 0 : separator + 2) + marker.length
+    const titles = Object.values(LAYER_TITLES)
+    let end = prompt.length
+    for (const title of titles.slice(titles.indexOf(LAYER_TITLES[key]) + 1)) {
+      const boundary = prompt.lastIndexOf(`\n\n=== ${title} ===\n`)
+      if (boundary >= start) end = Math.min(end, boundary)
+    }
+    return prompt.slice(start, end).trimEnd()
   }
 
   /**

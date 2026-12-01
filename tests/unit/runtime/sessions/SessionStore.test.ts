@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
@@ -380,6 +380,83 @@ describe('SessionStore', () => {
 
       const list = store.list()
       expect(list[0].messageCount).toBe(1)
+    })
+
+    it('读不出来的会话留在列表里并带原因，正常会话不受影响', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const store = new SessionStore(tmpDir)
+      const healthy = store.create('/project/root')
+      const tooNew = store.create('/project/root')
+      const corrupt = store.create('/project/root')
+      const sessionsDir = store.getSessionsDir()
+      store.updateTitle(tooNew.id, '来自更新版本', 'manual')
+      store.updateTitle(corrupt.id, '消息损坏的会话', 'manual')
+
+      // 更新版本写出的会话：元数据可读，但 schemaVersion 高于当前
+      const tooNewFile = path.join(sessionsDir, tooNew.id, 'session.json')
+      fs.writeFileSync(tooNewFile, JSON.stringify({
+        ...JSON.parse(fs.readFileSync(tooNewFile, 'utf8')),
+        schemaVersion: CURRENT_SESSION_SCHEMA_VERSION + 1
+      }))
+      // 旧版本会话 + 消息中间坏行：迁移入口拒绝，原文件不动
+      for (let i = 0; i < 3; i++) {
+        store.appendMessage(corrupt.id, { id: `c_${i}`, role: 'user', content: `c${i}`, timestamp: i + 1 })
+      }
+      const corruptDir = path.join(sessionsDir, corrupt.id)
+      const corruptMessages = path.join(corruptDir, 'messages.jsonl')
+      const corruptLines = fs.readFileSync(corruptMessages, 'utf8').trimEnd().split('\n')
+      corruptLines[1] = '{not json'
+      const corruptBytes = corruptLines.join('\n') + '\n'
+      fs.writeFileSync(corruptMessages, corruptBytes)
+      const corruptFile = path.join(corruptDir, 'session.json')
+      fs.writeFileSync(corruptFile, JSON.stringify({
+        ...JSON.parse(fs.readFileSync(corruptFile, 'utf8')),
+        schemaVersion: 3
+      }))
+
+      const list = store.list()
+      expect(list.map(item => item.id).sort()).toEqual([healthy.id, tooNew.id, corrupt.id].sort())
+      expect(list.find(item => item.id === healthy.id)?.loadError).toBeUndefined()
+      expect(list.find(item => item.id === tooNew.id)).toMatchObject({
+        kind: 'primary',
+        loadError: 'version-too-new',
+        title: '来自更新版本',
+        workspaceRoot: '/project/root'
+      })
+      expect(list.find(item => item.id === corrupt.id)).toMatchObject({
+        loadError: 'corrupt-messages',
+        title: '消息损坏的会话'
+      })
+      // 连续两次列表读取都不改动损坏文件
+      store.list()
+      expect(fs.readFileSync(corruptMessages, 'utf8')).toBe(corruptBytes)
+    })
+
+    it('元数据也解析不了时优先恢复备份中的项目归属，无备份也保留条目', () => {
+      const store = new SessionStore(tmpDir)
+      const withBackup = store.create('/project/backup')
+      const orphan = store.create('/project/orphan')
+      const sessionsDir = store.getSessionsDir()
+      for (const id of [withBackup.id, orphan.id]) {
+        fs.writeFileSync(path.join(sessionsDir, id, 'session.json'), '{ broken json')
+      }
+      fs.writeFileSync(
+        path.join(sessionsDir, withBackup.id, 'session.json.backup'),
+        JSON.stringify({ id: withBackup.id, kind: 'primary', workspaceRoot: '/project/backup', title: '备份里的会话', createdAt: 5, updatedAt: 6 })
+      )
+
+      const list = store.list()
+      expect(list.find(item => item.id === withBackup.id)).toMatchObject({
+        kind: 'primary',
+        workspaceRoot: '/project/backup',
+        title: '备份里的会话',
+        createdAt: 5,
+        updatedAt: 6,
+        loadError: 'corrupt-metadata'
+      })
+      expect(list.find(item => item.id === orphan.id)).toMatchObject({
+        workspaceRoot: '', loadError: 'corrupt-metadata'
+      })
     })
   })
 
@@ -1143,17 +1220,45 @@ describe('SessionStore', () => {
       expect(loaded!.messages[1].content).toBe('b')
     })
 
-    it('messages.jsonl 存在损坏行时跳过该行', () => {
+    it('当前格式存在损坏行时保留字节，并向列表、打开详情和分页报告失败', () => {
+      const store = new SessionStore(tmpDir)
+      const session = store.create('/project/root')
+      const filePath = path.join(tmpDir, 'sessions', session.id, 'messages.jsonl')
+
+      store.appendMessage(session.id, { id: 'msg_1', role: 'user', content: 'ok', timestamp: 1 })
+      store.appendMessage(session.id, { id: 'msg_2', role: 'assistant', content: 'still here', timestamp: 2 })
+      const original = fs.readFileSync(filePath, 'utf8')
+      const [first, second] = original.trimEnd().split('\n')
+      const corrupt = `${first}\nnot-valid-json\n${second}\n`
+      fs.writeFileSync(filePath, corrupt)
+      const changed = new Date(Date.now() + 2_000)
+      fs.utimesSync(filePath, changed, changed)
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(store.load(session.id)).toBeNull()
+        expect(store.list().find(item => item.id === session.id)?.loadError).toBe('corrupt-messages')
+        expect(store.loadForDisplay(session.id, { tailLimit: 10 })).toMatchObject({
+          loadError: { category: 'corrupt-messages' }
+        })
+        expect(() => store.loadMessagesPage(session.id, { limit: 10 })).toThrow('第 2 行损坏')
+        expect(fs.readFileSync(filePath, 'utf8')).toBe(corrupt)
+      }
+    })
+
+    it('可读历史末尾截断时继续追加，保留损坏字节和此前消息', () => {
       const store = new SessionStore(tmpDir)
       const session = store.create('/project/root')
       const sessionDir = path.join(tmpDir, 'sessions', session.id)
-
+      const filePath = path.join(sessionDir, 'messages.jsonl')
       store.appendMessage(session.id, { id: 'msg_1', role: 'user', content: 'ok', timestamp: 1 })
-      fs.appendFileSync(path.join(sessionDir, 'messages.jsonl'), 'not-valid-json\n', 'utf8')
-
-      const loaded = store.load(session.id)
-      expect(loaded!.messages).toHaveLength(1)
-      expect(loaded!.messages[0].content).toBe('ok')
+      fs.appendFileSync(filePath, '{"id":"cut"')
+      expect(store.loadForDisplay(session.id, { tailLimit: 10 })).toMatchObject({
+        session: { messages: [{ id: 'msg_1' }] }
+      })
+      expect(store.appendMessageFast(session.id, { id: 'msg_2', role: 'assistant', content: 'continued', timestamp: 2 })).toMatchObject({ ok: true })
+      expect(store.load(session.id)?.messages.map(message => message.id)).toEqual(['msg_1', 'msg_2'])
+      const backup = fs.readdirSync(sessionDir).find(name => name.startsWith('messages.jsonl.truncated-'))
+      expect(fs.readFileSync(path.join(sessionDir, backup!), 'utf8')).toBe('{"id":"cut"')
     })
 
     it('save 重写 messages.jsonl 实现截断回退', () => {
@@ -1441,14 +1546,65 @@ describe('SessionStore', () => {
       }
       const display = store.loadForDisplay(session.id, { tailLimit: 20 })
       expect(display).not.toBeNull()
-      expect(display!.session.messages).toHaveLength(5)
-      expect(display!.session.messageCount).toBe(5)
-      expect(display!.hasMore).toBe(false)
+      if (!display || 'loadError' in display) throw new Error('正常会话不应读取失败')
+      expect(display.session.messages).toHaveLength(5)
+      expect(display.session.messageCount).toBe(5)
+      expect(display.hasMore).toBe(false)
     })
 
     it('不存在的会话返回 null', () => {
       const store = new SessionStore(tmpDir)
       expect(store.loadForDisplay('no-such', { tailLimit: 20 })).toBeNull()
+    })
+
+    it('真正空的会话可正常打开，不是读取失败', () => {
+      const store = new SessionStore(tmpDir)
+      const session = store.create('/project/root')
+      const display = store.loadForDisplay(session.id, { tailLimit: 20 })
+      expect(display).not.toHaveProperty('loadError')
+      if (!display || 'loadError' in display) throw new Error('空会话不应读取失败')
+      expect(display.session.messages).toEqual([])
+      expect(display.hasMore).toBe(false)
+    })
+
+    it('读不出来的会话返回带类别的原因：元数据损坏、消息损坏、版本过新', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const store = new SessionStore(tmpDir)
+      const corruptMetadata = store.create('/project/root')
+      const corruptMessages = store.create('/project/root')
+      const tooNew = store.create('/project/root')
+      const sessionsDir = store.getSessionsDir()
+      fs.writeFileSync(path.join(sessionsDir, corruptMetadata.id, 'session.json'), '{ broken json')
+      fs.writeFileSync(path.join(sessionsDir, tooNew.id, 'session.json'), JSON.stringify({
+        id: tooNew.id, kind: 'primary', workspaceRoot: '/project/root', mode: 'default',
+        schemaVersion: CURRENT_SESSION_SCHEMA_VERSION + 1, createdAt: 1, updatedAt: 1
+      }))
+      for (let i = 0; i < 3; i++) {
+        store.appendMessage(corruptMessages.id, { id: `m_${i}`, role: 'user', content: `m${i}`, timestamp: i + 1 })
+      }
+      const messagesPath = path.join(sessionsDir, corruptMessages.id, 'messages.jsonl')
+      const lines = fs.readFileSync(messagesPath, 'utf8').trimEnd().split('\n')
+      lines[1] = '{not json'
+      const bytes = lines.join('\n') + '\n'
+      fs.writeFileSync(messagesPath, bytes)
+      fs.writeFileSync(path.join(sessionsDir, corruptMessages.id, 'session.json'), JSON.stringify({
+        id: corruptMessages.id, kind: 'primary', workspaceRoot: '/project/root', mode: 'default',
+        schemaVersion: 3, createdAt: 1, updatedAt: 1
+      }))
+
+      const expectCategory = (sessionId: string, category: string): void => {
+        const display = store.loadForDisplay(sessionId, { tailLimit: 20 })
+        expect(display).not.toBeNull()
+        if (!display || !('loadError' in display)) throw new Error(`${sessionId} 应返回读取失败原因`)
+        expect(display.loadError.category).toBe(category)
+        expect(display.loadError.message).toContain(sessionId)
+      }
+      expectCategory(corruptMetadata.id, 'corrupt-metadata')
+      expectCategory(corruptMessages.id, 'corrupt-messages')
+      expectCategory(tooNew.id, 'version-too-new')
+      // 两个周期读取都不改动损坏文件
+      expectCategory(corruptMessages.id, 'corrupt-messages')
+      expect(fs.readFileSync(messagesPath, 'utf8')).toBe(bytes)
     })
 
     it('loadMetadata 不含消息体', () => {

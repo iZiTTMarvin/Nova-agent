@@ -112,6 +112,20 @@ export function atomicWriteFileSync(
   }
 }
 
+/** 完整写入后才发布目录项，目标已存在时保留原文件。 */
+export function atomicCreateFileSync(filePath: string, content: Buffer): void {
+  atomicWriteFileSync(filePath, content, 'utf8', {
+    renameSync(tempPath, destination) {
+      fs.linkSync(tempPath, destination)
+      try {
+        fs.unlinkSync(tempPath)
+      } catch {
+        // 已提交的目标不受临时文件清理影响。
+      }
+    }
+  })
+}
+
 /** 主进程热路径使用的异步原子写入，协议与同步版本一致。 */
 export async function atomicWriteFile(
   filePath: string,
