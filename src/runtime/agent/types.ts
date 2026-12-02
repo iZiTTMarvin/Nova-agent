@@ -16,7 +16,7 @@ import type { ShapeRepairKind } from './execution/toolShapeValidation'
 import type { ToolProcessHandle } from '../tools/types'
 import type { PermissionManager } from '../permissions/PermissionManager'
 import type { CompactionLedger, LedgerTrigger, TouchedFilesSnapshot } from '../sessions'
-import type { UserDeliveryFacts } from '../../shared/session/types'
+import type { ToolDeliveryTarget, UserDeliveryFacts } from '../../shared/session/types'
 
 /**
  * repair_diagnostic 事件的分型联合，唯一来源。
@@ -32,7 +32,7 @@ export type AgentEvent =
   | { type: 'context_instruction'; messageId: string; afterStep: number; content: string; sessionId?: string }
   | { type: 'user_delivery'; messageId: string; facts: UserDeliveryFacts; sessionId?: string }
   | { type: 'assistant_step'; messageId: string; step: number; content: string; reasoningContent?: string; reasoningProviderId?: string; toolCalls: import('../../shared/session/types').ToolCall[]; sessionId?: string }
-  | { type: 'tool_delivery'; messageId: string; toolCallId: string; delivery: import('../../shared/session/types').ToolDelivery; sessionId?: string }
+  | ({ type: 'tool_delivery'; sessionId?: string } & ToolDeliveryTarget)
   | { type: 'message_start'; messageId: string; sessionId?: string }
   | { type: 'thinking_delta'; messageId: string; delta: string; providerId?: string; sessionId?: string }
   | { type: 'text_delta'; messageId: string; delta: string; sessionId?: string }

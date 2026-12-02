@@ -91,7 +91,7 @@ describe('持久化压缩提交', () => {
     const response = buildConversationContext({ ...store.load(f.session.id)!, messages: [draft], currentLeafId: draft.id }, 'default')
     const tail = [...input, ...response]
     f.context.messages.push(...tail)
-    expect(await f.service.runThresholdCompaction(identitySummaryProjection)).toBe(true)
+    await expect(f.service.prepareMainRequest(f.context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     expect(f.context.messages.slice(-tail.length)).toEqual(tail)
     const ledger = store.loadContextSnapshot(f.session.id)!
     expect(ledger.state?.coversThrough.messageId).not.toBe('skill-user')
@@ -109,7 +109,7 @@ describe('持久化压缩提交', () => {
     const messages = original.messages.map(message => message.id === 'a0' ? { ...message, userDelivery: facts } : message)
     store.save({ ...original, messages })
     f.context.messages = [{ role: 'system', content: 'system' }, ...buildConversationContext(store.load(f.session.id)!, 'default')]
-    expect(await f.service.runThresholdCompaction(identitySummaryProjection)).toBe(true)
+    await expect(f.service.prepareMainRequest(f.context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     const ledger = store.loadContextSnapshot(f.session.id)!
     expect(ledger.state?.handoff?.facts).toContainEqual(expect.objectContaining({ origin: { messageId: 'u0', step: 1 }, quote: '必须保留金额单位 CNY。' }))
     expect(restoreFromLedger(store.load(f.session.id)!, ledger, f.context.systemPrompt).messages).toEqual(f.context.messages)
@@ -123,7 +123,7 @@ describe('持久化压缩提交', () => {
 
   it('原档案不变，重启的 system 与完整尾部相等', async () => {
     const f = fixture()
-    expect(await f.service.runThresholdCompaction(identitySummaryProjection)).toBe(true)
+    await expect(f.service.prepareMainRequest(f.context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     const ledger = store.loadContextSnapshot(f.session.id)!
     expect(ledger).toEqual(f.context.compactionState)
     expect(ledger.revision).toBe(1)
@@ -144,7 +144,7 @@ describe('持久化压缩提交', () => {
     expect(memoryTokens).toBeGreaterThan(controlTokens)
     expect(memory.context.messages.filter(message => message.role === 'tool')).toHaveLength(24)
     for (const f of [control, memory]) {
-      expect(await f.service.runThresholdCompaction(identitySummaryProjection)).toBe(true)
+      await expect(f.service.prepareMainRequest(f.context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
       expect(estimateContextTokens(f.context.messages)).toBeLessThan(4000)
       const reopened = new SessionStore(directory)
       const ledger = reopened.loadContextSnapshot(f.session.id)!
@@ -163,7 +163,7 @@ describe('持久化压缩提交', () => {
     const f = fixture()
     const original = f.context.messages
     vi.spyOn(atomicFile, 'atomicWriteFileSync').mockImplementation(() => { throw new Error('disk full') })
-    expect(await f.service.runThresholdCompaction(identitySummaryProjection)).toBe(false)
+    await expect(f.service.prepareMainRequest(f.context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'within' })
     expect(f.context.messages).toBe(original)
     expect(f.context.compactionState).toBeNull()
     expect(store.loadContextSnapshot(f.session.id)).toBeNull()
@@ -181,7 +181,7 @@ describe('持久化压缩提交', () => {
     const tail = buildConversationContext({ ...store.load(f.session.id)!, messages: [draft], currentLeafId: draft.id }, 'default')
     f.context.messages.push(...tail)
     const original = structuredClone(f.context.messages)
-    expect(await f.service.runThresholdCompaction(identitySummaryProjection)).toBe(true)
+    await expect(f.service.prepareMainRequest(f.context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     expect(f.context.messages.slice(-tail.length)).toEqual(original.slice(-tail.length))
     const ledger = store.loadContextSnapshot(f.session.id)!
     expect(ledger.state?.coversThrough.messageId).not.toBe('inflight')
@@ -193,10 +193,10 @@ describe('持久化压缩提交', () => {
     const f = fixture()
     let calls = 0
     const projection = { project: async (messages: typeof f.context.messages) => {
-      if (++calls === 4) f.expire()
+      if (++calls === 3) f.expire()
       return messages
     } }
-    expect(await f.service.runThresholdCompaction(projection)).toBe(false)
+    await expect(f.service.prepareMainRequest(f.context.messages, undefined, projection)).rejects.toMatchObject({ reason: 'authority-expired' })
     expect(store.loadContextSnapshot(f.session.id)).toBeNull()
     expect(f.context.compactionState).toBeNull()
     f.service.dispose()
@@ -206,7 +206,7 @@ describe('持久化压缩提交', () => {
     const controller = new AbortController()
     const save = store.saveContextSnapshot.bind(store)
     vi.spyOn(store, 'saveContextSnapshot').mockImplementation((id, ledger) => { save(id, ledger); controller.abort() })
-    expect(await f.service.runThresholdCompaction(identitySummaryProjection, controller.signal)).toBe(true)
+    await expect(f.service.prepareMainRequest(f.context.messages, undefined, identitySummaryProjection, controller.signal)).rejects.toMatchObject({ reason: 'authority-expired' })
     expect(f.context.compactionState).toEqual(new SessionStore(directory).loadContextSnapshot(f.session.id))
     expect(f.diagnostics.getEpochReason()).toBe('compaction')
     f.service.dispose()
@@ -216,7 +216,7 @@ describe('持久化压缩提交', () => {
     const original = structuredClone(f.context.messages)
     const save = store.saveContextSnapshot.bind(store)
     vi.spyOn(store, 'saveContextSnapshot').mockImplementation((id, ledger) => { save(id, ledger); throw new Error('process exited') })
-    expect(await f.service.runThresholdCompaction(identitySummaryProjection)).toBe(false)
+    await expect(f.service.prepareMainRequest(f.context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'within' })
     expect(f.context.messages).toEqual(original)
     const ledger = new SessionStore(directory).loadContextSnapshot(f.session.id)!
     expect(ledger.revision).toBe(1)
@@ -230,7 +230,7 @@ describe('持久化压缩提交', () => {
   it('同 revision 的第二份候选无法覆盖已提交快照', async () => {
     const f = fixture()
     const original = structuredClone(f.context.messages)
-    expect(await f.service.runThresholdCompaction(identitySummaryProjection)).toBe(true)
+    await expect(f.service.prepareMainRequest(f.context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     const ledger = store.loadContextSnapshot(f.session.id)!
     expect(store.commitCompaction(f.session.id, { ...ledger, updatedAt: ledger.updatedAt + 1 }, 0, original)).toBe(false)
     expect(store.loadContextSnapshot(f.session.id)).toEqual(ledger)
@@ -240,7 +240,7 @@ describe('持久化压缩提交', () => {
     const projection = { reasoningReplay, currentProviderId: 'fixture' }
     const f = fixture(projection, false, true)
     const original = structuredClone(f.context.messages)
-    expect(await f.service.runThresholdCompaction(identitySummaryProjection)).toBe(true)
+    await expect(f.service.prepareMainRequest(f.context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     const ledger = store.loadContextSnapshot(f.session.id)!
     expect(restoreFromLedger(store.load(f.session.id)!, ledger, f.context.systemPrompt, projection).messages).toEqual(f.context.messages)
     original[1].content = '未持久化改动'
@@ -250,7 +250,7 @@ describe('持久化压缩提交', () => {
   it('图文中的必需事实与解析后的图片尾部可完整提交恢复', async () => {
     const projection = { resolveImageUrl: () => 'data:image/png;base64,fixture' }
     const f = fixture(projection, true)
-    expect(await f.service.runThresholdCompaction(identitySummaryProjection)).toBe(true)
+    await expect(f.service.prepareMainRequest(f.context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     const ledger = store.loadContextSnapshot(f.session.id)!
     expect(ledger.state?.handoff?.facts.map(fact => fact.quote)).toContain('必须保留金额单位 CNY。')
     expect(restoreFromLedger(store.load(f.session.id)!, ledger, f.context.systemPrompt, projection).messages).toEqual(f.context.messages)

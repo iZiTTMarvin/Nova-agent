@@ -1,6 +1,9 @@
 export { SessionStore, deriveChildSessionId } from './SessionStore'
+export { buildActiveHistory, isCurrentCompactionDraft, selectActiveTurnDraft } from './activeHistory'
+export type { ActiveTurnDraft, ActiveTurnIdentity, ReadActiveTurnDraft } from './activeHistory'
 export type { SessionDisplayLoad } from './SessionStore'
 export { parseStructuredHandoff, renderStructuredHandoff } from './handoffState'
+export { hasHandoffFactSource, projectHandoffFactSources } from './handoffFactSource'
 export type {
   SessionSummary,
   SessionData,
@@ -56,7 +59,7 @@ export {
   loadMessageIndex
 } from './messageIndex'
 export type { MessagePatchEvent } from './messagePatches'
-export { SESSION_MESSAGE_PATCHES_FILE } from './messagePatches'
+export { SESSION_MESSAGE_PATCHES_FILE, applyToolDeliveryToBlocks } from './messagePatches'
 export {
   computeActivePath,
   buildChildrenIndex,

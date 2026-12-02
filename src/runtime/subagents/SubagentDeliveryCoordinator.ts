@@ -1,5 +1,5 @@
 import { isUnstartedRelayReservation as isQueuedReservation } from '../../shared/run/canResume'
-import { isDetachedSubagentDispatch } from './subagentRecovery'
+import { isDetachedSubagentDispatch, isSubagentOnActiveBranch } from './subagentRecovery'
 import { getSessionActiveMessages } from '../sessions/tree'
 import type { UndeliveredSubagentResult } from '../../shared/subagents/recovery'
 import { randomUUID } from 'crypto'
@@ -10,19 +10,26 @@ import {
   type RunSnapshot,
   type SubagentRelayTrigger
 } from '../../shared/run/types'
-import { RUNTIME_INPUT_VERSION, type SubagentNotificationInput } from '../../shared/session/types'
+import {
+  RUNTIME_INPUT_VERSION,
+  type MessageBlock,
+  type RuntimeInputBlock,
+  type SubagentNotificationInput
+} from '../../shared/session/types'
 import type { ChatMessage } from '../model/types'
 import type { RunCoordinator } from '../run'
-import type { SessionStore } from '../sessions'
+import type { SessionData, SessionStore } from '../sessions'
 import {
-  MAX_SUBAGENT_SUMMARY_CHARS,
-  projectSubagentExecutionResult
+  projectSubagentExecutionResult,
+  projectSubagentRunSummary,
+  subagentSummaryTruncationNotice
 } from './resultProjection'
 import { describeIncompleteReason, statusLabel } from './resultText'
 
 const MAX_BATCH_ITEMS = 8
 const MAX_BATCH_CHARS = 8_000
 const MAX_TURN_BATCHES = 3
+const MAX_USER_STEER_PREVIEW_CHARS = 900
 
 /** 同一用户派遣链上的自动接力上限；耗尽后由用户继续。 */
 export const MAX_RELAY_TURNS_PER_CHAIN = 3
@@ -83,7 +90,7 @@ interface PendingUserSteerNotice {
 /** 从终态派遣事实派生通知候选；内存索引可丢弃，接收凭据仍在会话消息中。 */
 export class SubagentDeliveryCoordinator {
   private readonly pendingBySession = new Map<string, Set<string>>()
-  /** 进程内待投递的用户直连补充通知；重启丢失可接受（终态完成通知仍持久）。 */
+  /** 进程内加速缓存；权威来源为子会话已落盘的 user_steering 块，丢失不影响重建。 */
   private readonly pendingUserSteersBySession = new Map<string, PendingUserSteerNotice[]>()
   private readonly drains = new Map<string, { recheck: boolean; promise: Promise<readonly ChatMessage[]> }>()
   /** 每会话的接力预约 runId；持久快照是权威，索引只是热缓存。 */
@@ -125,24 +132,18 @@ export class SubagentDeliveryCoordinator {
       return notificationId
     }
     const child = this.deps.sessionStore.load(input.childSessionId)
-    const nickname =
-      child?.kind === 'subagent'
-        ? child.subagent.presentation?.nickname ?? child.subagent.profile.name
-        : '子代理'
-    const userMessage = input.content.trim() || '（附图片）'
-    const content = `[用户直接补充] 用户直接向子代理「${nickname}」(会话 ${input.childSessionId})补充了指令:${userMessage}。无需重复转达;如与你的计划冲突,请用 task_steer 纠正。`
+    const notice = buildUserSteerNotice({
+      childSession: child,
+      childSessionId: input.childSessionId,
+      childRunId: input.childRunId,
+      submissionId: input.submissionId,
+      rawContent: input.content
+    })
     if (!queue) {
       queue = []
       this.pendingUserSteersBySession.set(input.parentSessionId, queue)
     }
-    queue.push({
-      notificationId,
-      sourceRunId: input.childRunId,
-      childSessionId: input.childSessionId,
-      nickname,
-      userMessage,
-      content
-    })
+    queue.push(notice)
     const drain = this.drains.get(input.parentSessionId)
     if (drain) drain.recheck = true
     return notificationId
@@ -171,9 +172,17 @@ export class SubagentDeliveryCoordinator {
         if (acceptedBatches >= MAX_TURN_BATCHES) return []
         const runId = input.runId()
         if (!runId) return []
-        const userSteers = this.selectPendingUserSteers(input.sessionId, acceptedIds)
-        const candidates = this.selectCandidates(input.sessionId, runId, acceptedIds)
-        const selected = candidates.length > 0 ? buildBatch(candidates, this.deps.sessionStore) : []
+        const allUserSteers = this.selectPendingUserSteers(input.sessionId, runId, acceptedIds)
+        const userSteers = selectUserSteerBatch(allUserSteers, MAX_BATCH_ITEMS, MAX_BATCH_CHARS)
+        const usedChars = userSteers.reduce((sum, notice) => sum + notice.content.length, 0)
+        const remainingItems = MAX_BATCH_ITEMS - userSteers.length
+        const remainingChars = MAX_BATCH_CHARS - usedChars
+        const candidates = remainingItems > 0 && remainingChars > 0
+          ? this.selectCandidates(input.sessionId, runId, acceptedIds)
+          : []
+        const selected = candidates.length > 0
+          ? buildBatch(candidates, this.deps.sessionStore, { maxItems: remainingItems, maxChars: remainingChars })
+          : []
         if (userSteers.length === 0 && selected.length === 0) return []
 
         let nextOrder = this.nextOrder(runId, boundary.messageId, boundary.afterStep)
@@ -670,22 +679,166 @@ export class SubagentDeliveryCoordinator {
     if (pending.size === 0) this.pendingBySession.delete(sessionId)
   }
 
+  private findTurnDraftRuntimeInputReceipt(receivingRunId: string, notificationId: string): boolean {
+    const snapshot = this.deps.runCoordinator.getSnapshot(receivingRunId)
+    if (!snapshot?.turnDraft?.blocks) return false
+    for (const block of snapshot.turnDraft.blocks) {
+      if (
+        block.type === 'runtime_input' &&
+        block.inputKind === 'subagent_notification' &&
+        block.notificationId === notificationId
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private hasParentNotificationReceipt(
+    sessionId: string,
+    receivingRunId: string | undefined,
+    notificationId: string
+  ): boolean {
+    return (
+      Boolean(this.deps.sessionStore.findRuntimeInputFact(sessionId, notificationId)) ||
+      Boolean(receivingRunId && this.findTurnDraftRuntimeInputReceipt(receivingRunId, notificationId))
+    )
+  }
+
+  private hasReceivedTerminalResult(
+    sessionId: string,
+    childRun: RunSnapshot,
+    parentSession: SessionData,
+    receivingRunId: string | undefined,
+    acceptedIds: ReadonlySet<string>
+  ): boolean {
+    if (!isTerminalRunStatus(childRun.status)) return false
+    if (isDetachedSubagentDispatch(childRun.dispatch)) {
+      if (!childRun.terminalTransitionId) return false
+      const terminalId = deriveSubagentNotificationId(childRun.runId, childRun.terminalTransitionId)
+      if (acceptedIds.has(terminalId)) return true
+      const receivingRelayMessageId = receivingRunId
+        ? this.deps.runCoordinator.getSnapshot(receivingRunId)?.relayTrigger?.receiveMessageId
+        : undefined
+      const fact = this.deps.sessionStore.findRuntimeInputFact(sessionId, terminalId)
+      if (fact) {
+        return !receivingRelayMessageId || fact.messageId !== receivingRelayMessageId
+      }
+      return (
+        Boolean(receivingRunId && this.findTurnDraftReceipt(receivingRunId, terminalId)) ||
+        Boolean(this.deps.sessionStore.findSubagentNotificationReceipt(sessionId, terminalId))
+      )
+    }
+    return Boolean(
+      childRun.dispatch?.parentMessageId &&
+      parentSession.messages.some(message => message.id === childRun.dispatch!.parentMessageId)
+    )
+  }
+
+  private isChildRunEligibleForUserSteer(
+    sessionId: string,
+    parentSession: SessionData,
+    childRun: RunSnapshot,
+    receivingRunId: string | undefined,
+    acceptedIds: ReadonlySet<string>
+  ): boolean {
+    const dispatch = childRun.dispatch
+    if (!dispatch || dispatch.parentSessionId !== sessionId) return false
+    if (childRun.deliveryBinding?.invalidatedReason) return false
+    if (childRun.deliveryBinding?.boundSessionId && childRun.deliveryBinding.boundSessionId !== sessionId) {
+      return false
+    }
+    if (
+      !isSubagentOnActiveBranch(
+        parentSession,
+        dispatch,
+        childRun.deliveryBinding?.invalidatedReason,
+        this.deps.runCoordinator.getSnapshot(dispatch.parentRunId)
+      )
+    ) {
+      return false
+    }
+    return !this.hasReceivedTerminalResult(sessionId, childRun, parentSession, receivingRunId, acceptedIds)
+  }
+
   private selectPendingUserSteers(
     sessionId: string,
+    receivingRunId: string | undefined,
     acceptedIds: ReadonlySet<string>
   ): PendingUserSteerNotice[] {
-    const queue = this.pendingUserSteersBySession.get(sessionId)
-    if (!queue || queue.length === 0) return []
+    const parentSession = this.deps.sessionStore.load(sessionId)
+    if (!parentSession) {
+      this.pendingUserSteersBySession.delete(sessionId)
+      return []
+    }
     const eligible: PendingUserSteerNotice[] = []
-    for (const notice of [...queue]) {
-      if (
-        acceptedIds.has(notice.notificationId) ||
-        this.deps.sessionStore.findRuntimeInputFact(sessionId, notice.notificationId)
-      ) {
-        this.removePendingUserSteer(sessionId, notice.notificationId)
-        continue
+    const seen = new Set<string>()
+    const childSessions = new Map<string, SessionData | null>()
+    const loadChild = (childSessionId: string): SessionData | null => {
+      if (!childSessions.has(childSessionId)) {
+        childSessions.set(childSessionId, this.deps.sessionStore.load(childSessionId))
       }
-      eligible.push(notice)
+      return childSessions.get(childSessionId) ?? null
+    }
+
+    const persistedRuns = this.deps.runCoordinator
+      .listDispatchSnapshots()
+      .filter(run => this.isChildRunEligibleForUserSteer(sessionId, parentSession, run, receivingRunId, acceptedIds))
+      .sort((left, right) => left.createdAt - right.createdAt || left.runId.localeCompare(right.runId))
+
+    for (const childRun of persistedRuns) {
+      const childSession = loadChild(childRun.sessionId)
+      const blocks = extractPersistedUserSteersForRun(childRun, childSession)
+      for (const block of blocks) {
+        const notificationId = deriveUserSteerNotificationId(childRun.runId, block.submissionId)
+        if (
+          seen.has(notificationId) ||
+          acceptedIds.has(notificationId) ||
+          this.hasParentNotificationReceipt(sessionId, receivingRunId, notificationId)
+        ) {
+          this.removePendingUserSteer(sessionId, notificationId)
+          continue
+        }
+        seen.add(notificationId)
+        eligible.push(
+          buildUserSteerNotice({
+            childSession,
+            childSessionId: childRun.sessionId,
+            childRunId: childRun.runId,
+            submissionId: block.submissionId,
+            rawContent: block.content
+          })
+        )
+      }
+    }
+
+    const queue = this.pendingUserSteersBySession.get(sessionId)
+    if (queue && queue.length > 0) {
+      for (const notice of [...queue]) {
+        if (
+          acceptedIds.has(notice.notificationId) ||
+          this.hasParentNotificationReceipt(sessionId, receivingRunId, notice.notificationId)
+        ) {
+          this.removePendingUserSteer(sessionId, notice.notificationId)
+          continue
+        }
+        if (seen.has(notice.notificationId)) continue
+        const sourceRun = this.deps.runCoordinator.getSnapshot(notice.sourceRunId)
+        if (sourceRun) {
+          if (!this.isChildRunEligibleForUserSteer(sessionId, parentSession, sourceRun, receivingRunId, acceptedIds)) {
+            this.removePendingUserSteer(sessionId, notice.notificationId)
+            continue
+          }
+        } else {
+          const child = loadChild(notice.childSessionId)
+          if (child?.kind !== 'subagent' || child.subagent.lineage.parentSessionId !== sessionId) {
+            this.removePendingUserSteer(sessionId, notice.notificationId)
+            continue
+          }
+        }
+        seen.add(notice.notificationId)
+        eligible.push(notice)
+      }
     }
     return eligible
   }
@@ -744,13 +897,102 @@ export function isSubagentNotificationEligible(snapshot: RunSnapshot): boolean {
   )
 }
 
+function buildUserSteerNotice(input: {
+  readonly childSession: SessionData | null
+  readonly childSessionId: string
+  readonly childRunId: string
+  readonly submissionId: string
+  readonly rawContent: string
+}): PendingUserSteerNotice {
+  const notificationId = deriveUserSteerNotificationId(input.childRunId, input.submissionId)
+  const nickname =
+    input.childSession?.kind === 'subagent'
+      ? input.childSession.subagent.presentation?.nickname ?? input.childSession.subagent.profile.name
+      : '子代理'
+  const trimmed = input.rawContent.trim() || '（附图片）'
+  const truncated = trimmed.length > MAX_USER_STEER_PREVIEW_CHARS
+  const preview = truncated ? trimmed.slice(0, MAX_USER_STEER_PREVIEW_CHARS) : trimmed
+  const userMessage = truncated ? `${preview}…` : trimmed
+  const body = truncated
+    ? `${preview}…（已截断，共 ${trimmed.length} 字，可用 subagent_read 的 child_session_id=${input.childSessionId} 读取原文）`
+    : trimmed
+  const content = `[用户直接补充] 用户直接向子代理「${nickname}」(会话 ${input.childSessionId})补充了指令:${body}。无需重复转达;如与你的计划冲突,请用 task_steer 纠正。`
+  return {
+    notificationId,
+    sourceRunId: input.childRunId,
+    childSessionId: input.childSessionId,
+    nickname,
+    userMessage,
+    content
+  }
+}
+
+function extractPersistedUserSteersForRun(
+  childRun: RunSnapshot,
+  childSession: SessionData | null
+): Array<Extract<RuntimeInputBlock, { inputKind: 'user_steering' }>> {
+  const seen = new Set<string>()
+  const blocks: Array<Extract<RuntimeInputBlock, { inputKind: 'user_steering' }>> = []
+  const collect = (list: readonly MessageBlock[] | undefined): void => {
+    if (!list) return
+    for (const block of list) {
+      if (block.type !== 'runtime_input' || block.inputKind !== 'user_steering' || block.actor !== 'user') continue
+      if (seen.has(block.submissionId)) continue
+      seen.add(block.submissionId)
+      blocks.push(block)
+    }
+  }
+  const archived = childRun.messageId
+    ? childSession?.messages.find(message => message.id === childRun.messageId)
+    : undefined
+  collect(archived?.blocks)
+  if (childRun.turnDraft && (!childRun.messageId || childRun.turnDraft.messageId === childRun.messageId)) {
+    collect(childRun.turnDraft.blocks)
+  }
+  return blocks.sort((left, right) => left.afterStep - right.afterStep || left.order - right.order)
+}
+
+function selectUserSteerBatch(
+  notices: readonly PendingUserSteerNotice[],
+  maxItems: number,
+  maxChars: number
+): PendingUserSteerNotice[] {
+  if (maxItems <= 0 || maxChars <= 0) return []
+  const selected: PendingUserSteerNotice[] = []
+  let remainingChars = maxChars
+  for (const notice of notices) {
+    if (selected.length >= maxItems) break
+    if (notice.content.length <= remainingChars) {
+      selected.push(notice)
+      remainingChars -= notice.content.length
+      continue
+    }
+    if (selected.length === 0) {
+      const overflow = notice.content.length - remainingChars
+      const shortened = Math.max(1, notice.userMessage.length - overflow - 1)
+      selected.push({
+        ...notice,
+        userMessage: `${notice.userMessage.slice(0, shortened)}…`,
+        content: notice.content.slice(0, Math.max(1, remainingChars))
+      })
+      remainingChars = 0
+    }
+    break
+  }
+  return selected
+}
+
 function buildBatch(
   snapshots: readonly RunSnapshot[],
-  sessionStore: Pick<SessionStore, 'load'>
+  sessionStore: Pick<SessionStore, 'load'>,
+  limits: { readonly maxItems?: number; readonly maxChars?: number } = {}
 ): Array<{ snapshot: RunSnapshot; notificationId: string; content: string }> {
+  const maxItems = limits.maxItems ?? MAX_BATCH_ITEMS
+  const maxChars = limits.maxChars ?? MAX_BATCH_CHARS
+  if (maxItems <= 0 || maxChars <= 0) return []
   const result: Array<{ snapshot: RunSnapshot; notificationId: string; content: string }> = []
-  let remaining = MAX_BATCH_CHARS
-  for (const snapshot of snapshots.slice(0, MAX_BATCH_ITEMS)) {
+  let remaining = maxChars
+  for (const snapshot of snapshots.slice(0, maxItems)) {
     const childSession = sessionStore.load(snapshot.sessionId)
     if (!childSession) continue
     const notificationId = deriveSubagentNotificationId(snapshot.runId, snapshot.terminalTransitionId!)
@@ -769,16 +1011,11 @@ function buildBatch(
         : []),
       'summary:'
     ].join('\n')
-    const truncation = '\n[摘要已截断；使用 subagent_read 读取完整结果]'
-    const minimum = heading.length + truncation.length
-    if (remaining < minimum) break
-    let summary = projected.summary.slice(0, MAX_SUBAGENT_SUMMARY_CHARS)
-    let content = `${heading}\n${summary}`
-    if (content.length > remaining) {
-      const available = Math.max(0, remaining - heading.length - truncation.length - 1)
-      summary = summary.slice(0, available)
-      content = `${heading}\n${summary}${truncation}`
-    }
+    const available = remaining - heading.length - 1
+    if (available < Math.min(projected.summary.length, subagentSummaryTruncationNotice(childSession.id, snapshot.runId).length + 3)) break
+    const summary = projected.summary.length <= available ? projected.summary
+      : projectSubagentRunSummary(childSession, snapshot, available)
+    const content = `${heading}\n${summary}`
     result.push({ snapshot, notificationId, content })
     remaining -= content.length
   }

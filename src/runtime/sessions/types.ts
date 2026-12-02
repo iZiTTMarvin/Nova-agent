@@ -299,6 +299,7 @@ export interface CreateChildSessionCommand {
 }
 
 export interface CreateChildSessionResult {
+  readonly userMessageId: string
   readonly session: SubagentSessionData
   readonly created: boolean
 }

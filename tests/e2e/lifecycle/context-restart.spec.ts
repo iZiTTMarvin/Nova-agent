@@ -4,6 +4,55 @@ import { SAVE_MODEL_CONFIG } from '../../../src/shared/ipc/channels'
 import { expect, launchNova, test } from '../fixtures/nova'
 import { createLearnSession, sendLearningPrompt, waitLearnTurnSettled } from '../learning/learningFlow'
 
+test('已发送的历史归档指针在新一轮和重启后保持逐字一致', async ({}, testInfo) => {
+  let nova = await launchNova(testInfo)
+  try {
+    await nova.invoke(SAVE_MODEL_CONFIG, {
+      baseUrl: nova.provider.baseUrl, apiKey: 'nova-e2e-key', modelId: 'MiniMax-M3',
+      contextWindow: 40_000, cacheProfile: 'minimax', toolDialect: 'native'
+    })
+    await nova.createSession('default')
+    const file = Array.from({ length: 500 }, (_, index) => `evidence-${index} ${'z'.repeat(45)}`).join('\n')
+    await writeFile(path.join(nova.workspacePath, 'archive-evidence.txt'), file)
+    const enqueueRead = (callId: string) => nova.provider.enqueue({ kind: 'tool', name: 'read', callId,
+      arguments: { path: 'archive-evidence.txt' } })
+    const toolResults = () => nova.provider.requests.flatMap(({ body }) => {
+      if (!Array.isArray(body.messages)) return []
+      const result = body.messages.find(message => message.role === 'tool' && message.tool_call_id === 'original-read')
+      return result ? [result.content] : []
+    })
+    enqueueRead('original-read')
+    nova.provider.enqueue({ kind: 'text', text: '读到证据' })
+    await nova.sendPrompt('读取证据')
+    await nova.waitUntilIdle()
+    enqueueRead('repeat-read')
+    nova.provider.enqueue({ kind: 'text', text: 'history '.repeat(4_900) })
+    await nova.sendPrompt('重新读取证据')
+    await nova.waitUntilIdle()
+    nova.provider.enqueue({ kind: 'text', text: 'ARCHIVE_CONTINUE_OK' })
+    await nova.sendPrompt('继续')
+    await expect(nova.page.getByText('ARCHIVE_CONTINUE_OK', { exact: true })).toBeVisible()
+    await nova.waitUntilIdle()
+    const results = toolResults()
+    expect(results).toHaveLength(4)
+    expect(results[0]).toContain('evidence-0')
+    expect(results[0]).toEqual(results[1])
+    expect(results[2]).toContain('artifact://')
+    expect(results[3]).toEqual(results[2])
+
+    await nova.app.close()
+    nova = await launchNova(testInfo, { skipWorkspaceSetup: true }, nova)
+    nova.provider.enqueue({ kind: 'text', text: 'ARCHIVE_RESTART_OK' })
+    await nova.sendPrompt('重启后继续')
+    await expect(nova.page.getByText('ARCHIVE_RESTART_OK', { exact: true })).toBeVisible()
+    await nova.waitUntilIdle()
+    expect(toolResults().at(-1)).toEqual(results[2])
+    expect(nova.pageErrors).toEqual([])
+  } finally {
+    await nova.cleanup()
+  }
+})
+
 test('领航拒绝模型发起的模式切换，完成与重载后仍保持领航', async ({ nova }) => {
   const state = await nova.createSession('pilot')
   const sessionId = state.currentSessionId

@@ -1,6 +1,37 @@
-import { isBackgroundSubagentExecution, type RunSnapshot, type SubagentRunDispatch } from '../../shared/run/types'
+import {
+  isBackgroundSubagentExecution,
+  isTerminalRunStatus,
+  type RunSnapshot,
+  type SubagentRunDispatch
+} from '../../shared/run/types'
 import type { UncertainSubagentTool } from '../../shared/subagents/recovery'
+import { getSessionActiveMessages } from '../sessions/tree'
 import type { SessionData } from '../sessions/types'
+
+export function isSubagentOnActiveBranch(
+  parent: SessionData,
+  dispatch: Pick<SubagentRunDispatch, 'parentSessionId' | 'parentRunId' | 'parentMessageId' | 'originUserMessageId'>,
+  invalidatedReason: string | undefined,
+  parentRun?: RunSnapshot | null
+): boolean {
+  if (dispatch.parentSessionId !== parent.id || invalidatedReason?.startsWith('branch_invalidate:')) {
+    return false
+  }
+  const path = getSessionActiveMessages(parent)
+  if (parent.messages.some(message => message.id === dispatch.parentMessageId)) {
+    return path.some(message => message.id === dispatch.parentMessageId)
+  }
+  if (dispatch.originUserMessageId) {
+    return path.some(message => message.id === dispatch.originUserMessageId)
+  }
+  return Boolean(
+    parentRun &&
+    parentRun.sessionId === parent.id &&
+    parentRun.runId === dispatch.parentRunId &&
+    parentRun.messageId === dispatch.parentMessageId &&
+    !isTerminalRunStatus(parentRun.status)
+  )
+}
 
 export function isRecoverableChildRun(run: RunSnapshot): boolean {
   return run.status === 'interrupted' ||

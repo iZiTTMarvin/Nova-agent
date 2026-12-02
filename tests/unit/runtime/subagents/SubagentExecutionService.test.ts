@@ -403,6 +403,18 @@ describe('SubagentExecutionService', () => {
     expect(replayed).toEqual(firstResult)
     expect(prepareTurn).toHaveBeenCalledTimes(1)
     expect(sessionStore.list().filter((item) => item.kind === 'subagent')).toHaveLength(1)
+
+    const messages = sessionStore.load(firstResult.childSessionId)?.messages
+    expect(messages?.filter(message => message.role === 'user').map(message => message.content))
+      .toEqual([spawnCommand.task])
+    for (let cycle = 0; cycle < 2; cycle++) {
+      sessionStore = new SessionStore(tempRoot)
+      coordinator = createRunCoordinator(tempRoot)
+      const restarted = createService()
+      await expect(restarted.service.spawn(spawnCommand, context)).resolves.toEqual(firstResult)
+      expect(restarted.prepareTurn).not.toHaveBeenCalled()
+      expect(sessionStore.load(firstResult.childSessionId)?.messages).toEqual(messages)
+    }
   })
 
   it.each([
@@ -1738,6 +1750,46 @@ describe('SubagentExecutionService', () => {
       expect(result.status).toBe('completed')
       expect(coordinator.getSnapshot(identity.spawnRunId)?.status).toBe('completed')
       expect(coordinator.getSnapshot(birth.childRunId)?.status).toBe('completed')
+    })
+
+    it('切换分支后模型追问与侧栏追问都拒绝已失效来源，且不写入子会话', async () => {
+      sessionStore.appendMessageFast(parentSessionId, { id: 'original-user', role: 'user', content: '旧分支', timestamp: 1 })
+      sessionStore.appendMessageFast(parentSessionId, { id: 'msg-parent', role: 'assistant', content: '旧派遣', timestamp: 2 })
+      const { service } = createService()
+      const birth = await service.spawn(command(), { invocationRef: invocationRef() })
+      const active = await service.followup(followupCommand(birth.childSessionId), { invocationRef: followupRef() })
+      expect(active.status).toBe('completed')
+
+      sessionStore.setCurrentLeaf(parentSessionId, null)
+      sessionStore.appendMessageFast(parentSessionId, { id: 'new-user', role: 'user', content: '新分支', timestamp: 3 })
+      coordinator.updateDeliveryBinding(active.childRunId, { invalidatedReason: 'branch_invalidate:switched' })
+      const recorded = sessionStore.load(birth.childSessionId)?.messages
+      const runs = coordinator.listSnapshotsForSession(birth.childSessionId)
+      await expect(service.followup(followupCommand(birth.childSessionId, { parentToolCallId: 'call-stale' }), {
+        invocationRef: followupRef('call-stale')
+      })).rejects.toThrow('当前分支没有该子任务')
+      await expect(service.followupDirect({
+        kind: 'followup', parentSessionId, childSessionId: birth.childSessionId,
+        expectedRunId: active.childRunId, content: '旧分支的新指令'
+      })).resolves.toMatchObject({ kind: 'rejected', code: 'not_found' })
+      expect(sessionStore.load(birth.childSessionId)?.messages).toEqual(recorded)
+      expect(coordinator.listSnapshotsForSession(birth.childSessionId)).toEqual(runs)
+    })
+
+    it('两次同文追问分别绑定自己的持久化用户消息', async () => {
+      const { service, prepareTurn } = createService()
+      const birth = await service.spawn(command(), { invocationRef: invocationRef() })
+      for (const callId of ['same-text-1', 'same-text-2']) {
+        await service.followup(followupCommand(birth.childSessionId, { parentToolCallId: callId, task: '重复文字' }), {
+          invocationRef: followupRef(callId)
+        })
+      }
+      const users = sessionStore.load(birth.childSessionId)!.messages.filter(message => message.role === 'user')
+      expect(users.map(message => message.content)).toEqual(['inspect runtime', '重复文字', '重复文字'])
+      expect(new Set(users.map(message => message.id)).size).toBe(3)
+      for (const [index, [prepared]] of prepareTurn.mock.calls.entries()) {
+        expect(prepared).toMatchObject({ userMessageId: users[index].id })
+      }
     })
 
     it('侧栏追问将图片写入同一子会话，并随新轮次发给模型', async () => {

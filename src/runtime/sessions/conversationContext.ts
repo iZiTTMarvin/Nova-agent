@@ -1,4 +1,6 @@
 import { runtimeInputId } from '../../shared/session/types'
+import { sanitizeToolInput } from '../../shared/tool-input-sanitizer'
+import { redactSecrets } from '../../shared/diagnostics/redact'
 /**
  * contextBuilder — 从 session 历史恢复模型可用的对话上下文
  *
@@ -77,7 +79,7 @@ export interface BuildConversationContextOptions {
   /**
    * 来自 CacheProfile.reasoningReplay。
    * - 'none' / 缺省：走扁平恢复（与改造前一致）
-   * - 'tool-call-history' | 'all-history'：按 blocks 拆子轮并恢复 reasoningContent
+   * - 其他档位按 blocks 拆子轮并恢复可回放的 reasoningContent
    */
   reasoningReplay?: CacheProfile['reasoningReplay']
   /**
@@ -208,7 +210,7 @@ function projectAssistantFlattened(msg: SessionMessage): ChatMessage[] {
  */
 export function projectAssistantWithReasoningReplay(
   msg: SessionMessage,
-  reasoningReplay: 'none' | 'tool-call-history' | 'all-history',
+  reasoningReplay: CacheProfile['reasoningReplay'],
   currentProviderId?: string,
   resolveImageUrl?: (url: string) => string
 ): ChatMessage[] {
@@ -234,7 +236,7 @@ export function projectAssistantWithReasoningReplay(
   const attachReasoning = (assistant: ChatMessage, hasToolCalls: boolean): void => {
     // reasoningReplay === 'none'：仍拆子轮，但不附着 reasoning
     if (!reasoning || reasoningReplay === 'none') return
-    if (reasoningReplay === 'all-history' || hasToolCalls) {
+    if (reasoningReplay !== 'tool-call-history' || hasToolCalls) {
       assistant.reasoningContent = reasoning
       if (reasoningProviderId) assistant.reasoningProviderId = reasoningProviderId
     }
@@ -368,10 +370,7 @@ export function buildConversationContext(
 ): ChatMessage[] {
   const opts = normalizeBuildOptions(resolveImageUrlOrOpts)
   const { resolveImageUrl, reasoningReplay, currentProviderId } = opts
-  const replayMode: 'none' | 'tool-call-history' | 'all-history' =
-    reasoningReplay === 'tool-call-history' || reasoningReplay === 'all-history'
-      ? reasoningReplay
-      : 'none'
+  const replayMode = reasoningReplay ?? 'none'
 
   const context: ChatMessage[] = []
   const activeMessages = getSessionActiveMessages(session)
@@ -419,12 +418,32 @@ export function buildConversationContext(
   return opts.from ? sliceMessagesFromOrigin(context, opts.from) : context
 }
 
-/** 将被折叠区间的运行时消息渲染为回读 transcript，不暴露原始事件结构。 */
+const MAX_TRANSCRIPT_TOOL_ARGUMENT_CHARS = 1_200
+const SENSITIVE_TOOL_ARGUMENT_KEY = /^(?:authorization|proxy[_-]?authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|token|password|passwd|secret|client[_-]?secret|private[_-]?key|cookie|set[_-]?cookie|credential[s]?)$/i
+
+function renderTranscriptToolArguments(toolName: string, raw: string): string {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '[invalid arguments]'
+    const sanitized = sanitizeToolInput(toolName, parsed as Record<string, unknown>)
+    const rendered = redactSecrets(JSON.stringify(sanitized, (key, value: unknown) =>
+      SENSITIVE_TOOL_ARGUMENT_KEY.test(key) ? '[redacted]' : value))
+    return rendered.length <= MAX_TRANSCRIPT_TOOL_ARGUMENT_CHARS ? rendered
+      : `${rendered.slice(0, MAX_TRANSCRIPT_TOOL_ARGUMENT_CHARS)}… [${rendered.length} chars]`
+  } catch {
+    return '[invalid arguments]'
+  }
+}
+
 export function renderMessagesAsTranscript(messages: readonly ChatMessage[]): string {
   return messages.map(message => {
     const text = extractTextFromContent(message.content)
     if (message.role === 'user') return `User: ${text}`
-    if (message.role === 'assistant') return `Assistant: ${text}`
+    if (message.role === 'assistant') {
+      const calls = (message.toolCalls ?? []).map(call =>
+        `Tool call: ${call.name} (${call.id}) ${renderTranscriptToolArguments(call.name, call.arguments)}`)
+      return [`Assistant: ${text}`, ...calls].join('\n')
+    }
     if (message.role === 'tool') return `Tool result: ${text}`
     return `${message.role}: ${text}`
   }).join('\n\n')

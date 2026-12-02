@@ -9,7 +9,8 @@
  * （StreamProcessor 返回 cancelled / executeBatch abort / signal）时返回 ended='normal'，
  * 由门面按 cancelled 标志完成 interrupted 收尾。
  */
-import type { ChatMessage } from '../../model/types'
+import { isSameMessageOrigin, type ChatMessage } from '../../model/types'
+import type { ToolDeliveryTarget } from '../../../shared/session/types'
 import { toToolContent, type ToolBatchExecutionResult } from '../execution/toolBatchExecutor'
 import type { HookManager } from './HookManager'
 import { getEffectiveToolDefinitions } from './AgentContext'
@@ -75,6 +76,7 @@ export interface RunAgentLoopParams {
   /** 执行工具批次；门面负责注入权限与截断策略。 */
   executeBatch: (toolCalls: import('../../model/types').ChatToolCall[], messageId: string) => Promise<ToolBatchExecutionResult>
   onToolResultCommitted?: (content: ChatMessage['content']) => void
+  persistToolDelivery?: (target: ToolDeliveryTarget) => boolean
   /** 在完整协议边界接收已持久化的运行时输入；空结果必须是无副作用快路径。 */
   receiveRuntimeInputs?: (input: {
     messageId: string
@@ -110,6 +112,7 @@ export function createArchiveWriter(
         candidate.body,
         { toolName: candidate.toolName }
       )
+      if (await context.artifactStore.read(context.sessionId, meta.id) !== candidate.body) return null
       return { artifactId: meta.id }
     } catch {
       return null
@@ -138,6 +141,7 @@ export function createSummaryProjection(options: {
         policy: typeof options.policy === 'function' ? options.policy() : options.policy,
         archiveCache: options.archiveCache ?? createRequestProjectionArchiveCache(),
         archive,
+        ...(options.context.sessionStore ? { acceptToolDelivery: () => false } : {}),
         ...(options.deferToolCallIds ? { deferToolCallIds: options.deferToolCallIds() } : {}),
         ...(options.omittedImages ? { omittedImages: options.omittedImages() } : {})
       })
@@ -193,17 +197,18 @@ export async function runAgentLoop(p: RunAgentLoopParams): Promise<LoopEndResult
     return received.length
   }
 
-  /** 首次归档的冻结投递写回权威上下文（唯一写入 Owner 是本循环）并通知持久化。 */
-  const applyFrozenDeliveries = (frozen: readonly FrozenToolDelivery[]): void => {
-    if (frozen.length === 0) return
-    for (const { toolCallId, delivery } of frozen) {
-      const target = context.messages.find(
-        m => m.role === 'tool' && m.toolCallId === toolCallId && m.toolDelivery?.kind !== 'archive'
-      )
-      if (!target) continue
-      target.toolDelivery = delivery
-      emit({ type: 'tool_delivery', messageId, toolCallId, delivery })
-    }
+  const acceptToolDelivery = (source: ChatMessage, delivery: FrozenToolDelivery['delivery']): boolean => {
+    if (p.signal() || p.abortSignal()?.aborted || !source.toolCallId) return false
+    const target = context.messages.find(message => message === source || (
+      message.role === 'tool' && message.toolCallId === source.toolCallId &&
+      !!source.origin && isSameMessageOrigin(message.origin, source.origin)
+    ))
+    if (!target || typeof target.content !== 'string' || originalToolDelivery(target.content).bodySha256 !== delivery.bodySha256) return false
+    const fact = target.origin && { messageId: target.origin.messageId, step: target.origin.step, toolCallId: source.toolCallId, delivery }
+    if (p.persistToolDelivery && (!fact || !p.persistToolDelivery(fact))) return false
+    target.toolDelivery = delivery
+    if (fact) emit({ type: 'tool_delivery', ...fact })
+    return true
   }
 
   /**
@@ -306,11 +311,11 @@ export async function runAgentLoop(p: RunAgentLoopParams): Promise<LoopEndResult
         policy: currentProjectionPolicy,
         archiveCache: requestProjectionArchiveCache,
         archive: archiveWriter,
+        acceptToolDelivery,
         deferToolCallIds: deferredToolCallIds,
         omittedImages
       })
       chatMessages = projection.messages
-      applyFrozenDeliveries(projection.frozenDeliveries)
 
       const nativeTools = context.dialect === 'xml' ? undefined : tools
       const permit = await p.prepareMainRequest(chatMessages, nativeTools, summaryProjection)
@@ -450,7 +455,7 @@ export async function runAgentLoop(p: RunAgentLoopParams): Promise<LoopEndResult
             content,
             toolCallId: outcome.toolCall.id,
             origin: stepOrigin,
-            // 提交时只登记原文投递；归档表示由首次投影归档冻结（applyFrozenDeliveries）
+            // 原文随结果提交，归档表示由首次使用时冻结。
             ...(typeof content === 'string' ? { toolDelivery: originalToolDelivery(content) } : {}),
             ...(outcome.artifactId ? { artifactId: outcome.artifactId } : {}),
             ...(outcome.truncationMeta ? { truncationMeta: outcome.truncationMeta } : {})

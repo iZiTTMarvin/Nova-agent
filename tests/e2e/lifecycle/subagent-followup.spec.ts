@@ -92,6 +92,15 @@ function requestBodies(nova: NovaHarness): string[] {
   return nova.provider.requests.map(request => JSON.stringify(request.body))
 }
 
+function childUserInputs(nova: NovaHarness, marker: string, requestStart = 0): unknown[] {
+  const request = nova.provider.requests.slice(requestStart).find(({ body }) =>
+    Array.isArray(body.messages) && body.messages.some(message => message.role === 'system' &&
+      typeof message.content === 'string' && message.content.includes(PROBE_PROMPT_MARKER)) &&
+    body.messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes(marker)))
+  if (!request || !Array.isArray(request.body.messages)) throw new Error('子代理请求未发送')
+  return request.body.messages.filter(message => message.role === 'user').map(message => message.content)
+}
+
 async function currentSessionId(nova: NovaHarness): Promise<string> {
   const sessionId = (await nova.getWorkspace()).currentSessionId
   if (!sessionId) throw new Error('当前会话缺失')
@@ -194,6 +203,8 @@ function childProjections(
 
 test('撞轮数上限后 followup 带着历史续跑，两个 run 的投影状态各自独立且名字冻结不变', async ({ nova }) => {
   const probe = await dispatchProbeUntilRoundLimit(nova)
+  expect(childUserInputs(nova, 'NOVA_E2E_FOLLOWUP_INITIAL_TASK').filter(input => JSON.stringify(input).includes('NOVA_E2E_FOLLOWUP_INITIAL_TASK')))
+    .toHaveLength(1)
 
   // 父会话收到的 task 工具结果：含冻结名字、子会话 ID 表头与轮数上限失败文案
   const parentBlocks = toolBlocks(await loadMessages(nova, probe.parentSessionId), 'task')
@@ -212,6 +223,10 @@ test('撞轮数上限后 followup 带着历史续跑，两个 run 的投影状�
   await expect(birthRow).not.toContainText(CHILD_FINAL_REPORT)
 
   await followupToCompletion(nova, probe)
+  const inputs = childUserInputs(nova, FOLLOWUP_TASK)
+  for (const marker of ['NOVA_E2E_FOLLOWUP_INITIAL_TASK', FOLLOWUP_TASK]) {
+    expect(inputs.filter(input => JSON.stringify(input).includes(marker))).toHaveLength(1)
+  }
 
   // 续跑请求带着全部历史：同一子代理 system prompt + 初始任务 + 上一轮工具结果 + 追加指令
   const followupChildRequest = requestBodies(nova).find(
@@ -269,6 +284,28 @@ test('撞轮数上限后 followup 带着历史续跑，两个 run 的投影状�
   const inspector = nova.page.getByRole('region', { name: '子代理详情' })
   await expect(inspector.locator('[data-focused="true"]')).toContainText(FOLLOWUP_TASK)
   await expect(inspector).toContainText(CHILD_FINAL_REPORT)
+})
+
+test('同文的连续追问各占一条输入，上一条投递保持逐字一致', async ({ nova }) => {
+  const probe = await dispatchProbeUntilRoundLimit(nova)
+  await followupToCompletion(nova, probe)
+  const first = childUserInputs(nova, FOLLOWUP_TASK).filter(input => JSON.stringify(input).includes(FOLLOWUP_TASK))
+  expect(first).toHaveLength(1)
+  const requestStart = nova.provider.requests.length
+  nova.provider.enqueue({ kind: 'tool', name: 'task_followup', callId: 'repeat-exact-followup', arguments: {
+    child_session_id: probe.childSessionId, task: FOLLOWUP_TASK, background: false
+  } }, { kind: 'text', text: 'SECOND_IDENTICAL_FOLLOWUP_DONE' }, { kind: 'text', text: 'PARENT_IDENTICAL_FOLLOWUP_DONE' })
+  await nova.sendPrompt('再发一次同样的追问')
+  await expect(nova.page.getByText('PARENT_IDENTICAL_FOLLOWUP_DONE', { exact: true })).toBeVisible()
+  await nova.waitUntilIdle()
+  const inputs = childUserInputs(nova, FOLLOWUP_TASK, requestStart)
+    .filter(input => JSON.stringify(input).includes(FOLLOWUP_TASK))
+  expect(inputs).toHaveLength(2)
+  expect(inputs[0]).toEqual(first[0])
+  const users = (await loadMessages(nova, probe.childSessionId)).filter(message =>
+    message.role === 'user' && JSON.stringify(message.content).includes(FOLLOWUP_TASK))
+  expect(users).toHaveLength(2)
+  expect(new Set(users.map(message => message.id)).size).toBe(2)
 })
 
 test('列表行打开侧栏并展示折叠任务书与跨轮次的连续历史', async ({ nova }) => {

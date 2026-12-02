@@ -5,6 +5,7 @@
 
 import type { ToolDefinition } from '../model/types'
 import type { SessionStore } from '../sessions/SessionStore'
+import type { ReadActiveTurnDraft } from '../sessions'
 import type { EventBus } from '../agent/EventBus'
 import type { ReadState } from './editTool'
 import type { AskQuestionItem, AskQuestionAnswer } from '../../shared/askQuestion/types'
@@ -107,6 +108,7 @@ export interface ToolContext {
    * 不存在时工具走降级路径，不影响主循环。
    */
   sessionStore?: SessionStore
+  readActiveTurnDraft?: ReadActiveTurnDraft
   /** 当前会话 ID，与 sessionStore 配套使用 */
   sessionId?: string
   /** 当前单次模型工具调用的完整 durable 身份；由批执行器按调用注入。 */

@@ -188,7 +188,7 @@ describe('会话持久化：有 blocks 时拆子轮恢复（无 reasoning 附着
     expect(JSON.stringify(nonSystemContext(loop))).not.toContain('先读 a.ts')
   })
 
-  it('tailFrom 尚未落盘时保留摘要并给出空尾部', () => {
+  it('tailFrom 尚未落盘时保留摘要并恢复未折叠的完整工具组', () => {
     const store = new SessionStore(tmpDir)
     const session = store.create('/tmp/project')
     appendThinkingToolTurn(store, session.id)
@@ -214,7 +214,7 @@ describe('会话持久化：有 blocks 时拆子轮恢复（无 reasoning 附着
       loop.getContext().find(m => m.role === 'system')!.content
     )
     expect(systemText).toContain('旧摘要')
-    expect(nonSystemContext(loop)).toEqual([])
+    expect(nonSystemContext(loop)).toEqual(SPLIT_NO_REASONING.slice(3))
   })
 
   it('分支切换：主分支拆子轮恢复；旁路分支不含主分支 tool 历史', () => {

@@ -213,9 +213,10 @@ export function getToolSummary(toolName: string, args: Record<string, unknown>):
       return runIds.length > 0 ? `等待 ${runIds.length} 个子代理` : '等待子代理'
     }
     case 'subagent_read': {
+      const operation = (args.operation as string) || 'inspect'
+      if (operation === 'list') return '列出当前会话子代理'
       const child = (args.child_session_id as string) || ''
       const childDisplay = child.length > 12 ? `${child.slice(0, 12)}...` : child
-      const operation = (args.operation as string) || 'inspect'
       return childDisplay
         ? `回读子代理 ${childDisplay}（${operation}）`
         : `回读子代理证据（${operation}）`

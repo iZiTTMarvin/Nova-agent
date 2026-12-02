@@ -2,7 +2,7 @@
  * 诊断素材脱敏：密钥模式必须被机械屏蔽，这是诊断包的硬红线。
  */
 import { describe, it, expect } from 'vitest'
-import { redactSecrets } from '../../../../src/main/diagnostics/redact'
+import { redactSecrets } from '../../../../src/shared/diagnostics/redact'
 
 describe('redactSecrets', () => {
   it('屏蔽 sk- 风格 API Key，保留周边文案', () => {

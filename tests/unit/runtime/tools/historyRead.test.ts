@@ -15,6 +15,8 @@ import { CHARS_PER_TOKEN } from '../../../../src/runtime/agent/tokenEstimator'
 import type { ToolContext } from '../../../../src/runtime/tools/types'
 import { createAgentContext, getEffectiveToolDefinitions } from '../../../../src/runtime/agent/core/AgentContext'
 import { ToolRegistry } from '../../../../src/runtime/tools/ToolRegistry'
+import { createRunCoordinator } from '../../../../src/runtime/run'
+import { selectActiveTurnDraft } from '../../../../src/runtime/sessions'
 
 describe('history_read', () => {
   let tmpDir: string
@@ -41,6 +43,64 @@ describe('history_read', () => {
       artifactStore: artifacts
     }
   }
+
+  it('同一轮调用能回读已折叠的草稿工具结果，其他分支的草稿不可见', async () => {
+    const { id } = store.create(tmpDir)
+    store.appendMessage(id, { id: 'u', role: 'user', content: '开始', timestamp: 1 })
+    const coordinator = createRunCoordinator(tmpDir)
+    const { runId } = coordinator.startRun({ kind: 'agent', sessionId: id, workspaceId: tmpDir })
+    coordinator.markRunning(runId, 'draft-assistant')
+    coordinator.bindExecutionGeneration(runId, 1)
+    coordinator.upsertTurnDraft(runId, { messageId: 'draft-assistant',
+      userDelivery: { userMessageId: 'u', sessionPrefix: null, modeInstruction: '' },
+      blocks: [
+        { type: 'text', content: '读取证据', responseStep: 0 },
+        { type: 'tool', toolCallId: 'read-1', toolName: 'read', responseStep: 0, arguments: { path: 'a.txt' },
+          status: 'success', result: 'READ_ONLY_FROM_ACTIVE_DRAFT' },
+        { type: 'text', content: '继续', responseStep: 1 }
+      ] })
+    persistCompactionSnapshot(store, id, makeCompactionLedger({
+      shadows: { from: { messageId: 'u', step: 0 }, to: { messageId: 'draft-assistant', step: 0 } },
+      tailFrom: { messageId: 'draft-assistant', step: 1 }
+    }))
+    const context = { ...toolContext(id),
+      readActiveTurnDraft: () => selectActiveTurnDraft(coordinator.getSnapshot(runId), id, { runId, executionGeneration: 1 }) }
+    const operation = { operation: 'search', query: 'READ_ONLY_FROM_ACTIVE_DRAFT' }
+    const found = await historyReadTool.execute(operation, context)
+    expect(JSON.parse(found.output)).toMatchObject({ matched: 1 })
+    store.setCurrentLeaf(id, null)
+    store.appendMessage(id, { id: 'other', role: 'user', content: '另一条分支', timestamp: 2 })
+    const hidden = await historyReadTool.execute(operation, context)
+    expect(JSON.parse(hidden.output)).toMatchObject({ matched: 0 })
+  })
+
+  it('折叠区间按工具参数搜索并回读同一行，屏蔽凭据和推理', async () => {
+    const { id } = store.create(tmpDir)
+    store.appendMessage(id, { id: 'u', role: 'user', content: '读取文件', timestamp: 1 })
+    store.appendMessage(id, { id: 'a', role: 'assistant', content: '', timestamp: 2, blocks: [
+      { type: 'thinking', content: 'PRIVATE_REASONING_FIXTURE', responseStep: 0 },
+      { type: 'tool', toolName: 'read', toolCallId: 'call-path', responseStep: 0, status: 'success', result: 'result OK',
+        arguments: { path: 'SOURCE_ONLY_PATH', headers: { Authorization: 'PRIVATE_BEARER_FIXTURE' } } }
+    ] })
+    store.appendMessage(id, { id: 'tail', role: 'user', content: '继续', timestamp: 3 })
+    persistCompactionSnapshot(store, id, makeCompactionLedger({
+      shadows: { from: { messageId: 'u', step: 0 }, to: { messageId: 'a', step: 0 } },
+      tailFrom: { messageId: 'tail', step: 0 }
+    }))
+    const context = toolContext(id)
+    const found = await historyReadTool.execute({ operation: 'search', query: 'SOURCE_ONLY_PATH' }, context)
+    const search: { matched: number; matches: Array<{ line: number; content: string }> } = JSON.parse(found.output)
+    expect(search.matched).toBe(1)
+    const [match] = search.matches
+    expect(match.content).toContain('read')
+    expect(match.content).toContain('call-path')
+    const read = await historyReadTool.execute({ operation: 'read', offset: match.line, limit: 4 }, context)
+    const page: { lines: string[] } = JSON.parse(read.output)
+    expect(page.lines[0]).toBe(match.content)
+    expect(read.output).toContain('result OK')
+    expect(read.output).not.toContain('PRIVATE_BEARER_FIXTURE')
+    expect(read.output).not.toContain('PRIVATE_REASONING_FIXTURE')
+  })
 
   it('能读到只存在于被取代 state 覆盖区间的原文', async () => {
     const session = store.create(tmpDir)

@@ -10,6 +10,7 @@ import { slashRejectionText } from '../../../shared/commands/slashRejection'
 import { BrowserWindow, app } from 'electron'
 import { releaseCheckpointSlot } from '../../../runtime/learning/progress/checkpointBatchGate'
 import { recoverSessionTurnDrafts } from '../../../runtime/sessions'
+import { createActiveTurnDraftReader } from '../runtime/activeTurnDraft'
 import { settleSubagentToolCall } from '../../../runtime/subagents/toolSettlement'
 import {
   AgentLoop,
@@ -314,6 +315,7 @@ function createTurnSubagentHost(
         sessionStore,
         sessionsDir: capturedSessionsDir,
         runtimeInputs: { getMainWindow, getRunRefs: () => input.runRefs, inputs },
+        readActiveTurnDraft: createActiveTurnDraftReader(runCoordinator, input.childSession.id, () => input.runRefs),
         readState: getReadStateForSession(input.childSession.id),
         resolveImageUrl: (url) => resolveToDataUrl(getImageStore(), url),
         ...(childPromptCacheKey ? { promptCacheKey: childPromptCacheKey } : {})

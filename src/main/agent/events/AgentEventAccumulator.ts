@@ -10,12 +10,36 @@ import { getSessionStore } from '../../services/SessionStoreHost'
 import { getRunCoordinator } from '../../services/RunCoordinatorHost'
 import { settleSubagentToolCall } from '../../../runtime/subagents/toolSettlement'
 import { hasSubstantiveContinuationOutput } from '../../../runtime/sessions/turnDraftRecovery'
-import { redactSecrets } from '../../diagnostics/redact'
+import { applyToolDeliveryToBlocks, type ActiveTurnIdentity } from '../../../runtime/sessions'
+import type { ToolDeliveryTarget } from '../../../shared/session/types'
+import { redactSecrets } from '../../../shared/diagnostics/redact'
 import type { MessageContext, StreamAccumulator } from './types'
 import { sanitizeToolInput } from '../../../shared/tool-input-sanitizer'
 
 /** 当前正在累积的流式消息映射：messageId → 累积器（按 turn identity fencing） */
 export const activeStreams = new Map<string, StreamAccumulator>()
+
+export function persistToolDeliveryFact(sessionId: string, turn: ActiveTurnIdentity, target: ToolDeliveryTarget): boolean {
+  const coordinator = getRunCoordinator()
+  const snapshot = coordinator.getSnapshot(turn.runId)
+  if (snapshot?.sessionId !== sessionId || !coordinator.isExecutionCurrent(turn.runId, turn.executionGeneration)) return false
+  const stream = activeStreams.get(target.messageId)
+  if (!stream) return getSessionStore().appendToolDelivery(sessionId, target)
+  const draft = snapshot.turnDraft
+  if (stream.sessionId !== sessionId || stream.runId !== turn.runId || stream.executionGeneration !== turn.executionGeneration ||
+      !draft || draft.messageId !== target.messageId) return false
+
+  const blocks = applyToolDeliveryToBlocks(stream.blocks, target)
+  const durable = applyToolDeliveryToBlocks(draft.blocks, target)
+  if (!blocks || !durable) return false
+  try {
+    if (durable !== draft.blocks && !persistTurnDraft(turn.runId, target.messageId, blocks, false, turn.executionGeneration, stream.userDelivery)) return false
+    stream.blocks = blocks
+    return true
+  } catch {
+    return false
+  }
+}
 
 export interface RuntimeInputCommitReceipt {
   status: 'committed' | 'already_committed'
@@ -204,15 +228,6 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
       persistTurnDraft(ctx.runId, event.messageId, stream.blocks, false, ctx.executionGeneration, stream.userDelivery)
       break
     }
-    case 'tool_delivery': {
-      const stream = resolveStreamForEvent(event.messageId, ctx)
-      if (!stream) break
-      const block = stream.blocks.find(b => b.type === 'tool' && b.toolCallId === event.toolCallId)
-      if (block?.type !== 'tool' || block.delivery) break
-      block.delivery = { ...event.delivery }
-      persistTurnDraft(ctx.runId, event.messageId, stream.blocks, false, ctx.executionGeneration, stream.userDelivery)
-      break
-    }
     case 'user_delivery': {
       const stream = resolveStreamForEvent(event.messageId, ctx)
       if (!stream) break
@@ -320,7 +335,8 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
       const stream = resolveStreamForEvent(event.messageId, ctx)
       if (stream) {
         const isError = event.failed ?? (event.result.startsWith('工具执行失败') || event.result.startsWith('权限拒绝:'))
-        const blockIdx = stream.blocks.findIndex(b => b.type === 'tool' && b.toolCallId === event.toolCallId)
+        const blockIdx = stream.blocks.reduce((found, block, index) =>
+          block.type === 'tool' && block.toolCallId === event.toolCallId ? index : found, -1)
         if (blockIdx !== -1 && stream.blocks[blockIdx].type === 'tool') {
           const block = stream.blocks[blockIdx]
           // 重建前明确丢弃旧消费事实，避免 error/无字段时残留。

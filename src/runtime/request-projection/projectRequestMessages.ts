@@ -218,6 +218,8 @@ export interface RequestProjectionInput {
    * 契约：实现方不得抛异常，所有失败都必须表达为 null。
    */
   archive: (input: ArchiveCandidate) => Promise<{ artifactId: string } | null>
+  /** 主请求只有在冻结投递被接纳后才使用新指针。 */
+  acceptToolDelivery?: (message: ChatMessage, delivery: FrozenToolDelivery['delivery']) => boolean
   /**
    * 最新一步刚提交的工具调用 id：其结果在紧随其后的那次请求中全文投递，
    * 体积与覆盖归档都从再下一次请求开始生效。
@@ -254,7 +256,7 @@ export interface ArchiveBatchDecision {
 /** 首次归档时交回调用方的冻结投递；写回权威上下文与发事件的 Owner 是调用方。 */
 export interface FrozenToolDelivery {
   toolCallId: string
-  delivery: NonNullable<ChatMessage['toolDelivery']>
+  delivery: Extract<ChatMessage['toolDelivery'], { kind: 'archive' }>
 }
 
 export interface RequestProjectionResult {
@@ -695,12 +697,17 @@ export async function projectRequestMessages(
         projected.push(msg)
         continue
       }
+      const delivery = { version: 1, kind: 'archive', bodySha256, placeholder: cachedPlaceholder } as const
+      if (input.acceptToolDelivery?.(msg, delivery) === false) {
+        projected.push(msg)
+        continue
+      }
       projected.push({ ...msg, content: cachedPlaceholder })
       prunedCount++
       estimatedTokensSaved += Math.ceil((text.length - cachedPlaceholder.length) / CHARS_PER_TOKEN)
       frozenDeliveries.push({
         toolCallId: decision.toolCallId,
-        delivery: { version: 1, kind: 'archive', bodySha256, placeholder: cachedPlaceholder }
+        delivery
       })
       continue
     }
@@ -731,12 +738,17 @@ export async function projectRequestMessages(
       continue
     }
     input.archiveCache.set(cacheKey, placeholder)
+    const delivery = { version: 1, kind: 'archive', bodySha256, placeholder } as const
+    if (input.acceptToolDelivery?.(msg, delivery) === false) {
+      projected.push(msg)
+      continue
+    }
     projected.push({ ...msg, content: placeholder })
     prunedCount++
     estimatedTokensSaved += Math.ceil((text.length - placeholder.length) / CHARS_PER_TOKEN)
     frozenDeliveries.push({
       toolCallId: decision.toolCallId,
-      delivery: { version: 1, kind: 'archive', bodySha256, placeholder }
+      delivery
     })
   }
 

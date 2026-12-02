@@ -28,7 +28,8 @@ export {
 export {
   MAX_SUBAGENT_SUMMARY_CHARS,
   projectSubagentAcceptanceResult,
-  projectSubagentExecutionResult
+  projectSubagentExecutionResult,
+  projectSubagentRunSummary
 } from './resultProjection'
 export {
   buildSubagentToolResult,
@@ -87,4 +88,8 @@ export {
   SubagentNicknameAllocator,
   type SubagentNicknameAllocatorDeps
 } from './SubagentNicknameAllocator'
-export { isDetachedSubagentDispatch, isRecoverableChildRun } from './subagentRecovery'
+export {
+  isDetachedSubagentDispatch,
+  isRecoverableChildRun,
+  isSubagentOnActiveBranch
+} from './subagentRecovery'

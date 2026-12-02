@@ -19,7 +19,7 @@ import {
   type ActiveSubagentDeliveryReceiver
 } from '../../../../src/runtime/subagents'
 import { deriveSubagentNotificationId } from '../../../../src/shared/run/types'
-import type { RuntimeInputBlock } from '../../../../src/shared/session/types'
+import type { MessageBlock, RuntimeInputBlock } from '../../../../src/shared/session/types'
 
 const roots: string[] = []
 
@@ -30,6 +30,7 @@ afterEach(() => {
 
 interface SourceOptions {
   readonly summary?: string
+  readonly blocks?: MessageBlock[]
   readonly backgroundWrite?: boolean
   readonly failure?: string
   readonly originUserMessageId?: string
@@ -110,6 +111,7 @@ function createHarness(mode: 'default' | 'learn' = 'default'): Harness {
       id: `child-message-${index}`,
       role: 'assistant',
       content: options.summary ?? `result-${index}`,
+      blocks: options.blocks,
       timestamp: index + 1
     })
     coordinator.commitTerminal({
@@ -496,6 +498,23 @@ describe('SubagentDeliveryCoordinator 活跃 turn 接收', () => {
         .reduce((sum, input) => sum + input.content.length, 0)
       expect(chars).toBeLessThanOrEqual(8_000)
     }
+  })
+
+  it('通知只剩部分额度时仍保留子代理最终结论和回读提示', async () => {
+    const fixture = createHarness()
+    const first = fixture.addSource(1, { summary: 'other work '.repeat(590) })
+    const second = fixture.addSource(2, { blocks: [
+      { type: 'text', responseStep: 0, content: 'earlier progress '.repeat(550) },
+      { type: 'text', responseStep: 1, content: 'FINAL_CONCLUSION_BUILD_FAILED' }
+    ] })
+    fixture.note(first)
+    fixture.note(second)
+    await fixture.receiver.receive({ messageId: 'parent-message', afterStep: 0 })
+    const contents = fixture.persisted.map(input => input.content)
+    expect(contents).toHaveLength(2)
+    expect(contents.join('').length).toBeLessThanOrEqual(8_000)
+    expect(contents[1]).toContain('FINAL_CONCLUSION_BUILD_FAILED')
+    expect(contents[1]).toContain('subagent_read')
   })
 })
 
@@ -1175,5 +1194,600 @@ describe('SubagentDeliveryCoordinator 用户直连补充通知', () => {
       notificationId: deriveSubagentNotificationId(childRunId, 'term-both'),
       order: 1
     })
+  })
+
+  it('父会话空闲时子代理消费直连补充后完成并触发接力，接力回合开场仍带出该补充通知', async () => {
+    const fixture = createHarness()
+    const childId = 'sess_sub_steer_idle_relay'
+    seedChildSession(fixture, childId, { nickname: '荔枝', title: '空闲接力补充' })
+    const childRunId = 'run-child-idle-relay-steer'
+    fixture.coordinator.startRun({
+      kind: 'agent',
+      runId: childRunId,
+      workspaceId: fixture.root,
+      sessionId: childId,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: fixture.parent.id,
+        parentRunId: fixture.parentRunId,
+        parentMessageId: 'parent-message',
+        execution: 'background_write',
+        writeScope: ['first.txt'],
+        topParentSessionId: fixture.parent.id,
+        originUserMessageId: 'user-message'
+      }
+    })
+    fixture.coordinator.markRunning(childRunId, 'child-msg-idle-relay')
+    fixture.sessionStore.appendMessageFast(childId, {
+      id: 'child-msg-idle-relay',
+      role: 'assistant',
+      content: '按补充完成',
+      blocks: [
+        {
+          type: 'runtime_input',
+          version: 2,
+          inputKind: 'user_steering',
+          submissionId: 'sub-idle-relay',
+          actor: 'user',
+          afterStep: 0,
+          order: 0,
+          content: '只汇报 first.txt 的改动'
+        }
+      ],
+      timestamp: 8
+    })
+    fixture.coordinator.commitTerminal({
+      runId: childRunId,
+      status: 'completed',
+      terminalTransitionId: 'term-idle-relay'
+    })
+    fixture.note(childRunId)
+
+    // 模拟接力预约已写入父会话，随后接力回合启动
+    const admission = fixture.delivery.admitIdleRelay(fixture.parent.id)
+    expect(admission).not.toBeNull()
+    const relayRunId = admission!.relayRunId
+    const rebooted = fixture.reboot()
+    const persisted: RuntimeInputBlock[] = []
+    const relayReceiver = rebooted.delivery.createActiveTurnReceiver({
+      sessionId: fixture.parent.id,
+      runId: () => relayRunId,
+      persistence: {
+        persist: (_messageId, input) => {
+          persisted.push(input)
+          return { inputId: input.notificationId }
+        }
+      }
+    })
+    const messages = await relayReceiver.receive({ messageId: 'relay-assistant-msg', afterStep: -1 })
+    expect(messages).toHaveLength(1)
+    expect(messages[0]?.content).toContain('[用户直接补充]')
+    expect(messages[0]?.content).toContain('只汇报 first.txt 的改动')
+    expect(persisted).toEqual([
+      expect.objectContaining({
+        notificationId: deriveUserSteerNotificationId(childRunId, 'sub-idle-relay'),
+        subject: 'user_steer'
+      })
+    ])
+  })
+
+  it('子端持久落盘的用户补充在重建投递协调器后仍于父下一安全节点送达，忽略 parent_agent 且空闲不唤醒', async () => {
+    const fixture = createHarness()
+    const childId = 'sess_sub_steer_persisted'
+    seedChildSession(fixture, childId, { nickname: '柚子', title: '核对持久补充' })
+    const childRunId = 'run-child-persisted-steer'
+    fixture.coordinator.startRun({
+      kind: 'agent',
+      runId: childRunId,
+      workspaceId: fixture.root,
+      sessionId: childId,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: fixture.parent.id,
+        parentRunId: fixture.parentRunId,
+        parentMessageId: 'parent-message',
+        execution: 'background_read_only',
+        topParentSessionId: fixture.parent.id,
+        originUserMessageId: 'user-message'
+      }
+    })
+    fixture.coordinator.markRunning(childRunId, 'child-msg-persisted')
+    fixture.coordinator.upsertTurnDraft(childRunId, {
+      messageId: 'child-msg-persisted',
+      attemptId: 'attempt-1',
+      blocks: [
+        {
+          type: 'runtime_input',
+          version: 2,
+          inputKind: 'user_steering',
+          submissionId: 'sub-from-parent',
+          actor: 'parent_agent',
+          afterStep: 0,
+          order: 0,
+          content: '父代理发出的内部纠偏'
+        },
+        {
+          type: 'runtime_input',
+          version: 2,
+          inputKind: 'user_steering',
+          submissionId: 'sub-from-user',
+          actor: 'user',
+          afterStep: 0,
+          order: 1,
+          content: '用户直连补充：核对索引边界'
+        }
+      ],
+      finalized: false
+    })
+
+    const onIdleRelayAvailable = vi.fn()
+    const rebooted = fixture.reboot({ onIdleRelayAvailable })
+    await Promise.resolve()
+    expect(onIdleRelayAvailable).not.toHaveBeenCalled()
+    expect(rebooted.delivery.admitIdleRelay(fixture.parent.id)).toBeNull()
+
+    const nextParentRun = rebooted.coordinator.startRun({
+      kind: 'agent',
+      runId: 'parent-after-reboot',
+      workspaceId: fixture.root,
+      sessionId: fixture.parent.id
+    })
+    rebooted.coordinator.markRunning(nextParentRun.runId, 'parent-msg-after-reboot')
+    const persisted: RuntimeInputBlock[] = []
+    const receiver = rebooted.delivery.createActiveTurnReceiver({
+      sessionId: fixture.parent.id,
+      runId: () => nextParentRun.runId,
+      persistence: {
+        persist: (_messageId, input) => {
+          persisted.push(input)
+          return { inputId: input.notificationId }
+        }
+      }
+    })
+
+    const messages = await receiver.receive({ messageId: 'parent-msg-after-reboot', afterStep: -1 })
+    expect(messages).toHaveLength(1)
+    expect(messages[0]?.content).toContain('用户直连补充：核对索引边界')
+    expect(messages[0]?.content).not.toContain('父代理发出的内部纠偏')
+    expect(persisted).toEqual([
+      expect.objectContaining({
+        notificationId: deriveUserSteerNotificationId(childRunId, 'sub-from-user'),
+        subject: 'user_steer',
+        childSessionId: childId,
+        nickname: '柚子',
+        userMessage: '用户直连补充：核对索引边界'
+      })
+    ])
+  })
+
+  it('保留原协调器时父会话切分支并标记来源失效，内存缓存与持久记录均不再投递给父端', async () => {
+    const fixture = createHarness()
+    const childA = 'sess_sub_steer_branch_invalidated'
+    const childB = 'sess_sub_steer_branch_switched'
+    seedChildSession(fixture, childA, { nickname: '桃子', title: '旧分支失效任务' })
+    seedChildSession(fixture, childB, { nickname: '樱桃', title: '旧分支未标失效任务' })
+
+    for (const [childId, runId] of [[childA, 'run-branch-a'], [childB, 'run-branch-b']] as const) {
+      fixture.coordinator.startRun({
+        kind: 'agent',
+        runId,
+        workspaceId: fixture.root,
+        sessionId: childId,
+        dispatch: {
+          version: 1,
+          callKind: 'task',
+          parentSessionId: fixture.parent.id,
+          parentRunId: fixture.parentRunId,
+          parentMessageId: 'parent-message',
+          execution: 'background_read_only',
+          topParentSessionId: fixture.parent.id,
+          originUserMessageId: 'user-message'
+        }
+      })
+      fixture.coordinator.markRunning(runId, `msg-${runId}`)
+      fixture.coordinator.upsertTurnDraft(runId, {
+        messageId: `msg-${runId}`,
+        attemptId: 'attempt-1',
+        blocks: [
+          {
+            type: 'runtime_input',
+            version: 2,
+            inputKind: 'user_steering',
+            submissionId: `sub-${runId}`,
+            actor: 'user',
+            afterStep: 0,
+            order: 0,
+            content: `来自旧分支的补充 ${runId}`
+          }
+        ],
+        finalized: false
+      })
+      fixture.delivery.noteUserSteerAccepted({
+        parentSessionId: fixture.parent.id,
+        childSessionId: childId,
+        childRunId: runId,
+        submissionId: `sub-${runId}`,
+        content: `来自旧分支的补充 ${runId}`
+      })
+    }
+
+    // 父会话切到另一分支，并对 childA 标记分支失效
+    fixture.sessionStore.appendMessageFast(
+      fixture.parent.id,
+      {
+        id: 'user-branch-other',
+        role: 'user',
+        content: '切到新分支',
+        timestamp: 20
+      },
+      { parentId: null, activeCount: 0 }
+    )
+    fixture.coordinator.updateDeliveryBinding('run-branch-a', {
+      invalidatedReason: 'branch_invalidate:op-switch'
+    })
+
+    const messages = await fixture.receiver.receive({ messageId: 'parent-message', afterStep: 1 })
+    expect(messages).toEqual([])
+    expect(fixture.persisted).toEqual([])
+  })
+
+  it('父端落盘前退出与落盘后退出双周期重建后各恰送达一次、按提交顺序排列，且已收终态后不重发旧补充', async () => {
+    const fixture = createHarness()
+    const childId = 'sess_sub_steer_crash_cycles'
+    seedChildSession(fixture, childId, { nickname: '苹果', title: '多轮重启对账' })
+    const childRunId = 'run-child-crash-cycles'
+    fixture.coordinator.startRun({
+      kind: 'agent',
+      runId: childRunId,
+      workspaceId: fixture.root,
+      sessionId: childId,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: fixture.parent.id,
+        parentRunId: fixture.parentRunId,
+        parentMessageId: 'parent-message',
+        execution: 'background_read_only',
+        topParentSessionId: fixture.parent.id,
+        originUserMessageId: 'user-message'
+      }
+    })
+    fixture.coordinator.markRunning(childRunId, 'child-msg-cycles')
+    fixture.sessionStore.appendMessageFast(childId, {
+      id: 'child-msg-cycles',
+      role: 'assistant',
+      content: '已完成',
+      blocks: [
+        {
+          type: 'runtime_input',
+          version: 2,
+          inputKind: 'user_steering',
+          submissionId: 'sub-order-2',
+          actor: 'user',
+          afterStep: 1,
+          order: 0,
+          content: '第二条补充'
+        },
+        {
+          type: 'runtime_input',
+          version: 2,
+          inputKind: 'user_steering',
+          submissionId: 'sub-order-1',
+          actor: 'user',
+          afterStep: 0,
+          order: 0,
+          content: '第一条补充'
+        },
+        {
+          type: 'runtime_input',
+          version: 2,
+          inputKind: 'user_steering',
+          submissionId: 'sub-order-3',
+          actor: 'user',
+          afterStep: 1,
+          order: 1,
+          content: '第三条补充'
+        }
+      ],
+      timestamp: 5
+    })
+
+    // 坏周期 1：父端落盘前进程退出（持久化抛错）
+    const reboot1 = fixture.reboot()
+    const parentRun1 = reboot1.coordinator.startRun({
+      kind: 'agent',
+      runId: 'parent-reboot-1',
+      workspaceId: fixture.root,
+      sessionId: fixture.parent.id
+    })
+    reboot1.coordinator.markRunning(parentRun1.runId, 'parent-msg-reboot-1')
+    const crashingReceiver = reboot1.delivery.createActiveTurnReceiver({
+      sessionId: fixture.parent.id,
+      runId: () => parentRun1.runId,
+      persistence: {
+        persist: () => {
+          throw new Error('process exited before parent persisted user_steer')
+        }
+      }
+    })
+    await expect(crashingReceiver.receive({ messageId: 'parent-msg-reboot-1', afterStep: -1 }))
+      .rejects.toThrow('process exited')
+
+    // 重建后：3 条按 (afterStep, order) 提交顺序送达，并落盘到父会话
+    const reboot2 = fixture.reboot()
+    const parentRun2 = reboot2.coordinator.startRun({
+      kind: 'agent',
+      runId: 'parent-reboot-2',
+      workspaceId: fixture.root,
+      sessionId: fixture.parent.id
+    })
+    reboot2.coordinator.markRunning(parentRun2.runId, 'parent-msg-reboot-2')
+    const committed: RuntimeInputBlock[] = []
+    const receiver2 = reboot2.delivery.createActiveTurnReceiver({
+      sessionId: fixture.parent.id,
+      runId: () => parentRun2.runId,
+      persistence: {
+        persist: (_messageId, input) => {
+          committed.push(input)
+          return { inputId: input.notificationId }
+        }
+      }
+    })
+    const delivered = await receiver2.receive({ messageId: 'parent-msg-reboot-2', afterStep: -1 })
+    expect(delivered).toHaveLength(3)
+    expect(committed.map(block => block.inputKind === 'subagent_notification' ? block.userMessage : ''))
+      .toEqual(['第一条补充', '第二条补充', '第三条补充'])
+
+    // 坏周期 2：父端落盘后退出，重建并重试登记同 submissionId，不再重复投递
+    reboot2.sessionStore.appendMessageFast(fixture.parent.id, {
+      id: 'parent-msg-reboot-2',
+      role: 'assistant',
+      content: '已吸收',
+      blocks: [...committed],
+      timestamp: 30
+    })
+    const reboot3 = fixture.reboot()
+    reboot3.delivery.noteUserSteerAccepted({
+      parentSessionId: fixture.parent.id,
+      childSessionId: childId,
+      childRunId,
+      submissionId: 'sub-order-1',
+      content: '第一条补充'
+    })
+    const parentRun3 = reboot3.coordinator.startRun({
+      kind: 'agent',
+      runId: 'parent-reboot-3',
+      workspaceId: fixture.root,
+      sessionId: fixture.parent.id
+    })
+    reboot3.coordinator.markRunning(parentRun3.runId, 'parent-msg-reboot-3')
+    const receiver3 = reboot3.delivery.createActiveTurnReceiver({
+      sessionId: fixture.parent.id,
+      runId: () => parentRun3.runId,
+      persistence: { persist: (_messageId, input) => ({ inputId: input.notificationId }) }
+    })
+    expect(await receiver3.receive({ messageId: 'parent-msg-reboot-3', afterStep: -1 })).toEqual([])
+
+    // 已收到终态结果的子运行，不再补发其历史 user_steer
+    const childDone = 'sess_sub_steer_terminal_done'
+    seedChildSession(fixture, childDone, { nickname: '葡萄', title: '已终态任务' })
+    const doneRunId = 'run-child-terminal-done'
+    reboot3.coordinator.startRun({
+      kind: 'agent',
+      runId: doneRunId,
+      workspaceId: fixture.root,
+      sessionId: childDone,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: fixture.parent.id,
+        parentRunId: fixture.parentRunId,
+        parentMessageId: 'parent-message',
+        execution: 'background_read_only',
+        topParentSessionId: fixture.parent.id,
+        originUserMessageId: 'user-message'
+      }
+    })
+    reboot3.coordinator.markRunning(doneRunId, 'child-msg-done')
+    reboot3.sessionStore.appendMessageFast(childDone, {
+      id: 'child-msg-done',
+      role: 'assistant',
+      content: '终态完成',
+      blocks: [
+        {
+          type: 'runtime_input',
+          version: 2,
+          inputKind: 'user_steering',
+          submissionId: 'sub-late',
+          actor: 'user',
+          afterStep: 0,
+          order: 0,
+          content: '旧补充'
+        }
+      ],
+      timestamp: 40
+    })
+    reboot3.coordinator.commitTerminal({
+      runId: doneRunId,
+      status: 'completed',
+      terminalTransitionId: 'term-done'
+    })
+    reboot3.sessionStore.appendMessageFast(fixture.parent.id, {
+      id: 'parent-msg-terminal-received',
+      role: 'assistant',
+      content: '收到终态',
+      blocks: [
+        {
+          type: 'runtime_input',
+          version: 1,
+          inputKind: 'subagent_notification',
+          notificationId: deriveSubagentNotificationId(doneRunId, 'term-done'),
+          sourceRunId: doneRunId,
+          afterStep: 0,
+          order: 0,
+          content: '[后台子任务通知]'
+        }
+      ],
+      timestamp: 41
+    })
+    const reboot4 = fixture.reboot()
+    const parentRun4 = reboot4.coordinator.startRun({
+      kind: 'agent',
+      runId: 'parent-reboot-4',
+      workspaceId: fixture.root,
+      sessionId: fixture.parent.id
+    })
+    reboot4.coordinator.markRunning(parentRun4.runId, 'parent-msg-reboot-4')
+    const receiver4 = reboot4.delivery.createActiveTurnReceiver({
+      sessionId: fixture.parent.id,
+      runId: () => parentRun4.runId,
+      persistence: { persist: (_messageId, input) => ({ inputId: input.notificationId }) }
+    })
+    expect(await receiver4.receive({ messageId: 'parent-msg-reboot-4', afterStep: -1 })).toEqual([])
+  })
+
+  it('积压 20 条长补充时按上限分批预览注入，指明 subagent_read，并与终态通知共享单批条数与字符上限', async () => {
+    const fixture = createHarness()
+    const childId = 'sess_sub_steer_backlog'
+    seedChildSession(fixture, childId, { nickname: '芒果', title: '长补充队列' })
+    const childRunId = 'run-child-backlog'
+    fixture.coordinator.startRun({
+      kind: 'agent',
+      runId: childRunId,
+      workspaceId: fixture.root,
+      sessionId: childId,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: fixture.parent.id,
+        parentRunId: fixture.parentRunId,
+        parentMessageId: 'parent-message',
+        execution: 'background_read_only',
+        topParentSessionId: fixture.parent.id,
+        originUserMessageId: 'user-message'
+      }
+    })
+    fixture.coordinator.markRunning(childRunId, 'child-msg-backlog')
+    fixture.coordinator.upsertTurnDraft(childRunId, {
+      messageId: 'child-msg-backlog',
+      attemptId: 'attempt-1',
+      blocks: Array.from({ length: 20 }, (_, index) => ({
+        type: 'runtime_input' as const,
+        version: 2 as const,
+        inputKind: 'user_steering' as const,
+        submissionId: `sub-long-${String(index).padStart(2, '0')}`,
+        actor: 'user' as const,
+        afterStep: 0,
+        order: index,
+        content: `STEER_${String(index).padStart(2, '0')}_` + '长补充细节'.repeat(400)
+      })),
+      finalized: false
+    })
+
+    const rebooted = fixture.reboot()
+    const receivedIds: string[] = []
+    const receivedContents: string[] = []
+    const batchSizes: number[] = []
+    const batchChars: number[] = []
+
+    for (let turn = 0; turn < 3 && receivedIds.length < 20; turn++) {
+      const parentRun = rebooted.coordinator.startRun({
+        kind: 'agent',
+        runId: `parent-drain-turn-${turn}`,
+        workspaceId: fixture.root,
+        sessionId: fixture.parent.id
+      })
+      const parentMsgId = `parent-drain-msg-${turn}`
+      rebooted.coordinator.markRunning(parentRun.runId, parentMsgId)
+      const turnBlocks: RuntimeInputBlock[] = []
+      const receiver = rebooted.delivery.createActiveTurnReceiver({
+        sessionId: fixture.parent.id,
+        runId: () => parentRun.runId,
+        persistence: {
+          persist: (_messageId, input) => {
+            turnBlocks.push(input)
+            return { inputId: input.notificationId }
+          }
+        }
+      })
+      for (let step = 0; step < 3; step++) {
+        const batch = await receiver.receive({ messageId: parentMsgId, afterStep: step })
+        if (batch.length === 0) break
+        batchSizes.push(batch.length)
+        batchChars.push(batch.reduce((sum, msg) => sum + String(msg.content).length, 0))
+        for (const msg of batch) {
+          receivedIds.push(msg.origin?.runtimeInputId ?? '')
+          receivedContents.push(String(msg.content))
+        }
+      }
+      if (turnBlocks.length > 0) {
+        rebooted.sessionStore.appendMessageFast(fixture.parent.id, {
+          id: parentMsgId,
+          role: 'assistant',
+          content: 'absorbed',
+          blocks: turnBlocks,
+          timestamp: 50 + turn
+        })
+      }
+    }
+
+    expect(batchSizes.length).toBeGreaterThan(1)
+    for (const size of batchSizes) expect(size).toBeLessThanOrEqual(8)
+    for (const chars of batchChars) expect(chars).toBeLessThanOrEqual(8_000)
+    expect(receivedIds).toEqual(
+      Array.from({ length: 20 }, (_, index) =>
+        deriveUserSteerNotificationId(childRunId, `sub-long-${String(index).padStart(2, '0')}`)
+      )
+    )
+    for (const [index, text] of receivedContents.entries()) {
+      expect(text).toContain(`STEER_${String(index).padStart(2, '0')}_`)
+      expect(text).toContain('subagent_read')
+      expect(text).toContain(childId)
+      expect(text.length).toBeLessThan(1_500)
+    }
+
+    // 混合批次：6 条用户补充 + 5 条终态通知共用 8 条与 8,000 字上限，剩余顺延到下一边界
+    const mixed = createHarness()
+    const mixedChild = 'sess_sub_steer_mixed'
+    seedChildSession(mixed, mixedChild, { nickname: '蓝莓', title: '混合上限' })
+    const mixedRun = 'run-mixed-steer'
+    mixed.coordinator.startRun({
+      kind: 'agent',
+      runId: mixedRun,
+      workspaceId: mixed.root,
+      sessionId: mixedChild,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: mixed.parent.id,
+        parentRunId: mixed.parentRunId,
+        parentMessageId: 'parent-message',
+        execution: 'background_read_only',
+        topParentSessionId: mixed.parent.id,
+        originUserMessageId: 'user-message'
+      }
+    })
+    mixed.coordinator.markRunning(mixedRun, 'child-msg-mixed')
+    for (let i = 0; i < 6; i++) {
+      mixed.delivery.noteUserSteerAccepted({
+        parentSessionId: mixed.parent.id,
+        childSessionId: mixedChild,
+        childRunId: mixedRun,
+        submissionId: `mix-${i}`,
+        content: `混合补充 ${i}`
+      })
+    }
+    for (let i = 0; i < 5; i++) {
+      const terminalRunId = mixed.addSource(i + 1, { summary: `终态结果 ${i} ` + 'x'.repeat(300) })
+      mixed.note(terminalRunId)
+    }
+    const firstBatch = await mixed.receiver.receive({ messageId: 'parent-message', afterStep: 1 })
+    const secondBatch = await mixed.receiver.receive({ messageId: 'parent-message', afterStep: 2 })
+    expect(firstBatch).toHaveLength(8)
+    expect(firstBatch.reduce((sum, msg) => sum + String(msg.content).length, 0)).toBeLessThanOrEqual(8_000)
+    expect(secondBatch).toHaveLength(3)
+    expect(secondBatch.reduce((sum, msg) => sum + String(msg.content).length, 0)).toBeLessThanOrEqual(8_000)
   })
 })

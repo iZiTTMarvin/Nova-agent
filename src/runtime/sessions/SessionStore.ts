@@ -4,7 +4,9 @@ import { parseRequestBudgetAnchor, type RequestBudgetAnchor } from '../model/req
 import { parseStructuredHandoff, renderStructuredHandoff } from './handoffState'
 import { classifyLedgerRestore, durableCompactionPrefixLength } from './ledgerValidation'
 import { buildConversationContext, type BuildConversationContextOptions } from './conversationContext'
+import { buildActiveHistory, type ActiveTurnDraft } from './activeHistory'
 import type { ChatMessage } from '../model/types'
+import type { ToolDeliveryTarget } from '../../shared/session/types'
 /**
  * SessionStore — 会话持久化管理
  *
@@ -87,6 +89,7 @@ import {
 import {
   appendMessagePatch as appendPatchEvent,
   applyMessagePatches,
+  applyToolDeliveryToMessage,
   clearMessagePatches,
   readMessagePatches,
   SESSION_MESSAGE_PATCHES_FILE,
@@ -350,6 +353,28 @@ function parseCompactionLedger(value: unknown): CompactionLedger | null {
 
 }
 
+type ContextSnapshotRead =
+  | { kind: 'available'; ledger: CompactionLedger }
+  | { kind: 'corrupt'; bytes: Buffer }
+  | { kind: 'missing' | 'newer-version' | 'read-failed' }
+
+function readContextSnapshot(file: string): ContextSnapshotRead {
+  let bytes: Buffer
+  try {
+    bytes = fs.readFileSync(file)
+  } catch (error) {
+    return { kind: error instanceof Error && 'code' in error && error.code === 'ENOENT' ? 'missing' : 'read-failed' }
+  }
+  let parsed: unknown
+  try { parsed = JSON.parse(bytes.toString('utf8')) } catch { return { kind: 'corrupt', bytes } }
+  if (parsed && typeof parsed === 'object' && 'version' in parsed &&
+      typeof parsed.version === 'number' && parsed.version > CONTEXT_SNAPSHOT_VERSION) {
+    return { kind: 'newer-version' }
+  }
+  const ledger = parseCompactionLedger(parsed)
+  return ledger ? { kind: 'available', ledger } : { kind: 'corrupt', bytes }
+}
+
 /** 冻结目标集合等价：顺序敏感的逐项比较（目标以提交时顺序冻结）。 */
 function sameFrozenTargets(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((value, index) => value === b[index])
@@ -449,10 +474,7 @@ export class SessionStore {
     const childSessionId = command.childSessionId
     const existing = this.load(childSessionId)
     if (existing) {
-      return {
-        session: this.assertExistingChildMatches(existing, command),
-        created: false
-      }
+      return this.matchExistingChild(existing, command)
     }
 
     const now = Date.now()
@@ -501,17 +523,14 @@ export class SessionStore {
 
       try {
         fs.renameSync(tempDir, finalDir)
-        return { session, created: true }
+        return { session, created: true, userMessageId: initialMessage.id }
       } catch (err) {
         if (!fs.existsSync(finalDir)) throw err
         const raced = this.load(childSessionId)
         if (!raced) {
           throw new Error(`[SessionStore] Child Session 并发创建后无法加载: ${childSessionId}`)
         }
-        return {
-          session: this.assertExistingChildMatches(raced, command),
-          created: false
-        }
+        return this.matchExistingChild(raced, command)
       }
     } finally {
       if (fs.existsSync(tempDir)) {
@@ -520,10 +539,10 @@ export class SessionStore {
     }
   }
 
-  private assertExistingChildMatches(
+  private matchExistingChild(
     existing: SessionData,
     command: CreateChildSessionCommand
-  ): SubagentSessionData {
+  ): CreateChildSessionResult {
     if (existing.kind !== 'subagent') {
       throw new Error(`[SessionStore] spawnKey 冲突：${existing.id} 不是 Child Session`)
     }
@@ -545,7 +564,7 @@ export class SessionStore {
     ) {
       throw new Error(`[SessionStore] spawnKey 冲突：${existing.id} 的初始任务不匹配`)
     }
-    return existing
+    return { session: existing, created: false, userMessageId: firstMessage.id }
   }
 
   /**
@@ -1303,6 +1322,21 @@ export class SessionStore {
     }
   }
 
+  appendToolDelivery(sessionId: string, target: ToolDeliveryTarget): boolean {
+    try {
+      const session = this.load(sessionId)
+      const message = session && getSessionActiveMessages(session).find(item => item.id === target.messageId)
+      if (!message) return false
+      const patched = applyToolDeliveryToMessage(message, target)
+      if (!patched) return false
+      if (patched === message) return true
+      appendPatchEvent(this.resolveSessionDir(sessionId), { type: 'tool_delivery_patch', ...target })
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /** 只读 session.json 元数据（不含 messages） */
   private loadMetadataOnly(sessionId: string): SessionData | null {
     if (this.drafts.has(sessionId)) return this.loadMetadata(sessionId)
@@ -1948,38 +1982,57 @@ export class SessionStore {
   }
 
   /** 可安全折叠的已归档前缀长度；入参与返回值都按运行时可见消息计数。 */
-  getCompactionPrefixLength(sessionId: string, visible: readonly ChatMessage[], projection: BuildConversationContextOptions = {}): number {
+  getCompactionPrefixLength(sessionId: string, visible: readonly ChatMessage[], projection: BuildConversationContextOptions = {}, active?: ActiveTurnDraft | null): number {
     const session = this.load(sessionId)
-    return session ? durableCompactionPrefixLength(session, visible, projection) : 0
+    return session ? durableCompactionPrefixLength(buildActiveHistory(session, active), visible, projection) : 0
   }
 
   /** 同步原子替换是提交点；只校验被折叠前缀，执行中尾部继续保留。 */
-  commitCompaction(sessionId: string, ledger: CompactionLedger, expectedRevision: number, messages: readonly ChatMessage[], projection: BuildConversationContextOptions = {}): boolean {
-    const current = this.loadContextSnapshot(sessionId)
-    const file = path.join(this.resolveSessionDir(sessionId), SESSION_CONTEXT_SNAPSHOT_FILE)
-    if ((!current && fs.existsSync(file)) || (current?.revision ?? 0) !== expectedRevision || ledger.revision !== expectedRevision + 1) return false
+  commitCompaction(sessionId: string, ledger: CompactionLedger, expectedRevision: number, messages: readonly ChatMessage[], projection: BuildConversationContextOptions = {}, active?: ActiveTurnDraft | null): boolean {
+    if (ledger.revision !== expectedRevision + 1) return false
     const session = this.load(sessionId)
-    if (!session || classifyLedgerRestore(session, ledger) !== 'restored') return false
+    if (!session) return false
+    const history = buildActiveHistory(session, active)
+    if (classifyLedgerRestore(history, ledger).kind !== 'restored') return false
     const visible = messages.filter(message => message.role !== 'system' && !message.internal)
     const cut = visible.findIndex(message => isSameMessageOrigin(message.origin, ledger.tailFrom))
-    if (cut <= 0 || cut > durableCompactionPrefixLength(session, visible, projection)) return false
+    if (cut <= 0 || cut > durableCompactionPrefixLength(history, visible, projection)) return false
     const covered = visible[cut - 1].origin
     if (!isSameMessageOrigin(covered, ledger.state?.coversThrough)) return false
+    if (this.contextSnapshotForWrite(sessionId, expectedRevision) === false) return false
     this.saveContextSnapshot(sessionId, ledger)
     return true
   }
 
   /** 条件写入同一快照，旧实例不能覆盖较新的上下文 revision。 */
   saveBudgetAnchor(sessionId: string, anchor: RequestBudgetAnchor, expectedRevision: number): boolean {
-    const current = this.loadContextSnapshot(sessionId)
-    const file = path.join(this.resolveSessionDir(sessionId), SESSION_CONTEXT_SNAPSHOT_FILE)
-    if ((!current && fs.existsSync(file)) || (current?.revision ?? 0) !== expectedRevision ||
-        anchor.revision !== expectedRevision + 1 || !parseRequestBudgetAnchor(anchor)) return false
+    if (anchor.revision !== expectedRevision + 1 || !parseRequestBudgetAnchor(anchor)) return false
+    const current = this.contextSnapshotForWrite(sessionId, expectedRevision)
+    if (current === false) return false
     this.saveContextSnapshot(sessionId, {
       ...(current ?? { version: CONTEXT_SNAPSHOT_VERSION, entries: [], state: null, tailFrom: null, updatedAt: Date.now() }),
       revision: anchor.revision, budgetAnchor: anchor, updatedAt: Date.now()
     })
     return true
+  }
+
+  private contextSnapshotForWrite(sessionId: string, expectedRevision: number): CompactionLedger | null | false {
+    const file = path.join(this.resolveSessionDir(sessionId), SESSION_CONTEXT_SNAPSHOT_FILE)
+    let current = readContextSnapshot(file)
+    if (current.kind === 'corrupt' && expectedRevision === 0) {
+      const original = current.bytes
+      current = readContextSnapshot(file)
+      if (current.kind === 'corrupt' && current.bytes.equals(original)) {
+        try {
+          fs.renameSync(file, `${file}.corrupt-${randomUUID()}`)
+          current = { kind: 'missing' }
+        } catch {
+          return false
+        }
+      }
+    }
+    if (current.kind === 'available' && (current.ledger.revision ?? 0) === expectedRevision) return current.ledger
+    return current.kind === 'missing' && expectedRevision === 0 ? null : false
   }
 
   /**
@@ -1992,14 +2045,8 @@ export class SessionStore {
     } catch {
       return null
     }
-    if (!fs.existsSync(filePath)) return null
-
-    try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'))
-      return parseCompactionLedger(parsed)
-    } catch {
-      return null
-    }
+    const read = readContextSnapshot(filePath)
+    return read.kind === 'available' ? read.ledger : null
   }
 
   /** 删除上下文快照文件；不存在时静默返回 */

@@ -19,10 +19,12 @@ import { TurnDispatcher } from '../../../../src/runtime/agent/turn/TurnDispatche
 import { recoverSessionTurnDrafts } from '../../../../src/runtime/sessions/turnDraftRecovery'
 import type { SkillManifest } from '../../../../src/runtime/skills/types'
 import { SkillRegistry } from '../../../../src/runtime/skills/SkillRegistry'
-import { buildConversationContext } from '../../../../src/runtime/sessions'
-import { restoreOrInjectHistory } from '../../../../src/runtime/sessions/contextSnapshot'
+import { buildConversationContext, projectAssistantWithReasoningReplay, selectActiveTurnDraft, SESSION_MESSAGE_PATCHES_FILE } from '../../../../src/runtime/sessions'
+import { restoreFromLedger, restoreOrInjectHistory } from '../../../../src/runtime/sessions/contextSnapshot'
+import { makeCompactionLedger } from '../../../../src/test-support/builders/compactionLedger'
 import { toSharedMessage } from '../../../../src/main/ipc/sessionMessageMapper'
 import { toRendererRunSnapshot } from '../../../../src/shared/run/rendererProjection'
+import type { RunSnapshot } from '../../../../src/shared/run/types'
 import { forwardEventToRenderer } from '../../../../src/main/agent/events/AgentEventForwarder'
 import type { MessageContext } from '../../../../src/main/agent/events/types'
 import {
@@ -40,7 +42,7 @@ let coordinator: RunCoordinator
 vi.mock('electron', () => ({ app: { getPath: () => '' }, BrowserWindow: class {} }))
 vi.mock('../../../../src/main/services/SessionStoreHost', () => ({ getSessionStore: () => sessionStore }))
 vi.mock('../../../../src/main/services/RunCoordinatorHost', () => ({ getRunCoordinator: () => coordinator }))
-import { accumulateStreamEvent, activeStreams, markActiveStreamsCancelled, persistRuntimeInputFact } from '../../../../src/main/agent/events/AgentEventAccumulator'
+import { accumulateStreamEvent, activeStreams, markActiveStreamsCancelled, persistRuntimeInputFact, persistToolDeliveryFact } from '../../../../src/main/agent/events/AgentEventAccumulator'
 
 const roots: string[] = []
 afterEach(() => {
@@ -78,6 +80,196 @@ function setup() {
 }
 
 describe('消息事实提交往返', () => {
+  it.each(['draft', 'ledger', 'archived', 'quarantined'] as const)('重启恢复草稿和压缩账本的交接边界（%s）', async exitPoint => {
+    for (const cycle of [1, 2]) {
+      const { root, session, run, runStore, feed, ctx } = setup()
+      const { id } = session
+      sessionStore.appendMessageFast(id, { id: 'u0', role: 'user', content: '必须保留旧指令', timestamp: 1 })
+      sessionStore.appendMessageFast(id, { id: 'a0', role: 'assistant', content: '旧步骤', timestamp: 2 })
+      sessionStore.appendMessageFast(id, { id: 'u1', role: 'user', content: `周期 ${cycle} 的当前指令`, timestamp: 3 })
+      const messageId = 'draft-recovery'
+      feed({ type: 'message_start', messageId })
+      feed({ type: 'user_delivery', messageId, facts: { userMessageId: 'u1', modeInstruction: '', sessionPrefix: null } })
+      for (const [step, result] of ['result-first', 'result-second'].entries()) {
+        const toolCallId = `call-${step}`
+        feed({ type: 'assistant_step', messageId, step, content: '', toolCalls: [{ id: toolCallId, name: 'read', arguments: {} }] })
+        feed({ type: 'tool_result', messageId, toolCallId, toolName: 'read', result })
+        if (step === 0) persistRuntimeInputFact({ messageId, input: {
+          type: 'runtime_input', version: 2, inputKind: 'user_steering', submissionId: 'keep-b', actor: 'user',
+          content: 'keep B', order: 0, afterStep: 0
+        } }, ctx)
+      }
+      const active = selectActiveTurnDraft(coordinator.getSnapshot(run.runId), id, { runId: run.runId, executionGeneration: 1 })
+      if (!active) throw new Error('active turn draft missing')
+      if (exitPoint !== 'draft') {
+        const tailFrom = { messageId, step: exitPoint === 'quarantined' ? 1 : 0 }
+        const ledger = { ...makeCompactionLedger({ shadows: { from: { messageId: 'u0', step: 0 },
+          to: exitPoint === 'quarantined' ? { messageId, step: 0, runtimeInputId: 'keep-b' } : { messageId: 'u1', step: 0 } }, tailFrom }), revision: 1 }
+        const session = sessionStore.load(id)!
+        const wire = [...buildConversationContext(session, session.mode), ...projectAssistantWithReasoningReplay({
+          id: messageId, parentId: 'u1', role: 'assistant', content: '', blocks: active.draft.blocks, timestamp: 4
+        }, 'none')]
+        expect(sessionStore.commitCompaction(id, ledger, 0, wire, {}, active)).toBe(true)
+      }
+      if (exitPoint === 'archived') feed({ type: 'message_end', messageId })
+      coordinator.commitTerminal({ runId: run.runId, status: 'interrupted', reason: 'process_exit' })
+      if (exitPoint === 'quarantined') {
+        const snapshot = runStore.loadSnapshot(run.runId)!
+        const path = join(root, 'runs', run.runId, 'snapshot.json')
+        writeFileSync(path, JSON.stringify({ ...snapshot, turnDraft: { ...snapshot.turnDraft, messageId: 'wrong-turn' } }))
+      }
+      activeStreams.clear()
+      sessionStore = new SessionStore(root)
+      coordinator = new RunCoordinator({ store: new RunStore({ runsRoot: join(root, 'runs') }) })
+      recoverSessionTurnDrafts(id, sessionStore, coordinator)
+      recoverSessionTurnDrafts(id, sessionStore, coordinator)
+      const restoredSession = sessionStore.load(id)!
+      const snapshot = sessionStore.loadContextSnapshot(id)
+      if (exitPoint === 'quarantined') {
+        expect(snapshot && restoreFromLedger(restoredSession, snapshot, 'system').kind).toBe('invalid')
+        expect(JSON.parse(readFileSync(join(root, 'runs', run.runId, 'quarantined-draft.json'), 'utf8'))).toMatchObject({
+          reason: 'draft_identity_mismatch'
+        })
+      }
+
+      const client = new MockModelClient().addResponse({ events: [{ type: 'text_delta', delta: '已恢复' }, { type: 'message_end', finishReason: 'stop' }] })
+      const loop = new AgentLoop(client, new EventBus(), { permissionManager: new PermissionManager() })
+      try {
+        restoreOrInjectHistory(loop, restoredSession, snapshot, { sessionStore })
+        expect((await loop.sendMessage('重启后继续', agentRoute())).status).toBe('completed')
+        const request = client.getCalls()[0].messages
+        if (exitPoint === 'quarantined') {
+          expect(request.filter(message => message.origin).map(message => message.origin?.messageId)).toEqual(['u0', 'a0', 'u1'])
+          expect(sessionStore.loadContextSnapshot(id)).toBeNull()
+        } else {
+          expect(request.filter(message => message.origin?.runtimeInputId === 'keep-b')).toHaveLength(1)
+          expect(request.filter(message => message.role === 'tool').map(message => message.content)).toEqual(['result-first', 'result-second'])
+          const calls = request.flatMap(message => message.toolCalls?.map(call => call.id) ?? [])
+          expect(request.filter(message => message.role === 'tool').map(message => message.toolCallId)).toEqual(calls)
+        }
+      } finally {
+        loop.dispose()
+      }
+    }
+  })
+
+  it('同一调用 ID 在不同步骤的投递事实各自保存，重复提交与空闲合并保持正文', () => {
+    const { root, session, run, feed } = setup()
+    const messageId = 'a'
+    const toolCallId = 'shared-call'
+    const firstResult = '原始正文一'
+    const secondResult = '原始正文二'
+    sessionStore.appendMessageFast(session.id, { id: 'u', role: 'user', content: '检查', timestamp: 1 })
+    feed({ type: 'message_start', messageId })
+    for (const [step, result] of [firstResult, secondResult].entries()) {
+      feed({ type: 'assistant_step', messageId, step, content: '', toolCalls: [{ id: toolCallId, name: 'read', arguments: {} }] })
+      feed({ type: 'tool_result', messageId, toolCallId, toolName: 'read', result })
+    }
+    const makeTarget = (step: number, body: string) => ({ messageId, step, toolCallId,
+      delivery: { version: 1 as const, kind: 'archive' as const, bodySha256: hash(body), placeholder: `pointer-${step}` } })
+    const first = makeTarget(0, firstResult)
+    const second = makeTarget(1, secondResult)
+    expect(persistToolDeliveryFact(session.id, { runId: run.runId, executionGeneration: 1 }, second)).toBe(true)
+    const draftTools = coordinator.getSnapshot(run.runId)?.turnDraft?.blocks.filter(block => block.type === 'tool')
+    expect(draftTools?.map(block => [block.result, block.delivery])).toEqual([
+      [firstResult, undefined], [secondResult, second.delivery]
+    ])
+    feed({ type: 'message_end', messageId })
+    const dir = join(root, 'sessions', session.id)
+    const file = join(dir, 'messages.jsonl')
+    const original = readFileSync(file)
+    expect(sessionStore.appendToolDelivery(session.id, makeTarget(0, secondResult))).toBe(false)
+    expect(sessionStore.appendToolDelivery(session.id, makeTarget(2, firstResult))).toBe(false)
+    expect(sessionStore.appendToolDelivery(session.id, first)).toBe(true)
+    expect(sessionStore.appendToolDelivery(session.id, first)).toBe(true)
+    expect(readFileSync(file)).toEqual(original)
+    const patches = readFileSync(join(dir, SESSION_MESSAGE_PATCHES_FILE), 'utf8').trim().split('\n')
+    expect(patches.map(line => JSON.parse(line))).toEqual([{ type: 'tool_delivery_patch', ...first }])
+    const reopened = new SessionStore(root)
+    const project = () => buildConversationContext(reopened.load(session.id)!, 'default')
+      .filter(message => message.role === 'tool').map(message => [message.origin?.step, message.content, message.toolDelivery])
+    const expected = [[0, firstResult, first.delivery], [1, secondResult, second.delivery]]
+    expect(project()).toEqual(expected)
+    expect(reopened.compactMessagePatches(session.id)).toBe(true)
+    expect(project()).toEqual(expected)
+  })
+
+  it('带图任务续跑保留投递文本与原图引用，不把调整后的任务写回用户原文', async () => {
+    const { session, bus, ctx } = setup()
+    const savedUrl = 'nova-image://fixture/image.png'
+    const modelUrl = 'data:image/png;base64,AQID'
+    sessionStore.appendMessageFast(session.id, { id: 'u', role: 'user', content: '修改这张图', timestamp: 1,
+      blocks: [{ type: 'text', content: '修改这张图' }, { type: 'image', dataUrl: savedUrl, fileName: 'image.png', mimeType: 'image/png' }] })
+    bus.on(event => accumulateStreamEvent(session.id, event, ctx))
+    const client = new MockModelClient().addResponse({ events: [{ type: 'text_delta', delta: '已修改' }, { type: 'message_end', finishReason: 'stop' }] })
+    const loop = new AgentLoop(client, bus, { permissionManager: new PermissionManager(), permissionMode: 'full_access' })
+    const deliveredText = '修改这张图\n写入范围：assets/。'
+    try {
+      const result = await loop.sendMessage([
+        { type: 'text', text: deliveredText }, { type: 'image_url', image_url: { url: modelUrl } }
+      ], agentRoute(), { userMessageId: 'u', recordDeliveredInput: true })
+      expect(result.status).toBe('completed')
+      const saved = sessionStore.load(session.id)!
+      const firstInput = client.getCalls()[0].messages.find(message => message.origin?.messageId === 'u')
+      const restored = buildConversationContext(saved, 'default', { resolveImageUrl: url => url === savedUrl ? modelUrl : url })
+      expect(restored.find(message => message.origin?.messageId === 'u')).toEqual(firstInput)
+      expect(saved.messages[0].blocks).toEqual([
+        { type: 'text', content: '修改这张图' }, { type: 'image', dataUrl: savedUrl, fileName: 'image.png', mimeType: 'image/png' }
+      ])
+    } finally {
+      loop.dispose()
+    }
+  })
+
+  it('下一次主请求前已提交完整工具组，草稿和正式历史投影逐条一致', async () => {
+    const { session, run, runStore, bus, ctx } = setup()
+    sessionStore.appendMessageFast(session.id, { id: 'u', role: 'user', content: '查看两个文件', timestamp: 1 })
+    bus.on(event => accumulateStreamEvent(session.id, event, ctx))
+    const registry = new ToolRegistry()
+    registry.register({ name: 'read', description: 'read', parameters: { type: 'object' },
+      execute: async args => ({ success: true, output: `result ${args.path}` }) })
+    const projection = { reasoningReplay: 'all-history' as const, currentProviderId: 'minimax' }
+    let requests = 0
+    const observed: { draft?: RunSnapshot['turnDraft'] } = {}
+    const client = new OpenAICompatibleModelClient({
+      baseUrl: 'https://offline.test/v1', apiKey: 'fixture', modelId: 'MiniMax-M3'
+    }, { fetchImpl: async () => {
+      requests += 1
+      if (requests === 2) observed.draft = runStore.loadSnapshot(run.runId)?.turnDraft
+      const delta = requests === 1 ? {
+        content: '<think>先读取这两个文件</think>开始检查',
+        tool_calls: ['a.txt', 'b.txt'].map((file, index) => ({ index, id: `call-${index}`, type: 'function',
+          function: { name: 'read', arguments: JSON.stringify({ path: file }) } }))
+      } : { content: '检查完成' }
+      const finishReason = requests === 1 ? 'tool_calls' : 'stop'
+      return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: finishReason }] })}\n\ndata: [DONE]\n\n`, {
+        headers: { 'Content-Type': 'text/event-stream' }
+      })
+    } })
+    const loop = new AgentLoop(client, bus, { permissionManager: new PermissionManager(), permissionMode: 'full_access' })
+    loop.setToolRegistry(registry)
+    loop.setSessionContext(sessionStore, session.id, projection)
+    try {
+      expect((await loop.sendMessage('查看两个文件', agentRoute(), { userMessageId: 'u' })).status).toBe('completed')
+      expect(requests).toBe(2)
+      const { draft } = observed
+      if (!draft) throw new Error('下一次主请求前无已提交草稿')
+      expect(draft.blocks.filter(block => block.type === 'tool')).toMatchObject([
+        { status: 'success', result: 'result a.txt', responseStep: 0 },
+        { status: 'success', result: 'result b.txt', responseStep: 0 }
+      ])
+      const archived = buildConversationContext(sessionStore.load(session.id)!, 'default', projection)
+        .filter(message => message.origin?.messageId === draft.messageId && message.origin.step === 0)
+      const projectedDraft = projectAssistantWithReasoningReplay({ id: draft.messageId,
+        parentId: 'u', role: 'assistant', content: '', timestamp: 1, blocks: draft.blocks
+      }, projection.reasoningReplay, projection.currentProviderId)
+      expect(projectedDraft).toHaveLength(3)
+      expect(archived).toEqual(projectedDraft)
+    } finally {
+      loop.dispose()
+    }
+  })
+
   it('可视化在结果提交前取消时，恢复草稿仍保留修复所需输入', () => {
     const { feed, session, ctx } = setup()
     const draft = '## 尚未发布\n\n等待生成完成。'

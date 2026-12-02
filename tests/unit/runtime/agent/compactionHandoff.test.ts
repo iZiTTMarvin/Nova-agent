@@ -72,7 +72,7 @@ describe('交接事实校验', () => {
     const service = new CompactionService({ context, modelClient: client, contextWindow: 1000,
       contextBudgetManager: defaultContextBudgetManager, cacheDiagnostics: new CacheDiagnostics(),
       getIdleCacheProfile: () => null, idleProjection: identitySummaryProjection })
-    expect(await service.runThresholdCompaction(identitySummaryProjection)).toBe(false)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'within' })
     expect(context.messages).toBe(original)
     expect(context.compactionState).toBeNull()
     service.dispose()

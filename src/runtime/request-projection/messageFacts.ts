@@ -7,7 +7,12 @@ import { isContentSummary } from '../../shared/tool-input-sanitizer'
 /** 首发与恢复只使用当时记录的注入，不重算过去的环境。 */
 export function projectUserContent(content: ChatMessage['content'], facts?: UserDeliveryFacts): ChatMessage['content'] {
   if (!facts) return content
-  content = facts.skillInput?.userContent ?? facts.deliveredInput ?? content
+  if (facts.skillInput) content = facts.skillInput.userContent
+  else if (facts.deliveredInput !== undefined) {
+    content = typeof content === 'string' ? facts.deliveredInput : [
+      { type: 'text', text: facts.deliveredInput }, ...content.filter(block => block.type !== 'text')
+    ]
+  }
   if (typeof content === 'string') {
     const suffix = facts.modeInstruction ? `${content}\n\n${facts.modeInstruction}` : content
     return facts.sessionPrefix ? `${facts.sessionPrefix}\n\n${suffix}` : suffix

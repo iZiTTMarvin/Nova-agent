@@ -32,7 +32,7 @@ export class ContextBudgetExceededError extends Error {
 }
 
 export class ContextRecoveryFailedError extends Error {
-  constructor(readonly reason: 'request-failed' | 'request-overflow' | 'empty-summary' | 'invalid-summary' | 'summary-budget' | 'commit-rejected' | 'stale-context' | 'authority-expired') {
+  constructor(readonly reason: 'request-failed' | 'request-overflow' | 'empty-summary' | 'invalid-summary' | 'summary-budget' | 'required-facts-budget' | 'commit-rejected' | 'stale-context' | 'authority-expired') {
     super(`ContextRecoveryFailed: ${reason}`)
     this.name = 'ContextRecoveryFailedError'
   }

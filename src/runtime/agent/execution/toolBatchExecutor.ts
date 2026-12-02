@@ -100,6 +100,7 @@ export interface ToolBatchExecutionOptions {
   toolExecution: 'parallel' | 'sequential'
   /** 会话级状态存储（透传给 ToolContext；不存在时工具走降级） */
   sessionStore?: SessionStore | null
+  readActiveTurnDraft?: ToolContext['readActiveTurnDraft']
   /** 当前会话 ID（与 sessionStore 配套） */
   sessionId?: string | null
   /** 当前轮次使用的模型客户端 */
@@ -270,6 +271,7 @@ function buildToolContext(
     ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
     supportsVision: options.supportsVision,
     ...(options.sessionStore ? { sessionStore: options.sessionStore } : {}),
+    ...(options.readActiveTurnDraft ? { readActiveTurnDraft: options.readActiveTurnDraft } : {}),
     ...(options.sessionId ? { sessionId: options.sessionId } : {}),
     ...(invocationRef ? { invocationRef } : {}),
     ...(options.modelClient ? { modelClient: options.modelClient } : {}),

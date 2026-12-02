@@ -23,7 +23,7 @@ import {
   collectTouchedFilesForSession
 } from '../../../runtime/checkpoints'
 import { ArtifactStore } from '../../../runtime/artifacts/ArtifactStore'
-import type { SessionStore } from '../../../runtime/sessions'
+import type { ReadActiveTurnDraft, SessionStore } from '../../../runtime/sessions'
 import {
   restoreOrInjectHistory
 } from '../../../runtime/sessions/contextSnapshot'
@@ -37,6 +37,8 @@ import { resolveChildModelFromHeader } from '../subagents/childModelRouting'
 import { isBrowserToolName } from '../../../shared/browser'
 import { attachTurnInputReceiver } from '../turn/turnRecoveryInputs'
 import { getSubagentDeliveryCoordinator } from '../../services/SubagentDeliveryCoordinatorHost'
+import { resolveHistoryProjection } from './historyProjection'
+import { persistToolDeliveryFact } from '../events'
 
 const BASE_RULES_MINIMAL = 'Follow tool results and report concisely. You are a subagent; do not ask the parent agent questions.'
 
@@ -48,6 +50,7 @@ export interface PrepareSubagentRuntimeInput extends PrepareSubagentTurnInput {
   readonly readState: ReadState
   readonly promptCacheKey?: string
   readonly resolveImageUrl?: (url: string) => string
+  readonly readActiveTurnDraft?: ReadActiveTurnDraft
   readonly runtimeInputs?: Pick<Parameters<typeof attachTurnInputReceiver>[3], 'getMainWindow' | 'getRunRefs'> & {
     readonly inputs: Parameters<typeof attachTurnInputReceiver>[1]
   }
@@ -146,7 +149,9 @@ export function prepareSubagentRuntime(
   }
   // 子代理不执行主会话的开发模式流程，避免注入不适用的模式指令。
   agentLoop.setModeInstructionProvider(() => '')
-  agentLoop.setSessionContext(input.sessionStore, input.childSession.id, { resolveImageUrl: input.resolveImageUrl })
+  const historyProjection = resolveHistoryProjection(childModel.modelConfig, input.resolveImageUrl)
+  agentLoop.setSessionContext(input.sessionStore, input.childSession.id, historyProjection, input.readActiveTurnDraft)
+  agentLoop.setToolDeliveryPersistence(target => persistToolDeliveryFact(input.childSession.id, input.runRefs, target))
   agentLoop.setReadState(input.readState)
   agentLoop.setArtifactStore(new ArtifactStore(input.sessionsDir))
   if (input.runtimeInputs) {
@@ -180,12 +185,16 @@ export function prepareSubagentRuntime(
       }
     })
   )
+  const currentInput = input.userMessageId ? input.childSession.messages.find(message =>
+    message.id === input.userMessageId && message.role === 'user') : undefined
+  if (input.userMessageId && !currentInput) throw new Error('子代理执行任务缺少持久化用户消息')
+  const history = currentInput ? { ...input.childSession, currentLeafId: currentInput.parentId ?? null } : input.childSession
   restoreOrInjectHistory(
     agentLoop,
-    input.childSession,
+    history,
     ledger,
     {
-      ...(input.resolveImageUrl ? { resolveImageUrl: input.resolveImageUrl } : {}),
+      ...historyProjection,
       sessionStore: input.sessionStore
     }
   )

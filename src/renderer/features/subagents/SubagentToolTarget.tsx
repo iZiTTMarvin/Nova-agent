@@ -189,6 +189,13 @@ export const SubagentToolTarget: React.FC<SubagentToolTargetProps> = ({
 
   if (toolName === 'subagent_read') {
     const operation = typeof args.operation === 'string' ? args.operation : 'inspect'
+    if (operation === 'list') {
+      return (
+        <span className="tool-trace-row__target subagent-tool-target">
+          {status === 'running' ? '正在列出当前会话子代理' : '已列出当前会话子代理'}
+        </span>
+      )
+    }
     const isReadOp = operation === 'read' || operation === 'artifact_read'
     const verb =
       status === 'running'

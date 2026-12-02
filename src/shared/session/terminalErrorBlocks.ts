@@ -129,6 +129,7 @@ export function formatTerminalErrorMessage(error: string): string {
       : reason === 'empty-summary' ? '模型没有返回历史摘要'
       : reason === 'request-overflow' ? '摘要请求超过模型可接收的上下文'
       : reason === 'summary-budget' ? '历史摘要仍超出可用预算'
+      : reason === 'required-facts-budget' ? '需要逐字保留的要求超出模型可用上下文'
       : reason === 'commit-rejected' ? '历史摘要未能安全保存'
       : reason === 'stale-context' ? '会话上下文已变化，旧摘要未被采纳'
       : '历史摘要请求失败'

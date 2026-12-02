@@ -90,8 +90,21 @@ export function attachTurnInputReceiver(
   }
   const { sessionId, getRunRefs, ...eventContext } = context
   const persist = (messageId: string, input: RuntimeInputBlock) => {
-    const receipt = persistRuntimeInputFact({ messageId, input }, { ...eventContext, ...getRunRefs() })
+    const refs = getRunRefs()
+    const receipt = persistRuntimeInputFact({ messageId, input }, { ...eventContext, ...refs })
     if (receipt.status === 'committed' && input.inputKind === 'user_steering') {
+      if (input.actor === 'user') {
+        const run = getRunCoordinator().getSnapshot(refs.runId)
+        if (run?.dispatch?.parentSessionId) {
+          delivery.noteUserSteerAccepted({
+            parentSessionId: run.dispatch.parentSessionId,
+            childSessionId: sessionId,
+            childRunId: refs.runId,
+            submissionId: input.submissionId,
+            content: input.content
+          })
+        }
+      }
       const window = context.getMainWindow()
       if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
         try {

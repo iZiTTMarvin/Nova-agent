@@ -68,6 +68,7 @@ import type {
   AgentLoopConfig as LoopConfig,
   AssistantCompletionPolicy
 } from './core/loopTypes'
+import type { ToolDeliveryTarget } from '../../shared/session/types'
 
 export class AgentLoop {
   /** 模型客户端池，统一包装成 ModelClientPool（即使无 fallback 也包一层，对外接口不变） */
@@ -185,6 +186,8 @@ export class AgentLoop {
    * 绑定当前 runId/generation；grace 超时或 interrupted 后拒绝写文件与 checkpoint。
    */
   private assertExecutionCurrent: (() => boolean) | null = null
+  private readActiveTurnDraft?: import('../sessions').ReadActiveTurnDraft
+  private persistToolDelivery?: (target: ToolDeliveryTarget) => boolean
 
   /**
    * askQuestion 阻塞回调（可选）。
@@ -585,9 +588,10 @@ export class AgentLoop {
    * 工具执行时由 toolBatchExecutor 透传到 ToolContext。
    * todo_write 等需要写会话元数据的工具会用到；其他工具不受影响。
    */
-  setSessionContext(sessionStore: SessionStore, sessionId: string, historyProjection: import('../sessions').BuildConversationContextOptions = {}): void {
+  setSessionContext(sessionStore: SessionStore, sessionId: string, historyProjection: import('../sessions').BuildConversationContextOptions = {}, readActiveTurnDraft?: import('../sessions').ReadActiveTurnDraft): void {
     this.ctx.sessionStore = sessionStore
-    this.compactionService.setHistoryProjection(historyProjection)
+    this.readActiveTurnDraft = readActiveTurnDraft
+    this.compactionService.setHistoryProjection(historyProjection, readActiveTurnDraft)
     this.setSessionId(sessionId)
   }
 
@@ -595,6 +599,10 @@ export class AgentLoop {
   setSessionId(sessionId: string): void {
     this.ctx.sessionId = sessionId
     this.syncSkillPathGrants()
+  }
+
+  setToolDeliveryPersistence(persist: (target: ToolDeliveryTarget) => boolean): void {
+    this.persistToolDelivery = persist
   }
 
   /** 注入会话级 artifact 存储，供 bash / grep / read 大输出落盘 */
@@ -885,7 +893,7 @@ export class AgentLoop {
           skillInput: { assistantPrelude, userContent: deliveredText }
         } : {}),
         // 恢复时重放本轮实际输入，而不是重新解析落盘的 slash 原文。
-        ...(recordDeliveredInput && typeof content === 'string' ? { deliveredInput: deliveredText } : {})
+        ...(recordDeliveredInput ? { deliveredInput: deliveredText } : {})
       }
       if (userMessageId) {
         this.eventBus.emit({ type: 'user_delivery', messageId, facts })
@@ -959,6 +967,7 @@ export class AgentLoop {
         toolExecution: this.config.toolExecution ?? 'parallel',
         sessionStore: this.ctx.sessionStore,
         sessionId: this.ctx.sessionId,
+        readActiveTurnDraft: this.readActiveTurnDraft,
         modelClient: this.modelPool,
         resolveTool: (name) => this.ctx.toolRegistry?.getTool(name),
         contextWindow: this.config.contextWindow,
@@ -1013,6 +1022,7 @@ export class AgentLoop {
       abortSignal: () => this.abortController?.signal,
       executeBatch,
       onToolResultCommitted: this.config.onToolResultCommitted,
+      persistToolDelivery: this.persistToolDelivery,
       receiveRuntimeInputs: this.config.receiveRuntimeInputs,
       prepareMainRequest: async (messages, tools, projection) => {
         try {

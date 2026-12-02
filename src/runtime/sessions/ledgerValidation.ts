@@ -1,7 +1,7 @@
 import { buildConversationContext, type BuildConversationContextOptions } from './conversationContext'
 import { getSessionActiveMessages } from './tree'
 import type { CompactionLedger, SessionData } from './types'
-import { extractTextFromSerializableContent } from './types'
+import { hasHandoffFactSource, projectHandoffFactSources } from './handoffFactSource'
 import { alignToUserInputBoundary } from '../request-projection'
 import { isSameMessageOrigin, type ChatMessage, type MessageOrigin } from '../model/types'
 
@@ -33,6 +33,7 @@ export function durableCompactionPrefixLength(session: SessionData, visible: rea
 }
 
 export type LedgerRestoreKind = 'restored' | 'empty-tail' | 'invalid'
+type LedgerRestore = { kind: 'restored'; tailFrom: MessageOrigin | null } | { kind: 'empty-tail' | 'invalid' }
 
 function originMessageId(origin: MessageOrigin | null | undefined): string | null {
   const id = origin?.messageId
@@ -45,13 +46,14 @@ function originKey(origin: MessageOrigin | null | undefined): string | null {
 }
 
 /**
- * tailFrom 尚未落盘时按空尾部恢复；已提交条目与状态坐标必须仍在激活路径。
+ * 从已验证的覆盖区间导出尾部坐标，已提交事实必须仍在激活路径。
  */
 export function classifyLedgerRestore(
   session: SessionData,
   ledger: CompactionLedger
-): Exclude<LedgerRestoreKind, never> {
-  const activeIds = new Set(getSessionActiveMessages(session).map(m => m.id))
+): LedgerRestore {
+  const active = getSessionActiveMessages(session)
+  const activeIds = new Set(active.map(m => m.id))
   const allIds = new Set(session.messages.map(m => m.id))
   const activeOriginPositions = new Map<string, { first: number; last: number }>()
   const conversation = buildConversationContext(session, session.mode)
@@ -78,29 +80,33 @@ export function classifyLedgerRestore(
 
   let previousEnd = -1
   for (const entry of ledger.entries) {
-    if (locate(entry.shadows.from) !== 'ok') return 'invalid'
-    if (locate(entry.shadows.to) !== 'ok') return 'invalid'
+    if (locate(entry.shadows.from) !== 'ok') return { kind: 'invalid' }
+    if (locate(entry.shadows.to) !== 'ok') return { kind: 'invalid' }
     const from = activeOriginPositions.get(originKey(entry.shadows.from)!)!
     const to = activeOriginPositions.get(originKey(entry.shadows.to)!)!
     if (from.first > to.last || from.first !== previousEnd + 1 ||
         alignToUserInputBoundary(conversation, from.first) !== from.first ||
-        alignToUserInputBoundary(conversation, to.last + 1) !== to.last + 1) return 'invalid'
+        alignToUserInputBoundary(conversation, to.last + 1) !== to.last + 1) return { kind: 'invalid' }
     previousEnd = to.last
   }
-  if (ledger.state && locate(ledger.state.coversThrough) !== 'ok') return 'invalid'
-  if (ledger.state?.taskVerbatim && locate(ledger.state.taskVerbatim.origin) !== 'ok') return 'invalid'
-  for (const fact of ledger.state?.handoff?.facts ?? []) {
-    if (locate(fact.origin) !== 'ok') return 'invalid'
+  if (ledger.state && locate(ledger.state.coversThrough) !== 'ok') return { kind: 'invalid' }
+  if (ledger.state?.taskVerbatim && locate(ledger.state.taskVerbatim.origin) !== 'ok') return { kind: 'invalid' }
+  const facts = ledger.state?.handoff?.facts ?? []
+  const factSources = facts.length ? projectHandoffFactSources(conversation,
+    new Map(active.filter(message => message.role === 'user').map(message => [message.id, message]))) : []
+  for (const fact of facts) {
+    if (locate(fact.origin) !== 'ok') return { kind: 'invalid' }
     const position = activeOriginPositions.get(originKey(fact.origin)!)!
-    if (!ledger.entries.some(entry => position.first >= activeOriginPositions.get(originKey(entry.shadows.from)!)!.first && position.last <= activeOriginPositions.get(originKey(entry.shadows.to)!)!.last)) return 'invalid'
-    const message = session.messages.find(message => message.role === 'user' && message.id === fact.origin.messageId)
-    if (!message || !extractTextFromSerializableContent(message.content).includes(fact.quote) || fact.value !== fact.quote || fact.owner !== fact.origin.messageId) return 'invalid'
+    if (!ledger.entries.some(entry => position.first >= activeOriginPositions.get(originKey(entry.shadows.from)!)!.first && position.last <= activeOriginPositions.get(originKey(entry.shadows.to)!)!.last)) return { kind: 'invalid' }
+    if (!hasHandoffFactSource(fact, factSources)) return { kind: 'invalid' }
   }
 
   const tailStatus = locate(ledger.tailFrom)
-  if (tailStatus === 'off-path' || tailStatus === 'invalid-step') return 'invalid'
-  if (tailStatus === 'missing') return 'empty-tail'
-  if (tailStatus === 'skip' && previousEnd !== conversation.length - 1) return 'invalid'
-  if (tailStatus === 'ok' && activeOriginPositions.get(originKey(ledger.tailFrom)!)!.first !== previousEnd + 1) return 'invalid'
-  return 'restored'
+  const tailStart = previousEnd + 1
+  if (tailStatus === 'off-path' || tailStatus === 'invalid-step') return { kind: 'invalid' }
+  if (tailStatus === 'skip' && tailStart !== conversation.length) return { kind: 'invalid' }
+  if (tailStatus === 'ok' && activeOriginPositions.get(originKey(ledger.tailFrom)!)!.first !== tailStart) return { kind: 'invalid' }
+  const tailFrom = conversation[tailStart]?.origin ?? null
+  if (tailStatus === 'missing' && !tailFrom) return { kind: 'empty-tail' }
+  return { kind: 'restored', tailFrom }
 }

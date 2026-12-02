@@ -21,6 +21,13 @@ export type ToolDelivery =
   | { version: 1; kind: 'original'; bodySha256: string }
   | { version: 1; kind: 'archive'; bodySha256: string; placeholder: string }
 
+export interface ToolDeliveryTarget {
+  readonly messageId: string
+  readonly step: number
+  readonly toolCallId: string
+  readonly delivery: Extract<ToolDelivery, { kind: 'archive' }>
+}
+
 /** 运行模式：plan 只读分析、default 协作模式、auto 高自动化 */
 /**
  * 行为模式（ModeSwitch）：

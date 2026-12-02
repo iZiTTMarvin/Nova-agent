@@ -301,7 +301,13 @@ export class OpenAICompatibleModelClient implements ModelClient {
       modelId: this.config.modelId,
       baseUrl: this.config.baseUrl
     })
-    const apiMessages = projectedMessages.map(m => this.toApiMessage(m, requestDisabled, true))
+    const requestTools = tools?.length ? tools : undefined
+    const reasoningEffort = this.effectiveReasoningEffort(options)
+    let replay = this.cacheProfile.reasoningReplay
+    if (replay === 'all-history-with-tools') {
+      replay = requestTools && reasoningEffort !== 'none' ? 'all-history' : 'none'
+    }
+    const apiMessages = projectedMessages.map(m => this.toApiMessage(m, requestDisabled, replay))
     const markedMessages = applyCacheMarkers(apiMessages, this.cacheMarker)
       .map(msg => this.stripInternalMarker(msg))
 
@@ -321,14 +327,14 @@ export class OpenAICompatibleModelClient implements ModelClient {
     const reasoningParams = buildReasoningParams(
       this.config.modelId,
       this.config.baseUrl,
-      this.effectiveReasoningEffort(options)
+      reasoningEffort
     )
     if (reasoningParams) {
       Object.assign(body, this.applyThinkingCapabilityFilter({ ...reasoningParams }, requestDisabled))
     }
 
-    if (tools && tools.length > 0) {
-      const rawTools = tools.map(t => ({
+    if (requestTools) {
+      const rawTools = requestTools.map(t => ({
         type: 'function',
         function: {
           name: t.name,
@@ -336,7 +342,7 @@ export class OpenAICompatibleModelClient implements ModelClient {
           parameters: t.parameters
         }
       }))
-      const anchorIndex = tools.findIndex(tool => tool.cacheAnchor === true)
+      const anchorIndex = requestTools.findIndex(tool => tool.cacheAnchor === true)
       body.tools = applyToolCacheMarker(
         rawTools,
         this.cacheMarker,
@@ -917,11 +923,10 @@ export class OpenAICompatibleModelClient implements ModelClient {
   /**
    * 将内部消息格式转为 API 请求格式。
    *
-   * preserveInternal=true 时仅在本地缓存标记阶段保留 internal 元数据，
-   * 之后会在真正发请求前统一剥离，不污染 API 字节流。
+   * internal 元数据供本地缓存标记使用，发送前统一剥离。
    *
    * reasoning 回放按 cacheProfile.reasoningReplay 白名单输出，并做来源门控：
-   * - tool-call-history（deepseek）：仅含 tool_calls 的 assistant
+   * - tool-call-history：仅含 tool_calls 的 assistant
    * - all-history（kimi / glm / minimax）：全部有 reasoningContent 的 assistant
    * - none：绝不输出（即使 ChatMessage 上有值）
    * - 跨档案：不输出
@@ -933,17 +938,17 @@ export class OpenAICompatibleModelClient implements ModelClient {
   private toApiMessage(
     msg: ChatMessage,
     disabled: Set<DowngradeCapability>,
-    preserveInternal = false
+    replay: Exclude<CacheProfile['reasoningReplay'], 'all-history-with-tools'>
   ): Record<string, unknown> {
     const result: Record<string, unknown> = {
       role: msg.role,
       content: msg.content
     }
 
-    if (preserveInternal && msg.internal === true) {
+    if (msg.internal === true) {
       result.internal = true
     }
-    if (preserveInternal && msg.skipCacheMarker === true) {
+    if (msg.skipCacheMarker === true) {
       result.skipCacheMarker = true
     }
 
@@ -968,7 +973,6 @@ export class OpenAICompatibleModelClient implements ModelClient {
       msg.reasoningContent !== undefined &&
       isReasoningSourceCompatible(msg.reasoningProviderId, this.cacheProfile.id)
     ) {
-      const replay = this.cacheProfile.reasoningReplay
       const shouldReplay =
         replay === 'all-history' ||
         (replay === 'tool-call-history' && !!msg.toolCalls && msg.toolCalls.length > 0)

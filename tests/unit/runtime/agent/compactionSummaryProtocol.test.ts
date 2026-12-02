@@ -1,5 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
-import { createHash } from 'crypto'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
 import { CacheDiagnostics } from '../../../../src/runtime/model/cacheDiagnostics'
 import type { ChatEvent, ChatMessage } from '../../../../src/runtime/model/types'
 import { extractTextFromContent } from '../../../../src/runtime/model/types'
@@ -27,9 +29,14 @@ import {
 import type { ReasoningEffort } from '../../../../src/shared/config/llmRegistry'
 import type { CompactionMeta } from '../../../../src/runtime/agent/types'
 import { createReadState } from '../../../../src/runtime/tools/editTool'
-import type { ArtifactStore } from '../../../../src/runtime/artifacts/ArtifactStore'
+import { ArtifactStore } from '../../../../src/runtime/artifacts/ArtifactStore'
 import { MockModelClient } from '../../../../src/test-support/builders/MockModelClient'
 import { identitySummaryProjection } from '../../../../src/test-support/builders/identitySummaryProjection'
+
+const roots: string[] = []
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
 
 function createMessages(count = 30, contentLength = 80): ChatMessage[] {
   return [
@@ -119,7 +126,7 @@ describe('压缩摘要质量协议', () => {
     const client = new MockModelClient().addHandoffPair(summaryResponse(bloated))
     const { service, cacheDiagnostics } = createService({ context, client, onCompaction })
 
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(false)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'within' })
 
     expect(context.messages).toBe(original)
     expect(context.compactionLevel).toBe(1)
@@ -150,7 +157,7 @@ describe('压缩摘要质量协议', () => {
     const client = new MockModelClient().addHandoffPair(summaryResponse('简短摘要'))
     const { service } = createService({ context, client, onCompaction })
 
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
 
     expect(extractTextFromContent(context.messages[0].content)).toContain('简短摘要')
     const tail = context.messages.slice(1)
@@ -176,7 +183,7 @@ describe('压缩摘要质量协议', () => {
     const { service } = createService({ context, client, onCompaction })
 
     const original = structuredClone(context.messages)
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(false)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'within' })
     expect(client.getCalls()).toHaveLength(3)
     expect(String(client.getCalls()[2].messages.at(-1)?.content)).toContain(hugeSummary)
     expect(context.messages).toEqual(original)
@@ -191,7 +198,7 @@ describe('压缩摘要质量协议', () => {
       .addHandoffPair(summaryResponse('第二版摘要'))
     const { service } = createService({ context, client })
 
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
 
     expect(client.getCalls()).toHaveLength(2)
     const firstState = client.getCalls()[1]
@@ -203,7 +210,7 @@ describe('压缩摘要质量协议', () => {
       content: `round2-${index}-${'y'.repeat(80)}`
     })))
 
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
 
     expect(client.getCalls()).toHaveLength(4)
     const secondState = client.getCalls()[3]
@@ -222,22 +229,10 @@ describe('压缩摘要前缀回放', () => {
     const context = createContext(messages)
     context.sessionId = 'session-prefix'
 
-    // 桩 artifact 存储：内容寻址 ID 与生产实现一致，并计数写入次数
-    let archiveWrites = 0
-    context.artifactStore = {
-      writeContentAddressed: async (sessionId: string, content: string) => {
-        archiveWrites++
-        return {
-          id: `sha256-${createHash('sha256').update(content, 'utf8').digest('hex')}`,
-          sessionId,
-          toolName: '_runtime_archived',
-          createdAt: 0,
-          totalBytes: Buffer.byteLength(content, 'utf8'),
-          totalLines: 1,
-          truncated: false
-        }
-      }
-    } as unknown as ArtifactStore
+    const root = mkdtempSync(join(tmpdir(), 'nova-summary-projection-'))
+    roots.push(root)
+    context.artifactStore = new ArtifactStore(root)
+    const archiveWrites = vi.spyOn(context.artifactStore, 'writeContentAddressed')
 
     // 活跃轮次的摘要投影：与主请求共用同一归档缓存实例
     const archiveCache = createRequestProjectionArchiveCache()
@@ -247,8 +242,7 @@ describe('压缩摘要前缀回放', () => {
     const mainView = await projection.project(messages)
     const bigToolContent = mainView[3].content
     expect(typeof bigToolContent === 'string' && isArchivedPlaceholder(bigToolContent)).toBe(true)
-    const warmedWrites = archiveWrites
-    expect(warmedWrites).toBe(1)
+    expect(archiveWrites).toHaveBeenCalledTimes(1)
 
     // 原生工具方言：摘要请求必须携带与主请求相同的工具定义与思考强度
     const effectiveTools = [
@@ -259,9 +253,9 @@ describe('压缩摘要前缀回放', () => {
     const client = new MockModelClient().addHandoffPair(summaryResponse('前缀摘要'))
     const { service } = createService({ context, client, getReasoningEffort: () => 'high' })
 
-    await expect(service.runThresholdCompaction(projection)).resolves.toBe(true)
+    await expect(service.prepareMainRequest(mainView, effectiveTools, projection)).resolves.toMatchObject({ status: 'compacted' })
 
-    expect(archiveWrites).toBe(warmedWrites)
+    expect(archiveWrites).toHaveBeenCalledTimes(1)
 
     const calls = client.getCalls()
     expect(calls).toHaveLength(2)
@@ -297,7 +291,7 @@ describe('压缩摘要前缀回放', () => {
     const context = createContext(createProjectedHistoryFixture())
     const { service } = createService({ context, client, promptCacheKey: 'routing-key-A' })
 
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     expect(client.getCalls()).toHaveLength(2)
     for (const call of client.getCalls()) {
       expect(call.options?.promptCacheKey).toBe('routing-key-A')

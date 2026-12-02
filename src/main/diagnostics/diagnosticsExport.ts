@@ -14,7 +14,7 @@ import { createWriteStream } from 'fs'
 import { getLaunchIdentity } from '../../shared/diagnostics/launchIdentity'
 import { loadLlmRegistry } from '../../runtime/model/config'
 import { getSessionStore } from '../services/SessionStoreHost'
-import { redactSecrets, REDACTED } from './redact'
+import { redactSecrets, REDACTED } from '../../shared/diagnostics/redact'
 
 /** 收进包里的日志天数窗口 */
 const LOG_WINDOW_DAYS = 7

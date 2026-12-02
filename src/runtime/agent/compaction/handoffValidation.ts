@@ -1,6 +1,6 @@
 import { createHash } from 'crypto'
 import { extractTextFromContent, isSameMessageOrigin, type ChatMessage } from '../../model/types'
-import { parseStructuredHandoff, type HandoffFact, type StructuredHandoff } from '../../sessions'
+import { hasHandoffFactSource, parseStructuredHandoff, type HandoffFact, type StructuredHandoff } from '../../sessions'
 
 function parseCandidate(text: string): StructuredHandoff | null {
   const trimmed = text.trim()
@@ -44,8 +44,7 @@ export function validateHandoff(text: string, messages: readonly ChatMessage[], 
   if (required.some(fact => !doc.facts.some(candidate => same(candidate, fact)))) return null
   for (const fact of doc.facts) {
     if (previous.some(old => same(old, fact))) continue
-    const source = messages.find(message => isSameMessageOrigin(message.origin, fact.origin) && message.role === 'user' && !message.internal && !message.contextInstruction)
-    if (!source || fact.owner !== fact.origin.messageId || fact.value !== fact.quote || !extractTextFromContent(source.content).includes(fact.quote)) return null
+    if (!hasHandoffFactSource(fact, messages)) return null
   }
   return doc
 }

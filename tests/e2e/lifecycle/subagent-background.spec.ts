@@ -334,6 +334,132 @@ test('后台接纳立即归还父执行权；父结束后空闲接力自动送�
   expect(nova.pageErrors).toEqual([])
 })
 
+test('审查结论经父会话压缩与重启后交给执行者，兄弟子会话仍互相隔离', async ({}, testInfo) => {
+  let nova = await launchNova(testInfo)
+  try {
+    await nova.invoke(SAVE_MODEL_CONFIG, {
+      baseUrl: nova.provider.baseUrl, apiKey: 'nova-e2e-key', modelId: 'MiniMax-M3',
+      contextWindow: 40_000, cacheProfile: 'minimax', toolDialect: 'native'
+    })
+    const review = bgPreset('review-handoff', 'E2E_REVIEW_HANDOFF_MODEL', ['ls'])
+    const implement = bgPreset('implementation-handoff', 'E2E_IMPLEMENTATION_HANDOFF_MODEL', ['subagent_read'])
+    await createPreset(nova, review.spec)
+    await createPreset(nova, implement.spec)
+    const { currentSessionId: sessionId } = await nova.createSession('default')
+    if (!sessionId) throw new Error('缺少父会话')
+    const conclusion = 'REVIEW_FINAL_BUILD_FAILED'
+    const followup = '根据上次的最终审查结论派执行者'
+    nova.provider.setTurnFactory(({ body }) => {
+      const last = Array.isArray(body.messages) ? body.messages.at(-1)?.content : undefined
+      if (typeof last !== 'string') return null
+      if (last.includes('请只总结上面被折叠的这一段对话')) return { kind: 'text', text: '审查已经完成，等待执行。' }
+      if (last.includes('生成结构化交接') || last.includes('修正并收紧以下原始候选')) return {
+        kind: 'text', text: JSON.stringify({ schemaVersion: 1, goal: '继续处理审查结果',
+          nextActions: '派遣执行者', keyContext: '已完成审查', progress: conclusion, decisions: '按最终结论继续', facts: [] })
+      }
+      return null
+    })
+
+    nova.provider.enqueue({ kind: 'tool', name: 'task', callId: 'audit-a', arguments: {
+      subagent_type: review.id, description: '审查构建', task: '审查构建结果'
+    } }, { kind: 'text', text: 'REVIEW_DISPATCHED' })
+    nova.provider.enqueueLane(review.marker, { kind: 'raw', events: [{ payload: { choices: [{ index: 0,
+      delta: { content: 'REVIEW_INITIAL_BUILD_PASSED ' + 'early progress '.repeat(650),
+        tool_calls: [{ index: 0, id: 'review-ls', type: 'function', function: { name: 'ls', arguments: '{"path":"."}' } }] },
+      finish_reason: 'tool_calls'
+    }] } }] }, { kind: 'hold', id: 'hold-final-a', text: conclusion })
+    await nova.sendPrompt('派一次后台审查，给出最终结论后继续处理')
+    await expect(nova.page.getByText('REVIEW_DISPATCHED', { exact: true })).toBeVisible()
+    await nova.waitUntilIdle()
+    const reviewer = (await listProjections(nova, sessionId)).find(item => item.profile.profileId === review.id)
+    if (!reviewer) throw new Error('缺少审查者派遣记录')
+    await expect.poll(() => nova.provider.requests.filter(request => JSON.stringify(request.body).includes(review.marker)).length)
+      .toBe(2)
+    nova.provider.enqueue({ kind: 'text', text: 'PARENT_RECEIVED_REVIEW ' + 'history '.repeat(13_000) })
+    nova.provider.release('hold-final-a')
+    await expect(nova.page.getByText('PARENT_RECEIVED_REVIEW', { exact: false })).toBeVisible()
+    await nova.waitUntilIdle()
+    const delivery = nova.provider.requests.find(({ body }) => Array.isArray(body.messages) && body.messages.some(message =>
+      typeof message.content === 'string' && message.content.includes('[后台子任务通知]') && message.content.includes(reviewer.childRunId)))
+    expect(delivery).toBeDefined()
+    expect(JSON.stringify(delivery?.body.messages)).toContain(conclusion)
+
+    nova.provider.enqueue({ kind: 'text', text: 'REVIEW_HISTORY_COMPACTED' })
+    await nova.sendPrompt('继续整理审查历史')
+    await expect(nova.page.getByText('REVIEW_HISTORY_COMPACTED', { exact: true })).toBeVisible()
+    await nova.waitUntilIdle()
+    const ledgerPath = path.join(nova.profileRoot, 'userData', 'sessions', sessionId, 'context-snapshot.json')
+    const ledger: { entries: unknown[] } = JSON.parse(await readFile(ledgerPath, 'utf8'))
+    expect(ledger.entries.length).toBeGreaterThan(0)
+
+    await nova.app.close()
+    nova = await launchNova(testInfo, { skipWorkspaceSetup: true }, nova)
+    const requestStart = nova.provider.requests.length
+    nova.provider.enqueue(
+      { kind: 'tool', name: 'subagent_read', callId: 'list-children', arguments: { operation: 'list' } },
+      { kind: 'tool', name: 'task', callId: 'execute-b', arguments: {
+        subagent_type: implement.id, description: '执行最终判断', task: `根据最终结论 ${conclusion} 修复构建`
+      } },
+      { kind: 'text', text: 'IMPLEMENTATION_DISPATCHED' },
+      { kind: 'text', text: 'IMPLEMENTATION_RETURNED' }
+    )
+    nova.provider.enqueueLane(
+      implement.marker,
+      { kind: 'tool', name: 'subagent_read', callId: 'list-sibling-from-b', arguments: { operation: 'list' } },
+      { kind: 'tool', name: 'subagent_read', callId: 'read-sibling-a',
+        arguments: { child_session_id: reviewer.childSessionId, operation: 'inspect' } },
+      { kind: 'text', text: 'IMPLEMENTATION_READ_DENIED' }
+    )
+    await nova.sendPrompt(followup)
+    await expect(nova.page.getByText('IMPLEMENTATION_RETURNED', { exact: true })).toBeVisible()
+    await nova.waitUntilIdle()
+
+    const parentRequestsAfterRestart = nova.provider.requests.slice(requestStart).filter(({ body }) =>
+      !JSON.stringify(body).includes(implement.marker))
+    const firstParentRequest = parentRequestsAfterRestart.find(({ body }) =>
+      Array.isArray(body.messages) && typeof body.messages.at(-1)?.content === 'string' && body.messages.at(-1).content.includes(followup))
+    expect(firstParentRequest).toBeDefined()
+    expect(JSON.stringify(firstParentRequest?.body.messages)).toContain(conclusion)
+
+    const readToolMessage = (body: Record<string, unknown>, callId: string): { content?: unknown } | undefined => {
+      if (!Array.isArray(body.messages)) return undefined
+      return body.messages.find(
+        (message): message is { role?: string; tool_call_id?: string; content?: unknown } =>
+          typeof message === 'object' && message !== null &&
+          (message as { role?: unknown }).role === 'tool' &&
+          (message as { tool_call_id?: unknown }).tool_call_id === callId
+      )
+    }
+
+    const afterListRequest = parentRequestsAfterRestart.find(({ body }) => Boolean(readToolMessage(body, 'list-children')))
+    expect(afterListRequest).toBeDefined()
+    const listToolMessage = afterListRequest ? readToolMessage(afterListRequest.body, 'list-children') : undefined
+    const listResult = JSON.parse(String(listToolMessage?.content ?? '{}'))
+    expect(listResult).toMatchObject({ ok: true, operation: 'list', total: 1 })
+    expect(listResult.subagents[0]).toMatchObject({
+      childSessionId: reviewer.childSessionId,
+      latestRunId: reviewer.childRunId,
+      status: 'completed'
+    })
+    expect(listResult.subagents[0].summary).toContain(conclusion)
+
+    const executorRequests = nova.provider.requests.filter(request => JSON.stringify(request.body).includes(implement.marker))
+    expect(executorRequests).toHaveLength(3)
+    expect(JSON.stringify(executorRequests[0].body.messages)).toContain(conclusion)
+    const siblingListToolMessage = readToolMessage(executorRequests[1].body, 'list-sibling-from-b')
+    expect(JSON.parse(String(siblingListToolMessage?.content ?? '{}'))).toMatchObject({
+      ok: true,
+      operation: 'list',
+      total: 0,
+      subagents: []
+    })
+    expect(JSON.stringify(executorRequests[2].body.messages)).toContain('只能读取当前会话派生出的子代理记录')
+    expect(nova.pageErrors).toEqual([])
+  } finally {
+    await nova.cleanup()
+  }
+})
+
 test('task_wait 显式等待返回 waiting_user；父界面交互入口批准后子任务完成并接力', async ({ nova }) => {
   const preset = bgPreset('wait', 'NOVA_E2E_BG_PROBE_WAIT_MARKER', ['read'])
   const sessionId = await currentSessionId(nova)
@@ -745,6 +871,9 @@ test('单独停止后台子任务后可直连恢复，结果恰好回传一次�
   await expect(reloadedRow).toHaveCount(1)
   await expect(reloadedRow).toHaveAttribute('aria-label', /已取消/)
   expect(nova.provider.requests).toHaveLength(3)
+  const originalTaskIds = (await loadMessages(nova, dispatch.childSessionId))
+    .filter(message => message.role === 'user' && !message.internalSource).map(message => message.id)
+  expect(originalTaskIds).toHaveLength(1)
   const resumedReport = 'NOVA_E2E_DIRECT_RESUMED_CHILD'
   const resumedAnswer = 'NOVA_E2E_DIRECT_RELAY_ANSWER'
   nova.provider.enqueueLane(preset.marker, { kind: 'text', text: resumedReport })
@@ -762,7 +891,10 @@ test('单独停止后台子任务后可直连恢复，结果恰好回传一次�
   expect(nova.provider.requests).toHaveLength(5)
   expect(JSON.stringify(nova.provider.requests[3].body.messages)).toContain('<turn_aborted>')
   expect(JSON.stringify(nova.provider.requests[3].body.messages)).toContain(steering)
-  expect((await loadMessages(nova, dispatch.childSessionId)).flatMap(message => message.blocks ?? [])
+  const resumedMessages = await loadMessages(nova, dispatch.childSessionId)
+  expect(resumedMessages.filter(message => message.role === 'user' && !message.internalSource)
+    .map(message => message.id)).toEqual(originalTaskIds)
+  expect(resumedMessages.flatMap(message => message.blocks ?? [])
     .filter(block => block.type === 'runtime_input' && block.inputKind === 'user_steering' && block.content === steering))
     .toHaveLength(1)
   const parentMessages = await loadMessages(nova, dispatch.parentSessionId)
@@ -888,11 +1020,24 @@ test('后台写任务并行写各自范围；侧栏引导、追问与全部停�
   expect(steerRelayBody!).toContain(firstChild.nickname)
   await expect(nova.page.locator('.chat-panel')).toContainText('补充了一句')
 
+  const requestStart = nova.provider.requests.length
   nova.provider.enqueue({ kind: 'text', text: 'NOVA_WRITER_RELAY_TWO' })
   await childInput.fill('再核对 first.txt')
   await childInput.press('Enter')
   await expect(nova.page.getByText('NOVA_WRITER_RELAY_TWO', { exact: true })).toBeVisible()
   await expect(inspector).toContainText('NOVA_WRITER_FOLLOWUP')
+
+  const writerTaskInput = (start: number) => {
+    const request = nova.provider.requests.slice(start).find(({ body }) => Array.isArray(body.messages) &&
+      body.messages.some(message => message.role === 'system' && JSON.stringify(message.content).includes(first.marker)))
+    if (!request || !Array.isArray(request.body.messages)) throw new Error('未收到写任务的模型请求')
+    return request.body.messages.filter(message => message.role === 'user' &&
+      typeof message.content === 'string' && message.content.includes('写入 first.txt'))
+  }
+  const initialInput = writerTaskInput(0)
+  expect(initialInput).toHaveLength(1)
+  expect(initialInput[0].content).toContain('写入范围：first.txt')
+  expect(writerTaskInput(requestStart)).toEqual(initialInput)
 
   await switchSubagent(secondChild.nickname)
   await expect(childInput).toHaveValue('第二个子任务的草稿')

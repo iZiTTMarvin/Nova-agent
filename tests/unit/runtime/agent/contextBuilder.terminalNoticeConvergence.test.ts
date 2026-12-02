@@ -116,12 +116,12 @@ describe('终态错误提示的模型上下文收敛', () => {
       tailFrom: { messageId: 'u2', step: 0 }
     })
 
-    expect(classifyLedgerRestore(first, ledger)).toBe('restored')
+    expect(classifyLedgerRestore(first, ledger)).toEqual({ kind: 'restored', tailFrom: { messageId: 'u2', step: 0 } })
     const second = makeSession([
       ...first.messages,
       { id: 'a2', parentId: 'u2', role: 'assistant', content: '', blocks, messageSchemaVersion: 2, timestamp: 4 }
     ])
-    expect(classifyLedgerRestore(second, ledger)).toBe('restored')
+    expect(classifyLedgerRestore(second, ledger)).toEqual({ kind: 'restored', tailFrom: { messageId: 'u2', step: 0 } })
   })
 
   it('提示独占整段且无工具调用的过期 assistant 不进模型上下文', async () => {

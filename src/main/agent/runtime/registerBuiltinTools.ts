@@ -24,7 +24,7 @@ import { createTaskTool } from '../../../runtime/tools/task'
 import { createTaskFollowupTool } from '../../../runtime/tools/task_followup'
 import { createTaskSteerTool } from '../../../runtime/tools/task_steer'
 import { createTaskWaitTool } from '../../../runtime/tools/task_wait'
-import { subagentReadTool } from '../../../runtime/tools/subagentRead'
+import { createSubagentReadTool } from '../../../runtime/tools/subagentRead'
 import { createBatchTaskTool } from '../../../runtime/tools/batch_task'
 import { createAgentListTool } from '../../../runtime/tools/agent_list'
 import { createModelListTool } from '../../../runtime/tools/model_list'
@@ -189,7 +189,11 @@ export function registerBuiltinTools(
       }
     })
   )
-  toolRegistry.register(subagentReadTool)
+  toolRegistry.register(
+    createSubagentReadTool({
+      getRunCoordinator: () => deps.getRunCoordinator?.()
+    })
+  )
   toolRegistry.register(
     createBatchTaskTool({
       getSpawnSubagentPort: deps.getSpawnSubagentPort ?? (() => undefined),

@@ -83,10 +83,34 @@ describe('projectSubagentExecutionResult', () => {
 
     expect(projected.status).toBe('completed')
     expect(projected.summary).toHaveLength(MAX_SUBAGENT_SUMMARY_CHARS)
-    expect(projected.summary.endsWith('…')).toBe(true)
+    expect(projected.summary).toContain('subagent_read')
     expect(projected.artifactIds).toEqual(['artifact-1'])
     expect(projected.startedAt).toBe(2)
     expect(projected.completedAt).toBe(3)
+  })
+
+  it('摘要优先保留最终结论，即使早期进展占满额度', () => {
+    const childSession = session('')
+    childSession.messages[0].blocks = [
+      { type: 'text', content: 'progress '.repeat(1_100), responseStep: 0 },
+      { type: 'text', content: 'BUILD_FAILED_AT_LAST_STEP', responseStep: 1 }
+    ]
+    const result = projectSubagentExecutionResult({ childSession, runSnapshot: run('completed') })
+    expect(result.summary.startsWith('BUILD_FAILED_AT_LAST_STEP')).toBe(true)
+    expect(result.summary).toContain('subagent_read')
+    expect(result.summary).toContain('child_session_id=sess-child')
+    expect(result.summary.length).toBeLessThanOrEqual(MAX_SUBAGENT_SUMMARY_CHARS)
+  })
+
+  it.each([true, false])('超长末步或旧记录保留结尾和运行回读指引（%s）', withSteps => {
+    const content = 'progress '.repeat(1_100) + 'BUILD_FAILED_AT_END'
+    const childSession = session(content)
+    if (withSteps) childSession.messages[0].blocks = [{ type: 'text', content, responseStep: 0 }]
+    const result = projectSubagentExecutionResult({ childSession, runSnapshot: run('cancelled') })
+    expect(result.status).toBe('cancelled')
+    expect(result.summary.endsWith('BUILD_FAILED_AT_END')).toBe(true)
+    expect(result.summary).toContain('subagent_read')
+    expect(result.summary).toContain('run-child')
   })
 
   it('失败原因有界且 failure code 可由宿主归类', () => {

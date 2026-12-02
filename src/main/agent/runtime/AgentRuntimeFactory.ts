@@ -79,6 +79,9 @@ import { getSessionMemorySnapshotText } from '../../../runtime/sessions/memorySn
 import { getWorkspaceService } from '../../services/WorkspaceService'
 import { createAskQuestionHandler, type PendingAskQuestionEntry } from '../interaction/askQuestionWaiters'
 import { resolveToDataUrl } from './imageResolve'
+import { resolveHistoryProjection } from './historyProjection'
+import { createActiveTurnDraftReader } from './activeTurnDraft'
+import { persistToolDeliveryFact } from '../events'
 import { registerBuiltinTools } from './registerBuiltinTools'
 import { resolveSessionAgentBinding } from './sessionAgentBinding/resolveSessionAgentBinding'
 import { assertLearningModuleAvailable } from './learningModuleGate'
@@ -540,20 +543,13 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
           cacheProfile: persistedConfig?.cacheProfile,
           cacheStrategy: persistedConfig?.cacheStrategy
         }
-  const activeCacheProfile = resolveCacheProfile(
-    providerForCache.baseUrl,
-    providerForCache.modelId,
-    {
-      cacheProfile: providerForCache.cacheProfile,
-      cacheStrategy: providerForCache.cacheStrategy
-    }
+  const historyProjection = resolveHistoryProjection(
+    providerForCache,
+    url => resolveToDataUrl(getImageStore(), url)
   )
-  const historyProjection = {
-    resolveImageUrl: (url: string) => resolveToDataUrl(getImageStore(), url),
-    reasoningReplay: activeCacheProfile.reasoningReplay,
-    currentProviderId: activeCacheProfile.id
-  }
-  agentLoop.setSessionContext(sessionStore, sessionId, historyProjection)
+  agentLoop.setSessionContext(sessionStore, sessionId, historyProjection,
+    createActiveTurnDraftReader(runCoordinator, sessionId, () => runRefs))
+  agentLoop.setToolDeliveryPersistence(target => persistToolDeliveryFact(sessionId, runRefs, target))
   restoreOrInjectHistory(agentLoop, session, contextSnapshot, { ...historyProjection, sessionStore })
 
   // 跨回合诊断快照：读回上一轮状态并绑定持久化回调

@@ -5,6 +5,7 @@ export {
   disposeTurnStreams,
   accumulateStreamEvent,
   persistRuntimeInputFact,
+  persistToolDeliveryFact,
   persistLocalFailureNotice
 } from './AgentEventAccumulator'
 export { forwardEventToRenderer } from './AgentEventForwarder'

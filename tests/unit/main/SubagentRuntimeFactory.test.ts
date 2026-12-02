@@ -538,6 +538,74 @@ describe('SubagentRuntimeFactory 模型请求', () => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
   })
 
+  it.each([
+    { modelId: 'glm-5.2', source: 'glm', replay: true },
+    { modelId: 'glm-5.2', source: undefined, replay: true },
+    { modelId: 'glm-5.2', source: 'kimi', replay: false },
+    { modelId: 'test-model', source: 'glm', replay: false }
+  ])('按冻结的子模型回放历史推理：$modelId / $source', async ({ modelId, source, replay }) => {
+    const sessionsDir = mkdtempSync(join(tmpdir(), 'nova-subagent-reasoning-'))
+    roots.push(sessionsDir)
+    const store = new SessionStore(sessionsDir)
+    const parent = store.create(sessionsDir)
+    const profile = resolveSubagentProfileSnapshot({
+      id: 'inspect', name: 'inspect', description: 'Inspect', prompt: 'Inspect', allowedTools: []
+    }, 'inspect')
+    const registry: LlmRegistry = {
+      ...testRegistry,
+      providers: [...testRegistry.providers, {
+        id: 'child-provider', name: 'Child provider', baseUrl: 'https://child.invalid/v1',
+        apiKey: 'test-child', enabled: true, toolDialect: 'native',
+        models: [{ id: 'child-model', modelId, contextWindow: 32_000 }]
+      }]
+    }
+    const child = store.createChildIfAbsent({
+      childSessionId: deriveChildSessionId('history'), workspaceRoot: sessionsDir,
+      mode: 'default', permissionMode: 'request_approval', task: 'inspect',
+      subagent: {
+        header: { providerId: 'child-provider', modelEntryId: 'child-model', modelId, reasoningEffort: 'auto' },
+        profile,
+        lineage: {
+          parentSessionId: parent.id, parentRunId: 'run-parent', rootRunId: 'run-parent', depth: 1,
+          spawnKey: 'history', spawnRunId: 'run-child',
+          origin: { kind: 'task_tool', parentMessageId: 'parent-message', parentToolCallId: 'parent-call' }
+        }
+      }
+    }).session
+    store.appendMessage(child.id, {
+      id: 'prior-assistant', role: 'assistant', content: '检查完成', timestamp: 1,
+      blocks: [
+        { type: 'thinking', content: 'CHILD_REASONING', ...(source && { providerId: source }) },
+        { type: 'tool', toolCallId: 'prior-read', toolName: 'read', arguments: { path: 'a.txt' }, status: 'success', result: 'a' },
+        { type: 'text', content: '检查完成' }
+      ]
+    })
+    const restored = new SessionStore(sessionsDir).load(child.id)
+    if (restored?.kind !== 'subagent') throw new Error('expected persisted child')
+    const requests: Array<{ messages: Array<{ reasoning_content?: string; tool_calls?: Array<{ id: string }> }> }> = []
+    vi.stubGlobal('fetch', async (_url: string | URL | Request, init?: RequestInit) => {
+      if (typeof init?.body !== 'string') throw new Error('expected serialized model body')
+      requests.push(JSON.parse(init.body))
+      return new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' }
+      })
+    })
+    const prepared = prepareSubagentRuntime({
+      profile, task: '继续', workingDirectory: sessionsDir, isolation: 'readonly', childSession: restored,
+      parentRunId: 'run-parent', rootRunId: 'run-parent', registry,
+      resolveTool: () => undefined, sessionStore: store, sessionsDir, readState: createReadState()
+    })
+    try {
+      expect((await prepared.agentLoop.sendMessage('继续', agentRoute())).status).toBe('completed')
+      expect(requests).toHaveLength(1)
+      const assistant = requests[0].messages.find(message => message.tool_calls?.some(call => call.id === 'prior-read'))
+      expect(assistant?.tool_calls).toBeDefined()
+      expect(assistant?.reasoning_content).toBe(replay ? 'CHILD_REASONING' : undefined)
+    } finally {
+      prepared.agentLoop.dispose()
+    }
+  })
+
   it('两个 child 按持久化 header 使用独立模型与 effort，保留各自视觉能力和上下文窗口', async () => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'nova-subagent-wire-'))
     roots.push(sessionsDir)

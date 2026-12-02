@@ -47,16 +47,17 @@ export function restoreFromLedger(
     currentProviderId?: string
   } = {}
 ): RestoreFromLedgerResult {
-  const kind = classifyLedgerRestore(session, ledger)
+  const restore = classifyLedgerRestore(session, ledger)
+  const { kind } = restore
   if (kind === 'invalid') {
     return { kind: 'invalid', messages: [] }
   }
 
   let tail: ChatMessage[] = []
-  if (kind !== 'empty-tail' && ledger.tailFrom) {
+  if (kind === 'restored' && restore.tailFrom) {
     tail = buildConversationContext(session, session.mode, {
       ...buildOpts,
-      from: ledger.tailFrom
+      from: restore.tailFrom
     })
   }
 
@@ -86,7 +87,7 @@ export function persistCompactionSnapshot(
 
 /**
  * 账本优先恢复运行时上下文；无账本或坐标失效时全量 injectHistory。
- * tailFrom.messageId 尚未落盘时恢复为空尾部，不抛错。
+ * 尾部从账本覆盖区间之后恢复。
  */
 export function restoreOrInjectHistory(
   agentLoop: AgentLoop,

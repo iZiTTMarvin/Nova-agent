@@ -140,11 +140,11 @@ describe('CompactionService mid-turn', () => {
     const request = measureRequestBudget({ messages: messages.slice(0, 3), tools: undefined }, 'unknown', 8000)
     service.observeMainRequest(highWaterTokens - 10, request, { routeId: 'unknown', purpose: 'main', logicalRequestId: 'l', physicalAttemptId: 'p' })
 
-    await expect(service.runMidTurnCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
 
     expect(onCompaction).toHaveBeenCalledWith(
       context.messages,
-      expect.objectContaining({ trigger: 'mid-turn', summary: expect.stringContaining('mid-turn summary') })
+      expect.objectContaining({ trigger: 'threshold', summary: expect.stringContaining('mid-turn summary') })
     )
     expect(extractTextFromContent(context.messages[0].content)).toContain('mid-turn summary')
     const nonSystem = context.messages.filter(m => m.role !== 'system')
@@ -156,7 +156,7 @@ describe('CompactionService mid-turn', () => {
     }
   })
 
-  it('fail-open：摘要失败时不改写 messages', async () => {
+  it('安全窗口仍能容纳原文时，跳过失败的摘要', async () => {
     const messages = buildHistoryForMidTurn({ fillerChars: 20_000, pairs: 3 })
     const original = messages.map(m => ({ ...m }))
     const client = new MockModelClient().addResponse({
@@ -168,15 +168,12 @@ describe('CompactionService mid-turn', () => {
       contextWindow: 8_000,
       useProductionBudget: true
     })
-    const { highWaterTokens } = resolveProductionBudgetLimits({ contextWindow: 8_000 })
-
-
-    await expect(service.runMidTurnCompaction(identitySummaryProjection)).resolves.toBe(false)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'within' })
     expect(context.messages).toEqual(original)
     expect(context.compactionLevel).toBe(0)
   })
 
-  it('无可安全边界时 fail-open', async () => {
+  it('单个工具组超过上下文且无安全切点时明确报超预算', async () => {
     const messages: ChatMessage[] = [
       { role: 'system', content: 's' },
       {
@@ -191,10 +188,7 @@ describe('CompactionService mid-turn', () => {
       contextWindow: 8_000,
       useProductionBudget: true
     })
-    const { highWaterTokens } = resolveProductionBudgetLimits({ contextWindow: 8_000 })
-
-
-    await expect(service.runMidTurnCompaction(identitySummaryProjection)).resolves.toBe(false)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).rejects.toMatchObject({ name: 'ContextBudgetExceededError' })
     expect(context.messages).toHaveLength(3)
   })
 })
