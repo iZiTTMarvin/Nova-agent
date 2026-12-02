@@ -19,7 +19,7 @@ import { isArchivedPlaceholder } from '../../../../src/runtime/request-projectio
 import type { AgentEvent } from '../../../../src/runtime/agent/types'
 
 describe('AgentLoop tool_delivery 时序', () => {
-  it('提交时原文投递不发事件，滑出最近窗口后的归档投影发且只发一次 archive 事件', async () => {
+  it.each(['normal', 'write-fails-once', 'no-archive-tool'] as const)('工具原文和稳定指针按投递回执处理（%s）', async mode => {
     const huge = 'x'.repeat(40_000)
     const tmp = mkdtempSync(join(tmpdir(), 'nova-delivery-timing-'))
     const client = new MockModelClient()
@@ -44,6 +44,8 @@ describe('AgentLoop tool_delivery 时序', () => {
     client.addResponse(textTurn('目录已列出'))
     client.addResponse(toolTurn('call_follow', 'src'))
     client.addResponse(textTurn('继续'))
+    client.addResponse(textTurn('第三轮'))
+    client.addResponse(textTurn('第四轮'))
 
     const registry = new ToolRegistry()
     registry.register({
@@ -57,7 +59,7 @@ describe('AgentLoop tool_delivery 时序', () => {
         return { success: true, output: args.path === '.' ? huge : 'y'.repeat(36_000) }
       }
     })
-    registry.register({
+    if (mode !== 'no-archive-tool') registry.register({
       name: 'archive_read',
       description: '回读归档',
       parameters: { type: 'object', properties: {} },
@@ -66,7 +68,7 @@ describe('AgentLoop tool_delivery 时序', () => {
       }
     })
 
-    const events: AgentEvent[] = []
+    const events: Array<Extract<AgentEvent, { type: 'tool_delivery' }>> = []
     const eventBus = new EventBus()
     const unsubscribe = eventBus.on(event => {
       if (event.type === 'tool_delivery') events.push(event)
@@ -74,11 +76,18 @@ describe('AgentLoop tool_delivery 时序', () => {
     const loop = new AgentLoop(client, eventBus, {
       permissionManager: new PermissionManager(),
       permissionMode: 'full_access',
-      contextWindow: 40_000
+      contextWindow: 40_000,
+      ...(mode === 'write-fails-once' ? { projectionEconomics: 'off' } : {})
     })
     loop.setToolRegistry(registry)
     loop.setSessionId('sess_delivery_timing')
     loop.setArtifactStore(new ArtifactStore(tmp))
+    let attempts = 0
+    loop.setToolDeliveryPersistence(target => {
+      if (target.toolCallId !== 'call_huge') return true
+      attempts += 1
+      return mode !== 'write-fails-once' || attempts > 1
+    })
 
     try {
       await loop.sendMessage('列出根目录', agentRoute())
@@ -90,12 +99,18 @@ describe('AgentLoop tool_delivery 时序', () => {
       expect(hugeInView?.content).toBe(huge)
 
       await loop.sendMessage('再看 src', agentRoute())
+      await loop.sendMessage('继续检查', agentRoute())
+      await loop.sendMessage('最后复核', agentRoute())
 
       // 后续大结果（~9K token）投递后 call_huge 滑出最近窗口，同批归档：
       // 事件恰好一次，kind 为 archive
       const deliveries = events.filter(e => e.toolCallId === 'call_huge')
-      expect(deliveries).toHaveLength(1)
-      expect(deliveries[0]!.delivery.kind).toBe('archive')
+      expect(deliveries).toHaveLength(mode === 'no-archive-tool' ? 0 : 1)
+      if (mode !== 'no-archive-tool') {
+        expect(deliveries[0]).toMatchObject({ step: 0, delivery: { kind: 'archive' } })
+        const origin = loop.getContext().find(message => message.role === 'tool' && message.toolCallId === 'call_huge')?.origin
+        expect(deliveries[0]?.messageId).toBe(origin?.messageId)
+      }
 
       const calls = client.getCalls()
       const toolContent = (callIndex: number): string => {
@@ -107,9 +122,18 @@ describe('AgentLoop tool_delivery 时序', () => {
       expect(toolContent(1)).toBe(huge)
       // 本轮首请求时后缀不足最近窗口（8K token）：仍全文投递
       expect(toolContent(2)).toBe(huge)
-      expect(isArchivedPlaceholder(toolContent(3))).toBe(true)
+      if (mode === 'no-archive-tool') {
+        expect([3, 4, 5].map(toolContent)).toEqual([huge, huge, huge])
+        expect(attempts).toBe(0)
+      } else {
+        expect(isArchivedPlaceholder(toolContent(4))).toBe(true)
+        expect(toolContent(5)).toBe(toolContent(4))
+        expect(toolContent(3)).toBe(mode === 'write-fails-once' ? huge : toolContent(4))
+        expect(attempts).toBe(mode === 'write-fails-once' ? 2 : 1)
+      }
     } finally {
       unsubscribe()
+      loop.dispose()
       rmSync(tmp, { recursive: true, force: true })
     }
   })

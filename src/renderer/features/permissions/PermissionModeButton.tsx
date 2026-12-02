@@ -16,17 +16,17 @@ const OPTIONS: PermissionModeOption[] = [
   {
     id: 'request_approval',
     label: '请求批准',
-    description: 'Shell、工作区外文件和网络操作执行前询问'
+    description: '命令、工作区外文件及网络操作前询问'
   },
   {
     id: 'auto',
     label: '自动',
-    description: '常规开发操作自动执行，风险操作需要确认'
+    description: '常规操作自动执行，风险操作需确认'
   },
   {
     id: 'full_access',
     label: '完全访问',
-    description: '允许 Nova 直接访问文件、网络并执行命令'
+    description: '直接访问文件、网络并执行命令'
   }
 ]
 
@@ -90,7 +90,7 @@ export const PermissionModeButton: React.FC<PermissionModeButtonProps> = ({
   }
 
   const tooltip = interactionDisabled
-    ? '等待当前操作完成后再切换权限模式'
+    ? '当前操作完成后可切换'
     : `${active.label}：${active.description}`
 
   return (
@@ -112,7 +112,7 @@ export const PermissionModeButton: React.FC<PermissionModeButtonProps> = ({
       }}
     >
       <div className="permission-mode__menu-title">权限模式</div>
-      {error ? <div className="permission-mode__error" role="status">{error}</div> : null}
+      {error ? <div className="permission-mode__error" role="alert">{error}</div> : null}
       {OPTIONS.map(option => (
         <DropdownMenuItem
           key={option.id}
@@ -121,7 +121,6 @@ export const PermissionModeButton: React.FC<PermissionModeButtonProps> = ({
           icon={<ShieldIcon size={14} />}
           endContent={permissionMode === option.id ? <CheckSmallIcon size={16} /> : undefined}
           isDisabled={option.disabled}
-          className={permissionMode === option.id ? 'permission-mode__item--active' : undefined}
           onClick={() => void selectMode(option)}
         />
       ))}

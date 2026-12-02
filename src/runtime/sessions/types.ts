@@ -9,6 +9,7 @@ import type { ActiveModelRef, ReasoningEffort } from '../../shared/config/llmReg
 import type {
   SessionKind,
   SubagentLineage,
+  SubagentPresentation,
   SubagentProfileModel,
   SubagentProfileProjection,
   SubagentSessionHeader,
@@ -16,7 +17,6 @@ import type {
   SubagentSessionMetadata
 } from '../../shared/subagents'
 import type { TodoItem } from '../../shared/todo/types'
-import type { ComposeStageEntry, ComposePlanApproval } from '../../shared/composeLifecycle'
 import type { ToolTruncationMeta } from '../tools/types'
 import type { ToolAvailabilityPersistState } from '../tools/availability'
 import type { MessageOrigin } from '../model/types'
@@ -32,6 +32,28 @@ export {
 /** 会话标题来源：占位名 → 自动截取 → 用户手动改名 */
 export type SessionTitleSource = 'placeholder' | 'generated' | 'manual'
 
+export interface MemorySnapshotRecord {
+  formatVersion: 1
+  capturedAt: number
+  text: string | null
+  reason: 'captured' | 'empty' | 'disabled' | 'excluded' | 'opt-out' | 'legacy-session'
+  globalCoreCount: number
+  projectCoreCount: number
+  omittedCoreCount: number
+}
+
+/**
+ * 彻底遗忘时由记忆侧提供的快照改写器；sessions 不依赖 memory 类型，
+ * 由调用方把遗忘闭包翻译成这套最小接口。
+ */
+export interface MemorySnapshotRedactor {
+  /** 无法解析的元数据文件靠原文判断是否可能含被遗忘快照行，含则 fail closed */
+  matchesRaw(raw: string): boolean
+  /** 没有可解码快照时，冻结 prompt 是否仍含任一被遗忘快照行 */
+  matchesPrompt(prompt: string): boolean
+  redact(current: { memorySnapshot: MemorySnapshotRecord; frozenSystemPrompt?: string }): { memorySnapshot: MemorySnapshotRecord; frozenSystemPrompt?: string } | null
+}
+
 interface SessionSummaryBase {
   id: string
   workspaceRoot: string
@@ -44,6 +66,8 @@ interface SessionSummaryBase {
   titleSource?: SessionTitleSource
   /** 置顶标记（与 SessionData.pinned 同源），供侧边栏置顶分区展示 */
   pinned?: boolean
+  memoryOptOut?: boolean
+  memorySnapshot?: import('../../shared/memory/types').MemorySnapshotSummary
   /**
    * 会话级思考强度覆盖（与 SessionData.reasoningEffortOverride 同源）。
    * 只作用于主会话；子代理的有效值记录在自身 header 中。
@@ -54,6 +78,8 @@ interface SessionSummaryBase {
    * 只作用于主会话；子代理的模型记录在自身 header 中。
    */
   modelOverride?: ActiveModelRef
+  /** 存在即表示这条会话读不出来（文件损坏、版本过新等），只能展示原因 */
+  loadError?: import('../../shared/session/loadError').SessionLoadErrorCategory
 }
 
 /** 普通会话列表项不携带 child metadata。 */
@@ -83,6 +109,8 @@ export type InternalSessionSummary =
         }
         /** Child Session header；旧会话缺省表示实际模型未知。 */
         readonly header?: SubagentSessionHeader
+        /** Child Session 创建时冻结的展示身份；旧会话缺省。 */
+        readonly presentation?: SubagentPresentation
       }
     })
 
@@ -168,24 +196,14 @@ interface SessionDataBase {
    * 旧会话可能没有此字段，回退到 getStableSystemPrompt() 重新生成。
    */
   frozenSystemPrompt?: string
+  memorySnapshot?: MemorySnapshotRecord
+  memoryOptOut?: boolean
   /**
    * 会话级 todo 列表（任务外显计划）。
    * 由 todo_write 工具维护，独立于对话历史：上下文压缩对 todo 完全透明。
    * 旧会话没有此字段，反序列化后视为空数组。
    */
   todos?: TodoItem[]
-  /**
-   * compose 生命周期阶段表。
-   * 由 stage_transition 工具维护；旧会话无此字段时按原行为运行，不强制进入阶段流程。
-   */
-  composeStages?: ComposeStageEntry[]
-  /** 从「验」回退的循环计数（代码兜底上限 2，旧会话缺省视为 0） */
-  composeReviewLoops?: number
-  /**
-   * 「图」阶段的确认门状态。缺省视为 pending——批准前 stage_transition
-   * 无法把「图」阶段 complete 掉。save_plan 每次成功写入都会重置为 pending。
-   */
-  composePlanApproval?: ComposePlanApproval
   /** 侧边栏展示的会话标题 */
   title?: string
   /** 标题来源，用于覆盖保护（manual 后不再被自动逻辑改写） */
@@ -281,6 +299,7 @@ export interface CreateChildSessionCommand {
 }
 
 export interface CreateChildSessionResult {
+  readonly userMessageId: string
   readonly session: SubagentSessionData
   readonly created: boolean
 }
@@ -391,7 +410,7 @@ export const SESSION_CONTEXT_SNAPSHOT_FILE = 'context-snapshot.json'
 /** 当前账本结构版本；不符则丢弃并全量重建 */
 export const CONTEXT_SNAPSHOT_VERSION = 4
 
-export type LedgerTrigger = 'threshold' | 'mid-turn' | 'overflow' | 'idle'
+export type LedgerTrigger = 'threshold' | 'mid-turn' | 'overflow' | 'idle' | 'manual'
 export interface TouchedFilesSnapshot {
   paths: string[]
   omittedCount: number
@@ -451,4 +470,9 @@ export interface CompactionLedger {
   state: StateDoc | null
   tailFrom: MessageOrigin | null
   updatedAt: number
+  /**
+   * XML 方言下已激活工具的完整调用说明。
+   * 压缩裁剪 load_tools 历史后仍须让模型能调用这些工具；Native 不写此字段。
+   */
+  activatedToolDisclosure?: string
 }

@@ -12,27 +12,35 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import type { SessionData, SessionMessage } from './types'
-import type {
-  SubagentOrigin,
-  SubagentProfileSnapshot,
-  SubagentSessionHeader,
-  SubagentSessionMetadata
-} from '../../shared/subagents'
-import type { ReasoningEffort } from '../../shared/config/llmRegistry'
-import type { Mode, PermissionMode } from '../../shared/session/types'
-import { SESSION_DATA_FILE, SESSION_MESSAGES_FILE, SESSION_BACKUP_FILE, extractTextFromSerializableContent, generateSessionTitleFromText, SESSION_MIGRATED_EMPTY_TITLE } from './types'
-import { computeActivePath, resolveCurrentLeafId } from './tree'
-import { loadNovaSettings, saveNovaSettings } from '../settings/novaSettings'
+import { SessionFileError } from './sessionFileError'
 import {
-  COMPOSE_STAGE_IDS,
-  createInitialStageTable,
-  type ComposeStageEntry,
-  type ComposeStageId,
-  type ComposeStageStatus
-} from '../../shared/composeLifecycle'
+  SUBAGENT_NICKNAME_MAX_LENGTH,
+  type SubagentOrigin,
+  type SubagentPresentation,
+  type SubagentProfileSnapshot,
+  type SubagentSessionHeader,
+  type SubagentSessionMetadata
+} from '../../shared/subagents'
+import { isReasoningEffort } from '../../shared/config'
+import type { Mode, PermissionMode } from '../../shared/session/types'
+import { parseStrictMode } from '../../shared/session/mode'
+import {
+  SESSION_DATA_FILE,
+  SESSION_MESSAGES_FILE,
+  SESSION_BACKUP_FILE,
+  SESSION_TITLE_MAX_LENGTH,
+  extractTextFromSerializableContent,
+  generateSessionTitleFromText,
+  SESSION_MIGRATED_EMPTY_TITLE
+} from './types'
+import { computeActivePath, resolveCurrentLeafId } from './tree'
+import { decodeMemorySnapshot } from './memorySnapshot'
+import { loadNovaSettings, saveNovaSettings } from '../settings/novaSettings'
+import { atomicCreateFileSync, atomicWriteFileSync } from '../storage/atomicFile'
+import { inspectSessionMessages, requireReadableMessages } from './messageJsonl'
 
 /** 当前 schema 版本 */
-export const CURRENT_SESSION_SCHEMA_VERSION = 21
+export const CURRENT_SESSION_SCHEMA_VERSION = 23
 
 /**
  * v0 → v1：规范化历史会话结构。
@@ -346,121 +354,12 @@ export function migrateV17ToV18(data: unknown): SessionData {
   }
 }
 
-const LEGACY_COMPOSE_STAGE_MAP: Record<string, ComposeStageId> = {
-  brainstorm: 'interview',
-  plan: 'blueprint',
-  implement: 'build',
-  verify: 'inspect',
-  review: 'inspect',
-  report: 'deliver'
-}
-
-function isComposeStageStatus(value: unknown): value is ComposeStageStatus {
-  return value === 'pending' || value === 'in_progress' || value === 'completed' || value === 'skipped'
-}
-
-function resetUnsafeComposeStages(): ComposeStageEntry[] {
-  const stages = createInitialStageTable()
-  const current = stages.find(entry => entry.status === 'in_progress')
-  if (current) current.note = '旧六阶段表无法安全映射，已重置'
-  return stages
-}
-
-function meaningfulNote(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() ? value : undefined
-}
-
-function mergeInspectEntry(
-  verify: Record<string, unknown> | undefined,
-  review: Record<string, unknown> | undefined
-): ComposeStageEntry {
-  const verifyStatus = verify && isComposeStageStatus(verify.status) ? verify.status : 'pending'
-  const reviewStatus = review && isComposeStageStatus(review.status) ? review.status : 'pending'
-  const notes = [meaningfulNote(verify?.note), meaningfulNote(review?.note)].filter(
-    (note): note is string => note !== undefined
-  )
-  const uniqueNotes = [...new Set(notes)]
-  const completedAts = [verify?.completedAt, review?.completedAt].filter(
-    (value): value is number => typeof value === 'number'
-  )
-
-  let status: ComposeStageStatus = 'pending'
-  if (verifyStatus === 'in_progress' || reviewStatus === 'in_progress') {
-    status = 'in_progress'
-  } else if (verifyStatus === 'completed' || reviewStatus === 'completed') {
-    status = 'completed'
-  } else if (verifyStatus === 'skipped' && reviewStatus === 'skipped') {
-    status = 'skipped'
-  }
-
-  const entry: ComposeStageEntry = { id: 'inspect', status }
-  if (uniqueNotes.length > 0) entry.note = uniqueNotes.join('；')
-  if (status === 'completed' || status === 'skipped') {
-    if (completedAts.length > 0) entry.completedAt = Math.max(...completedAts)
-  }
-  return entry
-}
-
-function mapLegacyComposeStages(raw: unknown): ComposeStageEntry[] {
-  if (!Array.isArray(raw)) return resetUnsafeComposeStages()
-
-  const byOldId = new Map<string, Record<string, unknown>>()
-  for (const item of raw) {
-    if (!isPlainObject(item) || typeof item.id !== 'string' || !isComposeStageStatus(item.status)) {
-      return resetUnsafeComposeStages()
-    }
-    if (!(item.id in LEGACY_COMPOSE_STAGE_MAP)) return resetUnsafeComposeStages()
-    if (byOldId.has(item.id)) return resetUnsafeComposeStages()
-    byOldId.set(item.id, item)
-  }
-
-  const mappedById = new Map<ComposeStageId, ComposeStageEntry>()
-  for (const [oldId, mappedId] of Object.entries(LEGACY_COMPOSE_STAGE_MAP)) {
-    if (mappedId === 'inspect') continue
-    const src = byOldId.get(oldId)
-    if (!src) continue
-    const entry: ComposeStageEntry = {
-      id: mappedId,
-      status: src.status as ComposeStageStatus
-    }
-    const note = meaningfulNote(src.note)
-    if (note) entry.note = note
-    if (
-      typeof src.completedAt === 'number' &&
-      (entry.status === 'completed' || entry.status === 'skipped')
-    ) {
-      entry.completedAt = src.completedAt
-    }
-    mappedById.set(mappedId, entry)
-  }
-  mappedById.set('inspect', mergeInspectEntry(byOldId.get('verify'), byOldId.get('review')))
-
-  const stages: ComposeStageEntry[] = COMPOSE_STAGE_IDS.map(
-    id => mappedById.get(id) ?? { id, status: 'pending' as const }
-  )
-
-  const inProgressCount = stages.filter(entry => entry.status === 'in_progress').length
-  const terminal =
-    inProgressCount === 0 &&
-    stages.length > 0 &&
-    stages.every(entry => entry.status === 'completed' || entry.status === 'skipped')
-  if (inProgressCount > 1 || (inProgressCount === 0 && !terminal)) {
-    return resetUnsafeComposeStages()
-  }
-  return stages
-}
-
-/** 六阶段 composeStages 映射为五阶段；无表的会话只升版本。enteredAt 缺省不补。 */
+/** v18 → v19：仅升级 schemaVersion；旧阶段表已由 v23 迁移移除。 */
 export function migrateV18ToV19(data: unknown): SessionData {
   const session = data as SessionData
-  const rawStages = (data as { composeStages?: unknown }).composeStages
-  if (rawStages === undefined) {
-    return { ...session, schemaVersion: 19 }
-  }
   return {
     ...session,
-    schemaVersion: 19,
-    composeStages: mapLegacyComposeStages(rawStages)
+    schemaVersion: 19
   }
 }
 
@@ -482,6 +381,39 @@ export function migrateV20ToV21(data: unknown): SessionData {
   return {
     ...session,
     schemaVersion: 21
+  }
+}
+
+/** v21 → v22：引入 learn mode；既有 default/plan/compose 语义不变。 */
+export function migrateV21ToV22(data: unknown): SessionData {
+  const session = data as SessionData
+  return {
+    ...session,
+    schemaVersion: 22
+  }
+}
+
+/**
+ * v22 → v23：XForge compose 收敛为领航 pilot。
+ * 旧阶段表、回退计数与计划确认门不再有执行方，随迁移一次性移除；
+ * 消息、待办、active plan、Diff、图片与 Artifact 不受影响。
+ */
+export function migrateV22ToV23(data: unknown): SessionData {
+  const { mode } = data as { mode: unknown }
+  const {
+    composeStages: _composeStages,
+    composeReviewLoops: _composeReviewLoops,
+    composePlanApproval: _composePlanApproval,
+    ...rest
+  } = data as SessionData & {
+    composeStages?: unknown
+    composeReviewLoops?: unknown
+    composePlanApproval?: unknown
+  }
+  return {
+    ...rest,
+    schemaVersion: 23,
+    mode: parseStrictMode(mode === 'compose' ? 'pilot' : mode)
   }
 }
 
@@ -568,15 +500,6 @@ function isSubagentProfileSnapshot(value: unknown): value is SubagentProfileSnap
   return isSubagentProfileModel(value.model)
 }
 
-function isReasoningEffort(value: unknown): value is ReasoningEffort {
-  return (
-    value === 'auto' ||
-    value === 'low' ||
-    value === 'medium' ||
-    value === 'high' ||
-    value === 'max'
-  )
-}
 
 function isSubagentProfileModel(
   value: unknown
@@ -603,6 +526,16 @@ function isSubagentSessionHeader(value: unknown): value is SubagentSessionHeader
   )
 }
 
+function isSubagentPresentation(value: unknown): value is SubagentPresentation {
+  return (
+    isPlainObject(value) &&
+    isNonEmptyString(value.nickname) &&
+    isNonEmptyString(value.title) &&
+    Array.from(value.nickname).length <= SUBAGENT_NICKNAME_MAX_LENGTH &&
+    Array.from(value.title).length <= SESSION_TITLE_MAX_LENGTH
+  )
+}
+
 function isSubagentSessionMetadata(value: unknown): value is SubagentSessionMetadata {
   if (!isPlainObject(value) || !isPlainObject(value.lineage)) return false
   const { lineage } = value
@@ -618,6 +551,7 @@ function isSubagentSessionMetadata(value: unknown): value is SubagentSessionMeta
     return false
   }
   if (value.header !== undefined && !isSubagentSessionHeader(value.header)) return false
+  if (value.presentation !== undefined && !isSubagentPresentation(value.presentation)) return false
   return (
     isNonEmptyString(lineage.parentSessionId) &&
     isNonEmptyString(lineage.parentRunId) &&
@@ -655,9 +589,10 @@ function normalizeAvailablePermissionMode(value: unknown): PermissionMode {
   throw new Error('会话必须携带合法的 permissionMode')
 }
 
-/** 旧字面量 auto → default；非法值兜底 default */
+/** 旧字面量 auto → default；旧 compose → pilot；非法值兜底 default */
 function normalizeLegacyMode(mode: unknown): Mode {
-  if (mode === 'plan' || mode === 'default' || mode === 'compose') return mode
+  if (mode === 'plan' || mode === 'default' || mode === 'pilot') return mode
+  if (mode === 'compose') return 'pilot'
   if (mode === 'auto') {
     tryPromoteDefaultPermissionModeToAuto()
     return 'default'
@@ -698,7 +633,9 @@ const MIGRATIONS: Array<(data: unknown) => SessionData> = [
   migrateV17ToV18, // v17 → v18
   migrateV18ToV19, // v18 → v19
   migrateV19ToV20, // v19 → v20
-  migrateV20ToV21 // v20 → v21
+  migrateV20ToV21, // v20 → v21
+  migrateV21ToV22, // v21 → v22
+  migrateV22ToV23 // v22 → v23
 ]
 
 /**
@@ -730,10 +667,12 @@ export function migrateSessionData(data: unknown): SessionData {
       ...session,
       messages: withTree,
       schemaVersion: CURRENT_SESSION_SCHEMA_VERSION,
+      mode: parseStrictMode(session.mode),
       currentLeafId: session.currentLeafId ?? withTree.at(-1)?.id ?? null,
       permissionMode: normalizeAvailablePermissionMode(session.permissionMode),
       codeIndexEnabled: session.codeIndexEnabled === true
     }
+    normalizeMemoryFields(result, raw)
     assertValidSessionKind(result)
     return result
   }
@@ -754,151 +693,206 @@ export function migrateSessionData(data: unknown): SessionData {
   const result: SessionData = {
     ...migrated,
     schemaVersion: CURRENT_SESSION_SCHEMA_VERSION,
+    mode: parseStrictMode(migrated.mode),
     messages,
     currentLeafId: migrated.currentLeafId ?? messages.at(-1)?.id ?? null,
     permissionMode: normalizeAvailablePermissionMode(migrated.permissionMode),
     codeIndexEnabled: migrated.codeIndexEnabled === true
   }
+  normalizeMemoryFields(result, raw)
   assertValidSessionKind(result)
   return result
 }
 
-/**
- * 迁移会话文件（带备份）。
- *
- * 流程：
- * 1. 读取 session.json 原始内容。
- * 2. 若已是当前版本，直接返回（不写盘、不备份，避免无谓 IO）。
- * 3. 复制原文件为 session.json.backup（固定名覆盖式，只保留最新一份）。
- * 4. 迁移 + 写回。
- * 5. 迁移失败时保留原文件，向上抛错。
- *
- * @returns 迁移后的 SessionData；文件不存在返回 null
- */
+function normalizeMemoryFields(session: SessionData, raw: Record<string, unknown>): void {
+  delete session.memorySnapshot
+  try {
+    const snapshot = decodeMemorySnapshot(raw.memorySnapshot)
+    if (snapshot) session.memorySnapshot = snapshot
+  } catch { console.warn('[SessionStore] invalid memory snapshot ignored') }
+  delete session.memoryOptOut
+  if (typeof raw.memoryOptOut === 'boolean') session.memoryOptOut = raw.memoryOptOut
+  else if (raw.memoryOptOut !== undefined) console.warn('[SessionStore] invalid memory opt-out ignored')
+}
+
+export interface SessionMigrationIo {
+  readFile(filePath: string): string
+  atomicWrite(filePath: string, content: string): void
+  copyFile(source: string, destination: string): void
+}
+
+const defaultMigrationIo: SessionMigrationIo = {
+  readFile: filePath => fs.readFileSync(filePath, 'utf8'),
+  atomicWrite: (filePath, content) => atomicWriteFileSync(filePath, content, 'utf8'),
+  copyFile: (source, destination) => atomicCreateFileSync(destination, fs.readFileSync(source))
+}
+
+function errorCode(error: unknown): string | undefined {
+  return error !== null && typeof error === 'object' && 'code' in error &&
+    typeof error.code === 'string'
+    ? error.code
+    : undefined
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** 备份只在首次迁移创建；中断重跑不得用已迁移内容覆盖原始备份。 */
+function backupBeforeMigration(
+  io: SessionMigrationIo,
+  source: string,
+  destination: string,
+  sessionId: string,
+  label: string
+): void {
+  try {
+    io.copyFile(source, destination)
+  } catch (error) {
+    if (errorCode(error) === 'EEXIST') return
+    throw new SessionFileError(
+      'io-error',
+      `会话 ${sessionId} 迁移前备份 ${label} 失败，已中止: ${errorMessage(error)}`
+    )
+  }
+}
+
+function migrateMetadataOrCorrupt(sessionId: string, input: unknown): SessionData {
+  try {
+    return migrateSessionData(input)
+  } catch (error) {
+    throw new SessionFileError('corrupt-metadata', `会话 ${sessionId} 的元数据不合法: ${errorMessage(error)}`)
+  }
+}
+
+/** 消息文件先落盘，元数据版本号最后提交；旧元数据可安全驱动重跑。 */
 export function migrateSessionFile(
   sessionsDir: string,
-  sessionId: string
+  sessionId: string,
+  io: SessionMigrationIo = defaultMigrationIo
 ): SessionData | null {
   if (!sessionId || sessionId.includes('..') || sessionId.includes('/') || sessionId.includes('\\')) {
     throw new Error(`非法 sessionId，拒绝迁移: ${sessionId}`)
   }
-  const filePath = path.join(sessionsDir, sessionId, SESSION_DATA_FILE)
-  if (!fs.existsSync(filePath)) return null
+  const sessionDir = path.join(sessionsDir, sessionId)
+  const filePath = path.join(sessionDir, SESSION_DATA_FILE)
 
   let rawText: string
   try {
-    rawText = fs.readFileSync(filePath, 'utf8')
-  } catch {
-    return null
+    rawText = io.readFile(filePath)
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return null
+    throw new SessionFileError('io-error', `会话 ${sessionId} 的元数据读取失败: ${errorMessage(error)}`)
   }
 
   let parsed: unknown
   try {
     parsed = JSON.parse(rawText)
-  } catch (err) {
-    // JSON 损坏：无法迁移，交给上层处理（SessionStore.load 返回 null）
-    throw new Error(`会话 ${sessionId} 的 JSON 解析失败，无法迁移: ${(err as Error).message}`)
+  } catch (error) {
+    throw new SessionFileError(
+      'corrupt-metadata',
+      `会话 ${sessionId} 的 JSON 解析失败，无法迁移: ${errorMessage(error)}`
+    )
   }
 
-  const rawObj = (parsed ?? {}) as Record<string, unknown>
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new SessionFileError('corrupt-metadata', `会话 ${sessionId} 的元数据必须是对象`)
+  }
+  const rawObj = parsed as Record<string, unknown>
   const rawVersion = typeof rawObj.schemaVersion === 'number' ? rawObj.schemaVersion : 0
-
-  // v3+ 消息体在 messages.jsonl：迁移前合并进内存，供 v3→v4 补 parentId
-  let inputForMigration: unknown = parsed
-  if (rawVersion < CURRENT_SESSION_SCHEMA_VERSION) {
-    const inlineMessages = Array.isArray(rawObj.messages) ? rawObj.messages : []
-    if (inlineMessages.length === 0) {
-      const fromJsonl = readMessagesJsonlForMigration(sessionsDir, sessionId)
-      if (fromJsonl.length > 0) {
-        inputForMigration = { ...rawObj, messages: fromJsonl }
-      }
-    }
+  if (rawVersion > CURRENT_SESSION_SCHEMA_VERSION) {
+    throw new SessionFileError(
+      'version-too-new',
+      `会话 ${sessionId} 的 schemaVersion ${rawVersion} 高于当前支持的 ${CURRENT_SESSION_SCHEMA_VERSION}，拒绝降级读取`
+    )
+  }
+  if (typeof rawObj.id !== 'string' || rawObj.id !== sessionId ||
+      typeof rawObj.workspaceRoot !== 'string' || !rawObj.workspaceRoot ||
+      !Number.isSafeInteger(rawVersion) || rawVersion < 0) {
+    throw new SessionFileError('corrupt-metadata', `会话 ${sessionId} 的元数据身份或版本不合法`)
   }
 
-  // 已经是当前版本：不写盘（messageCount 缺失时补算并写回元数据）
-  if (rawVersion >= CURRENT_SESSION_SCHEMA_VERSION) {
-    const migrated = migrateSessionData(inputForMigration)
+  const inlineMessages = Array.isArray(rawObj.messages) ? rawObj.messages : []
+  const shouldReadMessages = rawVersion < CURRENT_SESSION_SCHEMA_VERSION ||
+    typeof rawObj.messageCount !== 'number'
+  const jsonl = shouldReadMessages
+    ? inspectSessionMessages(path.join(sessionDir, SESSION_MESSAGES_FILE), io.readFile)
+    : undefined
+  const onDiskMessages = jsonl ? requireReadableMessages(sessionId, jsonl) : []
+
+  let inputForMigration: unknown = parsed
+  if (inlineMessages.length === 0 && onDiskMessages.length > 0) {
+    inputForMigration = { ...rawObj, messages: onDiskMessages }
+  }
+
+  if (rawVersion === CURRENT_SESSION_SCHEMA_VERSION) {
+    const migrated = migrateMetadataOrCorrupt(sessionId, inputForMigration)
     if (typeof migrated.messageCount !== 'number') {
-      const messages = readMessagesJsonlForMigration(sessionsDir, sessionId)
-      const leafId = resolveCurrentLeafId(messages, migrated.currentLeafId)
-      const messageCount = computeActivePath(messages, leafId).length
-      const withCount = { ...migrated, messageCount }
+      const leafId = resolveCurrentLeafId(migrated.messages, migrated.currentLeafId)
+      const withCount = {
+        ...migrated,
+        messageCount: computeActivePath(migrated.messages, leafId).length
+      }
       try {
         const { messages: _messages, ...metadata } = withCount
-        fs.writeFileSync(filePath, JSON.stringify(metadata, null, 2), 'utf8')
+        io.atomicWrite(filePath, JSON.stringify(metadata, null, 2))
       } catch {
-        // 写回失败不阻断，list() 仍会按原算法兜底
+        // 列表仍可从消息树重算，缓存补写失败不阻断读取。
       }
       return withCount
     }
     return migrated
   }
 
-  // 迁移前备份（固定文件名覆盖式写入：同一 session 重复迁移只保留最新备份，避免堆积）
-  const backupPath = path.join(sessionsDir, sessionId, SESSION_BACKUP_FILE)
-  try {
-    fs.copyFileSync(filePath, backupPath)
-  } catch (err) {
-    throw new Error(`会话 ${sessionId} 迁移前备份失败，已中止: ${(err as Error).message}`)
+  const messagesPath = path.join(sessionDir, SESSION_MESSAGES_FILE)
+  backupBeforeMigration(io, filePath, path.join(sessionDir, SESSION_BACKUP_FILE), sessionId, SESSION_DATA_FILE)
+  if (jsonl && jsonl.status !== 'missing') {
+    backupBeforeMigration(
+      io,
+      messagesPath,
+      `${messagesPath}.backup`,
+      sessionId,
+      SESSION_MESSAGES_FILE
+    )
   }
 
-  // 执行迁移：migrateSessionData 会把任意旧版本补齐为完整 SessionData（含 messages）
-  const migrated = migrateSessionData(inputForMigration)
-
-  // 需要把 messages 拆出到 messages.jsonl（无论原始版本是 v0/v1/v2，migrated.messages 都完整）
+  const migrated = migrateMetadataOrCorrupt(sessionId, inputForMigration)
   const messages = migrated.messages
+  const leafId = resolveCurrentLeafId(messages, migrated.currentLeafId)
+  migrated.messageCount = computeActivePath(messages, leafId).length
 
-  // 写回 session.json（不含 messages，只保留元数据；含 messageCount 缓存）
-  try {
-    const messages = readMessagesJsonlForMigration(sessionsDir, sessionId)
-    const leafId = resolveCurrentLeafId(messages, migrated.currentLeafId)
-    migrated.messageCount = computeActivePath(messages, leafId).length
-    const { messages: _messages, ...metadata } = migrated
-    fs.writeFileSync(filePath, JSON.stringify(metadata, null, 2), 'utf8')
-  } catch (err) {
-    throw new Error(`会话 ${sessionId} 迁移后写盘失败，原文件已备份: ${(err as Error).message}`)
+  const nextMessagesContent = messages.length > 0
+    ? messages.map(message => JSON.stringify(message)).join('\n') + '\n'
+    : ''
+  if (inlineMessages.length > 0 &&
+      (jsonl?.status === 'trailing-truncated' ||
+        (jsonl?.status === 'valid' && jsonl.content !== nextMessagesContent))) {
+    throw new SessionFileError('corrupt-messages', `会话 ${sessionId} 的内联消息与消息文件不一致，已保留两份记录`)
   }
-
-  // 拆出 messages.jsonl
-  if (messages && messages.length > 0) {
-    const messagesPath = path.join(sessionsDir, sessionId, SESSION_MESSAGES_FILE)
+  const shouldWriteMessages = (rawVersion <= 3 || inlineMessages.length > 0) && jsonl?.status !== 'trailing-truncated' &&
+    (jsonl?.status !== 'missing' || messages.length > 0) &&
+    nextMessagesContent !== (jsonl && 'content' in jsonl ? jsonl.content : null)
+  if (shouldWriteMessages) {
     try {
-      const lines = messages.map(m => JSON.stringify(m)).join('\n')
-      fs.writeFileSync(messagesPath, lines + '\n', 'utf8')
-    } catch (err) {
-      throw new Error(
-        `会话 ${sessionId} 迁移后拆出 messages.jsonl 失败: ${(err as Error).message}`
+      io.atomicWrite(messagesPath, nextMessagesContent)
+    } catch (error) {
+      throw new SessionFileError(
+        'io-error',
+        `会话 ${sessionId} 迁移后写入 messages.jsonl 失败，元数据尚未提交: ${errorMessage(error)}`
       )
     }
   }
 
-  return migrated
-}
-
-/** 迁移时从 messages.jsonl 读取消息（与 SessionStore 读逻辑同构，避免循环依赖） */
-function readMessagesJsonlForMigration(
-  sessionsDir: string,
-  sessionId: string
-): SessionMessage[] {
-  const filePath = path.join(sessionsDir, sessionId, SESSION_MESSAGES_FILE)
-  if (!fs.existsSync(filePath)) return []
-
   try {
-    const content = fs.readFileSync(filePath, 'utf8')
-    if (!content.trim()) return []
-
-    const messages: SessionMessage[] = []
-    for (const line of content.split('\n')) {
-      if (!line.trim()) continue
-      try {
-        messages.push(JSON.parse(line) as SessionMessage)
-      } catch {
-        // 损坏行跳过
-      }
-    }
-    return messages
-  } catch {
-    return []
+    const { messages: _messages, ...metadata } = migrated
+    io.atomicWrite(filePath, JSON.stringify(metadata, null, 2))
+  } catch (error) {
+    throw new SessionFileError(
+      'io-error',
+      `会话 ${sessionId} 迁移后提交元数据失败，可重新迁移恢复: ${errorMessage(error)}`
+    )
   }
+
+  return migrated
 }
 

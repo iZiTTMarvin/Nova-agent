@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { RunSnapshot } from '../../../shared/run/types'
 import type { Session, SessionDetail } from '../../../shared/session/types'
 import type { SubagentActivityProjection } from '../../../shared/subagents'
+import { batchItemToolCallIdPrefix } from '../../../shared/subagents/batch'
 
 export interface SubagentProjectionState {
   byChildRunId: Record<string, SubagentActivityProjection>
@@ -229,6 +230,22 @@ export function selectSubagentByParentToolCallId(
   return childRunId ? state.byChildRunId[childRunId] : undefined
 }
 
+/** 按批次工具调用 id 找出属于该批次的全部子代理投影（复用共享派生前缀）。 */
+export function selectSubagentsByBatchToolCallId(
+  state: SubagentProjectionState,
+  toolCallId: string
+): SubagentActivityProjection[] {
+  if (!toolCallId) return []
+  const prefix = batchItemToolCallIdPrefix(toolCallId)
+  const matched: SubagentActivityProjection[] = []
+  for (const [parentToolCallId, childRunId] of Object.entries(state.childRunIdByParentToolCallId)) {
+    if (!parentToolCallId.startsWith(prefix)) continue
+    const projection = state.byChildRunId[childRunId]
+    if (projection) matched.push(projection)
+  }
+  return matched
+}
+
 /** 同一子会话多 run 时取最新一条（run 的 startedAt 单调递增；单 run 直接返回）。 */
 export function selectLatestSubagentByChildSessionId(
   state: SubagentProjectionState,
@@ -254,17 +271,13 @@ export function isSubagentActive(status: SubagentActivityProjection['status']): 
   )
 }
 
-/** 查询当前父会话下正在执行的后台子任务 */
-export function selectActiveBackgroundSubagentsByParentSessionId(
-  state: SubagentProjectionState,
-  parentSessionId: string | null
-): SubagentActivityProjection[] {
+export function selectLatestSubagentsForParent(state: SubagentProjectionState, parentSessionId: string | null): SubagentActivityProjection[] {
   if (!parentSessionId) return []
-  const childRunIds = state.childRunIdsByParentSessionId[parentSessionId] ?? []
-  return childRunIds
-    .map((id) => state.byChildRunId[id])
-    .filter((p): p is SubagentActivityProjection =>
-      Boolean(p && p.execution === 'background_read_only' && isSubagentActive(p.status))
-    )
+  const latest = new Map<string, SubagentActivityProjection>()
+  for (const id of state.childRunIdsByParentSessionId[parentSessionId] ?? []) {
+    const item = state.byChildRunId[id]
+    if (item && (item.startedAt ?? 0) >= (latest.get(item.childSessionId)?.startedAt ?? 0)) latest.set(item.childSessionId, item)
+  }
+  return [...latest.values()]
 }
 

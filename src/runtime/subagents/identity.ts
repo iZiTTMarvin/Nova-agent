@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto'
-import type { FollowupSubagentCommand, SpawnSubagentCommand } from '../../shared/subagents'
+import {
+  batchItemToolCallIdPrefix,
+  type BatchSubagentItem,
+  type FollowupSubagentCommand,
+  type SpawnSubagentCommand
+} from '../../shared/subagents'
 
 export interface SpawnIdentity {
   readonly spawnKey: string
@@ -86,15 +91,13 @@ export function createFollowupSpawnIdentity(
   return { spawnKey, spawnRunId: deriveSpawnRunId(spawnKey) }
 }
 
-import type { BatchSubagentItem } from '../../shared/subagents'
-
 /**
  * Deterministic digest of batch items for stable child identity.
  * Matches the algorithm in batch_task/index.ts (byte-for-byte).
  */
 export function computeBatchItemDigest(items: readonly BatchSubagentItem[]): string {
   return createHash('sha256')
-    .update(items.map(e => `${e.itemId}\0${e.profileId}\0${e.task}`).join('\0'))
+    .update(items.map(e => `${e.itemId}\0${e.profileId}\0${e.task}${e.writeScope ? `\0${JSON.stringify(e.writeScope)}` : ''}`).join('\0'))
     .digest('hex')
     .slice(0, 8)
 }
@@ -107,5 +110,5 @@ export function deriveBatchItemToolCallId(
   batchDigest: string,
   itemId: string
 ): string {
-  return `${parentToolCallId}:batch:${batchDigest}:${itemId}`
+  return `${batchItemToolCallIdPrefix(parentToolCallId)}${batchDigest}:${itemId}`
 }

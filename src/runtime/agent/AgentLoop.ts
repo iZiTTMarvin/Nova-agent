@@ -42,21 +42,33 @@ import type { AskQuestionItem, AskQuestionAnswer } from '../../shared/askQuestio
 import type { PlanReviewResolution } from '../../shared/planReview'
 import type { ExecutionIdentity, ToolContext } from '../tools/types'
 import { isReadablePlanInWorkspace } from '../plans'
+import { isDevelopmentMode } from '../../shared/session/mode'
 import { isToolDirectlyPresented } from '../code-mode'
 
 import { TurnDispatcher } from './turn'
 import type { AgentTurnRoute, AgentTurnOutcome } from './turn'
 import { getModeInstruction } from './promptBuilder/modeInstruction'
-import { createAgentContext, getEffectiveToolDefinitions, type AgentContext } from './core/AgentContext'
+import {
+  createAgentContext,
+  getBaselineToolDefinitions,
+  getEffectiveToolDefinitions,
+  type AgentContext
+} from './core/AgentContext'
 import { resolveRequestProjectionPolicy } from '../request-projection'
 import { StreamProcessor } from './stream/StreamProcessor'
 import { createSummaryProjection, runAgentLoop, type LoopEndResult } from './core/runAgentLoop'
 import { CompactionService } from './compaction/CompactionService'
-import { StopPolicyExtension } from './extensions/stopPolicyExtension'
+import {
+  NO_PROGRESS_ROUND_LIMIT,
+  StopPolicyExtension,
+  type NoProgressAdjudicator,
+  type NoProgressChoice
+} from './extensions/stopPolicyExtension'
 import type {
   AgentLoopConfig as LoopConfig,
   AssistantCompletionPolicy
 } from './core/loopTypes'
+import type { ToolDeliveryTarget } from '../../shared/session/types'
 
 export class AgentLoop {
   /** 模型客户端池，统一包装成 ModelClientPool（即使无 fallback 也包一层，对外接口不变） */
@@ -76,13 +88,13 @@ export class AgentLoop {
   /** 权限交互协调器：规则判定委托 PermissionManager，pending resolver 的唯一 owner */
   private readonly permissionCoordinator: PermissionCoordinator
 
-  /** 最大工具调用轮数（可动态调整） */
-  private maxToolRounds: number
+  /** 轮数上限；null = 不限制（主会话），由停止策略的循环检测兜底 */
+  private maxToolRounds: number | null
 
   /** 生产路径上下文硬预算（按 contextWindow 配置） */
   private contextBudgetManager: ContextBudgetManager
 
-  /** 活跃轮次压缩与压缩簿记的唯一 owner */
+  /** 压缩策略、空闲生命周期与压缩簿记的唯一 owner */
   private readonly compactionService: CompactionService
 
   /** 缓存诊断跟踪器：检测 system prompt / 工具定义变化导致的缓存失效 */
@@ -174,6 +186,8 @@ export class AgentLoop {
    * 绑定当前 runId/generation；grace 超时或 interrupted 后拒绝写文件与 checkpoint。
    */
   private assertExecutionCurrent: (() => boolean) | null = null
+  private readActiveTurnDraft?: import('../sessions').ReadActiveTurnDraft
+  private persistToolDelivery?: (target: ToolDeliveryTarget) => boolean
 
   /**
    * askQuestion 阻塞回调（可选）。
@@ -217,7 +231,14 @@ export class AgentLoop {
         }
       })
     this.eventBus = eventBus
-    this.stopPolicy = new StopPolicyExtension({ audience: config?.stopNoticeAudience })
+    // 循环检测命中两次后请用户裁决，走与 askQuestion 工具同一套界面；
+    // 没有裁决通道时（子代理 / headless）才直接停止。
+    this.stopPolicy = new StopPolicyExtension({
+      audience: config?.stopNoticeAudience,
+      adjudicateNoProgress: request => this.adjudicateNoProgress(request),
+      isProgressNeutralTool: (name, args) =>
+        this.ctx.toolRegistry?.getTool(name)?.isProgressNeutral?.(args) === true
+    })
     this.permissionCoordinator = new PermissionCoordinator({
       permissionManager: config.permissionManager,
       emit: (event) => this.eventBus.emit(event),
@@ -237,12 +258,15 @@ export class AgentLoop {
       systemPrompt: config?.systemPrompt ?? '你是 Nova 的编程助手。',
       systemPromptLayers: config?.systemPromptLayers,
       toolSummaryRenderer: config?.toolSummaryRenderer,
-      maxToolRounds: config?.maxToolRounds ?? 20,
+      reuseFrozenSystemPrompt: config?.reuseFrozenSystemPrompt,
+      // 不传即不限制：主会话的轮次边界由循环检测兜底，上限只来自显式配置
+      maxToolRounds: config?.maxToolRounds ?? null,
       contextWindow: config?.contextWindow,
       supportsVision: config?.supportsVision ?? true,
       toolExecution: config?.toolExecution ?? 'parallel',
       maxParallelToolCalls: Math.max(1, config?.maxParallelToolCalls ?? 4),
       onCompaction: config?.onCompaction,
+      onIdleSettled: config?.onIdleSettled,
       onToolResultCommitted: config?.onToolResultCommitted,
       receiveRuntimeInputs: config?.receiveRuntimeInputs,
       skillsTokenEstimate: config?.skillsTokenEstimate,
@@ -258,7 +282,7 @@ export class AgentLoop {
     this.ctx.skillsTokenBudget = Math.max(0, config?.skillsTokenEstimate ?? 0)
     this.ctx.permissionMode = config?.permissionMode ?? 'request_approval'
     this.ctx.permissionCeiling = config?.permissionCeiling ?? null
-    this.maxToolRounds = this.config.maxToolRounds ?? 20
+    this.maxToolRounds = this.config.maxToolRounds ?? null
     this.contextBudgetManager = createProductionContextBudgetManager({
       contextWindow: this.config.contextWindow ?? 200_000,
       resolveModelId: () => this.modelPool.getActiveProvider().modelId
@@ -270,6 +294,7 @@ export class AgentLoop {
       cacheDiagnostics: this.cacheDiagnostics,
       contextWindow: this.config.contextWindow ?? 200_000,
       onCompaction: this.config.onCompaction,
+      onIdleSettled: this.config.onIdleSettled,
       getSystemPrompt: entryCount => this.buildFrozenSystemPrompt(entryCount),
       canWrite: () => !this.cancelled && (this.assertExecutionCurrent?.() ?? true),
       measureRequest: (messages, tools, options) => this.modelPool.measureRequest(messages, tools, {
@@ -293,7 +318,7 @@ export class AgentLoop {
       })
     })
     this.hookManager = new HookManager(eventBus)
-    this.ctx.systemPrompt = this.buildFrozenSystemPrompt()
+    this.ctx.systemPrompt = config?.reuseFrozenSystemPrompt ?? this.buildFrozenSystemPrompt()
 
     if (this.ctx.systemPrompt) {
       this.ctx.messages.push({
@@ -342,8 +367,9 @@ export class AgentLoop {
         modeInstruction: layers.modeInstruction ?? '',
         taskPolicy: layers.taskPolicy ?? '',
         toolSummary: entryCount !== undefined && this.config.toolSummaryRenderer
-          ? this.config.toolSummaryRenderer(getEffectiveToolDefinitions(this.ctx, entryCount))
-          : layers.toolSummary ?? ''
+          ? this.config.toolSummaryRenderer(getBaselineToolDefinitions(this.ctx, entryCount))
+          : layers.toolSummary ?? '',
+        memorySnapshot: layers.memorySnapshot ?? ''
       })
     }
     return this.config.systemPrompt ?? ''
@@ -357,6 +383,11 @@ export class AgentLoop {
   /** 返回当前应使用的工具调用方言 */
   getToolDialect(): ToolDialect {
     return this.ctx.dialect
+  }
+
+  /** 返回当前运行模式，供执行期工具披露使用 */
+  getMode(): Mode {
+    return this.ctx.mode
   }
 
   /**
@@ -438,6 +469,11 @@ export class AgentLoop {
    * 注入工具分组可用性 Owner。
    * enabled=false 时投影隐藏 load_tools、其余全量可见；enabled=true 时按组过滤。
    */
+  requireToolsForTurn(names: readonly string[]): void {
+    const availability = this.ctx.toolAvailability
+    if (availability?.getEconomyMode() === 'on') availability.setRequiredToolNames(names)
+  }
+
   setToolAvailability(availability: import('../tools/availability').ToolAvailability | null): void {
     this.ctx.toolAvailability = availability
   }
@@ -502,6 +538,8 @@ export class AgentLoop {
   setExecutionIdentity(identity: ExecutionIdentity): void {
     this.ctx.runId = identity.runId
     this.ctx.resourceOwnerRunId = identity.resourceOwnerRunId
+    this.ctx.treeRootRunId = identity.treeRootRunId
+    this.ctx.writeScope = identity.writeScope
   }
 
   /** 绑定工作区根（与 workingDir 同义，专门给写者租约按工作区分桶）。 */
@@ -550,9 +588,10 @@ export class AgentLoop {
    * 工具执行时由 toolBatchExecutor 透传到 ToolContext。
    * todo_write 等需要写会话元数据的工具会用到；其他工具不受影响。
    */
-  setSessionContext(sessionStore: SessionStore, sessionId: string, historyProjection: import('../sessions').BuildConversationContextOptions = {}): void {
+  setSessionContext(sessionStore: SessionStore, sessionId: string, historyProjection: import('../sessions').BuildConversationContextOptions = {}, readActiveTurnDraft?: import('../sessions').ReadActiveTurnDraft): void {
     this.ctx.sessionStore = sessionStore
-    this.compactionService.setHistoryProjection(historyProjection)
+    this.readActiveTurnDraft = readActiveTurnDraft
+    this.compactionService.setHistoryProjection(historyProjection, readActiveTurnDraft)
     this.setSessionId(sessionId)
   }
 
@@ -562,13 +601,17 @@ export class AgentLoop {
     this.syncSkillPathGrants()
   }
 
+  setToolDeliveryPersistence(persist: (target: ToolDeliveryTarget) => boolean): void {
+    this.persistToolDelivery = persist
+  }
+
   /** 注入会话级 artifact 存储，供 bash / grep / read 大输出落盘 */
   setArtifactStore(store: ArtifactStore): void {
     this.ctx.artifactStore = store
   }
 
-  /** 动态调整最大工具调用轮数 */
-  setMaxToolRounds(n: number): void {
+  /** 动态调整最大工具调用轮数；null 表示不限制 */
+  setMaxToolRounds(n: number | null): void {
     this.maxToolRounds = n
   }
 
@@ -616,9 +659,21 @@ export class AgentLoop {
     this.onSkillRootAdded = cb
   }
 
-  /** 装配产品分派器（当前仅由宿主提供 skill fork 执行器） */
+  /** 装配产品分派器（执行器由宿主注入） */
   setTurnDispatcher(dispatcher: TurnDispatcher): void {
     this.turnDispatcher = dispatcher
+  }
+
+  async compactNow(abortSignal?: AbortSignal) {
+    const result = await this.compactionService.runManualCompaction(
+      createSummaryProjection({
+        context: this.ctx,
+        policy: () => this.currentRequestProjectionPolicy()
+      }),
+      abortSignal ?? this.abortController?.signal
+    )
+    if (result.status === 'compacted') this.emitContextBreakdown('', 0)
+    return result
   }
 
   /**
@@ -639,6 +694,37 @@ export class AgentLoop {
     this.askQuestionHandler = handler
   }
 
+  /**
+   * 循环检测请用户裁决：复用 askQuestion 通道，用户没选就按停止处理。
+   * 等待答案期间本轮挂起，不算失败。
+   */
+  private async adjudicateNoProgress(
+    request: Parameters<NoProgressAdjudicator>[0]
+  ): Promise<NoProgressChoice> {
+    const handler = this.askQuestionHandler
+    if (!handler) return 'stop'
+    const subject = request.kind === 'repeated_call'
+      ? `「${request.toolName ?? '当前工具'}」被反复重复调用`
+      : `连续 ${NO_PROGRESS_ROUND_LIMIT} 轮没有新的进展`
+    const answers = await handler(`no-progress-${this.currentMessageId ?? 'turn'}-${request.rounds}`, [
+      {
+        question: `${subject}。要怎么继续？`,
+        header: '循环检测',
+        options: [
+          { label: '换个思路继续', description: '让模型换一种做法再试', recommended: true },
+          { label: '继续，本轮不再提醒', description: '保持当前做法，本轮不再打断' },
+          { label: '停止', description: '结束本轮，保留已有进展' }
+        ],
+        custom: false
+      }
+    ])
+    const selected = answers[0]?.selectedLabels[0]
+    if (selected === '继续，本轮不再提醒') return 'silence'
+    if (selected === '停止') return 'stop'
+    // 关闭 / 自定义回答都按换思路继续处理，不擅自替用户结束任务
+    return 'redirect'
+  }
+
   setPlanReviewHandler(handler: NonNullable<ToolContext['requestPlanReview']>): void {
     this.planReviewHandler = handler
   }
@@ -652,15 +738,18 @@ export class AgentLoop {
   }
 
   private getCurrentModeInstruction(): string {
+    if (this.modeInstructionProvider) return this.modeInstructionProvider()
+    // 非开发模式的指令由宿主 Binding 注入；这里只拦截绕过 Binding 直接构造 AgentLoop 的装配错误
+    const mode = this.ctx.mode
+    if (!isDevelopmentMode(mode)) {
+      throw new Error(`会话模式 ${mode} 需要宿主注入每轮指令`)
+    }
     const hasReadableActivePlan =
       !!this.ctx.workingDir &&
       isReadablePlanInWorkspace(this.ctx.workingDir, this.activePlanPath)
-    return (
-      this.modeInstructionProvider?.() ??
-      getModeInstruction(this.ctx.mode, {
-        ...(hasReadableActivePlan ? { activePlanPath: this.activePlanPath } : {})
-      })
-    )
+    return getModeInstruction(mode, {
+      ...(hasReadableActivePlan ? { activePlanPath: this.activePlanPath } : {})
+    })
   }
 
   /**
@@ -679,6 +768,10 @@ export class AgentLoop {
   /** 获取当前状态 */
   getState(): AgentState {
     return this.state
+  }
+
+  hasPendingIdleCompaction(): boolean {
+    return this.compactionService.hasPendingIdleWork()
   }
 
   /** 获取事件总线实例 */
@@ -702,7 +795,7 @@ export class AgentLoop {
   async sendMessage(
     content: string | ContentBlock[],
     route: AgentTurnRoute,
-    options?: { userMessageId?: string }
+    options?: { userMessageId?: string; recordDeliveredInput?: boolean; continueFromHistory?: true }
   ): Promise<AgentTurnOutcome> {
     if (this.state === 'running') {
       const busy = '当前正在执行中，请先取消'
@@ -749,7 +842,11 @@ export class AgentLoop {
         })
       }
 
-      outcome = await this.runTurn(content, route, messageId, options?.userMessageId)
+      if (this.cancelled) {
+        outcome = { status: 'cancelled' }
+      } else {
+        outcome = await this.runTurn(content, route, messageId, options?.userMessageId, options?.recordDeliveredInput === true, options?.continueFromHistory === true)
+      }
     } catch (err) {
       if (this.cancelled) {
         // 取消引发的执行中断（abort 拒绝等）按取消收尾，不伪装成失败
@@ -775,7 +872,9 @@ export class AgentLoop {
     content: string | ContentBlock[],
     route: AgentTurnRoute,
     messageId: string,
-    userMessageId?: string
+    userMessageId?: string,
+    recordDeliveredInput = false,
+    continueFromHistory = false
   ): Promise<AgentTurnOutcome> {
     let userText = typeof content === 'string'
       ? content
@@ -786,6 +885,27 @@ export class AgentLoop {
     // 已有有效锚点时不重复注入；当时的片段随完成消息事实保存，用户原文保持独立。
     const sessionPrefix = this.getSessionContextPrefix()
     await this.hookManager.trigger({ event: 'onMessageStart', messageId, text: userText })
+
+    const deliverUser = (deliveredText: string, assistantPrelude?: string): void => {
+      const facts: UserDeliveryFacts = {
+        userMessageId: userMessageId ?? '', sessionPrefix, modeInstruction,
+        ...(assistantPrelude !== undefined ? {
+          skillInput: { assistantPrelude, userContent: deliveredText }
+        } : {}),
+        // 恢复时重放本轮实际输入，而不是重新解析落盘的 slash 原文。
+        ...(recordDeliveredInput ? { deliveredInput: deliveredText } : {})
+      }
+      if (userMessageId) {
+        this.eventBus.emit({ type: 'user_delivery', messageId, facts })
+      }
+      this.ctx.messages.push(...projectUserMessages(content, userMessageId, facts))
+    }
+
+    // 手动压缩必须把已持久化的当前叶子纳入同一份运行时上下文。
+    if (route.kind === 'compact') {
+      deliverUser(userText)
+      this.compactionService.updateTokenEstimate()
+    }
 
     // 产品分派下沉到 TurnDispatcher（路由在 startRun 前由 resolveAgentTurnRoute 确定）。
     // dispatcher 只返回数据；上下文写入、事件与终态仍由本类持有。
@@ -813,26 +933,14 @@ export class AgentLoop {
       this.addSkillRoot(dispatched.grantedSkillRoot)
     }
     userText = dispatched.userText
-    const facts: UserDeliveryFacts = {
-      userMessageId: userMessageId ?? '', sessionPrefix, modeInstruction,
-      ...(dispatched.assistantPrelude !== undefined ? {
-        skillInput: { assistantPrelude: dispatched.assistantPrelude, userContent: dispatched.userText }
-      } : {})
-    }
-    if (userMessageId) {
-      this.eventBus.emit({ type: 'user_delivery', messageId, facts })
-    }
-    this.ctx.messages.push(...projectUserMessages(content, userMessageId, facts))
+    if (!continueFromHistory) deliverUser(userText, dispatched.assistantPrelude)
 
     // 此处只估算，不抛硬预算：阈值压缩在 runAgentLoop 内先于模型调用执行。
     // 硬上限在压缩之后、发模型之前套用（见 runAgentLoop），避免大历史无法进入压缩。
     this.compactionService.updateTokenEstimate()
 
     // AgentLoop 装配 kernel 依赖，并在 kernel 返回后统一处理终态。
-    const activeToolCountBeforeBatch = (): number =>
-      this.ctx.toolAvailability ? this.ctx.toolAvailability.getActiveToolNames().length : 0
     const executeBatch = async (toolCalls: ChatToolCall[], mid: string) => {
-      const activeBefore = activeToolCountBeforeBatch()
       const result = await executeToolBatch({
         toolCalls,
         messageId: mid,
@@ -840,6 +948,8 @@ export class AgentLoop {
         workingDir: this.ctx.workingDir ?? process.cwd(),
         runId: this.ctx.runId ?? undefined,
         resourceOwnerRunId: this.ctx.resourceOwnerRunId ?? undefined,
+        treeRootRunId: this.ctx.treeRootRunId,
+        writeScope: this.ctx.writeScope,
         workspaceRoot: this.ctx.workspaceRoot ?? undefined,
         mode: this.ctx.mode,
         shellPath: this.ctx.shellPath,
@@ -857,6 +967,7 @@ export class AgentLoop {
         toolExecution: this.config.toolExecution ?? 'parallel',
         sessionStore: this.ctx.sessionStore,
         sessionId: this.ctx.sessionId,
+        readActiveTurnDraft: this.readActiveTurnDraft,
         modelClient: this.modelPool,
         resolveTool: (name) => this.ctx.toolRegistry?.getTool(name),
         contextWindow: this.config.contextWindow,
@@ -876,11 +987,6 @@ export class AgentLoop {
           ? { assertExecutionCurrent: this.assertExecutionCurrent }
           : {})
       })
-      // 激活扩张下一请求的工具面时显式切 epoch：这一次 shape 变化是可解释的，
-      // 不应作为前缀回归告警；单调扩张后 surface 重新稳定
-      if (activeToolCountBeforeBatch() > activeBefore) {
-        this.bumpCacheEpoch('toolset_change')
-      }
       return result
     }
 
@@ -916,6 +1022,7 @@ export class AgentLoop {
       abortSignal: () => this.abortController?.signal,
       executeBatch,
       onToolResultCommitted: this.config.onToolResultCommitted,
+      persistToolDelivery: this.persistToolDelivery,
       receiveRuntimeInputs: this.config.receiveRuntimeInputs,
       prepareMainRequest: async (messages, tools, projection) => {
         try {

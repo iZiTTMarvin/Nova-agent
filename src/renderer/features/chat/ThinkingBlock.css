@@ -13,13 +13,13 @@
 .thinking-block__summary {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
   max-width: 100%;
   min-height: 28px;
   height: 28px;
   box-sizing: border-box;
-  padding: 0 4px;
+  padding: 2px 4px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -31,12 +31,25 @@
   cursor: pointer;
   user-select: none;
   text-align: left;
-  transition: background-color var(--transition-fast) ease;
+  transition: color var(--transition-fast) ease;
 }
 
-.thinking-block__summary:hover {
-  background-color: var(--surface-hover);
+/* 悬停只提亮文字，不铺底色 */
+.thinking-block__summary:hover,
+.thinking-block__summary:hover .thinking-block__title,
+.thinking-block__summary:hover .thinking-block__line-text,
+.thinking-block__summary:hover .thinking-block__icon,
+.thinking-block__summary:hover .thinking-block__arrow {
   color: var(--text-primary);
+}
+
+.thinking-block__icon-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
 }
 
 .thinking-block__icon {
@@ -46,25 +59,21 @@
 }
 
 .thinking-block__title {
-  flex-shrink: 0;
+  flex: 0 0 4.6em;
   font-weight: 500;
   color: var(--text-secondary);
 }
 
-.thinking-block__sep {
-  flex-shrink: 0;
-  color: var(--text-muted);
-  opacity: 0.6;
-}
-
-/* 单行横向吐字容器：单行省略/滚动跟随，零垂直膨胀 */
+/* 标题与摘要之间用留白分隔，不用中点 */
 .thinking-block__line-text {
   flex: 1 1 auto;
   min-width: 0;
+  margin-left: 4px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 12.5px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -80,18 +89,25 @@
 }
 
 /* 展开后的 Markdown 详情区 */
+.thinking-block__collapsible-shell {
+  transition:
+    grid-template-rows 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 140ms ease,
+    visibility 200ms;
+}
+
 .thinking-block__collapsible {
   margin-top: 4px;
-  animation: fade-slide-down-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .thinking-block__content {
   min-height: 0;
   overflow: hidden;
-  margin: 2px 0 6px 10px;
+  margin: 2px 0 6px;
   padding: 0;
-  border-left: 2px solid color-mix(in srgb, var(--text-muted) 35%, transparent);
-  background: transparent;
+  border: 0.5px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg-card) 72%, transparent);
 }
 
 .thinking-block__markdown {
@@ -101,11 +117,12 @@
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--text-muted);
-  max-height: 260px;
+  max-height: 240px;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 6px 10px 6px 12px;
+  padding: 8px 12px;
   scrollbar-width: thin;
+  scrollbar-gutter: stable;
   scrollbar-color: color-mix(in srgb, var(--text-muted) 40%, transparent) transparent;
 }
 
@@ -127,6 +144,9 @@
 }
 
 .thinking-block__markdown .markdown-body {
+  --text-body-size: 12.5px;
+  --text-body-leading: 1.6;
+  --color-text-primary: var(--text-muted);
   gap: 6px;
   font-size: inherit;
   line-height: inherit;

@@ -35,13 +35,14 @@ export interface FileSearchResult {
 
 async function listGitFiles(workspaceRoot: string): Promise<string[] | null> {
   try {
-    const { stdout } = await execFileAsync('git', ['ls-files'], {
+    const { stdout } = await execFileAsync('git', ['ls-files', '-z'], {
       cwd: workspaceRoot,
       maxBuffer: 16 * 1024 * 1024,
       timeout: 5_000,
       windowsHide: true
     })
-    return stdout.split('\n').map(line => line.trim()).filter(line => line.length > 0)
+    // -z 以 NUL 分隔且不做八进制转义，中文与含空格路径都按原样返回
+    return stdout.split('\0').filter(line => line.length > 0)
   } catch {
     return null
   }

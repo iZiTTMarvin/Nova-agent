@@ -1,5 +1,5 @@
-import React, { useMemo, useState, useRef, useEffect, useCallback } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import React, { useId, useMemo, useState, useRef, useEffect, useCallback } from 'react'
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { UsageStats } from './UsageStats'
 
@@ -36,36 +36,39 @@ const ROWS: Array<{ key: BreakdownRow['key']; label: string }> = [
   { key: 'other', label: '其他' }
 ]
 
-/** 渲染进度圆环的小图标,圆环底色走主题变量,进度色随占用率走语义 token */
+/** 进度圆环。底环必须比所在卡片亮一档，否则深色下整圈消失，只剩线帽上的一个点。 */
 const ContextRingIcon: React.FC<{ color: string; ratio: number }> = ({ color, ratio }) => {
   const size = 16
-  const strokeWidth = 3
+  const strokeWidth = 2
   const radius = (size - strokeWidth) / 2
   const circumference = 2 * Math.PI * radius
-  const dashOffset = circumference * (1 - Math.min(1, Math.max(0, ratio)))
+  const clamped = Math.min(1, Math.max(0, ratio))
+  const dashOffset = circumference * (1 - clamped)
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true" focusable="false">
       <circle
+        className="context-indicator__track"
         cx={size / 2}
         cy={size / 2}
         r={radius}
         fill="none"
-        stroke="var(--border-warm)"
         strokeWidth={strokeWidth}
       />
-      <circle
-        cx={size / 2}
-        cy={size / 2}
-        r={radius}
-        fill="none"
-        stroke={color}
-        strokeWidth={strokeWidth}
-        strokeDasharray={circumference}
-        strokeDashoffset={dashOffset}
-        strokeLinecap="round"
-        transform={`rotate(-90 ${size / 2} ${size / 2})`}
-        style={{ transition: 'stroke-dashoffset 0.3s ease' }}
-      />
+      {clamped > 0 && (
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke={color}
+          strokeWidth={strokeWidth}
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+          strokeLinecap="round"
+          transform={`rotate(-90 ${size / 2} ${size / 2})`}
+          style={{ transition: 'stroke-dashoffset 0.3s ease' }}
+        />
+      )}
     </svg>
   )
 }
@@ -73,6 +76,7 @@ const ContextRingIcon: React.FC<{ color: string; ratio: number }> = ({ color, ra
 interface PopoverGeometry {
   placement: 'left' | 'right'
   maxWidth: number
+  minWidth: number
 }
 
 export const ContextIndicator: React.FC = () => {
@@ -87,17 +91,20 @@ export const ContextIndicator: React.FC = () => {
   const percent = total > 0 ? Math.round(ratio * 1000) / 10 : 0
   const getColor = () => {
     if (ratio >= 0.8) return 'var(--color-error)'
-    if (ratio >= 0.5) return 'var(--color-accent)'
-    return 'var(--color-success)'
+    if (ratio >= 0.5) return 'var(--color-warning)'
+    return 'var(--text-primary)'
   }
   const color = getColor()
 
   /** hover 触发(短延迟避免误触),离开容器再关 */
   const [isOpen, setIsOpen] = useState(false)
-  const [geometry, setGeometry] = useState<PopoverGeometry>({ placement: 'right', maxWidth: 320 })
+  const [geometry, setGeometry] = useState<PopoverGeometry>({ placement: 'right', maxWidth: 320, minWidth: 180 })
+  const reduceMotion = useReducedMotion() === true
   const openTimer = useRef<number | null>(null)
   const closeTimer = useRef<number | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const popoverId = useId()
 
   /** 根据 composer 中心与视口剩余空间,决定 popover 向左还是向右展开,避免遮挡回到底部按钮 */
   const computeGeometry = useCallback(() => {
@@ -113,20 +120,24 @@ export const ContextIndicator: React.FC = () => {
     const preferRight = iconCenterX >= composerCenterX
 
     const margin = 12
+    // 浮层与图标之间的水平间距，对应 .context-popover--left/right 的 8px margin
+    const gap = 8
     const minWidth = 180
     const maxPreferred = 320
-    const rightSpace = window.innerWidth - wrapRect.right - margin
-    const leftSpace = wrapRect.left - margin
+    const rightSpace = Math.max(0, window.innerWidth - wrapRect.right - gap - margin)
+    const leftSpace = Math.max(0, wrapRect.left - gap - margin)
     const rightFits = rightSpace >= minWidth
     const leftFits = leftSpace >= minWidth
 
     let placement: 'left' | 'right' = preferRight ? 'right' : 'left'
     if (placement === 'right' && !rightFits && leftFits) placement = 'left'
     if (placement === 'left' && !leftFits && rightFits) placement = 'right'
+    // 两侧都放不下最小宽度时取较宽一侧，宽度再钳到实际可用空间，保证不越出窗口
+    if (!rightFits && !leftFits) placement = rightSpace >= leftSpace ? 'right' : 'left'
 
     const space = placement === 'right' ? rightSpace : leftSpace
-    const maxWidth = Math.max(minWidth, Math.min(maxPreferred, space))
-    setGeometry({ placement, maxWidth })
+    const maxWidth = Math.min(maxPreferred, space)
+    setGeometry({ placement, maxWidth, minWidth: Math.min(minWidth, maxWidth) })
   }, [])
 
   const handleMouseEnter = useCallback(() => {
@@ -146,6 +157,10 @@ export const ContextIndicator: React.FC = () => {
     }
     if (closeTimer.current) window.clearTimeout(closeTimer.current)
     closeTimer.current = window.setTimeout(() => setIsOpen(false), 120)
+  }, [])
+
+  const closeFromKeyboard = useCallback(() => {
+    setIsOpen(false)
   }, [])
 
   useEffect(() => {
@@ -184,23 +199,47 @@ export const ContextIndicator: React.FC = () => {
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
-      <div
+      <button
+        ref={triggerRef}
+        type="button"
         className="context-indicator"
         style={{ color }}
         aria-label={`上下文容量 ${percent}%`}
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? popoverId : undefined}
+        title="查看上下文容量"
+        onClick={() => {
+          if (isOpen) closeFromKeyboard()
+          else {
+            computeGeometry()
+            setIsOpen(true)
+          }
+        }}
+        onKeyDown={event => {
+          if (event.key === 'Escape' && isOpen) {
+            event.preventDefault()
+            event.stopPropagation()
+            closeFromKeyboard()
+          }
+        }}
       >
         <ContextRingIcon color={color} ratio={ratio} />
-      </div>
+      </button>
 
       <AnimatePresence>
         {isOpen && (
           <motion.div
-            initial={{ opacity: 0, y: 6, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 6, scale: 0.96 }}
+            id={popoverId}
+            role="dialog"
+            aria-label="上下文容量详情"
+            tabIndex={-1}
+            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
+            animate={reduceMotion ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
             transition={{ duration: 0.14, ease: 'easeOut' }}
             className={`context-popover context-popover--${geometry.placement}`}
-            style={{ maxWidth: geometry.maxWidth }}
+            style={{ maxWidth: geometry.maxWidth, minWidth: geometry.minWidth }}
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
           >

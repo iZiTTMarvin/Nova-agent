@@ -19,10 +19,12 @@ import { TurnDispatcher } from '../../../../src/runtime/agent/turn/TurnDispatche
 import { recoverSessionTurnDrafts } from '../../../../src/runtime/sessions/turnDraftRecovery'
 import type { SkillManifest } from '../../../../src/runtime/skills/types'
 import { SkillRegistry } from '../../../../src/runtime/skills/SkillRegistry'
-import { buildConversationContext } from '../../../../src/runtime/sessions'
-import { restoreOrInjectHistory } from '../../../../src/runtime/sessions/contextSnapshot'
+import { buildConversationContext, projectAssistantWithReasoningReplay, selectActiveTurnDraft, SESSION_MESSAGE_PATCHES_FILE } from '../../../../src/runtime/sessions'
+import { restoreFromLedger, restoreOrInjectHistory } from '../../../../src/runtime/sessions/contextSnapshot'
+import { makeCompactionLedger } from '../../../../src/test-support/builders/compactionLedger'
 import { toSharedMessage } from '../../../../src/main/ipc/sessionMessageMapper'
 import { toRendererRunSnapshot } from '../../../../src/shared/run/rendererProjection'
+import type { RunSnapshot } from '../../../../src/shared/run/types'
 import { forwardEventToRenderer } from '../../../../src/main/agent/events/AgentEventForwarder'
 import type { MessageContext } from '../../../../src/main/agent/events/types'
 import {
@@ -32,6 +34,7 @@ import {
 } from '../../../../src/runtime/request-projection'
 import { createSpawnIdentity } from '../../../../src/runtime/subagents/identity'
 import { SubagentDeliveryCoordinator } from '../../../../src/runtime/subagents'
+import { isContentSummary, sanitizeToolInput } from '../../../../src/shared/tool-input-sanitizer'
 
 let sessionStore: SessionStore
 let coordinator: RunCoordinator
@@ -39,7 +42,7 @@ let coordinator: RunCoordinator
 vi.mock('electron', () => ({ app: { getPath: () => '' }, BrowserWindow: class {} }))
 vi.mock('../../../../src/main/services/SessionStoreHost', () => ({ getSessionStore: () => sessionStore }))
 vi.mock('../../../../src/main/services/RunCoordinatorHost', () => ({ getRunCoordinator: () => coordinator }))
-import { accumulateStreamEvent, activeStreams, markActiveStreamsCancelled, persistRuntimeInputFact } from '../../../../src/main/agent/events/AgentEventAccumulator'
+import { accumulateStreamEvent, activeStreams, markActiveStreamsCancelled, persistRuntimeInputFact, persistToolDeliveryFact } from '../../../../src/main/agent/events/AgentEventAccumulator'
 
 const roots: string[] = []
 afterEach(() => {
@@ -77,6 +80,245 @@ function setup() {
 }
 
 describe('消息事实提交往返', () => {
+  it.each(['draft', 'ledger', 'archived', 'quarantined'] as const)('重启恢复草稿和压缩账本的交接边界（%s）', async exitPoint => {
+    for (const cycle of [1, 2]) {
+      const { root, session, run, runStore, feed, ctx } = setup()
+      const { id } = session
+      sessionStore.appendMessageFast(id, { id: 'u0', role: 'user', content: '必须保留旧指令', timestamp: 1 })
+      sessionStore.appendMessageFast(id, { id: 'a0', role: 'assistant', content: '旧步骤', timestamp: 2 })
+      sessionStore.appendMessageFast(id, { id: 'u1', role: 'user', content: `周期 ${cycle} 的当前指令`, timestamp: 3 })
+      const messageId = 'draft-recovery'
+      feed({ type: 'message_start', messageId })
+      feed({ type: 'user_delivery', messageId, facts: { userMessageId: 'u1', modeInstruction: '', sessionPrefix: null } })
+      for (const [step, result] of ['result-first', 'result-second'].entries()) {
+        const toolCallId = `call-${step}`
+        feed({ type: 'assistant_step', messageId, step, content: '', toolCalls: [{ id: toolCallId, name: 'read', arguments: {} }] })
+        feed({ type: 'tool_result', messageId, toolCallId, toolName: 'read', result })
+        if (step === 0) persistRuntimeInputFact({ messageId, input: {
+          type: 'runtime_input', version: 2, inputKind: 'user_steering', submissionId: 'keep-b', actor: 'user',
+          content: 'keep B', order: 0, afterStep: 0
+        } }, ctx)
+      }
+      const active = selectActiveTurnDraft(coordinator.getSnapshot(run.runId), id, { runId: run.runId, executionGeneration: 1 })
+      if (!active) throw new Error('active turn draft missing')
+      if (exitPoint !== 'draft') {
+        const tailFrom = { messageId, step: exitPoint === 'quarantined' ? 1 : 0 }
+        const ledger = { ...makeCompactionLedger({ shadows: { from: { messageId: 'u0', step: 0 },
+          to: exitPoint === 'quarantined' ? { messageId, step: 0, runtimeInputId: 'keep-b' } : { messageId: 'u1', step: 0 } }, tailFrom }), revision: 1 }
+        const session = sessionStore.load(id)!
+        const wire = [...buildConversationContext(session, session.mode), ...projectAssistantWithReasoningReplay({
+          id: messageId, parentId: 'u1', role: 'assistant', content: '', blocks: active.draft.blocks, timestamp: 4
+        }, 'none')]
+        expect(sessionStore.commitCompaction(id, ledger, 0, wire, {}, active)).toBe(true)
+      }
+      if (exitPoint === 'archived') feed({ type: 'message_end', messageId })
+      coordinator.commitTerminal({ runId: run.runId, status: 'interrupted', reason: 'process_exit' })
+      if (exitPoint === 'quarantined') {
+        const snapshot = runStore.loadSnapshot(run.runId)!
+        const path = join(root, 'runs', run.runId, 'snapshot.json')
+        writeFileSync(path, JSON.stringify({ ...snapshot, turnDraft: { ...snapshot.turnDraft, messageId: 'wrong-turn' } }))
+      }
+      activeStreams.clear()
+      sessionStore = new SessionStore(root)
+      coordinator = new RunCoordinator({ store: new RunStore({ runsRoot: join(root, 'runs') }) })
+      recoverSessionTurnDrafts(id, sessionStore, coordinator)
+      recoverSessionTurnDrafts(id, sessionStore, coordinator)
+      const restoredSession = sessionStore.load(id)!
+      const snapshot = sessionStore.loadContextSnapshot(id)
+      if (exitPoint === 'quarantined') {
+        expect(snapshot && restoreFromLedger(restoredSession, snapshot, 'system').kind).toBe('invalid')
+        expect(JSON.parse(readFileSync(join(root, 'runs', run.runId, 'quarantined-draft.json'), 'utf8'))).toMatchObject({
+          reason: 'draft_identity_mismatch'
+        })
+      }
+
+      const client = new MockModelClient().addResponse({ events: [{ type: 'text_delta', delta: '已恢复' }, { type: 'message_end', finishReason: 'stop' }] })
+      const loop = new AgentLoop(client, new EventBus(), { permissionManager: new PermissionManager() })
+      try {
+        restoreOrInjectHistory(loop, restoredSession, snapshot, { sessionStore })
+        expect((await loop.sendMessage('重启后继续', agentRoute())).status).toBe('completed')
+        const request = client.getCalls()[0].messages
+        if (exitPoint === 'quarantined') {
+          expect(request.filter(message => message.origin).map(message => message.origin?.messageId)).toEqual(['u0', 'a0', 'u1'])
+          expect(sessionStore.loadContextSnapshot(id)).toBeNull()
+        } else {
+          expect(request.filter(message => message.origin?.runtimeInputId === 'keep-b')).toHaveLength(1)
+          expect(request.filter(message => message.role === 'tool').map(message => message.content)).toEqual(['result-first', 'result-second'])
+          const calls = request.flatMap(message => message.toolCalls?.map(call => call.id) ?? [])
+          expect(request.filter(message => message.role === 'tool').map(message => message.toolCallId)).toEqual(calls)
+        }
+      } finally {
+        loop.dispose()
+      }
+    }
+  })
+
+  it('同一调用 ID 在不同步骤的投递事实各自保存，重复提交与空闲合并保持正文', () => {
+    const { root, session, run, feed } = setup()
+    const messageId = 'a'
+    const toolCallId = 'shared-call'
+    const firstResult = '原始正文一'
+    const secondResult = '原始正文二'
+    sessionStore.appendMessageFast(session.id, { id: 'u', role: 'user', content: '检查', timestamp: 1 })
+    feed({ type: 'message_start', messageId })
+    for (const [step, result] of [firstResult, secondResult].entries()) {
+      feed({ type: 'assistant_step', messageId, step, content: '', toolCalls: [{ id: toolCallId, name: 'read', arguments: {} }] })
+      feed({ type: 'tool_result', messageId, toolCallId, toolName: 'read', result })
+    }
+    const makeTarget = (step: number, body: string) => ({ messageId, step, toolCallId,
+      delivery: { version: 1 as const, kind: 'archive' as const, bodySha256: hash(body), placeholder: `pointer-${step}` } })
+    const first = makeTarget(0, firstResult)
+    const second = makeTarget(1, secondResult)
+    expect(persistToolDeliveryFact(session.id, { runId: run.runId, executionGeneration: 1 }, second)).toBe(true)
+    const draftTools = coordinator.getSnapshot(run.runId)?.turnDraft?.blocks.filter(block => block.type === 'tool')
+    expect(draftTools?.map(block => [block.result, block.delivery])).toEqual([
+      [firstResult, undefined], [secondResult, second.delivery]
+    ])
+    feed({ type: 'message_end', messageId })
+    const dir = join(root, 'sessions', session.id)
+    const file = join(dir, 'messages.jsonl')
+    const original = readFileSync(file)
+    expect(sessionStore.appendToolDelivery(session.id, makeTarget(0, secondResult))).toBe(false)
+    expect(sessionStore.appendToolDelivery(session.id, makeTarget(2, firstResult))).toBe(false)
+    expect(sessionStore.appendToolDelivery(session.id, first)).toBe(true)
+    expect(sessionStore.appendToolDelivery(session.id, first)).toBe(true)
+    expect(readFileSync(file)).toEqual(original)
+    const patches = readFileSync(join(dir, SESSION_MESSAGE_PATCHES_FILE), 'utf8').trim().split('\n')
+    expect(patches.map(line => JSON.parse(line))).toEqual([{ type: 'tool_delivery_patch', ...first }])
+    const reopened = new SessionStore(root)
+    const project = () => buildConversationContext(reopened.load(session.id)!, 'default')
+      .filter(message => message.role === 'tool').map(message => [message.origin?.step, message.content, message.toolDelivery])
+    const expected = [[0, firstResult, first.delivery], [1, secondResult, second.delivery]]
+    expect(project()).toEqual(expected)
+    expect(reopened.compactMessagePatches(session.id)).toBe(true)
+    expect(project()).toEqual(expected)
+  })
+
+  it('带图任务续跑保留投递文本与原图引用，不把调整后的任务写回用户原文', async () => {
+    const { session, bus, ctx } = setup()
+    const savedUrl = 'nova-image://fixture/image.png'
+    const modelUrl = 'data:image/png;base64,AQID'
+    sessionStore.appendMessageFast(session.id, { id: 'u', role: 'user', content: '修改这张图', timestamp: 1,
+      blocks: [{ type: 'text', content: '修改这张图' }, { type: 'image', dataUrl: savedUrl, fileName: 'image.png', mimeType: 'image/png' }] })
+    bus.on(event => accumulateStreamEvent(session.id, event, ctx))
+    const client = new MockModelClient().addResponse({ events: [{ type: 'text_delta', delta: '已修改' }, { type: 'message_end', finishReason: 'stop' }] })
+    const loop = new AgentLoop(client, bus, { permissionManager: new PermissionManager(), permissionMode: 'full_access' })
+    const deliveredText = '修改这张图\n写入范围：assets/。'
+    try {
+      const result = await loop.sendMessage([
+        { type: 'text', text: deliveredText }, { type: 'image_url', image_url: { url: modelUrl } }
+      ], agentRoute(), { userMessageId: 'u', recordDeliveredInput: true })
+      expect(result.status).toBe('completed')
+      const saved = sessionStore.load(session.id)!
+      const firstInput = client.getCalls()[0].messages.find(message => message.origin?.messageId === 'u')
+      const restored = buildConversationContext(saved, 'default', { resolveImageUrl: url => url === savedUrl ? modelUrl : url })
+      expect(restored.find(message => message.origin?.messageId === 'u')).toEqual(firstInput)
+      expect(saved.messages[0].blocks).toEqual([
+        { type: 'text', content: '修改这张图' }, { type: 'image', dataUrl: savedUrl, fileName: 'image.png', mimeType: 'image/png' }
+      ])
+    } finally {
+      loop.dispose()
+    }
+  })
+
+  it('下一次主请求前已提交完整工具组，草稿和正式历史投影逐条一致', async () => {
+    const { session, run, runStore, bus, ctx } = setup()
+    sessionStore.appendMessageFast(session.id, { id: 'u', role: 'user', content: '查看两个文件', timestamp: 1 })
+    bus.on(event => accumulateStreamEvent(session.id, event, ctx))
+    const registry = new ToolRegistry()
+    registry.register({ name: 'read', description: 'read', parameters: { type: 'object' },
+      execute: async args => ({ success: true, output: `result ${args.path}` }) })
+    const projection = { reasoningReplay: 'all-history' as const, currentProviderId: 'minimax' }
+    let requests = 0
+    const observed: { draft?: RunSnapshot['turnDraft'] } = {}
+    const client = new OpenAICompatibleModelClient({
+      baseUrl: 'https://offline.test/v1', apiKey: 'fixture', modelId: 'MiniMax-M3'
+    }, { fetchImpl: async () => {
+      requests += 1
+      if (requests === 2) observed.draft = runStore.loadSnapshot(run.runId)?.turnDraft
+      const delta = requests === 1 ? {
+        content: '<think>先读取这两个文件</think>开始检查',
+        tool_calls: ['a.txt', 'b.txt'].map((file, index) => ({ index, id: `call-${index}`, type: 'function',
+          function: { name: 'read', arguments: JSON.stringify({ path: file }) } }))
+      } : { content: '检查完成' }
+      const finishReason = requests === 1 ? 'tool_calls' : 'stop'
+      return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: finishReason }] })}\n\ndata: [DONE]\n\n`, {
+        headers: { 'Content-Type': 'text/event-stream' }
+      })
+    } })
+    const loop = new AgentLoop(client, bus, { permissionManager: new PermissionManager(), permissionMode: 'full_access' })
+    loop.setToolRegistry(registry)
+    loop.setSessionContext(sessionStore, session.id, projection)
+    try {
+      expect((await loop.sendMessage('查看两个文件', agentRoute(), { userMessageId: 'u' })).status).toBe('completed')
+      expect(requests).toBe(2)
+      const { draft } = observed
+      if (!draft) throw new Error('下一次主请求前无已提交草稿')
+      expect(draft.blocks.filter(block => block.type === 'tool')).toMatchObject([
+        { status: 'success', result: 'result a.txt', responseStep: 0 },
+        { status: 'success', result: 'result b.txt', responseStep: 0 }
+      ])
+      const archived = buildConversationContext(sessionStore.load(session.id)!, 'default', projection)
+        .filter(message => message.origin?.messageId === draft.messageId && message.origin.step === 0)
+      const projectedDraft = projectAssistantWithReasoningReplay({ id: draft.messageId,
+        parentId: 'u', role: 'assistant', content: '', timestamp: 1, blocks: draft.blocks
+      }, projection.reasoningReplay, projection.currentProviderId)
+      expect(projectedDraft).toHaveLength(3)
+      expect(archived).toEqual(projectedDraft)
+    } finally {
+      loop.dispose()
+    }
+  })
+
+  it('可视化在结果提交前取消时，恢复草稿仍保留修复所需输入', () => {
+    const { feed, session, ctx } = setup()
+    const draft = '## 尚未发布\n\n等待生成完成。'
+    feed({ type: 'message_start', messageId: 'a' })
+    feed({ type: 'tool_call', messageId: 'a', toolCallId: 'viz', toolName: 'present_visualization', args: { title: '图', draft } })
+    markActiveStreamsCancelled(ctx.runId)
+    feed({ type: 'message_end', messageId: 'a', interrupted: true })
+    const blocks = sessionStore.load(session.id)!.messages.flatMap(message => message.blocks ?? [])
+    expect(blocks.find(block => block.type === 'tool')).toMatchObject({ arguments: { draft } })
+  })
+  it('历史 present_visualization 持久化记录与摘要经上下文投影往返保持兼容', () => {
+    const { session } = setup()
+    const draft = `## 调用方向\n\n${'有效讲解内容。'.repeat(70)}`
+    const invalid = '## 错误\n\n```\n'
+    const summarizedArgs = sanitizeToolInput('present_visualization', { title: '调用方向', draft }, 'success')
+    expect(isContentSummary(summarizedArgs.draft)).toBe(true)
+
+    sessionStore.appendMessageFast(session.id, {
+      id: 'user-1',
+      role: 'user',
+      content: '展示调用方向',
+      timestamp: 1
+    })
+    sessionStore.appendMessageFast(session.id, {
+      id: 'assistant-1',
+      parentId: 'user-1',
+      role: 'assistant',
+      content: '已展示',
+      timestamp: 2,
+      toolCalls: [
+        { id: 'invalid', name: 'present_visualization', arguments: JSON.stringify({ title: '调用方向', draft: invalid }) },
+        { id: 'published', name: 'present_visualization', arguments: JSON.stringify(summarizedArgs) }
+      ],
+      toolResults: [
+        { toolCallId: 'invalid', content: '语法错误', isError: true },
+        { toolCallId: 'published', content: JSON.stringify({ title: '调用方向', status: 'ok' }), isError: false }
+      ]
+    })
+
+    const loaded = sessionStore.load(session.id)!
+    const restored = buildConversationContext(loaded, 'default')
+      .filter(message => message.toolCalls)
+      .flatMap(message => message.toolCalls!)
+    expect(restored).toHaveLength(2)
+    expect(JSON.parse(restored[0].arguments).draft).toBe(invalid)
+    const historyDraft = JSON.parse(restored[1].arguments).draft
+    expect(typeof historyDraft).toBe('string')
+    expect(JSON.parse(historyDraft)).toEqual(summarizedArgs.draft)
+  })
   it('真实存储中的后台终态在首次请求前提交为 runtime_input 再交给受控模型', async () => {
     const { root, session, run, bus, ctx } = setup()
     sessionStore.appendMessageFast(session.id, {
@@ -345,6 +587,33 @@ describe('消息事实提交往返', () => {
       uiChars: ui.blocks?.filter(b => b.type === 'tool').map(b => b.result!.length) }))
   })
 
+  it('任务文本不同于落盘原文时，重建出的用户输入与首发逐字一致', async () => {
+    const { session, bus, ctx } = setup()
+    sessionStore.appendMessageFast(session.id, { id: 'u-learn', role: 'user', content: '给点提示', timestamp: 1 })
+    bus.on(event => accumulateStreamEvent(session.id, event, ctx))
+    const client = new MockModelClient().addResponse({ events: [
+      { type: 'message_start' },
+      { type: 'text_delta', delta: '先想想数据从哪来' },
+      { type: 'message_end', finishReason: 'stop' }
+    ] })
+    const loop = new AgentLoop(client, bus, { permissionManager: new PermissionManager(), permissionMode: 'full_access' })
+    loop.setSessionId(session.id)
+    loop.setModeInstructionProvider(() => '学习模式指令')
+    const modelInput = '[学习提示] 读 learning_context 里的当前问题'
+    const outcome = await loop.sendMessage(modelInput, agentRoute(), { userMessageId: 'u-learn', recordDeliveredInput: true })
+    expect(outcome.status).toBe('completed')
+    loop.dispose()
+
+    const loaded = sessionStore.load(session.id)!
+    // 显示与标题只看落盘原文；指令只在投递事实里
+    expect(loaded.messages[0].content).toBe('给点提示')
+    expect(loaded.messages[1].userDelivery?.deliveredInput).toBe(modelInput)
+    const sent = client.getCalls()[0]!.messages.find(m => m.origin?.messageId === 'u-learn')?.content
+    const rebuilt = buildConversationContext(loaded, 'default').find(m => m.role === 'user')?.content
+    expect(sent).toContain(modelInput)
+    expect(rebuilt).toBe(sent)
+  })
+
   it.each(['message_end', 'error'] as const)('过期 generation 的 %s 不提交或清除草稿', type => {
     const { feed, run, session, runStore } = setup()
     feed({ type: 'message_start', messageId: 'a' })
@@ -468,7 +737,7 @@ describe('消息事实提交往返', () => {
     }
 
     expect(persistRuntimeInputFact({ messageId: 'a', input }, ctx))
-      .toMatchObject({ status: 'committed', notificationId: input.notificationId })
+      .toMatchObject({ status: 'committed', inputId: input.notificationId })
     activeStreams.get('a')!.blocks = activeStreams.get('a')!.blocks.filter(
       block => block.type !== 'runtime_input'
     )
@@ -781,5 +1050,168 @@ describe('task_wait 消费事实持久化', () => {
     const block = draft.blocks.find(b => b.type === 'tool' && b.toolCallId === 'r1')!
     expect(block.status).toBe('success')
     expect(block.subagentNotificationIds).toBeUndefined()
+  })
+
+  it('原地续跑尚未产出实质内容就被取消时，不往会话追加空壳中断消息', () => {
+    const { session, run, runStore, ctx } = setup()
+    sessionStore.appendMessageFast(session.id, { id: 'u1', role: 'user', content: '了解项目', timestamp: 1 })
+    sessionStore.appendMessageFast(session.id, { id: 'a-stopped', role: 'assistant', content: '', interrupted: true, timestamp: 2 })
+    const resumeCtx: MessageContext = { ...ctx, continuationParentId: 'a-stopped' }
+
+    accumulateStreamEvent(session.id, { type: 'message_start', messageId: 'a-resume' }, resumeCtx)
+    persistRuntimeInputFact({
+      messageId: 'a-resume',
+      input: {
+        type: 'runtime_input',
+        version: 2,
+        inputKind: 'turn_aborted',
+        entryId: 'turn_aborted:prev',
+        content: '<turn_aborted>用户停止</turn_aborted>',
+        afterStep: -1,
+        order: 0
+      }
+    }, resumeCtx)
+    markActiveStreamsCancelled(run.runId)
+    accumulateStreamEvent(session.id, { type: 'message_end', messageId: 'a-resume', interrupted: true }, resumeCtx)
+
+    expect(sessionStore.loadActivePath(session.id)!.messages.map(m => m.id)).toEqual(['u1', 'a-stopped'])
+    expect(runStore.loadSnapshot(run.runId)!.turnDraft).toBeNull()
+  })
+
+  it('用户直连补充通知不占用子 run 终态投递绑定，跨父回合仍正常交付子代理完成通知', async () => {
+    const { root, session, run, feed, ctx } = setup()
+    sessionStore.appendMessageFast(session.id, {
+      id: 'parent-user-1', role: 'user', content: '先派发子任务', timestamp: 1
+    })
+    const childSessionId = deriveChildSessionId('task_tool:user-steer-coexist')
+    sessionStore.createChildIfAbsent({
+      childSessionId,
+      workspaceRoot: root,
+      mode: 'default',
+      permissionMode: 'request_approval',
+      task: 'inspect backend',
+      subagent: {
+        lineage: {
+          parentSessionId: session.id,
+          parentRunId: run.runId,
+          rootRunId: run.runId,
+          depth: 1,
+          spawnKey: 'task_tool:user-steer-coexist',
+          spawnRunId: 'child-steer-run',
+          origin: {
+            kind: 'task_tool',
+            parentMessageId: 'parent-msg-1',
+            parentToolCallId: 'call-steer-coexist'
+          }
+        },
+        profile: {
+          profileId: 'explore',
+          name: 'explore',
+          description: 'read only',
+          systemPrompt: 'inspect',
+          toolNames: ['read'],
+          permissionCeiling: 'read_only',
+          maxToolRounds: 20,
+          configHash: 'a'.repeat(64)
+        },
+        presentation: {
+          nickname: '柠檬',
+          title: '梳理后端'
+        }
+      }
+    })
+    coordinator.startRun({
+      kind: 'agent',
+      runId: 'child-steer-run',
+      workspaceId: root,
+      sessionId: childSessionId,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: session.id,
+        parentRunId: run.runId,
+        parentMessageId: 'parent-msg-1',
+        execution: 'background_read_only',
+        topParentSessionId: session.id,
+        originUserMessageId: 'parent-user-1'
+      }
+    })
+    coordinator.markRunning('child-steer-run', 'child-msg-1')
+
+    const delivery = new SubagentDeliveryCoordinator({
+      runCoordinator: coordinator,
+      sessionStore,
+      isRunExecutionActive: () => false
+    })
+    delivery.noteUserSteerAccepted({
+      parentSessionId: session.id,
+      childSessionId,
+      childRunId: 'child-steer-run',
+      submissionId: 'sub-1',
+      content: '重点看迁移边界'
+    })
+
+    // 父回合 1 在安全边界吸收 user_steer 通知
+    coordinator.markRunning(run.runId, 'parent-msg-1')
+    feed({ type: 'message_start', messageId: 'parent-msg-1' })
+    const receiver1 = delivery.createActiveTurnReceiver({
+      sessionId: session.id,
+      runId: () => run.runId,
+      persistence: {
+        persist: (messageId, input) => persistRuntimeInputFact({ messageId, input }, ctx)
+      }
+    })
+    const turn1Messages = await receiver1.receive({ messageId: 'parent-msg-1', afterStep: -1 })
+    expect(turn1Messages).toHaveLength(1)
+    expect(turn1Messages[0]?.content).toContain('[用户直接补充]')
+    expect(coordinator.getSnapshot('child-steer-run')?.deliveryBinding?.boundRunId).toBeUndefined()
+    feed({ type: 'text_delta', messageId: 'parent-msg-1', delta: '收到补充' })
+    feed({ type: 'message_end', messageId: 'parent-msg-1', interrupted: false })
+    coordinator.commitTerminal({ runId: run.runId, status: 'completed' })
+
+    // 子代理稍后完成，父回合 2（不同 runId）仍能正常收到终态完成通知且不被绑定冲突阻断
+    sessionStore.appendMessageFast(childSessionId, {
+      id: 'child-msg-1',
+      role: 'assistant',
+      content: '迁移边界核对完毕',
+      timestamp: 5
+    })
+    coordinator.commitTerminal({
+      runId: 'child-steer-run',
+      status: 'completed',
+      terminalTransitionId: 'term-1'
+    })
+    delivery.noteTerminal(coordinator.getSnapshot('child-steer-run')!)
+
+    const run2 = coordinator.startRun({ kind: 'agent', sessionId: session.id, workspaceId: root })
+    coordinator.bindExecutionGeneration(run2.runId, 2)
+    coordinator.markRunning(run2.runId, 'parent-msg-2')
+    const ctx2: MessageContext = { ...ctx, runId: run2.runId, executionGeneration: 2 }
+    accumulateStreamEvent(session.id, { type: 'message_start', messageId: 'parent-msg-2' }, ctx2)
+    const receiver2 = delivery.createActiveTurnReceiver({
+      sessionId: session.id,
+      runId: () => run2.runId,
+      persistence: {
+        persist: (messageId, input) => persistRuntimeInputFact({ messageId, input }, ctx2)
+      }
+    })
+    const turn2Messages = await receiver2.receive({ messageId: 'parent-msg-2', afterStep: -1 })
+    expect(turn2Messages).toHaveLength(1)
+    expect(turn2Messages[0]?.content).toContain('[后台子任务通知]')
+    expect(turn2Messages[0]?.content).toContain('nickname: 柠檬')
+    expect(coordinator.getSnapshot('child-steer-run')?.deliveryBinding?.boundRunId).toBe(run2.runId)
+    accumulateStreamEvent(session.id, { type: 'text_delta', messageId: 'parent-msg-2', delta: '已汇总' }, ctx2)
+    accumulateStreamEvent(session.id, { type: 'message_end', messageId: 'parent-msg-2', interrupted: false }, ctx2)
+
+    expect(sessionStore.findRuntimeInputFact(session.id, 'steer_ntf_child-steer-run_sub-1')?.input).toMatchObject({
+      subject: 'user_steer',
+      childSessionId,
+      nickname: '柠檬',
+      userMessage: '重点看迁移边界'
+    })
+    expect(sessionStore.findRuntimeInputFact(session.id, 'ntf_child-steer-run_term-1')?.input).toMatchObject({
+      inputKind: 'subagent_notification',
+      sourceRunId: 'child-steer-run'
+    })
   })
 })

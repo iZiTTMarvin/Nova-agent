@@ -108,6 +108,29 @@
 .diff-file__header:hover {
   background-color: var(--bg-sand);
 }
+
+/* 折叠按钮去掉原生外观，撑满操作区左侧，视觉与整行一致 */
+.diff-file__toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.diff-file__toggle:focus-visible,
+.diff-file__text-btn:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
 /* 无 Inspector 入口的静态表头（会话级聚合视图）：去掉交互暗示 */
 .diff-file__header--static {
   cursor: default;
@@ -127,7 +150,7 @@
 }
 
 .diff-file__status-badge {
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   font-weight: 600;
   padding: 2px 6px;
   border-radius: 4px;
@@ -135,13 +158,13 @@
 }
 
 .diff-file--added .diff-file__status-badge {
-  background-color: rgba(120, 140, 93, 0.12);
+  background-color: var(--surface-success);
   color: var(--color-success);
 }
 
 .diff-file--modified .diff-file__status-badge {
-  background-color: rgba(201, 100, 66, 0.1);
-  color: var(--color-brand);
+  background-color: var(--surface-brand);
+  color: var(--accent-primary);
 }
 
 .diff-file--deleted .diff-file__status-badge {
@@ -160,10 +183,6 @@
 
 .diff-file--rejected {
   opacity: 0.6;
-}
-
-.diff-file--accepted {
-  border-left: 3px solid var(--color-success);
 }
 
 /* loading 占位文件项：禁用交互、淡化前景 */
@@ -186,7 +205,7 @@
 }
 
 .diff-file__review-badge {
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   font-weight: 600;
   padding: 2px 6px;
   border-radius: 4px;
@@ -194,7 +213,7 @@
 }
 
 .diff-file__review-badge--accepted {
-  background-color: rgba(120, 140, 93, 0.12);
+  background-color: var(--surface-success);
   color: var(--color-success);
 }
 
@@ -337,12 +356,12 @@
 }
 
 .diff-dir-group__name {
-  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   font-weight: 500;
 }
 
 .diff-dir-group__count {
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   padding: 1px 6px;
   background-color: var(--border-cream);
@@ -359,7 +378,7 @@
 /* ── 被跳过快照的文件提示 ── */
 .diff-viewer__skipped {
   padding: 10px 14px;
-  background-color: rgba(183, 110, 28, 0.06);
+  background-color: color-mix(in srgb, var(--color-warning) 6%, transparent);
   border-bottom: 1px solid var(--border-cream);
 }
 
@@ -389,7 +408,7 @@
 
 .diff-viewer__skipped-count {
   margin-left: auto;
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--text-muted);
   padding: 1px 6px;
@@ -427,7 +446,7 @@
 
 .diff-viewer__skipped-reason {
   flex-shrink: 0;
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   padding: 1px 5px;
   border: 1px solid var(--border-cream);
@@ -436,11 +455,14 @@
 }
 
 /* Tier 1：工作区未重放分支改动，diff 仅历史展示 */
-.diff-viewer--tier1-stale {
-  opacity: 0.72;
-  border-style: dashed;
-}
+@media (prefers-reduced-motion: reduce) {
+  .diff-file__loading-spinner,
+  .diff-file__body {
+    animation: none;
+  }
 
-.diff-viewer--tier1-stale .diff-viewer__title {
-  color: var(--text-muted);
+  .diff-file__header,
+  .diff-file__text-btn {
+    transition: none;
+  }
 }

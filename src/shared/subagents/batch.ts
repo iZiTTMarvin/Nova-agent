@@ -1,4 +1,5 @@
-import type { ReasoningEffort } from '../config'
+import { isSubagentWriteScope } from '../run/types'
+import { isReasoningEffort, type ReasoningEffort } from '../config'
 import type { SubagentExecutionFailure, SubagentExecutionResult, SubagentExecutionStatus } from './types'
 
 export const BATCH_MAX_ITEMS = 4
@@ -17,6 +18,8 @@ export interface BatchSubagentItem {
   readonly itemId: string
   readonly profileId: string
   readonly task: string
+  readonly description?: string
+  readonly writeScope?: readonly string[]
   readonly model?: BatchSubagentModelOverride
   readonly reasoningEffort?: ReasoningEffort
 }
@@ -29,10 +32,17 @@ export interface BatchSubagentItemResult {
   readonly itemId: string
   readonly childSessionId?: string
   readonly childRunId?: string
+  readonly nickname?: string
+  readonly title?: string
   readonly status: SubagentExecutionStatus | 'rejected' | 'unsettled'
   readonly summary?: string
   readonly failure?: SubagentExecutionFailure
   readonly incompleteReason?: SubagentExecutionResult['incompleteReason']
+}
+
+/** 批次子项派生 toolCallId 的共享前缀；运行时派生与渲染层归属共用此单一来源。 */
+export function batchItemToolCallIdPrefix(parentToolCallId: string): string {
+  return `${parentToolCallId}:batch:`
 }
 
 export interface BatchSubagentOutput {
@@ -65,18 +75,14 @@ export function formatBatchSubagentOutput(
   results: readonly BatchSubagentItemResult[]
 ): BatchSubagentOutputResult {
   const output = JSON.stringify({ results }, null, 2)
-  const hasFailure = results.some(e => e.status !== 'completed')
+  const failures = results.filter(e => e.status !== 'completed' && e.status !== 'accepted')
+  const hasFailure = failures.length > 0
   const error = hasFailure
-    ? `批次部分失败：${results.filter(e => e.status !== 'completed').map(e => `${e.itemId}:${e.status}`).join(', ')}`
+    ? `批次部分失败：${failures.map(e => `${e.itemId}:${e.status}`).join(', ')}`
     : undefined
   return { output, hasFailure, error }
 }
 
-const REASONING_EFFORT_VALUES = ['auto', 'low', 'medium', 'high', 'max'] as const
-
-function isReasoningEffort(value: unknown): value is ReasoningEffort {
-  return typeof value === 'string' && (REASONING_EFFORT_VALUES as readonly string[]).includes(value)
-}
 
 export function decodeBatchInput(input: unknown): BatchSubagentInput {
   if (!isObject(input)) {
@@ -131,6 +137,23 @@ export function decodeBatchInput(input: unknown): BatchSubagentInput {
       issues.push({ field: `${prefix}.task`, message: `${prefix}.task 长度不能超过 ${BATCH_TASK_MAX_LENGTH}` })
     }
 
+    let description: string | undefined
+    if (raw.description !== undefined) {
+      if (typeof raw.description !== 'string') {
+        issues.push({ field: `${prefix}.description`, message: `${prefix}.description 必须是字符串` })
+      } else {
+        const trimmed = raw.description.trim()
+        if (trimmed.length > 0) {
+          description = trimmed
+        }
+      }
+    }
+
+    const writeScope = raw.write_scope
+    if (writeScope !== undefined && !isSubagentWriteScope(writeScope)) {
+      issues.push({ field: `${prefix}.write_scope`, message: `${prefix}.write_scope 必须是非空路径数组` })
+    }
+
     let model: BatchSubagentModelOverride | undefined
     if (raw.model !== undefined) {
       if (!isObject(raw.model)) {
@@ -149,7 +172,7 @@ export function decodeBatchInput(input: unknown): BatchSubagentInput {
     let reasoningEffort: ReasoningEffort | undefined
     if (raw.reasoningEffort !== undefined) {
       if (!isReasoningEffort(raw.reasoningEffort)) {
-        issues.push({ field: `${prefix}.reasoningEffort`, message: `${prefix}.reasoningEffort 必须是 auto/low/medium/high/max 之一` })
+        issues.push({ field: `${prefix}.reasoningEffort`, message: `${prefix}.reasoningEffort 不是有效的思考控制选项` })
       } else {
         reasoningEffort = raw.reasoningEffort
       }
@@ -160,6 +183,8 @@ export function decodeBatchInput(input: unknown): BatchSubagentInput {
         itemId,
         profileId,
         task,
+        ...(description !== undefined ? { description } : {}),
+        ...(isSubagentWriteScope(writeScope) ? { writeScope } : {}),
         ...(model ? { model } : {}),
         ...(reasoningEffort !== undefined ? { reasoningEffort } : {})
       })

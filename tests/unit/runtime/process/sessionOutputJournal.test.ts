@@ -195,4 +195,40 @@ describe('SessionOutputJournal', () => {
     j2.dispose()
     expect(j2.hasUnread()).toBe(false)
   })
+
+  it('peekWindow 返回整个尾窗且不推进游标、不清未读、不释放', () => {
+    const journal = new SessionOutputJournal()
+    journal.append('alpha\nbeta\n')
+    const first = journal.peekWindow()
+    expect(first).toEqual({ text: 'alpha\nbeta\n', endOffset: 11, droppedEarly: false, released: false })
+    expect(journal.peekWindow()).toEqual(first)
+    expect(journal.hasUnread()).toBe(true)
+    // peek 之后正常读取仍拿到全部未读
+    expect(journal.readUnread().text).toBe('alpha\nbeta\n')
+    // 部分读取后 peek 仍返回整个窗口，而非仅未读部分
+    journal.append('gamma\n')
+    const partial = journal.readUnread()
+    expect(partial.text).toBe('gamma\n')
+    expect(journal.peekWindow().text).toBe('alpha\nbeta\ngamma\n')
+  })
+
+  it('peekWindow 透传 droppedEarly；读尽或释放后 released 为真', () => {
+    const journal = new SessionOutputJournal()
+    for (let i = 0; i < RETENTION_MAX_LINES + 10; i++) journal.append(`row-${i}\n`)
+    expect(journal.peekWindow().droppedEarly).toBe(true)
+    journal.settle()
+    for (;;) {
+      const page = journal.readUnread()
+      if (!page.hasMore) break
+    }
+    const released = journal.peekWindow()
+    expect(released.released).toBe(true)
+    expect(released.text).toBe('')
+
+    const j2 = new SessionOutputJournal()
+    j2.append('kept\n')
+    expect(j2.peekWindow().released).toBe(false)
+    j2.releaseOutput()
+    expect(j2.peekWindow()).toMatchObject({ released: true, text: '' })
+  })
 })

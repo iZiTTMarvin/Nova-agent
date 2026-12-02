@@ -1,5 +1,6 @@
 import React, { useMemo, useEffect, useState } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { formatRetryReason } from '../../../shared/session/terminalErrorBlocks'
 import { useChatStore } from '../../stores/useChatStore'
 import './RecoveryBanner.css'
 
@@ -13,7 +14,6 @@ interface ModelSwitchInfo {
   messageId: string
   modelId: string
   fallbackIndex: number
-  reason: string
 }
 
 /** 旋转加载指示器（retrying / recovering 共用） */
@@ -57,11 +57,10 @@ const HOOK_EVENT_LABELS: Record<string, string> = {
  * 用户在 Agent 运行期间能一眼看到重试、上下文压缩或 Hook 警告，而不打断消息流阅读。
  */
 export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => {
+  // 减少动态效果时只保留淡入淡出，不做位移
+  const shiftY = useReducedMotion() === true ? 0 : 1
   const recoveryState = useChatStore(state =>
     messageId ? state.recoveryState[messageId] : undefined
-  )
-  const recoveryHints = useChatStore(state =>
-    messageId ? state.recoveryHints[messageId] : undefined
   )
   const hookErrors = useChatStore(state =>
     messageId ? state.hookErrors[messageId] : undefined
@@ -79,15 +78,12 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
         setModelSwitch({
           messageId: data.messageId,
           modelId: data.modelId,
-          fallbackIndex: data.fallbackIndex,
-          reason: data.reason
+          fallbackIndex: data.fallbackIndex
         })
       }
     })
     return unsub
   }, [messageId])
-
-  const latestHint = recoveryHints?.[recoveryHints.length - 1]
 
   const recoveryBanner = useMemo(() => {
     if (!messageId || !recoveryState) return null
@@ -96,7 +92,7 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
       return {
         variant: 'retrying' as const,
         title: `正在重试（${recoveryState.attempt}/${recoveryState.maxAttempts}）`,
-        detail: latestHint?.hint ?? recoveryState.lastError
+        detail: formatRetryReason(recoveryState.lastError)
       }
     }
 
@@ -104,7 +100,7 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
       return {
         variant: 'recovering' as const,
         title: '正在压缩上下文',
-        detail: latestHint?.hint
+        detail: undefined
       }
     }
 
@@ -112,12 +108,12 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
       return {
         variant: 'failed' as const,
         title: 'Agent 已停止',
-        detail: latestHint?.hint ?? recoveryState.error
+        detail: undefined
       }
     }
 
     return null
-  }, [messageId, recoveryState, latestHint])
+  }, [messageId, recoveryState])
 
   const hasHookErrors = (hookErrors?.length ?? 0) > 0
   const visible = Boolean(recoveryBanner || hasHookErrors || modelSwitch)
@@ -131,9 +127,9 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
           <motion.div
             key={`recovery-${recoveryBanner.variant}`}
             className={`recovery-banner recovery-banner--${recoveryBanner.variant}`}
-            initial={{ opacity: 0, y: 6 }}
+            initial={{ opacity: 0, y: 6 * shiftY }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 4 }}
+            exit={{ opacity: 0, y: 4 * shiftY }}
             transition={{ duration: 0.18 }}
           >
             <span className="recovery-banner__icon">
@@ -156,9 +152,9 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
           <motion.div
             key={`hook-${item.hookEvent}-${index}`}
             className="recovery-banner recovery-banner--hook-error"
-            initial={{ opacity: 0, y: 6 }}
+            initial={{ opacity: 0, y: 6 * shiftY }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 4 }}
+            exit={{ opacity: 0, y: 4 * shiftY }}
             transition={{ duration: 0.18, delay: index * 0.04 }}
           >
             <span className="recovery-banner__icon">
@@ -178,9 +174,9 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
           <motion.div
             key="model-switched"
             className="recovery-banner recovery-banner--model-switched"
-            initial={{ opacity: 0, y: 6 }}
+            initial={{ opacity: 0, y: 6 * shiftY }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 4 }}
+            exit={{ opacity: 0, y: 4 * shiftY }}
             transition={{ duration: 0.18 }}
           >
             <span className="recovery-banner__icon">
@@ -190,7 +186,6 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
               <span className="recovery-banner__title">
                 已切换至备用模型：{modelSwitch.modelId}
               </span>
-              <span className="recovery-banner__detail">{modelSwitch.reason}</span>
             </span>
           </motion.div>
         )}

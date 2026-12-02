@@ -1,7 +1,7 @@
 /**
  * Run 子系统统一出口
  */
-export { RunStore, assertSafeRunId } from './RunStore'
+export { RunStore, RunSnapshotWriteError, assertSafeRunId } from './RunStore'
 export { RunCoordinator, createRunCoordinator } from './RunCoordinator'
 export { RunExecutionRegistry, waitForSettlement } from './RunExecutionRegistry'
 export type { RunExecutionHandle, RunExecutionRegistryOptions, AbortResult } from './RunExecutionRegistry'

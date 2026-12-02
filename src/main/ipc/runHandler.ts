@@ -1,3 +1,6 @@
+import { selectLatestEffectiveRunOnActiveBranch } from '../../shared/run/canResume'
+import { getSessionActiveMessages } from '../../runtime/sessions/tree'
+import { getSessionStore } from '../services/SessionStoreHost'
 /**
  * Run 相关 IPC：snapshot 查询、等待徽标、强制终止
  */
@@ -19,7 +22,13 @@ export function registerRunHandler(): void {
     const snapshot = params.runId
       ? coord.getSnapshot(params.runId)
       : coord.getSnapshotForSession(params.sessionId)
+    const session = params.runId ? null : getSessionStore().load(params.sessionId)
+    const latestEffectiveRun = session && selectLatestEffectiveRunOnActiveBranch(
+      coord.listSnapshotsForSession(session.id),
+      new Set(getSessionActiveMessages(session).map(message => message.id))
+    )
     return {
+      latestEffectiveRun: toRendererRunSnapshot(latestEffectiveRun),
       snapshot: toRendererRunSnapshot(snapshot),
       waitingSessions: coord.listWaitingSessions()
     }

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { Language, Parser, type Node } from 'web-tree-sitter'
 import { CODE_INDEX_MAX_SOURCE_BYTES } from '../indexing/FileDiscovery'
 import type { CodeGraphLanguage, CodeSymbolEdgeKind, CodeSymbolKind } from '../types'
+import { TREE_SITTER_PARSER_SIGNATURE } from './parserSignature'
 import {
   ParserRegistry,
   type ParsedCall,
@@ -16,8 +17,7 @@ import {
   type StructuralParser
 } from './ParserRegistry'
 
-export const TREE_SITTER_PARSER_SIGNATURE =
-  'web-tree-sitter@0.26.12;vscode-grammars@0.3.1;structural-v1'
+export { TREE_SITTER_PARSER_SIGNATURE } from './parserSignature'
 
 type GrammarKey = 'javascript' | 'typescript' | 'tsx' | 'python'
 

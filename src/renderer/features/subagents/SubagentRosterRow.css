@@ -1,0 +1,119 @@
+/* 聊天汇总组与会话总览共用的单行子代理列表行（无边框、无卡片底色）。 */
+.subagent-roster-row-container {
+  container-type: inline-size;
+  width: 100%;
+  min-width: 0;
+}
+
+.subagent-roster-row {
+  display: grid;
+  grid-template-columns: 16px auto auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 0;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  margin: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
+}
+
+.subagent-roster-row:not(:disabled):hover {
+  background: var(--surface-hover);
+}
+
+.subagent-roster-row:focus-visible {
+  outline: 1.5px solid var(--color-focus);
+  outline-offset: -1px;
+}
+
+.subagent-roster-row--placeholder {
+  cursor: default;
+}
+
+.subagent-roster-row__glyph {
+  grid-column: 1;
+  justify-self: center;
+}
+
+.subagent-roster-row__name {
+  grid-column: 2;
+  margin-inline-start: 8px;
+}
+
+.subagent-roster-row__model {
+  grid-column: 3;
+  margin-inline-start: 8px;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.subagent-roster-row__body {
+  grid-column: 4;
+  margin-inline-start: 8px;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow: hidden;
+}
+
+/* 标题保持固有宽度优先展示，动作以零基准吸收溢出，确保省略号先裁动作再裁标题。 */
+.subagent-roster-row__title {
+  color: var(--text-primary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.subagent-roster-row__action {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.subagent-roster-row__action--error {
+  color: var(--accent-error);
+}
+
+.subagent-roster-row__diff {
+  grid-column: 5;
+  margin-inline-start: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.subagent-roster-row__elapsed {
+  grid-column: 6;
+  margin-inline-start: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+@container (max-width: 419px) {
+  .subagent-roster-row__model {
+    display: none;
+  }
+}

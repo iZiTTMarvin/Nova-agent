@@ -28,7 +28,8 @@ vi.mock('@astryxdesign/core/theme', async importOriginal => {
 })
 
 vi.mock('../../../src/renderer/components/Sidebar', () => ({
-  Sidebar: () => null
+  Sidebar: () => null,
+  SidebarChrome: () => null
 }))
 
 vi.mock('../../../src/renderer/features/chat/ChatPanel', () => ({
@@ -40,12 +41,18 @@ vi.mock('../../../src/renderer/features/settings/SettingsModal', () => ({
 }))
 
 vi.mock('../../../src/renderer/components/ContentTopBar', () => ({
-  ContentTopBar: () => null
+  ContentTopBar: () => null,
+  GlassSessionHeader: () => null
+}))
+
+vi.mock('../../../src/renderer/features/inspector/InspectorPanel', () => ({
+  InspectorPanel: () => null
 }))
 
 vi.mock('../../../src/renderer/components/Icons', () => ({
   NovaLogo: () => null,
-  SettingsIcon: () => null
+  SettingsIcon: () => null,
+  PanelRightIcon: () => null
 }))
 
 vi.mock('../../../src/renderer/lib/streamDeltaBuffer', () => ({

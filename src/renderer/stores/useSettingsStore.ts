@@ -10,12 +10,13 @@ import {
   createEmptyRegistry
 } from '../../shared/config/llmRegistry'
 import { resolveContextWindow } from '../../shared/config/types'
-import type { ChatRequestPurpose, NormalizedUsage } from '../../shared/model/types'
-import { computeCacheHitRate, EMPTY_CACHE_COUNT_COVERAGE, addCacheCountCoverage, cacheCountCoverageBucket, mergeCacheCountCoverage } from '../../shared/model/types'
+import type { ChatRequestPurpose } from '../../shared/model/types'
+import { projectSessionUsage, type SessionUsageSnapshot } from '../../shared/session/usage'
 import type { NovaSettingsDto } from '../../shared/settings/types'
 import type { SessionUsageStats } from './types'
 
 export type SettingsTheme = NovaSettingsDto['theme']
+export type StreamSmoothness = NovaSettingsDto['streamSmoothness']
 
 export interface SettingsState {
   // ── 状态 ──
@@ -29,22 +30,36 @@ export interface SettingsState {
   currentMode: Mode
   /** 持久化 settings.theme 的 renderer 投影，作为 Astryx Theme mode 的唯一 Owner */
   theme: SettingsTheme
-  /**
-   * 全部分桶合计（兼容旧 UI / 测试）。
-   * 有数据时非 null；reset 后清空。
-   */
+  /** 流式输出节奏（smooth=打字机平滑 / instant=即时显示），持久化设置的 renderer 投影 */
+  streamSmoothness: StreamSmoothness
+  runningEnterAction: NovaSettingsDto['runningEnterAction']
+  setRunningEnterAction: (value: NovaSettingsDto['runningEnterAction']) => void
+  /** 普通模式领航推荐的持久化投影；null 表示尚未读取。 */
+  pilotEntryGuideDismissed: boolean | null
+  /** 当前会话的只读用量投影；切换后由持久化快照恢复。 */
   sessionUsage: SessionUsageStats | null
+  sessionUsageSessionId: string | null
+  sessionUsageRevision: number
   /** 按 cacheProfileId 分桶的会话用量；fallback 后进新桶 */
   sessionUsageByProfile: Record<string, SessionUsageStats>
   contextBreakdown: ContextBreakdown | null
   /** 最近一次缓存诊断摘要（ContextIndicator hover 展示） */
   lastCacheDiagnostic: CacheDiagnosticUi | null
   composerPrefill: string | null
+  /** 请求导航到的设置分区（外部/跨面板唤起用） */
+  requestedSettingsSection: string | null
 
   // ── Actions ──
   loadLlmRegistry: () => Promise<void>
   /** 从持久化 settings 加载主题模式 */
   loadTheme: () => Promise<void>
+  /** 从持久化 settings 加载流式输出节奏 */
+  loadStreamSmoothness: () => Promise<void>
+  /** 持久化并更新流式输出节奏 */
+  setStreamSmoothness: (value: StreamSmoothness) => Promise<void>
+  loadPilotEntryGuidePreference: () => Promise<void>
+  /** 推荐是一次性轻入口；关闭后立即消失，保存失败也不在当前窗口反复出现。 */
+  dismissPilotEntryGuide: () => void
   /** 持久化并更新主题模式；调用方不得维护第二份主题状态 */
   setTheme: (theme: SettingsTheme) => Promise<void>
   /** @deprecated 请使用 loadLlmRegistry */
@@ -53,7 +68,7 @@ export interface SettingsState {
   /** @deprecated 请使用 saveLlmRegistry */
   saveModelConfig: (config: ModelConfig) => Promise<void>
   setActiveModel: (providerId: string, modelEntryId: string) => Promise<void>
-  fetchProviderModels: (baseUrl: string, apiKey: string) => Promise<
+  fetchProviderModels: (baseUrl: string, apiKey: string, providerId?: string) => Promise<
     { ok: true; modelIds: string[] } | { ok: false; message: string }
   >
   setConfigModalOpen: (isOpen: boolean) => void
@@ -61,16 +76,16 @@ export interface SettingsState {
   openLlmSettings: () => void
   /** 打开设置并定位到代码索引分区 */
   openCodeIndexSettings: () => void
+  openMemorySettings: () => void
   /** 打开设置并定位到技能与规则定制面板 */
   openCustomizeSettings: (initialTab?: 'skills' | 'rules') => void
+  /** 打开设置并定位到领航模式面板 */
+  openPilotSettings: () => void
+  setRequestedSettingsSection: (section: string | null) => void
   selectProject: () => Promise<void>
   setMode: (mode: Mode) => Promise<void>
-  /**
-   * 累计本轮 usage。
-   * @param cacheProfileId 实际 provider 档案；缺省时归入 'unknown'（兼容旧测试调用）
-   */
-  handleUsage: (usage: NormalizedUsage, cacheProfileId?: string) => void
-  resetSessionUsage: () => void
+  applySessionUsage: (snapshot: SessionUsageSnapshot) => void
+  resetSessionUsage: (sessionId?: string | null) => void
   setContextBreakdown: (payload: ContextBreakdown) => void
   setCacheDiagnostic: (diagnostic: CacheDiagnosticUi | null) => void
   syncFromWorkspace: (project: string | null, mode: Mode) => void
@@ -91,120 +106,6 @@ export interface CacheDiagnosticUi {
   actualCacheReadTokens?: number
   /** 请求用途标记（压缩摘要等受控内部调用）；主对话为 undefined */
   purpose?: ChatRequestPurpose
-}
-
-const EMPTY_USAGE: SessionUsageStats = {
-  cacheCountCoverage: EMPTY_CACHE_COUNT_COVERAGE,
-  totalUncachedInputTokens: 0,
-  totalCacheReadTokens: 0,
-  totalCacheWriteTokens: 0,
-  totalOutputTokens: 0,
-  totalPromptTokens: 0,
-  totalCompletionTokens: 0,
-  totalCachedTokens: 0,
-  hitRate: 0,
-  lastRoundHitRate: 0,
-  estimatedSavedInputTokens: 0
-}
-
-/** 无 profileId 时的兜底桶名（旧测试 / 未接线路径） */
-const UNKNOWN_PROFILE_BUCKET = 'unknown'
-
-/** 把单轮 usage 累加进已有 SessionUsageStats（单一命中率公式） */
-function accumulateUsage(prev: SessionUsageStats, usage: NormalizedUsage): SessionUsageStats {
-  const cacheRead = usage.cacheReadTokens ?? usage.cachedTokens ?? 0
-  const cacheWrite = usage.cacheWriteTokens ?? 0
-  const output = usage.outputTokens ?? usage.completionTokens ?? 0
-  const uncached =
-    usage.uncachedInputTokens ??
-    (usage.cacheMissTokens !== undefined
-      ? usage.cacheMissTokens
-      : Math.max(0, (usage.promptTokens ?? 0) - cacheRead))
-
-  const totalUncached = prev.totalUncachedInputTokens + uncached
-  const totalCacheRead = prev.totalCacheReadTokens + cacheRead
-  const totalCacheWrite = prev.totalCacheWriteTokens + cacheWrite
-  const totalOutput = prev.totalOutputTokens + output
-
-  const lastRoundHitRate = computeCacheHitRate({
-    uncachedInputTokens: uncached,
-    cacheReadTokens: cacheRead,
-    cacheWriteTokens: cacheWrite
-  })
-  const hitRate = computeCacheHitRate({
-    uncachedInputTokens: totalUncached,
-    cacheReadTokens: totalCacheRead,
-    cacheWriteTokens: totalCacheWrite
-  })
-
-  const hasMissThisRound = usage.cacheMissTokens !== undefined
-  const totalMiss = hasMissThisRound
-    ? (prev.totalCacheMissTokens ?? 0) + usage.cacheMissTokens!
-    : prev.totalCacheMissTokens
-
-  const next: SessionUsageStats = {
-    cacheCountCoverage: addCacheCountCoverage(prev.cacheCountCoverage, cacheCountCoverageBucket(usage)),
-    totalUncachedInputTokens: totalUncached,
-    totalCacheReadTokens: totalCacheRead,
-    totalCacheWriteTokens: totalCacheWrite,
-    totalOutputTokens: totalOutput,
-    totalPromptTokens: totalUncached + totalCacheRead,
-    totalCompletionTokens: totalOutput,
-    totalCachedTokens: totalCacheRead,
-    hitRate,
-    lastRoundHitRate,
-    estimatedSavedInputTokens: totalCacheRead
-  }
-  if (totalMiss !== undefined) {
-    next.totalCacheMissTokens = totalMiss
-  }
-  return next
-}
-
-/** 多分桶合计，供兼容 sessionUsage 与 compact 摘要 */
-function aggregateUsageBuckets(buckets: Record<string, SessionUsageStats>): SessionUsageStats | null {
-  const values = Object.values(buckets)
-  if (values.length === 0) return null
-
-  let totalUncached = 0
-  let totalCacheRead = 0
-  let totalCacheWrite = 0
-  let totalOutput = 0
-  let totalMiss: number | undefined
-  let lastRoundHitRate = 0
-
-  for (const b of values) {
-    totalUncached += b.totalUncachedInputTokens
-    totalCacheRead += b.totalCacheReadTokens
-    totalCacheWrite += b.totalCacheWriteTokens
-    totalOutput += b.totalOutputTokens
-    lastRoundHitRate = b.lastRoundHitRate
-    if (b.totalCacheMissTokens !== undefined) {
-      totalMiss = (totalMiss ?? 0) + b.totalCacheMissTokens
-    }
-  }
-
-  const next: SessionUsageStats = {
-    cacheCountCoverage: values.reduce((sum, b) => mergeCacheCountCoverage(sum, b.cacheCountCoverage), EMPTY_CACHE_COUNT_COVERAGE),
-    totalUncachedInputTokens: totalUncached,
-    totalCacheReadTokens: totalCacheRead,
-    totalCacheWriteTokens: totalCacheWrite,
-    totalOutputTokens: totalOutput,
-    totalPromptTokens: totalUncached + totalCacheRead,
-    totalCompletionTokens: totalOutput,
-    totalCachedTokens: totalCacheRead,
-    hitRate: computeCacheHitRate({
-      uncachedInputTokens: totalUncached,
-      cacheReadTokens: totalCacheRead,
-      cacheWriteTokens: totalCacheWrite
-    }),
-    lastRoundHitRate,
-    estimatedSavedInputTokens: totalCacheRead
-  }
-  if (totalMiss !== undefined) {
-    next.totalCacheMissTokens = totalMiss
-  }
-  return next
 }
 
 import type { ContextBreakdown } from '../../shared/agent/contextBreakdown'
@@ -235,12 +136,22 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   isConfigModalOpen: false,
   currentProject: null,
   currentMode: 'default',
-  theme: 'system',
+  theme: (typeof localStorage !== 'undefined' && (localStorage.getItem('nova-settings-theme') as SettingsTheme)) || 'system',
+  runningEnterAction: 'steer',
+  setRunningEnterAction: runningEnterAction => set({ runningEnterAction }),
+  streamSmoothness:
+    typeof localStorage !== 'undefined' && localStorage.getItem('nova-settings-stream-smoothness') === 'instant'
+      ? 'instant'
+      : 'smooth',
+  pilotEntryGuideDismissed: null,
   sessionUsage: null,
+  sessionUsageSessionId: null,
+  sessionUsageRevision: 0,
   sessionUsageByProfile: {},
   contextBreakdown: null,
   lastCacheDiagnostic: null,
   composerPrefill: null,
+  requestedSettingsSection: null,
 
   loadLlmRegistry: async () => {
     try {
@@ -259,15 +170,66 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   loadTheme: async () => {
     try {
       const settings = await window.api.invoke('settings:get')
+      try {
+        localStorage.setItem('nova-settings-theme', settings.theme)
+      } catch (_) {}
       set({ theme: settings.theme })
     } catch (err) {
       console.error('读取主题设置失败:', err)
     }
   },
 
+  loadStreamSmoothness: async () => {
+    try {
+      const settings = await window.api.invoke('settings:get')
+      try {
+        localStorage.setItem('nova-settings-stream-smoothness', settings.streamSmoothness)
+      } catch (_) {}
+      set({ streamSmoothness: settings.streamSmoothness, runningEnterAction: settings.runningEnterAction })
+    } catch (err) {
+      console.error('读取流式节奏设置失败:', err)
+    }
+  },
+
+  setStreamSmoothness: async (value: StreamSmoothness) => {
+    try {
+      const settings = await window.api.invoke('settings:set', { streamSmoothness: value })
+      try {
+        localStorage.setItem('nova-settings-stream-smoothness', settings.streamSmoothness)
+      } catch (_) {}
+      set({ streamSmoothness: settings.streamSmoothness })
+    } catch (err) {
+      console.error('保存流式节奏设置失败:', err)
+      throw err
+    }
+  },
+
+  loadPilotEntryGuidePreference: async () => {
+    if (get().pilotEntryGuideDismissed !== null) return
+    try {
+      const settings = await window.api.invoke('settings:get')
+      // 读取期间的关闭操作优先，迟到的旧快照不能重新显示推荐。
+      if (get().pilotEntryGuideDismissed === null) {
+        set({ pilotEntryGuideDismissed: settings.pilotEntryGuideDismissed })
+      }
+    } catch (err) {
+      console.error('读取领航推荐偏好失败:', err)
+    }
+  },
+
+  dismissPilotEntryGuide: () => {
+    set({ pilotEntryGuideDismissed: true })
+    void window.api.invoke('settings:set', { pilotEntryGuideDismissed: true }).catch((error: unknown) => {
+      console.error('保存领航推荐偏好失败:', error)
+    })
+  },
+
   setTheme: async (theme: SettingsTheme) => {
     try {
       const settings = await window.api.invoke('settings:set', { theme })
+      try {
+        localStorage.setItem('nova-settings-theme', settings.theme)
+      } catch (_) {}
       set({ theme: settings.theme })
     } catch (err) {
       console.error('保存主题设置失败:', err)
@@ -279,11 +241,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     try {
       await window.api.invoke('save-llm-registry', registry)
       const derived = deriveModelState(registry)
-      set({
-        llmRegistry: registry,
-        ...derived,
-        isConfigModalOpen: false
-      })
+      set({ llmRegistry: registry, ...derived })
     } catch (err) {
       console.error('保存 LLM 注册表失败:', err)
       throw err
@@ -321,8 +279,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     }
   },
 
-  fetchProviderModels: async (baseUrl: string, apiKey: string) => {
-    return window.api.invoke('fetch-provider-models', { baseUrl, apiKey })
+  fetchProviderModels: async (baseUrl: string, apiKey: string, providerId?: string) => {
+    return window.api.invoke('fetch-provider-models', { baseUrl, apiKey, providerId })
   },
 
   setConfigModalOpen: (isOpen: boolean) => {
@@ -347,13 +305,31 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     set({ isConfigModalOpen: true })
   },
 
+  openMemorySettings: () => {
+    try { sessionStorage.setItem(SETTINGS_NAV_KEY, 'memory') } catch { /* Opening remains available without browser storage. */ }
+    set({ isConfigModalOpen: true })
+  },
+
   openCustomizeSettings: (initialTab = 'rules') => {
     try {
       sessionStorage.setItem(SETTINGS_NAV_KEY, initialTab)
     } catch {
       // 忽略
     }
-    set({ isConfigModalOpen: true })
+    set({ isConfigModalOpen: true, requestedSettingsSection: initialTab })
+  },
+
+  openPilotSettings: () => {
+    try {
+      sessionStorage.setItem(SETTINGS_NAV_KEY, 'pilot')
+    } catch {
+      // 忽略
+    }
+    set({ isConfigModalOpen: true, requestedSettingsSection: 'pilot' })
+  },
+
+  setRequestedSettingsSection: (section: string | null) => {
+    set({ requestedSettingsSection: section })
   },
 
   selectProject: async () => {
@@ -366,26 +342,16 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     await useWorkspaceStore.getState().setMode(mode)
   },
 
-  handleUsage: (usage: NormalizedUsage, cacheProfileId?: string) => {
-    const bucketId = cacheProfileId && cacheProfileId.length > 0
-      ? cacheProfileId
-      : UNKNOWN_PROFILE_BUCKET
+  applySessionUsage: (snapshot) => {
     set(state => {
-      const prevBucket = state.sessionUsageByProfile[bucketId] ?? EMPTY_USAGE
-      const nextBucket = accumulateUsage(prevBucket, usage)
-      const sessionUsageByProfile = {
-        ...state.sessionUsageByProfile,
-        [bucketId]: nextBucket
-      }
-      return {
-        sessionUsageByProfile,
-        sessionUsage: aggregateUsageBuckets(sessionUsageByProfile)
-      }
+      if (snapshot.sessionId !== state.sessionUsageSessionId || snapshot.revision <= state.sessionUsageRevision) return state
+      return { ...projectSessionUsage(snapshot), sessionUsageRevision: snapshot.revision }
     })
   },
 
-  resetSessionUsage: () => {
-    set({ sessionUsage: null, sessionUsageByProfile: {}, lastCacheDiagnostic: null })
+  resetSessionUsage: (sessionId = null) => {
+    set({ sessionUsageSessionId: sessionId, sessionUsageRevision: 0,
+      sessionUsage: null, sessionUsageByProfile: {}, lastCacheDiagnostic: null })
   },
 
   setContextBreakdown: (payload) => {
@@ -426,10 +392,14 @@ export function resetSettingsStoreForTests(): void {
     currentProject: null,
     currentMode: 'default',
     theme: 'system',
+    pilotEntryGuideDismissed: null,
     sessionUsage: null,
+    sessionUsageSessionId: null,
+    sessionUsageRevision: 0,
     sessionUsageByProfile: {},
     contextBreakdown: null,
     lastCacheDiagnostic: null,
-    composerPrefill: null
+    composerPrefill: null,
+    requestedSettingsSection: null
   })
 }

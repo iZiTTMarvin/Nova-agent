@@ -25,6 +25,12 @@
 
 修复缺陷时，优先扩展最接近该风险的现有测试。只有现有测试无法自然表达新的边界时才新增文件。
 
+编写与验收测试须遵守三条真实性底线：
+
+- **边界输入用真实协议载荷**：模型、传输、文件系统与进程边界测试应使用真实 HTTP/磁盘或对抗样本（如非标准 SSE、4xx/429、代理拦截页、文件锁），不用手写理想事件替代外部边界；
+- **缺陷回归先红后绿**：针对缺陷新增或扩展的回归测试，必须在修复前复现失败、修复后通过；
+- **坏路径验多周期与几何可用**：涉及失败、取消、恢复或暂停队列的测试至少覆盖两个坏周期，并验证控件留在所属容器与视口内可点击，不单凭 `toBeVisible()` 放行。
+
 ## 2. 不强制 TDD
 
 Nova 不要求严格执行 Red → Green → Refactor，也不要求 Coding Agent 在实现前机械创建 failing test。
@@ -41,7 +47,7 @@ Nova 不要求严格执行 Red → Green → Refactor，也不要求 Coding Agen
 | `integration` | 多个真实模块之间的契约和持久化往返 | 最终桌面用户体验 |
 | `e2e/smoke` | 冷启动、已准备会话后的聊天与工具调用 | 极端时序和故障恢复 |
 | `e2e/lifecycle` | cancel、切会话、reload、重复 reload 后的 listener 重绑定 | 大规模故障组合 |
-| `e2e/weight` | 代码索引稳态/峰值内存与空闲 CPU，需等待真实 Worker 释放 | 日常编辑反馈、普通生命周期 |
+| `e2e/weight` | 代码索引资源预算、长学习会话真实渲染与滚动测量 | 日常编辑反馈、普通生命周期 |
 | `e2e/fault` | 延迟流、provider 失败、压力；以及 Renderer 对重复/过期/缺口 snapshot 投影的防御 | 每次本地编辑后的快速反馈；RunCoordinator Owner 的完整乱序协议 |
 | `e2e/packaged` | 真正打包产物的启动与完整链路 | 日常开发循环 |
 
@@ -93,7 +99,7 @@ npm run test:e2e:install
 # smoke + lifecycle
 npm run test:e2e
 
-# 代码索引重量预算（真实 Worker 空闲释放，不纳入日常 smoke/lifecycle）
+# 重量预算与长会话测量（不纳入日常 smoke/lifecycle）
 npm run test:e2e:code-index-weight
 
 # 故障注入
@@ -123,7 +129,7 @@ tests/e2e/
 │  ├─ startup.spec.ts
 │  ├─ chat.spec.ts
 │  ├─ tool-call.spec.ts
-│  └─ xforge.spec.ts         # XForge 五步胶囊：计划硬门、手动批准与阶段闭环
+│  └─ session-status.spec.ts # 会话过程的普通状态面板与布局
 ├─ lifecycle/
 │  ├─ abort.spec.ts
 │  ├─ session-switch.spec.ts
@@ -131,7 +137,8 @@ tests/e2e/
 │  ├─ renderer-reload-rebind.spec.ts
 │  └─ code-index.spec.ts     # 首次构建不阻断聊天、切工作区、删最后会话
 ├─ weight/
-│  └─ code-index-weight.spec.ts  # 稳态/峰值内存与空闲 CPU；需等待 Worker 释放
+│  ├─ code-index-weight.spec.ts  # 稳态/峰值内存与空闲 CPU；需等待 Worker 释放
+│  └─ learning-performance.spec.ts # 多轮学习消息、组件与真实滚动帧测量
 ├─ fault/
 │  ├─ delayed-events.spec.ts
 │  ├─ duplicate-events.spec.ts
@@ -154,7 +161,7 @@ tests/live/
 
 `tests/live` 用 headless 运行时驱动真实 AgentLoop 与真实模型 API，验证服务端前缀缓存命中；key 门控（无 key 跳过）、显式运行（`npm run test:live-cache`）、会花钱，默认套件与 CI 必跑项均不包含。
 
-`smoke` 必须快且稳定；其中 `xforge.spec.ts` 覆盖 XForge 五步胶囊主流程、计划硬门、手动批准与阶段闭环。`lifecycle` 验证真实桌面状态恢复。`fault` 可以更重，但故障必须可重复，随机测试要固定 seed 并在失败时输出 seed。`packaged` 只验证构建产物特有风险，不复制整套 smoke。
+`smoke` 必须快且稳定，覆盖冷启动、聊天、工具、技能与会话状态等主路径。`lifecycle` 验证领航入口、技能许可、证据恢复和普通桌面生命周期，不为领航另设阶段状态机。`fault` 可以更重，但故障必须可重复，随机测试要固定 seed 并在失败时输出 seed。`packaged` 只验证构建产物特有风险，不复制整套 smoke。
 
 ## 7. 失败时留下什么
 

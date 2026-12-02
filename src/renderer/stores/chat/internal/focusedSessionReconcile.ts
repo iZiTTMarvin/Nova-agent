@@ -1,4 +1,5 @@
 import type { Session, SessionDetail } from '../../../../shared/session/types'
+import { assertSessionDetail } from '../../../../shared/session/loadError'
 import { mergeFocusedSessionMessages } from '../../../lib/focusedSessionRecovery'
 import { foldLiveTurnIntoMessages } from './liveTurn'
 import { commitMessageList } from './commitMessages'
@@ -7,6 +8,9 @@ import { getHydrationEpoch, isHydrationEpochCurrent } from './hydrationEpoch'
 import type { ChatStoreApi } from './storeApi'
 
 function upsertSessionSummary(sessions: Session[], detail: SessionDetail): Session[] {
+  const current = sessions.find(session => session.id === detail.id)
+  const title = detail.title ?? current?.title
+  const pinned = current ? current.pinned : detail.pinned
   const base = {
     id: detail.id,
     workspaceRoot: detail.workspaceRoot,
@@ -14,11 +18,15 @@ function upsertSessionSummary(sessions: Session[], detail: SessionDetail): Sessi
     permissionMode: detail.permissionMode,
     createdAt: detail.createdAt,
     updatedAt: detail.updatedAt,
-    messageCount: detail.messageCount
+    messageCount: detail.messageCount,
+    ...(title !== undefined ? { title } : {}),
+    ...(pinned ? { pinned: true as const } : {}),
+    memoryOptOut: current?.memoryOptOut ?? detail.memoryOptOut,
+    memorySnapshot: current?.memorySnapshot ?? detail.memorySnapshot
   }
   const nextSummary: Session = detail.kind === 'subagent'
     ? { ...base, kind: 'subagent', subagent: detail.subagent }
-    : { ...base, kind: 'primary' }
+    : { ...base, kind: 'primary', ...(detail.isDraft ? { isDraft: true as const } : {}) }
   return [nextSummary, ...sessions.filter(session => session.id !== detail.id)]
 }
 
@@ -32,7 +40,7 @@ function upsertSessionSummary(sessions: Session[], detail: SessionDetail): Sessi
 export async function reconcileFocusedSession(api: ChatStoreApi, sessionId: string): Promise<void> {
   const epoch = getHydrationEpoch()
   const messageIdsAtRequest = new Set(api.getState().messages.map(message => message.id))
-  const detail: SessionDetail = await window.api.invoke('load-session', { sessionId })
+  const detail: SessionDetail = assertSessionDetail(await window.api.invoke('load-session', { sessionId }))
   if (api.getState().currentSessionId !== sessionId || !isHydrationEpochCurrent(epoch)) return
 
   const restored = restoreSessionMessages(detail.messages)
@@ -53,7 +61,6 @@ export async function reconcileFocusedSession(api: ChatStoreApi, sessionId: stri
     )
     return {
       ...commitMessageList(state, { nextMessages: messages, skipWindowTrim: true }),
-      currentSubagentTask: detail.kind === 'subagent' ? detail.subagentTask ?? null : null,
       sessions: upsertSessionSummary(state.sessions, detail),
       ...(hasLive ? { liveTurn: {} } : {})
     }

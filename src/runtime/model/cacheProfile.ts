@@ -32,7 +32,7 @@ export interface CacheProfile {
   /** 接线：是否在请求体携带会话级 prompt_cache_key */
   promptCacheKey: 'never' | 'session'
   /** 历史 reasoning_content 回放范围 */
-  reasoningReplay: 'none' | 'tool-call-history' | 'all-history'
+  reasoningReplay: 'none' | 'tool-call-history' | 'all-history' | 'all-history-with-tools'
   /**
    * reasoning 回放载体：
    * - 'reasoning_content'：assistant 消息带独立 reasoning_content 字段（DeepSeek / Kimi / GLM）
@@ -138,6 +138,18 @@ const PROFILES: Record<CacheProfileId, CacheProfile> = {
   }
 }
 
+const DEEPSEEK_OFFICIAL: CacheProfile = { ...PROFILES.deepseek, reasoningReplay: 'all-history-with-tools' }
+
+function resolveEndpointProfile(id: CacheProfileId, baseUrl: string): CacheProfile {
+  if (id === 'deepseek') {
+    try {
+      const host = new URL(baseUrl).hostname
+      if (host === 'deepseek.com' || host.endsWith('.deepseek.com')) return DEEPSEEK_OFFICIAL
+    } catch { /* URL 校验由传输边界处理。 */ }
+  }
+  return PROFILES[id]
+}
+
 /** 官方/主流 API 域名 → 档案（openrouter 聚合站单独处理） */
 const OFFICIAL_HOST_PROFILES: Array<{ host: string; id: CacheProfileId }> = [
   { host: 'anthropic.com', id: 'anthropic' },
@@ -190,7 +202,7 @@ export function resolveCacheProfile(
 ): CacheProfile {
   const explicit = override?.cacheProfile
   if (explicit && explicit !== 'auto' && PROFILES[explicit]) {
-    return PROFILES[explicit]
+    return resolveEndpointProfile(explicit, baseUrl)
   }
 
   // 旧 cacheStrategy:'anthropic'：完整向后兼容
@@ -199,7 +211,7 @@ export function resolveCacheProfile(
   }
 
   // 'auto' / 缺省：按 URL/modelId 自然归属
-  const profile = PROFILES[detectProfileId(baseUrl, modelId)]
+  const profile = resolveEndpointProfile(detectProfileId(baseUrl, modelId), baseUrl)
 
   // cacheStrategy:'auto' 残留语义：明确不要 cache_control 断点，但不钉死为 generic
   if (override?.cacheStrategy === 'auto' && profile.marker === 'cache_control') {

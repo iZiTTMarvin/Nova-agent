@@ -107,7 +107,7 @@ test('阶段 A 记录浏览器关/开未用/开着页面三态进程树与启动
     const samplesA = await sampleState('A')
 
     const firstOpenStarted = Date.now()
-    await nova.page.getByRole('button', { name: '在 Nova 中打开' }).click()
+    await nova.page.keyboard.press('Control+Alt+B')
     await expect(nova.page.getByTestId('browser-panel')).toBeVisible()
     const firstOpenMs = Date.now() - firstOpenStarted
     const samplesB = await sampleState('B')
@@ -129,16 +129,18 @@ test('阶段 A 记录浏览器关/开未用/开着页面三态进程树与启动
         browserId: opened.page.browserId
       })
     }
-    await nova.page.getByRole('button', { name: '关闭页面' }).click()
+    // 浏览器已是右侧面板页签：面板开合统一走快捷键（顶栏不再有独立浏览入口）
+    await nova.page.keyboard.press('Control+Alt+B')
     await expect(nova.page.getByTestId('browser-panel')).toHaveCount(0)
+    expect(nova.pageErrors).toEqual([])
 
     const openLatenciesMs: number[] = [firstOpenMs]
     for (let index = 1; index < SURFACE_OPEN_TRIALS; index += 1) {
       const started = Date.now()
-      await nova.page.getByRole('button', { name: '在 Nova 中打开' }).click()
+      await nova.page.keyboard.press('Control+Alt+B')
       await expect(nova.page.getByTestId('browser-panel')).toBeVisible()
       openLatenciesMs.push(Date.now() - started)
-      await nova.page.getByRole('button', { name: '关闭页面' }).click()
+      await nova.page.keyboard.press('Control+Alt+B')
       await expect(nova.page.getByTestId('browser-panel')).toHaveCount(0)
     }
 
@@ -220,6 +222,7 @@ test('阶段 A 记录浏览器关/开未用/开着页面三态进程树与启动
       type: 'budget',
       description: `B-A ${deltaBA.toFixed(2)} MiB / ${PRIVATE_BUDGET_MIB}；openP95 ${openP95.toFixed(1)} ms / ${STARTUP_DELTA_BUDGET_MS}`
     })
+    expect(nova.pageErrors).toEqual([])
   } finally {
     await fixture.close()
   }

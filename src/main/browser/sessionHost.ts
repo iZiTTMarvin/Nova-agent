@@ -6,6 +6,7 @@ import {
   BROWSER_MAX_LIVE_PAGES,
   BROWSER_PAGE_CAP_MESSAGE,
   BROWSER_PENDING_MAX,
+  BROWSER_USER_PAGE_CAP_MESSAGE,
   browserNotApplied,
   canonicalizePreviewTarget,
   createBrowserIdentityLedger,
@@ -44,10 +45,13 @@ import {
   type BrowserObserveResult,
   type BrowserOpenCommand
 } from '../../shared/browser'
+import type { EvidenceBrowserTarget } from '../../shared/evidence'
 import type { BrowserCommandContext, BrowserPort } from '../../runtime/browser'
 import type { BrowserControlFence, BrowserPageControl } from './controlPort'
+import { BROWSER_USER_PARTITION } from './partitionSlots'
 import { createPreviewGrantStore, type PreviewGrantStore } from './previewGrants'
 import { routeGuestPopup } from './webviewPolicy'
+import { isNavigationAborted } from './navigationGuard'
 import type { BrowserGuestContents } from './guestContents'
 
 export const BROWSER_PENDING_CONVERGE_MS = 1000
@@ -59,6 +63,8 @@ const CONTROL_UNAVAILABLE = browserNotApplied('unsupported', '页面观察与操
 export interface BrowserSessionHostDeps {
   readonly resolveWorkspaceKey: (sessionId: string) => string | null
   readonly lookupGuest: (webContentsId: number) => BrowserGuestContents | undefined
+  /** 核对挂载回执中的 guest 所属隔离资料。 */
+  readonly isGuestOfPartition: (webContentsId: number, partition: string) => boolean
   readonly delay?: (ms: number) => Promise<void>
   readonly onSnapshot?: (snapshot: BrowserSurfaceSnapshot) => void
   readonly onGuestMount?: (snapshot: BrowserGuestMountSnapshot) => void
@@ -71,6 +77,8 @@ export interface BrowserSessionHostDeps {
   readonly previewGrants?: PreviewGrantStore
   readonly readDisplayScale?: () => number | null
   readonly installPartitionPolicy?: (partition: string) => void
+  /** 用户页共享的持久 partition；测试可注入替身。 */
+  readonly userPartition?: string
 }
 
 export interface BrowserBindingInspection {
@@ -83,11 +91,12 @@ export interface BrowserBindingInspection {
 }
 
 export interface BrowserSessionHost extends BrowserPort {
+  openEvidence(sessionId: string, target: EvidenceBrowserTarget): Promise<BrowserNavigateResult>
   attach(params: BrowserAttachIpcParams): Promise<BrowserAttachResult>
-  hide(browserId: string, sessionId: string): Promise<BrowserNavigateResult>
-  restore(browserId: string, sessionId: string): Promise<BrowserNavigateResult>
+  hide(browserId: string, sessionId: string | null): Promise<BrowserNavigateResult>
+  restore(browserId: string, sessionId: string | null): Promise<BrowserNavigateResult>
   noteRendererReloading(): void
-  handlePopup(url: string, webContentsId?: number): void
+  handlePopup(url: string, webContentsId?: number): Promise<void>
   grantsForGuest(webContentsId: number | undefined): readonly string[]
   grantsForPartition(partition: string): readonly string[]
   noteGuestHandoff(
@@ -99,6 +108,7 @@ export interface BrowserSessionHost extends BrowserPort {
   cancelRun(runId: string): void
   releaseAgent(runId: string): void
   revokeSession(sessionId: string): void
+  disposeSession(sessionId: string): void
 }
 
 interface SerialJob {
@@ -111,7 +121,8 @@ interface SerialJob {
 }
 
 interface PageRecord {
-  sessionId: string
+  /** null = 用户作用域页面。 */
+  sessionId: string | null
   url: string
   title: string
   loading: boolean
@@ -157,6 +168,7 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
   const ledger = deps.identity ?? createBrowserIdentityLedger()
   const delay = deps.delay ?? defaultDelay
   const previewGrants = deps.previewGrants ?? createPreviewGrantStore({ findRunning: () => null })
+  const userPartition = deps.userPartition ?? BROWSER_USER_PARTITION
   const pages = new Map<string, PageRecord>()
   const pendingOpens = new Set<PendingOpen>()
   let sequence = 0
@@ -242,7 +254,7 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
       browserId: string
       generation: number
       documentEpoch: number
-      sessionId: string
+      sessionId: string | null
     },
     record: PageRecord
   ): BrowserPageProjection {
@@ -264,7 +276,7 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
 
   function lookupPage(
     browserId: string,
-    sessionId: string
+    sessionId: string | null
   ): { record: PageRecord; page: BrowserPageProjection } | ReturnType<typeof browserNotApplied> {
     const identity = ledger.inspect(browserId, sessionId)
     if (!identity.ok) return browserNotApplied(identity.code, '页面不属于当前会话或已关闭')
@@ -459,6 +471,16 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
     if (changed) emit()
   }
 
+  /** 会话被删除：它的 AI 页必须真正关闭并归还名额，只撤权会把槽永久占住。 */
+  function disposeSession(sessionId: string): void {
+    for (const [browserId, record] of [...pages]) {
+      if (record.sessionId !== sessionId || record.lifecycle === 'closing') continue
+      void close({ browserId }, { sessionId }).catch((error) => {
+        console.error('删除会话时关闭浏览器页失败:', error)
+      })
+    }
+  }
+
   function unbindGuest(record: PageRecord): void {
     const guest = record.guest
     if (guest) deps.control?.release(guest)
@@ -531,12 +553,12 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
     browserId: string,
     record: PageRecord,
     guest: BrowserGuestContents,
-    sessionId: string
+    sessionId: string | null
   ): void {
     unbindGuest(record)
     record.guest = guest
     guest.setWindowOpenHandler((details) => {
-      handlePopup(details.url, guest.id)
+      void handlePopup(details.url, guest.id)
       return { action: 'deny' }
     })
     listen(record, guest, 'will-navigate', (...args: unknown[]) => {
@@ -630,7 +652,7 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
     emit()
   }
 
-  function handlePopup(url: string, webContentsId?: number): void {
+  async function handlePopup(url: string, webContentsId?: number): Promise<void> {
     if (webContentsId === undefined) return
     const browserId = findOwnerByGuestId(webContentsId)
     if (!browserId) return
@@ -639,6 +661,27 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
     const identity = ledger.inspect(browserId, record.sessionId)
     if (!identity.ok) return
     const decision = routeGuestPopup(url)
+    // 网页可能用空白或非 HTTP 弹窗探测能力；用户页拒绝这些请求，但不打断浏览。
+    if (record.sessionId === null && !decision.targetUrl) return
+    if (record.sessionId === null && decision.targetUrl) {
+      let message: string
+      try {
+        const result = await open({ url: decision.targetUrl }, { sessionId: null })
+        if (result.status === 'applied') return
+        message = result.detail
+      } catch (error) {
+        message = error instanceof Error ? error.message : '无法打开新页面'
+      }
+      const current = ledger.inspect(browserId, null)
+      if (!current.ok || current.value.generation !== identity.value.generation
+        || current.value.documentEpoch !== identity.value.documentEpoch) return
+      record.notice = {
+        kind: 'popup', sourceUrl: record.url, targetUrl: decision.targetUrl,
+        message, generation: identity.value.generation, documentEpoch: identity.value.documentEpoch
+      }
+      emit()
+      return
+    }
     record.notice = {
       kind: 'popup',
       sourceUrl: record.url,
@@ -672,6 +715,8 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
     const record = pages.get(browserId)
     if (!record) return []
     if (record.halted || record.lifecycle === 'closing' || record.lifecycle === 'crashed') return []
+    // 用户页不经受限 origin 授权，永远没有可放行的私网授权
+    if (record.sessionId === null) return []
     const workspaceKey = deps.resolveWorkspaceKey(record.sessionId)
     if (workspaceKey === null) return []
     const guestUrl = record.guest ? safeGuestUrl(record.guest) : ''
@@ -726,58 +771,75 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
   }
 
   async function open(command: BrowserOpenCommand, context: BrowserCommandContext): Promise<BrowserOpenResult> {
-    const workspaceKey = deps.resolveWorkspaceKey(context.sessionId)
-    if (workspaceKey === null) {
+    const userScope = context.sessionId === null
+    if (userScope && context.authority) {
+      return browserNotApplied('invalid_request', 'AI 命令不能打开用户作用域页面')
+    }
+    const workspaceKey = userScope ? null : deps.resolveWorkspaceKey(context.sessionId)
+    if (!userScope && workspaceKey === null) {
       return browserNotApplied('not_owner', '当前会话没有可绑定的工作区')
     }
     const url = parseBrowserHttpUrl(command.url)
     if (url === null) {
       return browserNotApplied('invalid_request', '只允许不含用户信息的 http 或 https 地址')
     }
-    // 域名地址确认可能等待解析：登记进撤销生命周期，提交前复核运行、会话与工作区资格
-    const pending: PendingOpen = {
+    // 域名地址确认可能等待解析：登记进撤销生命周期，提交前复核运行、会话与工作区资格。
+    // 用户作用域跳过确认：手输地址即用户意图，放行私网与解析慢的域名。
+    const pending: PendingOpen | null = userScope ? null : {
       sessionId: context.sessionId,
       runId: context.authority?.runId?.trim() ?? null,
       revoked: null
     }
-    pendingOpens.add(pending)
-    const confirmed = await previewGrants.confirm({
-      workspaceKey,
-      sessionId: context.sessionId,
-      url
-    })
-    pendingOpens.delete(pending)
+    if (pending) pendingOpens.add(pending)
+    const confirmed = userScope
+      ? ({ ok: true as const, restricted: false as const })
+      : await previewGrants.confirm({
+        workspaceKey: workspaceKey as string,
+        sessionId: context.sessionId as string,
+        url
+      })
+    if (pending) pendingOpens.delete(pending)
     if (context.abortSignal?.aborted) return browserNotApplied('cancelled', '命令已取消')
-    if (pending.revoked) return pending.revoked
-    if (deps.resolveWorkspaceKey(context.sessionId) === null) {
+    if (pending?.revoked) return pending.revoked
+    if (!userScope && deps.resolveWorkspaceKey(context.sessionId) === null) {
       return browserNotApplied('not_owner', '当前会话没有可绑定的工作区')
     }
     if (!confirmed.ok) return browserNotApplied(confirmed.code, confirmed.detail)
-    const issued = ledger.issuePage({ sessionId: context.sessionId, workspaceKey })
+    const issued = ledger.issuePage(userScope
+      ? { sessionId: null }
+      : { sessionId: context.sessionId as string, workspaceKey: workspaceKey as string })
     if (!issued.ok) {
       if (issued.code === 'resource_limit') {
-        return browserNotApplied(issued.code, BROWSER_PAGE_CAP_MESSAGE)
+        return browserNotApplied(
+          issued.code,
+          userScope ? BROWSER_USER_PAGE_CAP_MESSAGE : BROWSER_PAGE_CAP_MESSAGE
+        )
       }
       return browserNotApplied(issued.code, '无法打开新的浏览器页面')
     }
-    const allocated = deps.allocatePartition
-      ? deps.allocatePartition(issued.value.browserId)
-      : { partition: uniquePartition(issued.value.browserId) }
+    // 用户页共用持久 profile；AI 页从隔离槽分配
+    const allocated = userScope
+      ? { partition: userPartition }
+      : deps.allocatePartition
+        ? deps.allocatePartition(issued.value.browserId)
+        : { partition: uniquePartition(issued.value.browserId) }
     if ('error' in allocated) {
       ledger.retire(issued.value.browserId)
       return browserNotApplied(allocated.error, '没有可复用的隔离资料槽')
     }
     deps.installPartitionPolicy?.(allocated.partition)
     const record: PageRecord = {
-      sessionId: context.sessionId,
+      sessionId: userScope ? null : context.sessionId,
       url,
       title: '',
       loading: true,
       lifecycle: 'opening',
-      // 人工打开只表示尚无人取得控制；明确接管只来自 claim 或用户主动导航
-      control: context.authority?.runId
-        ? { holder: 'agent', runId: context.authority.runId }
-        : { holder: 'none' },
+      // 用户作用域页面生而为用户持有；会话页面由 authority 决定，人工打开表示尚无人取得控制
+      control: userScope
+        ? { holder: 'user' }
+        : context.authority?.runId
+          ? { holder: 'agent', runId: context.authority.runId }
+          : { holder: 'none' },
       faviconUrl: null,
       loadError: null,
       partition: allocated.partition,
@@ -790,10 +852,10 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
       halted: false,
       layoutViewport: null,
       notice: null,
-      navigationTargetOrigin: confirmed.restricted ? confirmed.grant.origin : null
+      navigationTargetOrigin: !userScope && confirmed.restricted ? confirmed.grant.origin : null
     }
     pages.set(issued.value.browserId, record)
-    if (confirmed.restricted) previewGrants.activate(issued.value.browserId, confirmed.grant)
+    if (!userScope && confirmed.restricted) previewGrants.activate(issued.value.browserId, confirmed.grant)
     emit()
     const attached = new Promise<BrowserAttachResult>((resolve) => {
       record.attachWaiters.push(resolve)
@@ -813,6 +875,12 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
           previewGrants.release(browserId)
           const timeout = browserNotApplied('timeout', '页面未能在时限内挂载')
           failAttachWaiters(record, timeout)
+          // 从未挂载的页面不成页：退役身份并归还名额，否则失败一次就永久占掉一个 AI 页槽
+          ledger.retire(browserId)
+          pages.delete(browserId)
+          void deps.releasePartition?.(browserId).catch((error) => {
+            console.error('浏览器隔离资料槽归还失败:', error)
+          })
           emit()
           return timeout
         }
@@ -845,17 +913,19 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
     return { status: 'applied', page: project(latest.value, record) }
   }
 
-  async function attach(params: BrowserAttachIpcParams): Promise<BrowserAttachResult> {
-    const identity = ledger.inspect(params.browserId, params.sessionId)
-    if (!identity.ok) return browserNotApplied(identity.code, '页面不属于当前会话或已关闭')
-    const record = pages.get(params.browserId)
+  async function attach({ browserId, webContentsId }: BrowserAttachIpcParams): Promise<BrowserAttachResult> {
+    const record = pages.get(browserId)
     if (!record) return browserNotApplied('page_closed', '页面记录已不存在')
+    const { sessionId } = record
     const stale = rejectStaleAttach(record)
     if (stale) return stale
     return enqueueSerial(record, undefined, async () => {
       const rejected = rejectStaleAttach(record)
       if (rejected) return rejected
-      const guest = deps.lookupGuest(params.webContentsId)
+      if (!deps.isGuestOfPartition(webContentsId, record.partition)) {
+        return browserNotApplied('unavailable', '页面进程与该页面的资料不匹配')
+      }
+      const guest = deps.lookupGuest(webContentsId)
       if (!guest) {
         return browserNotApplied('unavailable', '找不到对应的页面进程')
       }
@@ -876,16 +946,16 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
         return browserNotApplied('unavailable', '拒绝非 webview 页面进程')
       }
       const boundTo = findOwnerByGuestId(guest.id)
-      if (boundTo !== undefined && boundTo !== params.browserId) {
+      if (boundTo !== undefined && boundTo !== browserId) {
         return browserNotApplied('unavailable', '该页面进程已绑定其它标签')
       }
       if (record.guest && record.guest.id === guest.id) {
-        return finishAttach(params.browserId, params.sessionId, record)
+        return finishAttach(browserId, sessionId, record)
       }
       if (record.guest && !safeDestroyed(record.guest)) {
         return browserNotApplied('unavailable', '旧页面进程仍在，拒绝抢绑')
       }
-      bindGuest(params.browserId, record, guest, params.sessionId)
+      bindGuest(browserId, record, guest, sessionId)
       record.loading = safeLoading(guest)
       try {
         record.url = guest.getURL() || record.url
@@ -893,7 +963,7 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
       } catch {
         // ignore
       }
-      return finishAttach(params.browserId, params.sessionId, record)
+      return finishAttach(browserId, sessionId, record)
     })
   }
 
@@ -906,7 +976,7 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
 
   function finishAttach(
     browserId: string,
-    sessionId: string,
+    sessionId: string | null,
     record: PageRecord
   ): BrowserAttachResult {
     const rejected = rejectStaleAttach(record)
@@ -966,6 +1036,12 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
       if (!safeLoading(guest) && url.length > 0 && url !== 'about:blank') return null
       await pollPause(signal)
     }
+    // 长连接 / 流式响应会让加载一直不结束；只要文档已提交就允许降级观测，
+    // 不能把已经可交互的页面判成超时。
+    if (!safeDestroyed(guest)) {
+      const url = safeGuestUrl(guest)
+      if (url.length > 0 && url !== 'about:blank') return null
+    }
     return browserNotApplied('timeout', '页面还没有完成当前加载')
   }
 
@@ -976,7 +1052,7 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
    */
   async function waitForHistoryNavigation(
     browserId: string,
-    sessionId: string,
+    sessionId: string | null,
     guest: BrowserGuestContents,
     from: { generation: number; documentEpoch: number },
     signal: AbortSignal
@@ -1075,8 +1151,9 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
           }
         }
         if (action.kind === 'url') {
-          const workspaceKey = deps.resolveWorkspaceKey(context.sessionId)
-          if (workspaceKey === null) {
+          const userScope = context.sessionId === null
+          const workspaceKey = userScope ? null : deps.resolveWorkspaceKey(context.sessionId as string)
+          if (!userScope && workspaceKey === null) {
             return browserNotApplied('not_owner', '当前会话没有可绑定的工作区')
           }
           // 等待域名确认前固定身份；等待后写入授权与导航前复核
@@ -1084,11 +1161,14 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
           if (!beforeConfirm.ok) {
             return browserNotApplied(beforeConfirm.code, '页面不属于当前会话或已关闭')
           }
-          const confirmed = await previewGrants.confirm({
-            workspaceKey,
-            sessionId: context.sessionId,
-            url: action.url
-          })
+          // 用户作用域跳过域名确认：与打开同一信任档
+          const confirmed = userScope
+            ? ({ ok: true as const, restricted: false as const })
+            : await previewGrants.confirm({
+              workspaceKey: workspaceKey as string,
+              sessionId: context.sessionId as string,
+              url: action.url
+            })
           if (!confirmed.ok) return browserNotApplied(confirmed.code, confirmed.detail)
           // 复核顺序：先看身份（区分接管与页面失效），再看命令自身的取消信号
           const afterConfirm = ledger.inspect(command.browserId, context.sessionId)
@@ -1099,12 +1179,12 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
             return browserNotApplied('taken_over', '页面控制已变化，导航没有执行')
           }
           if (signal.aborted) return browserNotApplied('cancelled', '命令已取消')
-          if (confirmed.restricted) previewGrants.activate(command.browserId, confirmed.grant)
+          if (!userScope && confirmed.restricted) previewGrants.activate(command.browserId, confirmed.grant)
           found.record.navigationTargetOrigin = canonicalizePreviewTarget(action.url)?.origin ?? null
           found.record.loading = true
           if (!deps.control) found.record.url = action.url
           emit()
-          if (deps.control) {
+          if (deps.control && context.authority) {
             const identity = ledger.inspect(command.browserId, context.sessionId)
             if (!identity.ok) return browserNotApplied(identity.code, '页面不属于当前会话或已关闭')
             const loaded = await deps.control.load(
@@ -1119,9 +1199,28 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
             found.record.url = safeGuestUrl(guest) || action.url
             found.record.navigationTargetOrigin = null
             emit()
-          } else {
+          } else if (context.authority) {
             await guest.loadURL(action.url)
             found.record.navigationTargetOrigin = null
+          } else {
+            const targetUrl = action.url
+            const generation = afterConfirm.value.generation
+            // 人工导航立即回执；加载状态与失败由 guest 事件发布，不能堵住停止与下一次导航。
+            void guest.loadURL(targetUrl).catch((error: unknown) => {
+              if (isNavigationAborted(error)) return
+              const current = ledger.inspect(command.browserId, context.sessionId)
+              if (!current.ok || current.value.generation !== generation
+                || current.value.documentEpoch !== afterConfirm.value.documentEpoch || found.record.loadError) return
+              found.record.loadError = projectGuestLoadError({
+                errorCode: -2,
+                errorDescription: error instanceof Error ? error.message : '导航失败',
+                validatedURL: targetUrl,
+                isMainFrame: true
+              })
+              found.record.loading = false
+              found.record.navigationTargetOrigin = null
+              emit()
+            })
           }
         } else if (action.kind === 'back' || action.kind === 'forward' || action.kind === 'reload') {
           const before = ledger.inspect(command.browserId, context.sessionId)
@@ -1212,7 +1311,7 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
 
   async function setVisible(
     browserId: string,
-    sessionId: string,
+    sessionId: string | null,
     visible: boolean
   ): Promise<BrowserNavigateResult> {
     const found = lookupPage(browserId, sessionId)
@@ -1265,12 +1364,14 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
       return Promise.resolve(browserNotApplied('not_owner', '不能读取其它会话的页面'))
     }
     emit()
-    return Promise.resolve({ status: 'applied', snapshot: snapshotForSession(context.sessionId) })
+    // null = 宿主界面读取全量（含用户页，界面自行过滤展示）；AI 工具必须携带会话
+    const snapshot = context.sessionId === null ? surfaceSnapshot(() => true) : snapshotForSession(context.sessionId)
+    return Promise.resolve({ status: 'applied', snapshot })
   }
 
   function navigationFence(
     browserId: string,
-    sessionId: string,
+    sessionId: string | null,
     generation: number,
     signal?: AbortSignal
   ): BrowserControlFence {
@@ -1294,7 +1395,7 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
 
   function actionFence(
     browserId: string,
-    sessionId: string,
+    sessionId: string | null,
     start: { generation: number; documentEpoch: number },
     observationId: string | null,
     signal?: AbortSignal
@@ -1477,6 +1578,24 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
     })
   }
 
+  async function openEvidence(sessionId: string, target: EvidenceBrowserTarget): Promise<BrowserNavigateResult> {
+    const found = lookupPage(target.browserId, sessionId)
+    if ('status' in found) return found
+    return enqueueSerial(found.record, undefined, async () => {
+      const current = ledger.inspect(target.browserId, sessionId)
+      const record = found.record
+      if (!current.ok || current.value.generation !== target.generation || current.value.documentEpoch !== target.documentEpoch ||
+          !record.guest || safeDestroyed(record.guest) || record.guest.isCrashed() || record.loading || record.loadError ||
+          !['ready', 'hidden'].includes(record.lifecycle) || record.url !== target.url || record.guest.getURL() !== target.url) {
+        return browserNotApplied('stale_observation', '实时页面已失效或发生变化，请重新启动或验证')
+      }
+      record.visible = true
+      record.lifecycle = 'ready'
+      emit()
+      return { status: 'applied', page: project(current.value, record) }
+    })
+  }
+
   function noteRendererReloading(): void {
     for (const record of pages.values()) {
       if (record.lifecycle === 'closing' || record.lifecycle === 'failed') continue
@@ -1536,9 +1655,11 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
     grantsForPartition,
     noteGuestHandoff,
     inspectBinding,
+    openEvidence,
     livePageCount,
     cancelRun,
     releaseAgent,
-    revokeSession
+    revokeSession,
+    disposeSession
   }
 }

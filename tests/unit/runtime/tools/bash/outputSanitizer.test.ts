@@ -5,6 +5,7 @@
  * chunk 边界切断，任何切法都不能产生乱码或丢失折叠语义。
  */
 import { describe, it, expect } from 'vitest'
+import iconv from 'iconv-lite'
 import { StreamOutputSanitizer } from '@runtime/tools/bash/outputSanitizer'
 
 /** 按给定 chunk 顺序整流，返回 push + flush 的完整净化文本 */
@@ -66,5 +67,34 @@ describe('StreamOutputSanitizer', () => {
     for (let i = 0; i <= buf.byteLength; i++) {
       expect(runChunks([buf.subarray(0, i), buf.subarray(i)])).toBe(expected)
     }
+  })
+})
+
+describe('非 UTF-8 控制台代码页', () => {
+  // 中文 Windows 的活动代码页是 936，PowerShell / cmd 按它把字节写进管道。
+  function runEncoded(chunks: Buffer[], encoding: string): string {
+    const sanitizer = new StreamOutputSanitizer(encoding)
+    let out = ''
+    for (const chunk of chunks) out += sanitizer.push(chunk)
+    return out + sanitizer.flush()
+  }
+
+  it('cp936 字节流在任意字节边界切开都不产生乱码', () => {
+    const sample = '中文测试\r\n第二行 进度 99%\r进度 100%\n'
+    const buf = iconv.encode(sample, 'cp936')
+    const expected = '中文测试\n进度 100%\n'
+    for (let i = 0; i <= buf.byteLength; i++) {
+      expect(runEncoded([buf.subarray(0, i), buf.subarray(i)], 'cp936')).toBe(expected)
+    }
+  })
+
+  it('cp936 与 ANSI 转义序列混排时仍剥离序列、保留正文', () => {
+    const buf = iconv.encode('\x1b[32m绿色中文\x1b[0m收尾\n', 'cp936')
+    expect(runEncoded([buf.subarray(0, 5), buf.subarray(5)], 'cp936')).toBe('绿色中文收尾\n')
+  })
+
+  it('默认仍按 UTF-8 解码，Git Bash 等 POSIX shell 输出不受影响', () => {
+    const buf = Buffer.from('中文测试\n', 'utf-8')
+    expect(runEncoded([buf.subarray(0, 4), buf.subarray(4)], 'utf-8')).toBe('中文测试\n')
   })
 })

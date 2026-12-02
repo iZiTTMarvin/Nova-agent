@@ -8,14 +8,30 @@ directories:
   output: release
   buildResources: build
 
+electronLanguages:
+  - zh-CN
+  - zh-TW
+  - en-US
+  - en-GB
+
 # electron-vite 产物在 out/；运行时依赖仍从 node_modules 加载（externalizeDeps）
 files:
   - out/**/*
   - package.json
+  # SourceMap 只用于本地排查，不随安装包分发
+  - "!out/**/*.map"
+  - "!**/node_modules/**/*.map"
   - "!out/headless/**"
   - "!out/main/code-graph/grammars/**"
   - "!node_modules/web-tree-sitter/debug/**"
-  - "!node_modules/web-tree-sitter/**/*.map"
+  # Windows x64 仅加载对应的 N-API 预编译库
+  - "!**/node_modules/better-sqlite3/prebuilds/darwin-x64.node"
+  - "!**/node_modules/better-sqlite3/prebuilds/darwin-arm64.node"
+  - "!**/node_modules/better-sqlite3/prebuilds/linux-x64.node"
+  - "!**/node_modules/better-sqlite3/prebuilds/linux-arm64.node"
+  - "!**/node_modules/better-sqlite3/prebuilds/linuxmusl-x64.node"
+  - "!**/node_modules/better-sqlite3/prebuilds/linuxmusl-arm64.node"
+  - "!**/node_modules/better-sqlite3/prebuilds/win32-arm64.node"
 
 asar: true
 asarUnpack:
@@ -31,6 +47,7 @@ asarUnpack:
   # worker 入口与主进程共享的 rollup chunk 也必须真实落盘（worker 以相对路径 require）
   - "out/main/codeModeWorker.js"
   - "out/main/codeGraphWorker.js"
+  - "out/main/learningDbWorker.js"
   - "out/main/chunks/**"
 
 # 任务栏 / 窗口图标（开发态与打包后路径不同，见 src/main/appIcon.ts）

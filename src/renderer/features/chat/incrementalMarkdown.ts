@@ -24,6 +24,15 @@ export interface IncrementalMarkdownSplit {
   openFenceStart: number
 }
 
+export interface IncrementalMarkdownBoundary {
+  /** sealed 部分在原文中的结束偏移 */
+  sealedEndOffset: number
+  /** 未闭合 fence 起点；无则 -1。供下一帧增量扫描复用 */
+  openFenceStart: number
+  /** 本帧增量扫描字节数 */
+  scannedBytes: number
+}
+
 const FENCE_LINE_RE = /^(```|~~~)([^\n`]*)?$/
 
 /**
@@ -133,51 +142,51 @@ export function findOpenFenceStart(content: string): number {
 /**
  * 在 [from, to) 区间内找「空行块边界」的结束位置列表（边界落在第二个 \n 之后）。
  * 返回的每个 offset 表示「该位置之前的内容可视为已完整的一块」。
+ *
+ * 围栏感知：闭合围栏内部的空行不构成边界——否则多段代码会被从内部
+ * 空行处切断成两个残段（前段未闭合 fence、后段以正文开头）。
+ * 调用方保证 from 位于围栏外（sealed 前缀从不终止于围栏内部）。
  */
 function findBlankLineBoundaries(content: string, from: number, to: number): number[] {
   const ends: number[] = []
-  let i = from
-  while (i < to) {
-    if (content[i] !== '\n') {
-      i += 1
-      continue
+  if (from >= to) return ends
+
+  let fenceMarker: string | null = null
+  let offset = from
+  const lines = content.slice(from, to).split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    const nextOffset = offset + line.length + 1
+
+    const fenceMatch = FENCE_LINE_RE.exec(line.trimEnd())
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!
+      if (fenceMarker === null) fenceMarker = marker
+      else if (marker === fenceMarker) fenceMarker = null
+    } else if (fenceMarker === null && i + 1 < lines.length && line.trim().length === 0) {
+      ends.push(nextOffset)
     }
-    // 吃掉连续空白行：\n + 可选空白 + \n
-    let j = i + 1
-    while (j < to && (content[j] === ' ' || content[j] === '\t' || content[j] === '\r')) j += 1
-    if (j < to && content[j] === '\n') {
-      const boundaryEnd = j + 1
-      if (boundaryEnd > from) ends.push(boundaryEnd)
-      i = boundaryEnd
-      continue
-    }
-    i += 1
+    offset = nextOffset
   }
   return ends
 }
 
 /**
- * 把流式 Markdown 拆成 sealed + activeTail。
- *
- * @param content 当前完整（或打字机已放出）文本
- * @param isFinal 轮次结束时为 true，强制封口全部剩余
- * @param prevSealedEnd 上一帧已封口偏移；只允许前进，避免回退导致重复解析
+ * 增量推进流式 Markdown 的封口边界（不切分旧前缀段落，避免每帧重扫已封口区）。
  */
-export function splitIncrementalMarkdown(
+export function advanceIncrementalMarkdownBoundary(
   content: string,
   isFinal = false,
   prevSealedEnd = 0,
   prevContentLength = 0,
   prevOpenFenceStart = -1
-): IncrementalMarkdownSplit & { scannedBytes: number } {
+): IncrementalMarkdownBoundary {
   if (!content) {
-    return { sealedParts: [], activeTail: '', sealedEndOffset: 0, openFenceStart: -1, scannedBytes: 0 }
+    return { sealedEndOffset: 0, openFenceStart: -1, scannedBytes: 0 }
   }
 
   if (isFinal) {
     return {
-      sealedParts: content.length > 0 ? [content] : [],
-      activeTail: '',
       sealedEndOffset: content.length,
       openFenceStart: -1,
       scannedBytes: 0
@@ -214,6 +223,44 @@ export function splitIncrementalMarkdown(
   // 若整段都在未闭合 fence 内且此前无 sealed，保持全量 active
   if (sealedEnd > content.length) sealedEnd = content.length
 
+  return {
+    sealedEndOffset: sealedEnd,
+    openFenceStart: openFence,
+    scannedBytes: scannedBytes + boundaryScan
+  }
+}
+
+/**
+ * 把流式 Markdown 拆成 sealed + activeTail。
+ *
+ * @param content 当前完整（或打字机已放出）文本
+ * @param isFinal 轮次结束时为 true，强制封口全部剩余
+ * @param prevSealedEnd 上一帧已封口偏移；只允许前进，避免回退导致重复解析
+ */
+export function splitIncrementalMarkdown(
+  content: string,
+  isFinal = false,
+  prevSealedEnd = 0,
+  prevContentLength = 0,
+  prevOpenFenceStart = -1
+): IncrementalMarkdownSplit & { scannedBytes: number } {
+  if (!content) {
+    return { sealedParts: [], activeTail: '', sealedEndOffset: 0, openFenceStart: -1, scannedBytes: 0 }
+  }
+
+  if (isFinal) {
+    return {
+      sealedParts: content.length > 0 ? [content] : [],
+      activeTail: '',
+      sealedEndOffset: content.length,
+      openFenceStart: -1,
+      scannedBytes: 0
+    }
+  }
+
+  const { sealedEndOffset: sealedEnd, openFenceStart: openFence, scannedBytes } =
+    advanceIncrementalMarkdownBoundary(content, false, prevSealedEnd, prevContentLength, prevOpenFenceStart)
+
   const sealedText = content.slice(0, sealedEnd)
   const activeTail = content.slice(sealedEnd)
 
@@ -227,7 +274,7 @@ export function splitIncrementalMarkdown(
     activeTail,
     sealedEndOffset: sealedEnd,
     openFenceStart: openFence,
-    scannedBytes: scannedBytes + boundaryScan
+    scannedBytes
   }
 }
 

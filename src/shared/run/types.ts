@@ -8,7 +8,7 @@
 export type RunKind = 'agent'
 
 /** 停止策略截断原因（runtime AgentTurnOutcome.incomplete 的类型唯一来源） */
-export type StopPolicyReason = 'breaker' | 'max_rounds' | 'empty_args'
+export type StopPolicyReason = 'breaker' | 'max_rounds' | 'empty_args' | 'no_progress'
 
 /** 轮次被截断的完整原因：停止策略截断，或宿主 deadline 到期 */
 export type TurnTruncationReason = StopPolicyReason | 'deadline'
@@ -19,6 +19,7 @@ export function isTurnTruncationReason(value: unknown): value is TurnTruncationR
     value === 'breaker' ||
     value === 'max_rounds' ||
     value === 'empty_args' ||
+    value === 'no_progress' ||
     value === 'deadline'
   )
 }
@@ -140,6 +141,8 @@ export interface ToolCommitRecord {
  * 终态 finalize 后写入 SessionStore，再从 snapshot 清除。
  */
 export interface TurnDraft {
+  /** 无新增用户消息的续跑，固定在开始时的分支叶子。 */
+  continuationParentId?: string
   userDelivery?: import('../session/types').UserDeliveryFacts
   messageId: string
   attemptId: string
@@ -292,7 +295,7 @@ export type InteractionAnswerResult =
 /** 每次子 run 的版本化派遣关联；SubagentExecutionService 是唯一写入方。 */
 export const SUBAGENT_RUN_DISPATCH_VERSION = 1
 
-export type SubagentRunDispatchCallKind = 'task' | 'batch_task' | 'task_followup' | 'skill_fork'
+export type SubagentRunDispatchCallKind = 'task' | 'batch_task' | 'task_followup' | 'skill_fork' | 'direct_resume' | 'direct_followup'
 
 export interface SubagentRunDispatch {
   readonly version: 1
@@ -301,7 +304,8 @@ export interface SubagentRunDispatch {
   readonly parentRunId: string
   readonly parentMessageId: string
   readonly parentToolCallId?: string
-  readonly execution: 'sync' | 'background_read_only'
+  readonly execution: 'sync' | 'background_read_only' | 'background_write'
+  readonly writeScope?: readonly string[]
   readonly topParentSessionId: string
   readonly originUserMessageId?: string
   /** 显式恢复来源；仅 resume 时携带。 */
@@ -340,13 +344,19 @@ export function decodeSubagentRunDispatch(
     callKind !== 'task' &&
     callKind !== 'batch_task' &&
     callKind !== 'task_followup' &&
-    callKind !== 'skill_fork'
+    callKind !== 'skill_fork' &&
+    callKind !== 'direct_resume' &&
+    callKind !== 'direct_followup'
   ) {
     throw new Error(`dispatch: invalid callKind "${callKind}"`)
   }
   const execution = d.execution as string
-  if (execution !== 'sync' && execution !== 'background_read_only') {
+  if (execution !== 'sync' && execution !== 'background_read_only' && execution !== 'background_write') {
     throw new Error(`dispatch: invalid execution "${execution}"`)
+  }
+  const writeScope: unknown = d.writeScope
+  if ((writeScope !== undefined || execution === 'background_write') && !isSubagentWriteScope(writeScope)) {
+    throw new Error('dispatch: invalid writeScope')
   }
   const strFields: Array<keyof SubagentRunDispatch> = [
     'parentToolCallId',
@@ -366,11 +376,20 @@ export function decodeSubagentRunDispatch(
     parentRunId: d.parentRunId as string,
     parentMessageId: d.parentMessageId as string,
     parentToolCallId: d.parentToolCallId as string | undefined,
-    execution: execution as SubagentRunDispatch['execution'],
+    execution,
+    ...(isSubagentWriteScope(writeScope) ? { writeScope } : {}),
     topParentSessionId: d.topParentSessionId as string,
     originUserMessageId: d.originUserMessageId as string | undefined,
     sourceChildRunId: d.sourceChildRunId as string | undefined
   }
+}
+
+export function isBackgroundSubagentExecution(execution: SubagentRunDispatch['execution'] | undefined): boolean {
+  return execution === 'background_read_only' || execution === 'background_write'
+}
+
+export function isSubagentWriteScope(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.length > 0 && Array.from(value).every((item: unknown) => typeof item === 'string' && item.trim() !== '')
 }
 
 export const SUBAGENT_DELIVERY_BINDING_VERSION = 1

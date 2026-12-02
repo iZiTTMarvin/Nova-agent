@@ -50,7 +50,7 @@ describe('resolveCacheProfile', () => {
       })
       expect(p.id).toBe('deepseek')
       expect(p.marker).toBe('none')
-      expect(p.reasoningReplay).toBe('tool-call-history')
+      expect(p.reasoningReplay).toBe('all-history-with-tools')
     })
 
     it("anthropic.com + cacheStrategy:'auto' → id 仍 anthropic，仅 marker 压成 none", () => {

@@ -9,7 +9,7 @@
  *
  * 与 buildMessageDiffState 共用 computeFileDiff 与读取路径，不复制第二份 diff 计算。
  */
-import { existsSync, readFileSync, readdirSync } from 'fs'
+import { readdirSync } from 'fs'
 import { join } from 'path'
 import type {
   DiffEntry,
@@ -18,6 +18,8 @@ import type {
   SkippedFileInfo
 } from '../../shared/diff/types'
 import { computeFileDiff } from '../../shared/diff/compute'
+import { readRegularFileBytes } from './diffState'
+import { digestFileBytes } from './fileDigest'
 import { readManifest, getFilesDir } from './manifest'
 import type { CheckpointManifest } from './types'
 
@@ -74,7 +76,8 @@ export function buildSessionDiffState(
       sessionId,
       relPath,
       appearance,
-      manifests
+      manifests,
+      mergedReviews[relPath] !== undefined
     )
     if (!aggregated) continue
     diffs.push(aggregated.entry)
@@ -143,44 +146,54 @@ function buildAggregatedEntry(
   sessionId: string,
   relPath: string,
   appearance: EarliestFileAppearance,
-  manifests: CheckpointManifest[]
+  manifests: CheckpointManifest[],
+  reviewed: boolean
 ): AggregatedFileDiff | null {
   const startIndex = manifests.findIndex(
     (manifest) => manifest.messageId === appearance.messageId
   )
   const currentPath = join(workspaceRoot, relPath)
-  const currentExists = existsSync(currentPath)
+  // 工作区文件只读一次：diff 文本与 currentDigest 共用这次读取
+  const currentBytes = readRegularFileBytes(currentPath)
+  const currentDigest = currentBytes === null ? null : digestFileBytes(currentBytes)
 
   if (appearance.op === 'created') {
     // 先建后删：净变化为零，不产生 diff
-    if (!currentExists) return null
-    const newContent = readFileSync(currentPath, 'utf-8')
+    if (currentBytes === null) return null
     return {
-      entry: computeFileDiff(relPath, '', newContent, 'added'),
+      entry: {
+        ...computeFileDiff(relPath, '', currentBytes.toString('utf-8'), 'added'),
+        currentDigest
+      },
       routeMessageId: appearance.messageId
     }
   }
 
   let routeMessageId = appearance.messageId
-  let oldContent: string | null = null
+  let backup: Buffer | null = null
   for (let i = Math.max(0, startIndex); i < manifests.length; i++) {
     const manifest = manifests[i]!
     if (!manifest.modifiedFiles.includes(relPath) && !manifest.deletedFiles.includes(relPath)) {
       continue
     }
     const backupPath = join(getFilesDir(checkpointRoot, sessionId, manifest.messageId), relPath)
-    if (!existsSync(backupPath)) continue
-    oldContent = readFileSync(backupPath, 'utf-8')
+    const candidate = readRegularFileBytes(backupPath)
+    if (candidate === null) continue
+    backup = candidate
     routeMessageId = manifest.messageId
     break
   }
   // 备份全部缺失（被清理或命中跳过规则）：与消息级口径一致，跳过该文件
-  if (oldContent === null) return null
+  if (backup === null) return null
+  // 与原始内容字节一致且未经审查：净变化为零，不产生 diff
+  if (currentBytes !== null && !reviewed && backup.equals(currentBytes)) return null
 
-  const newContent = currentExists ? readFileSync(currentPath, 'utf-8') : ''
-  const status: DiffEntry['status'] = currentExists ? 'modified' : 'deleted'
+  const status: DiffEntry['status'] = currentBytes === null ? 'deleted' : 'modified'
   return {
-    entry: computeFileDiff(relPath, oldContent, newContent, status),
+    entry: {
+      ...computeFileDiff(relPath, backup.toString('utf-8'), currentBytes?.toString('utf-8') ?? '', status),
+      currentDigest
+    },
     routeMessageId
   }
 }

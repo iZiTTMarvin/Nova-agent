@@ -14,6 +14,7 @@ import { checkUrlSync } from '../../../../src/runtime/tools/webFetch/urlGate'
 import { extractContent } from '../../../../src/runtime/tools/webFetch/extractor'
 import { cacheGet, cachePut } from '../../../../src/runtime/tools/webFetch/fetchCache'
 import { webFetchTool } from '../../../../src/runtime/tools/webFetch/webFetchTool'
+import { SCRAPER_MAX_RESPONSE_BYTES } from '../../../../src/runtime/tools/webSearch/scraper/http'
 import { resolvePermissionEffects } from '../../../../src/runtime/permissions/effectResolver'
 import { createReadState } from '../../../../src/runtime/tools/editTool'
 
@@ -79,6 +80,34 @@ describe('urlGate 同步校验', () => {
 })
 
 describe('extractContent 正文提取', () => {
+  it('语义主内容中的列表不会被更长的版权页脚替代', async () => {
+    const html = `<html><head><title>Releases</title></head><body>
+      <main><h1>Releases</h1>${Array.from({ length: 6 }, (_, i) =>
+        `<article><a href="/release/${i}"><h2>Release ${i}</h2><p>Published on October 21, 2026</p></a></article>`
+      ).join('')}</main>
+      <footer><p>${'Copyright Foundation. All rights reserved. '.repeat(40)}</p></footer>
+    </body></html>`
+    const result = await extractContent(html, 'text/html')
+    expect(result.kind).toBe('markdown')
+    if (result.kind !== 'markdown') throw new Error('未提取主内容')
+    expect(result.markdown).toContain('Release 0')
+    expect(result.markdown).toContain('Release 5')
+    expect(result.markdown).not.toContain('All rights reserved')
+  }, 15_000)
+
+  it('语义主内容排除隐藏主区域和隐藏的旧值', async () => {
+    const result = await extractContent(`<html><body>
+      <main hidden><p>Retired price20</p></main>
+      <main><h1>Current price30</h1><p aria-hidden="true">Previous price25</p></main>
+    </body></html>`, 'text/html')
+    const content = result.kind === 'markdown' ? result.markdown : 'text' in result ? result.text : ''
+    expect(content).toContain('Current price30')
+    expect(content).not.toContain('Retired')
+    expect(content).not.toContain('Previous')
+    const hiddenOnly = await extractContent('<html><body><main hidden>Retired price20</main></body></html>', 'text/html')
+    expect(JSON.stringify(hiddenOnly)).not.toContain('Retired')
+  })
+
   // 本用例承担三个 ESM 提取库（readability/linkedom/turndown）的首次动态加载，
   // 冷态并行全量跑时单次加载可超默认 5s 超时，故放宽到 15s；后续用例复用已加载模块。
   it('新闻页：剥掉导航/页脚噪声，正文转 Markdown', async () => {
@@ -138,7 +167,7 @@ describe('fetchCache 缓存', () => {
 })
 
 describe('webFetchTool 契约', () => {
-  it('反向断言：不声明 maxResultSizeChars（大页必须完整进归档通道，不能被执行器预截断）', () => {
+  it('反向断言：不声明 maxResultSizeChars（可读页面不做执行器预截断，原始响应另有字节上限）', () => {
     expect(webFetchTool.maxResultSizeChars).toBeUndefined()
   })
 
@@ -157,6 +186,13 @@ describe('权限升格：web_fetch 私网 IP', () => {
     if (!result.ok) return
     expect(result.effects).toContain('network.read')
     expect(result.effects).toContain('network.private_read')
+
+    const extract = resolvePermissionEffects(permissionQuery({
+      url: 'http://192.168.1.1/admin',
+      mode: 'extract',
+      fields: { price: 'number' }
+    }))
+    expect(extract.ok && extract.effects).toContain('network.private_read')
   })
 
   it('loopback 与公网域名不升格', () => {
@@ -171,12 +207,24 @@ describe('本地 server 抓取链路', () => {
   let server: Server
   let baseUrl: string
   let redirectBodyReleased = false
+  let rawOverflowReleased = false
 
   beforeAll(async () => {
     server = createServer((req, res) => {
       if (req.url === '/page') {
         res.writeHead(200, { 'content-type': 'text/html' })
         res.end(`<html><body><article><h1>本地文档</h1><p>${'本地内容。'.repeat(50)}</p></article></body></html>`)
+        return
+      }
+      if (req.url === '/raw-overflow') {
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.flushHeaders()
+        res.write(Buffer.alloc(256 * 1024, 120))
+        const timer = setInterval(() => res.write(Buffer.alloc(256 * 1024, 120)), 5)
+        res.on('close', () => {
+          clearInterval(timer)
+          rawOverflowReleased = !res.writableEnded
+        })
         return
       }
       if (req.url === '/redirect-to-private') {
@@ -249,6 +297,19 @@ describe('本地 server 抓取链路', () => {
   it('重定向环明确报错', async () => {
     const out = await webFetchTool.execute({ url: `${baseUrl}/redirect-loop` }, minimalContext())
     expect(out.success).toBe(false)
+  })
+
+  it('原始响应超过 5 MiB 时提前取消，不缓存半页内容', async () => {
+    rawOverflowReleased = false
+    const url = `${baseUrl}/raw-overflow`
+    const out = await webFetchTool.execute({ url, force: true }, minimalContext())
+
+    expect(out.success).toBe(false)
+    if (out.success) return
+    expect(out.error).toContain(`${SCRAPER_MAX_RESPONSE_BYTES} 字节上限`)
+    expect(out.error).toContain('已终止读取')
+    await expect.poll(() => rawOverflowReleased).toBe(true)
+    expect(cacheGet(url)).toBeNull()
   })
 
   it('提取后超天花板的页面明确报错', async () => {

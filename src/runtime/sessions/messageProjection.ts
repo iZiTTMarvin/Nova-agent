@@ -1,3 +1,4 @@
+import { runtimeInputId } from '../../shared/session/types'
 import { serializeToolArguments } from '../request-projection'
 /**
  * 消息 block 单一事实源 — projection 与兼容序列化
@@ -12,6 +13,7 @@ import { decodeRuntimeInputBlock, type MessageBlock, type ToolCall } from '../..
 import type { SessionMessage, SessionToolCall, SerializableContentBlock } from './types'
 import { extractTextFromSerializableContent } from './types'
 import { isToolFailureText } from '../../shared/toolResultStatus'
+import { isEvidenceReference } from '../../shared/evidence'
 import { isToolProcessOutcome } from '../../shared/tools/processOutcome'
 
 /** 消息 schema 子版本：嵌在 SessionMessage.messageSchemaVersion */
@@ -65,7 +67,7 @@ export function projectToolCallsFromBlocks(
     fromBlocks.push({
       id: b.toolCallId,
       name: b.toolName,
-      arguments: serializeToolArguments(b.arguments ?? {}),
+      arguments: serializeToolArguments(b.arguments ?? {}, b.toolName),
       ...(b.result !== undefined ? { result: b.result } : {}),
       ...((b.artifactId ?? prev?.artifactId) ? { artifactId: b.artifactId ?? prev?.artifactId } : {}),
       ...((b.truncationMeta ?? prev?.truncationMeta) ? { truncationMeta: b.truncationMeta ?? prev?.truncationMeta } : {})
@@ -224,6 +226,9 @@ function validateMessageFacts(message: SessionMessage): void {
       typeof delivery.skillInput.assistantPrelude !== 'string' || typeof delivery.skillInput.userContent !== 'string')) {
     throw new Error('Invalid skill input facts')
   }
+  if (delivery?.deliveredInput !== undefined && typeof delivery.deliveredInput !== 'string') {
+    throw new Error('Invalid delivered input facts')
+  }
   if (message.blocks !== undefined && !Array.isArray(message.blocks)) throw new Error('Invalid message blocks')
   let previousStep = -1
   const notificationIds = new Set<string>()
@@ -240,14 +245,16 @@ function validateMessageFacts(message: SessionMessage): void {
     }
     if (block.type === 'runtime_input') {
       const decoded = decodeRuntimeInputBlock(block)
-      if (notificationIds.has(decoded.notificationId)) throw new Error('Duplicate runtime input notification')
-      notificationIds.add(decoded.notificationId)
+      if (notificationIds.has(runtimeInputId(decoded))) throw new Error('Duplicate runtime input identity')
+      notificationIds.add(runtimeInputId(decoded))
       const previousOrder = runtimeInputOrders.get(decoded.afterStep)
       if (previousOrder !== undefined && decoded.order <= previousOrder) {
         throw new Error('Invalid runtime input order')
       }
       runtimeInputOrders.set(decoded.afterStep, decoded.order)
     } else if (block.type === 'tool') {
+      if (block.evidence !== undefined && (!Array.isArray(block.evidence) || block.evidence.length > 8 ||
+          block.evidence.some(ref => !isEvidenceReference(ref)))) throw new Error('Invalid tool evidence')
       if (block.resultImages !== undefined && (!Array.isArray(block.resultImages) || block.resultImages.some(image =>
         !image || typeof image.data !== 'string' || !image.data || typeof image.mimeType !== 'string' ||
         !/^image\/(png|jpeg|gif|webp)$/.test(image.mimeType)))) throw new Error('Invalid tool images')

@@ -1,5 +1,6 @@
 /**
- * L3 过程行：比正文安静，但 Action 足够可扫读。
+ * L3 过程行：动作与目标靠左，状态靠右，展开箭头固定在行尾。
+ * 字号只用 13px（动作与目标）和 12px（状态、详情）；深色下弱文字取 secondary 以保证 4.5:1。
  */
 .tool-trace-row {
   margin: 1px 0;
@@ -7,92 +8,96 @@
   font-family: var(--font-sans);
   font-size: 13px;
   line-height: 1.5;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   max-width: 100%;
   min-width: 0;
+}
+
+.tool-trace-row--embedded {
+  margin: 0;
 }
 
 .tool-trace-row--live {
   animation: tool-trace-row-live-enter 80ms ease-out both;
 }
 
-.tool-trace-row--error {
-  color: var(--color-error);
+/* 内联授权卡属于消息流而非浮层：只用边框与底色表达，不加外阴影（折叠容器会裁掉它） */
+.tool-trace-row--pending-approval {
+  margin: 6px 0;
+  padding: 6px 10px 8px;
+  border-radius: var(--radius-md);
+  border: 0.5px solid var(--border-brand);
+  background-color: var(--bg-card);
 }
 
-.tool-trace-row__header {
+/* 行容器负责排版与 hover；展开按钮铺满整行，文件按钮叠在其上 */
+.tool-trace-row__line {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
   max-width: 100%;
   min-height: 28px;
-  height: 28px;
   box-sizing: border-box;
-  padding: 0 4px;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  text-align: left;
+  padding: 2px 4px;
   color: inherit;
-  font: inherit;
   font-size: 13px;
   min-width: 0;
   border-radius: var(--radius-sm);
   overflow-anchor: auto;
-  appearance: none;
   user-select: none;
-  transition: background-color var(--transition-fast) ease;
+  transition: color var(--transition-fast) ease;
 }
 
-.tool-trace-row__header:hover {
+/* 悬停只提亮文字，不铺底色 */
+.tool-trace-row__line:hover,
+.tool-trace-row__line:hover .tool-trace-row__action,
+.tool-trace-row__line:hover .tool-trace-row__icon,
+.tool-trace-row__line:hover .tool-trace-row__command,
+.tool-trace-row__line:hover .tool-trace-row__dirname {
   color: var(--text-primary);
-  background-color: var(--surface-hover);
 }
 
-.tool-trace-row__dot-slot {
-  width: 14px;
-  height: 14px;
+.tool-trace-row__header {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  border-radius: inherit;
+  appearance: none;
+}
+
+.tool-trace-row__header:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 1px;
+}
+
+.tool-trace-row__icon-slot {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
-}
-
-.tool-trace-row__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.tool-trace-row__dot--running {
-  background-color: var(--color-brand);
-  animation: tool-trace-row-pulse 1.2s ease-in-out infinite;
-}
-
-/* 成功态与相邻 running/error 点同构，统一取主题状态色 */
-.tool-trace-row__dot--success {
-  background-color: var(--color-success);
-}
-
-.tool-trace-row__dot--error {
-  background-color: var(--color-error);
 }
 
 .tool-trace-row__action {
-  flex: 0 0 3.8em;
-  color: var(--text-muted);
+  flex: 0 0 4.6em;
+  color: var(--text-secondary);
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
-  letter-spacing: 0.01em;
+  white-space: nowrap;
 }
 
 .tool-trace-row__icon {
   flex-shrink: 0;
-  color: var(--text-muted);
-  opacity: 0.85;
+  color: var(--text-secondary);
 }
 
 .tool-trace-row__icon--folder {
@@ -100,19 +105,29 @@
 }
 
 .tool-trace-row__file-target {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: 0 1 auto;
+  max-width: 100%;
   min-width: 0;
   cursor: pointer;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  appearance: none;
   border-radius: 4px;
   padding: 1px 4px;
   margin-left: -4px;
-  transition: background-color 120ms ease;
 }
 
-.tool-trace-row__file-target:hover {
-  background-color: var(--surface-hover);
+.tool-trace-row__file-target:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 0;
 }
 
 .tool-trace-row__file-target:hover .tool-trace-row__filename {
@@ -125,52 +140,104 @@
   font-weight: 500;
   color: var(--text-primary);
   font-family: var(--font-sans);
+  font-size: 13px;
+}
+
+.tool-trace-row__diff-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  color: var(--text-secondary);
   font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .tool-trace-row__line:hover .tool-trace-row__diff-add {
+    color: var(--color-success);
+  }
+
+  .tool-trace-row__line:hover .tool-trace-row__diff-del {
+    color: var(--color-error);
+  }
+
+  .tool-trace-row__file-target:hover .tool-trace-row__diff-add,
+  .tool-trace-row__file-target:hover .tool-trace-row__diff-del {
+    color: var(--text-secondary);
+  }
 }
 
 .tool-trace-row__dirname {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-muted);
-  font-size: 11.5px;
-  opacity: 0.8;
+  color: var(--text-secondary);
+  font-size: 12px;
   font-family: var(--font-sans);
   margin-left: 2px;
 }
 
 .tool-trace-row__command {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--text-muted);
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .tool-trace-row__text {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+/* 状态文案：失败与未完成靠文字区分，不只靠颜色 */
+.tool-trace-row__status {
+  flex-shrink: 0;
+  margin-left: 0;
   font-size: 12px;
-  color: var(--text-muted);
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.tool-trace-row__status--running {
+  color: var(--color-brand);
+}
+
+.tool-trace-row__status--failed {
+  color: var(--color-error);
+}
+
+.tool-trace-row__status--awaiting {
+  color: var(--color-warning-text);
 }
 
 .tool-trace-row__chevron {
   flex-shrink: 0;
-  opacity: 0.45;
-  color: var(--text-muted);
-  margin-left: auto;
+  opacity: 0.7;
+  color: var(--text-secondary);
+  margin-left: 0;
 }
 
-.tool-trace-row__header:hover .tool-trace-row__chevron {
-  opacity: 0.8;
+.tool-trace-row__status + .tool-trace-row__chevron {
+  margin-left: 0;
+}
+
+.tool-trace-row__line:hover .tool-trace-row__chevron {
+  opacity: 1;
   color: var(--text-primary);
 }
 
@@ -179,7 +246,7 @@
   padding: 8px 10px;
   border-radius: var(--radius-sm);
   background: var(--bg-sidebar);
-  border: 1px solid var(--border-cream);
+  border: 0.5px solid var(--border-strong);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -195,21 +262,20 @@
 }
 
 .tool-trace-row__sec-title {
-  font-size: 0.7rem;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  color: var(--text-secondary);
   font-family: var(--font-sans);
 }
 
 .tool-trace-row__pre {
   margin: 0;
   font-family: inherit;
-  font-size: 0.78rem;
+  font-size: 12px;
   padding: 6px 8px;
   background: var(--bg-card);
-  border-radius: 4px;
+  /* 外层详情 6px 圆角、8px 内边距：同心收缩后内层只留微圆角 */
+  border-radius: 2px;
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 220px;
@@ -218,8 +284,8 @@
 }
 
 .tool-trace-row__hint {
-  font-size: 0.72rem;
-  color: var(--text-muted);
+  font-size: 12px;
+  color: var(--text-secondary);
   font-family: var(--font-sans);
   line-height: 1.4;
 }
@@ -237,20 +303,14 @@
   to { opacity: 1; }
 }
 
-@keyframes tool-trace-row-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .tool-trace-row--live {
     animation: none;
   }
 
-  .tool-trace-row__dot--running {
-    animation: none;
+  .tool-trace-row__line {
+    transition: none;
   }
-
 }
 
 /* run_code 沙箱内嵌套工具活动：缩进的紧凑行，不占顶级过程轨 */
@@ -264,9 +324,8 @@
 .tool-trace-row__nested-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
-  opacity: 0.85;
 }

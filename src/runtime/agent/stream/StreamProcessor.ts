@@ -26,14 +26,20 @@ import { randomUUID } from 'crypto'
 import type { UsageSource } from '../../../shared/model/types'
 import { metricUsageAdoption } from '../../../shared/diagnostics/metrics'
 import { encodeModelFailureError } from '../../../shared/model/failureKinds'
-import type { ChatMessage, ChatToolCall, ContentBlock } from '../../model/types'
+import type { ChatEvent, ChatMessage, ChatToolCall, ContentBlock } from '../../model/types'
 import { resolveCacheProfile } from '../../model/cacheProfile'
+import {
+  classifyThrownError,
+  flattenThrownError,
+  formatTransportError,
+  thrownToFailure
+} from '../../model/ModelTransport'
 import { recordMetric } from '../../../shared/diagnostics/metrics'
 import { XmlToolScanner, stripMinimaxArtifacts, parseXmlToolCalls, type XmlScanEvent } from './xmlToolScanner'
 import { parseTextToolCalls, stripTextToolCalls } from '../../../shared/tool-call-text-fallback'
 import { resolveNativeArguments, repairEmptyArgsFromContent } from './nativeArgsRepair'
 import { AttemptController } from '../recovery/AttemptController'
-import type { RecoveryStateMachine } from '../recovery/RecoveryStateMachine'
+import type { RecoveryState, RecoveryStateMachine } from '../recovery/RecoveryStateMachine'
 import type { ModelClientPool } from '../../model/ModelClientPool'
 import type { CacheDiagnostics } from '../../model/cacheDiagnostics'
 import type { HookManager } from '../core/HookManager'
@@ -88,14 +94,7 @@ export class StreamProcessor {
   /** 会话思考强度覆盖，注入主对话 ChatOptions */
   private reasoningEffort: ReasoningEffort | undefined
 
-  /**
-   * 单轮溢出压缩守卫（与 AttemptController 正交）。
-   * - contextOverflowRetryAttempted：单轮一次性守卫，新消息开始时重置。
-   * - contextOverflowCompactionAttempted：本 turn 是否进入过压缩链。
-   *   failed 分类的文案只允许一次压缩链机会，降级先手不占用该机会。
-   */
-  private contextOverflowRetryAttempted = false
-  private contextOverflowCompactionAttempted = false
+  /** 单轮溢出重试次数守卫（与 AttemptController 正交）。 */
   private contextOverflowRetryCount = 0
   /** 上一 attempt 已向 UI 发出 retrying；下次 run 开始时收回横幅 */
   private resumeAfterRetry = false
@@ -127,8 +126,6 @@ export class StreamProcessor {
   resetRetryState(): void {
     this.logicalRequestId = undefined
     this.attemptController.reset()
-    this.contextOverflowRetryAttempted = false
-    this.contextOverflowCompactionAttempted = false
     this.contextOverflowRetryCount = 0
     this.resumeAfterRetry = false
   }
@@ -148,8 +145,10 @@ export class StreamProcessor {
     const { messageId, chatMessages, nativeTools, context, signal } = params
 
     // 每次模型尝试分配唯一 attemptId；恢复预算只由模型错误路径消耗。
-    const attemptId = this.attemptController.beginAttempt()
+    // logicalRequestId 标识一次模型步骤（retry 沿用），AttemptController 据此
+    // 给每个步骤独立的「费用不确定」重放预算。
     this.logicalRequestId ??= randomUUID()
+    const attemptId = this.attemptController.beginAttempt(this.logicalRequestId)
     let usageSource: UsageSource | undefined
     let requestBudget: import('../../model/requestBudget').RequestBudgetMeasurement | undefined
     const attemptStartedAt = Date.now()
@@ -249,10 +248,86 @@ export class StreamProcessor {
       }
     }
 
+    const iterator = stream[Symbol.asyncIterator]()
+    let iteratorDone = false
     try {
-      for await (const event of stream) {
+      while (true) {
+        let next: IteratorResult<ChatEvent>
+        try {
+          next = await iterator.next()
+        } catch (streamErr) {
+          iteratorDone = true
+          // 仅流读取阶段抛异常（未 yield ChatEvent.error）走 transport 分类与 AttemptController
+          if (params.isCancelled() || (streamErr as Error)?.name === 'AbortError') {
+            return finish({ kind: 'cancelled' })
+          }
+          const cls = classifyThrownError(streamErr)
+          if (cls === 'cancelled') {
+            return finish({ kind: 'cancelled' })
+          }
+          const detail = flattenThrownError(streamErr).detail
+          const errMsg = /^(timeout_|network_reset:|network_fatal:|http_|unknown:)/.test(detail)
+            ? detail
+            : formatTransportError(cls, detail)
+          const failure = thrownToFailure(cls, errMsg, { headersReceived: true })
+          const hasNoObservableOutput =
+            !sawToolDelta &&
+            toolCalls.length === 0 &&
+            assistantContent.length === 0 &&
+            rawContent.length === 0 &&
+            reasoningContent.length === 0
+          const errState = this.attemptController.classifyForEmit(errMsg, failure)
+          await this.hookManager.trigger({ event: 'onError', messageId, error: errMsg })
+          const decision = this.attemptController.onError(errMsg, failure, hasNoObservableOutput)
+          const willRetry = decision.action === 'retry' || decision.action === 'fallback'
+          if (willRetry) {
+            if (decision.action === 'retry') {
+              this.emit({ type: 'recovery_state', messageId, state: errState })
+            }
+            this.emit({ type: 'attempt_failed', messageId, attemptId, error: errMsg })
+            this.resumeAfterRetry = true
+            assistantContent = ''
+            rawContent = ''
+            reasoningContent = ''
+            toolCalls.length = 0
+            sawToolDelta = false
+          }
+          switch (decision.action) {
+            case 'retry': {
+              this.emit({
+                type: 'recovery_hint',
+                messageId,
+                hint: decision.hint,
+                attempt: decision.attempt
+              })
+              await params.sleep(decision.backoffMs)
+              if (params.isCancelled() || signal?.aborted) return finish({ kind: 'cancelled' })
+              return finish({ kind: 'retry' })
+            }
+            case 'fallback': {
+              this.syncToolDialect?.(context)
+              this.cacheDiagnostics.bumpEpoch('model_switch')
+              this.emit({
+                type: 'model_switched',
+                messageId,
+                modelId: decision.modelId,
+                fallbackIndex: decision.fallbackIndex,
+                reason: decision.reason
+              })
+              return finish({ kind: 'retry' })
+            }
+            case 'fail':
+              return finish({ kind: 'error', error: encodeModelFailureError(decision.kind, decision.error) })
+          }
+        }
+        if (next.done) {
+          iteratorDone = true
+          break
+        }
+        const event = next.value
         if (params.isCancelled()) break
 
+        try {
         // 首 token（text / thinking / tool）记 TTFT
         if (
           !ttftRecorded &&
@@ -391,8 +466,8 @@ export class StreamProcessor {
             return finish({ kind: 'cancelled' })
 
           case 'context_overflow': {
-            // 溢出压缩与 AttemptController 正交：仍用 recovery.classify 取 recovering 态
-            const overflowState = this.attemptController.classifyForEmit(event.rawError)
+            // 结构化 context_overflow 事件直接进入 recovering 态，不依赖错误文案正则
+            const overflowState: RecoveryState = { kind: 'recovering', fromMessageId: '', snapshot: [] }
             this.emit({ type: 'recovery_state', messageId, state: overflowState })
             await this.hookManager.trigger({ event: 'onError', messageId, error: event.rawError })
             // hook 是异步等待点：期间用户停止则终态 cancelled，不再进入恢复链
@@ -401,21 +476,15 @@ export class StreamProcessor {
             if (this.contextOverflowRetryCount >= StreamProcessor.MAX_CONTEXT_OVERFLOW_RETRIES) {
               return finish({ kind: 'error', error: encodeModelFailureError('context_overflow', event.rawError) })
             }
-            if (this.contextOverflowRetryAttempted && overflowState.kind === 'failed' && this.contextOverflowCompactionAttempted) {
-              return finish({ kind: 'error', error: encodeModelFailureError('context_overflow', event.rawError) })
-            }
             this.contextOverflowRetryCount++
-            this.contextOverflowRetryAttempted = true
 
-            if (overflowState.kind === 'recovering') {
-              const hint = this.recovery.buildRecoveryHint(overflowState)
-              this.emit({
-                type: 'recovery_hint',
-                messageId,
-                hint,
-                attempt: this.attemptController.getProviderAttempt()
-              })
-            }
+            const hint = this.recovery.buildRecoveryHint(overflowState)
+            this.emit({
+              type: 'recovery_hint',
+              messageId,
+              hint,
+              attempt: this.attemptController.getProviderAttempt()
+            })
 
             // 恢复第一档：优先降级可省略的历史图片并重投影重试；与压缩共享同一重试额度。
             if (params.requestOverflowImageDegradation?.()) {
@@ -423,9 +492,6 @@ export class StreamProcessor {
               break
             }
 
-            // 进入压缩链。failed 分类的文案只保留这一次压缩链机会：降级先手不算数，
-            // 压缩后仍溢出才终止，避免「降级顶掉唯一一次标准压缩」的恢复缺失。
-            this.contextOverflowCompactionAttempted = true
             const standardOk = await this.runOverflowCompaction('standard', params.summaryProjection)
             if (params.isCancelled() || signal?.aborted) return finish({ kind: 'cancelled' })
             if (standardOk) {
@@ -472,6 +538,7 @@ export class StreamProcessor {
               rawContent = ''
               reasoningContent = ''
               toolCalls.length = 0
+              sawToolDelta = false
               finishReason = ''
             }
             switch (decision.action) {
@@ -498,10 +565,6 @@ export class StreamProcessor {
                   fallbackIndex: decision.fallbackIndex,
                   reason: decision.reason
                 })
-                shouldRetryChat = true
-                break
-              }
-              case 'recover_context': {
                 shouldRetryChat = true
                 break
               }
@@ -558,78 +621,28 @@ export class StreamProcessor {
             }
             break
         }
-      }
-    } catch (streamErr) {
-      // 流读取抛异常（未 yield ChatEvent.error）→ 规范化后走 AttemptController，不直接 terminal
-      if (params.isCancelled() || (streamErr as Error)?.name === 'AbortError') {
-        return finish({ kind: 'cancelled' })
-      }
-      const errMsg = `network_reset: ${(streamErr as Error)?.message ?? String(streamErr)}`
-      // 流读取异常也走门闩：已产生可观察输出则不重试。
-      const hasNoObservableOutput =
-        !sawToolDelta &&
-        toolCalls.length === 0 &&
-        assistantContent.length === 0 &&
-        rawContent.length === 0 &&
-        reasoningContent.length === 0
-      const errState = this.attemptController.classifyForEmit(errMsg)
-      await this.hookManager.trigger({ event: 'onError', messageId, error: errMsg })
-      const decision = this.attemptController.onError(errMsg, {
-        kind: 'network', retryable: false, dispatchOutcome: 'unknown',
-        message: `${errMsg}；远端结果与费用未知，已停止自动重试。`
-      }, hasNoObservableOutput)
-      const willRetry = decision.action === 'retry' || decision.action === 'fallback'
-      if (willRetry) {
-        if (decision.action === 'retry') {
-          this.emit({ type: 'recovery_state', messageId, state: errState })
+        } catch (localErr) {
+          // 消费侧本地异常不得伪装为网络断流并重放付费请求
+          console.error('[StreamProcessor] 本地事件消费异常（不重试）:', localErr)
+          const localMsg = localErr instanceof Error ? localErr.message : String(localErr)
+          await this.hookManager.trigger({ event: 'onError', messageId, error: localMsg })
+          return finish({ kind: 'error', error: encodeModelFailureError('unknown', localMsg) })
         }
-        this.emit({ type: 'attempt_failed', messageId, attemptId, error: errMsg })
-        this.resumeAfterRetry = true
-        assistantContent = ''
-        rawContent = ''
-        reasoningContent = ''
-        toolCalls.length = 0
       }
-      switch (decision.action) {
-        case 'retry': {
-          this.emit({
-            type: 'recovery_hint',
-            messageId,
-            hint: decision.hint,
-            attempt: decision.attempt
-          })
-          await params.sleep(decision.backoffMs)
-          if (params.isCancelled() || signal?.aborted) return finish({ kind: 'cancelled' })
-          return finish({ kind: 'retry' })
-        }
-        case 'fallback': {
-          this.syncToolDialect?.(context)
-          this.cacheDiagnostics.bumpEpoch('model_switch')
-          this.emit({
-            type: 'model_switched',
-            messageId,
-            modelId: decision.modelId,
-            fallbackIndex: decision.fallbackIndex,
-            reason: decision.reason
-          })
-          return finish({ kind: 'retry' })
-        }
-        case 'recover_context':
-          return finish({ kind: 'retry' })
-        case 'fail':
-          return finish({ kind: 'error', error: encodeModelFailureError(decision.kind, decision.error) })
+    } finally {
+      if (!iteratorDone) {
+        await iterator.return?.().catch(() => undefined)
       }
     }
 
     if (params.isCancelled()) return finish({ kind: 'cancelled' })
+    if (shouldRetryChat) return finish({ kind: 'retry' })
 
     if (scanner) {
       for (const scanEvent of scanner.flush()) {
         processScanEvent(scanEvent)
       }
     }
-
-    if (shouldRetryChat) return finish({ kind: 'retry' })
 
     // ── 三层兜底解析（逐分支对标 sendMessage L1081-1205）──
     this.applyFallbackParse({

@@ -6,7 +6,6 @@ import type {
   PlanReviewCommand,
   PlanReviewResolution
 } from '../../../shared/planReview'
-import type { ToolInvocationRef } from '../../../runtime/tools/types'
 import {
   getRunCoordinator,
   getRunExecutionRegistry
@@ -18,7 +17,9 @@ import {
   dismissPendingAskQuestionsForRun
 } from './askQuestionWaiters'
 import { planReviewWaiters } from './planReviewWaiters'
-import { clearSteeringQueue } from '../turn/SteeringQueue'
+import { clearLearningHandoffs } from '../turn/LearningHandoffQueue'
+import { pauseSessionInputQueue } from '../../services/SessionInputQueueHost'
+import { getSessionStore } from '../../services/SessionStoreHost'
 import { getSubagentLifecycleCoordinator } from '../../services/SubagentLifecycleHost'
 
 /** 校验 IPC 请求指向的 durable interaction，返回不匹配原因。 */
@@ -117,7 +118,8 @@ export function dismissInteractionsForRuns(targetRunIds: readonly string[]): voi
       generation === target.executionGeneration
     ) {
       disposeIdleLoopForSession(target.sessionId)
-      clearSteeringQueue(target.sessionId)
+      clearLearningHandoffs(target.sessionId)
+      pauseSessionInputQueue(target.sessionId, 'user_stopped')
     }
     markActiveStreamsCancelled(targetRunId)
     dismissPendingAskQuestionsForRun(targetRunId, generation)
@@ -152,6 +154,19 @@ export async function cancelExecution(params: { runId: string }): Promise<{ runI
 
   const snap = coord.getSnapshot(runId)
   return { runId, status: snap?.status ?? beforeCancel.status }
+}
+
+export async function stopAllSubagents(parentSessionId: string, confirmedWrites: boolean) {
+  if (getSessionStore().loadMetadata(parentSessionId)?.kind !== 'primary') throw new Error('找不到主会话')
+  const targets = getRunCoordinator().listDispatchSnapshots().filter(run =>
+    run.dispatch?.parentSessionId === parentSessionId && !isTerminalRunStatus(run.status))
+  if (!confirmedWrites && targets.some(run => run.dispatch?.execution === 'background_write')) {
+    return { stopped: 0, requiresConfirmation: true }
+  }
+  const results = await Promise.allSettled(targets.map(run => cancelExecution({ runId: run.runId })))
+  const errors = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+  if (errors.length) throw new AggregateError(errors, '部分子任务未能停止，请重试')
+  return { stopped: targets.length, requiresConfirmation: false }
 }
 
 export async function respondPermission(params: {
@@ -333,37 +348,6 @@ export async function respondPlanReview(
       }
       const resolution = planReviewResolution(command)
       resolveApplied = () => loop.respondPlanReview(requestId, resolution)
-    }
-  } else if (found.type === 'planApproval') {
-    const toolCallId = found.payload.toolCallId
-    if (
-      found.payload.toolName !== 'stage_transition' ||
-      found.payload.action !== 'complete' ||
-      typeof toolCallId !== 'string' ||
-      toolCallId.trim().length === 0
-    ) {
-      return identityMismatchResult('该 planApproval 不是 stage_transition complete 请求', found)
-    }
-
-    if (isPendingInteraction(found)) {
-      if (found.version !== command.expectedVersion) {
-        return versionMismatchResult(command.expectedVersion, found)
-      }
-      const executionError = liveExecutionIdentityError(found)
-      if (executionError) return identityMismatchResult(executionError, found)
-      const ref: ToolInvocationRef = {
-        runId: found.runId,
-        sessionId: found.sessionId,
-        messageId: found.messageId,
-        toolCallId
-      }
-      if (!planReviewWaiters.has(found.interactionId, ref)) {
-        return identityMismatchResult(`计划审阅 ${found.interactionId} 没有匹配的 waiter`, found)
-      }
-      const resolution = planReviewResolution(command)
-      resolveApplied = () => {
-        planReviewWaiters.resolve(found.interactionId, resolution)
-      }
     }
   } else {
     return identityMismatchResult(`interaction 类型不支持计划审阅：${found.type}`, found)

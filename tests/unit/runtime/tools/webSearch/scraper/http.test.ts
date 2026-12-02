@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
 import {
+  readScraperText,
   scraperFetch,
   withScraperResponse
 } from '../../../../../../src/runtime/tools/webSearch/scraper/http'
@@ -37,6 +38,18 @@ beforeAll(async () => {
       res.flushHeaders()
       const timer = setTimeout(() => res.end('late body'), 150)
       res.on('close', () => clearTimeout(timer))
+      return
+    }
+
+    if (req.url === '/oversized') {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.flushHeaders()
+      res.write(Buffer.alloc(16 * 1024, 120))
+      const timer = setInterval(() => res.write(Buffer.alloc(16 * 1024, 120)), 10)
+      res.on('close', () => {
+        clearInterval(timer)
+        if (!res.writableEnded) releasedPaths.push(req.url ?? '')
+      })
       return
     }
 
@@ -121,6 +134,21 @@ describe('scraperFetch', () => {
   it('非 2xx 响应不读取正文时仍释放连接', async () => {
     await expect(scraperFetch(`${baseUrl}/release`)).rejects.toThrow('HTTP 503')
     await waitForRelease('/release')
+  })
+
+  it('字节上限触发时携带截断元信息并取消底层流', async () => {
+    const pending = withScraperResponse(
+      `${baseUrl}/oversized`,
+      {},
+      response => readScraperText(response, 1_024)
+    )
+
+    await expect(pending).rejects.toMatchObject({
+      name: 'ScraperResponseTooLargeError',
+      truncated: true,
+      maxBytes: 1_024
+    })
+    await waitForRelease('/oversized')
   })
 
   it('消费者提前返回时仍释放未读正文', async () => {

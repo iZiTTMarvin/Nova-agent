@@ -6,6 +6,7 @@ import {
   type PreviewGrantStore
 } from '../../../../src/main/browser/previewGrants'
 import { findOwnedPreviewRef } from '../../../../src/main/browser/previewProcess'
+import { createBrowserPartitionSlotPool, type BrowserPartitionSlotPool } from '../../../../src/main/browser/partitionSlots'
 import {
   createBrowserSessionHost,
   type BrowserSessionHost
@@ -161,6 +162,9 @@ function createHarness(
   extras?: {
     previewGrants?: PreviewGrantStore
     readDisplayScale?: () => number | null
+    userPartition?: string
+    guestPartitions?: Map<number, string>
+    slotPool?: BrowserPartitionSlotPool
   }
 ): {
   host: BrowserSessionHost
@@ -171,19 +175,31 @@ function createHarness(
   const clock = createClock()
   const snapshots: BrowserSurfaceSnapshot[] = []
   const mounts: BrowserGuestMountSnapshot[] = []
+  const userPartition = extras?.userPartition ?? 'persist:nova-browser-user'
+  const slotPool = extras?.slotPool
   const host = createBrowserSessionHost({
     resolveWorkspaceKey: (sessionId) => (sessionId.startsWith('sess') ? 'ws_a' : null),
     lookupGuest: (id) => guests.get(id),
+    isGuestOfPartition: (id, partition) =>
+      (extras?.guestPartitions?.get(id) ?? (partition === userPartition ? null : partition)) === partition,
+    ...(slotPool ? {
+      allocatePartition: (browserId: string) => {
+        const allocated = slotPool.acquire(browserId)
+        return allocated.ok ? allocated : { error: allocated.code }
+      },
+      releasePartition: async (browserId: string) => { await slotPool.release(browserId) }
+    } : {}),
     delay: clock.delay,
     control,
     previewGrants: extras?.previewGrants,
     readDisplayScale: extras?.readDisplayScale,
+    userPartition,
     onSnapshot: (snapshot) => {
       snapshots.push(snapshot)
     },
     onGuestMount: (snapshot) => {
       mounts.push(snapshot)
-    }
+    },
   })
   return { host, snapshots, mounts, clock }
 }
@@ -197,7 +213,6 @@ async function openReady(
   await Promise.resolve()
   const browserId = latestBrowserId(harness.snapshots)
   const attached = await harness.host.attach({
-    sessionId: 'sess_1',
     browserId,
     webContentsId
   })
@@ -208,6 +223,45 @@ async function openReady(
 }
 
 describe('BrowserSessionHost 生命周期', () => {
+  it('实时证据只恢复同会话、同身份且未改变地址的存活页面', async () => {
+    const guest = new FakeGuest({ id: 80, url: 'https://example.com/app' })
+    const harness = createHarness(new Map([[80, guest]]))
+    const browserId = await openReady(harness, 80)
+    const page = harness.snapshots.at(-1)!.pages.find(page => page.browserId === browserId)!
+    const target = { browserId, generation: page.generation, documentEpoch: page.documentEpoch, url: page.url }
+    expect(await harness.host.openEvidence('sess_other', target)).toMatchObject({ status: 'not_applied', code: 'not_owner' })
+    expect(await harness.host.openEvidence('sess_1', { ...target, generation: page.generation + 1 })).toMatchObject({ status: 'not_applied' })
+    await harness.host.hide(browserId, 'sess_1')
+    expect(await harness.host.openEvidence('sess_1', target)).toMatchObject({ status: 'applied', page: { browserId } })
+    guest.url = 'https://example.com/replaced'
+    expect(await harness.host.openEvidence('sess_1', target)).toMatchObject({ status: 'not_applied', code: 'stale_observation' })
+    guest.url = page.url
+    guest.emit('did-navigate')
+    expect(await harness.host.openEvidence('sess_1', target)).toMatchObject({ status: 'not_applied', code: 'stale_observation' })
+    harness.host.revokeSession('sess_1')
+    expect(await harness.host.openEvidence('sess_1', target)).toMatchObject({ status: 'not_applied' })
+  })
+
+  it('会话页的挂载回执必须匹配宿主分配的隔离槽', async () => {
+    const guest = new FakeGuest({ id: 42, url: '' })
+    guest.loading = true
+    const guestPartitions = new Map([[42, 'unowned-partition']])
+    const harness = createHarness(new Map([[42, guest]]), undefined, { guestPartitions })
+    const opening = harness.host.open({ url: 'https://example.com/stall' }, { sessionId: 'sess_1' })
+    await Promise.resolve()
+    const { browserId, partition } = harness.mounts.at(-1)!.guests[0]!
+    const receipt = { browserId, webContentsId: 42 }
+    await expect(harness.host.attach(receipt)).resolves.toMatchObject({
+      status: 'not_applied', code: 'unavailable'
+    })
+    expect(harness.host.inspectBinding(browserId)?.webContentsId).toBeNull()
+    guestPartitions.set(42, partition)
+    await expect(harness.host.attach(receipt)).resolves.toMatchObject({ status: 'applied' })
+    await expect(opening).resolves.toMatchObject({
+      status: 'applied', page: { browserId, sessionId: 'sess_1', loading: true }
+    })
+  })
+
   it('程序化打开、隐藏、恢复、关闭，关闭后确认 destroyed', async () => {
     const guest = new FakeGuest({ id: 2, url: 'https://example.com/app' })
     const harness = createHarness(new Map([[2, guest]]))
@@ -254,7 +308,6 @@ describe('BrowserSessionHost 生命周期', () => {
     await Promise.resolve()
     const browserId = latestBrowserId(harness.snapshots)
     const attached = await harness.host.attach({
-      sessionId: 'sess_1',
       browserId,
       webContentsId: 7
     })
@@ -317,7 +370,6 @@ describe('BrowserSessionHost 生命周期', () => {
     })
 
     const rebound = await harness.host.attach({
-      sessionId: 'sess_1',
       browserId,
       webContentsId: 3
     })
@@ -328,7 +380,6 @@ describe('BrowserSessionHost 生命周期', () => {
     expect(harness.host.inspectBinding(browserId)?.webContentsId).toBe(3)
 
     const stolen = await harness.host.attach({
-      sessionId: 'sess_1',
       browserId,
       webContentsId: 2
     })
@@ -346,7 +397,7 @@ describe('BrowserSessionHost 生命周期', () => {
     await Promise.resolve()
     const id2 = harness.snapshots.at(-1)?.pages.find((page) => page.browserId !== id1)?.browserId
     expect(id2).toBeTruthy()
-    await harness.host.attach({ sessionId: 'sess_1', browserId: id2!, webContentsId: 12 })
+    await harness.host.attach({ browserId: id2!, webContentsId: 12 })
     await second
     harness.host.handlePopup('https://example.com/three', 12)
     harness.host.handlePopup('file:///tmp/x', 11)
@@ -393,6 +444,7 @@ describe('BrowserSessionHost 生命周期', () => {
     const host = createBrowserSessionHost({
       resolveWorkspaceKey: () => 'ws_a',
       lookupGuest: (id) => guests.get(id),
+      isGuestOfPartition: (id, partition) => guests.has(id) && pool.inspect().some(slot => slot.partition === partition),
       delay: clock.delay,
       onSnapshot: (snapshot) => {
         snapshots.push(snapshot)
@@ -410,7 +462,7 @@ describe('BrowserSessionHost 生命周期', () => {
     await Promise.resolve()
     const browserId = snapshots.at(-1)?.pages[0]?.browserId
     expect(browserId).toBeTruthy()
-    await host.attach({ sessionId: 'sess_1', browserId: browserId!, webContentsId: 21 })
+    await host.attach({ browserId: browserId!, webContentsId: 21 })
     await opening
     const partition = pool.inspect()[0]?.partition
     expect(partition).toBeDefined()
@@ -431,7 +483,7 @@ describe('BrowserSessionHost 生命周期', () => {
     await Promise.resolve()
     const browserId2 = snapshots.at(-1)?.pages.find((page) => page.lifecycle === 'opening')?.browserId
     expect(browserId2).toBeTruthy()
-    await host.attach({ sessionId: 'sess_1', browserId: browserId2!, webContentsId: 22 })
+    await host.attach({ browserId: browserId2!, webContentsId: 22 })
     await opening2
     expect(pool.inspect()[0]?.ownerBrowserId).toBe(browserId2)
     const closing2 = host.close({ browserId: browserId2! }, { sessionId: 'sess_1' })
@@ -453,42 +505,41 @@ describe('BrowserSessionHost 生命周期', () => {
     await expect(third).resolves.toMatchObject({ status: 'not_applied', code: 'timeout' })
   })
 
-  it('挂载超时后拒绝迟到绑定，关闭失败页才释放槽', async () => {
-    const guest = new FakeGuest({ id: 31 })
+  it('挂载超时归还隔离槽，复用后迟到回执仍不能绑定到新会话', async () => {
+    const slotPool = createBrowserPartitionSlotPool(async () => {})
     const grants = createPreviewGrantStore({ findRunning: () => null })
-    const harness = createHarness(new Map([[31, guest]]), undefined, { previewGrants: grants })
-    const opening = harness.host.open({ url: 'http://127.0.0.1:5173/late' }, { sessionId: 'sess_1' })
+    const staleGuest = new FakeGuest({ id: 31, url: 'https://example.com/old' })
+    const newGuest = new FakeGuest({ id: 32, url: 'https://example.com/new' })
+    const harness = createHarness(new Map([[31, staleGuest], [32, newGuest]]), undefined, {
+      previewGrants: grants, slotPool
+    })
+
+    for (const sessionId of ['sess_1', 'sess_2']) {
+      const opening = harness.host.open({ url: staleGuest.url }, { sessionId })
+      await Promise.resolve()
+      const expired = harness.mounts.at(-1)!.guests[0]!
+      harness.clock.flush(15_000)
+      await expect(opening).resolves.toMatchObject({ status: 'not_applied', code: 'timeout' })
+      expect(harness.host.inspectBinding(expired.browserId)).toBeNull()
+
+      const replacement = harness.host.open({ url: newGuest.url }, { sessionId: 'sess_next' })
+      await Promise.resolve()
+      const current = harness.mounts.at(-1)!.guests[0]!
+      expect(current.partition).toBe(expired.partition)
+      expect(harness.host.livePageCount()).toBe(1)
+      await expect(harness.host.attach({ browserId: expired.browserId, webContentsId: 31 }))
+        .resolves.toMatchObject({ status: 'not_applied', code: 'page_closed' })
+      expect(harness.host.inspectBinding(current.browserId)?.webContentsId).toBeNull()
+      harness.clock.flush(15_000)
+      await expect(replacement).resolves.toMatchObject({ status: 'not_applied', code: 'timeout' })
+    }
+    const opening = harness.host.open({ url: newGuest.url }, { sessionId: 'sess_next' })
     await Promise.resolve()
     const browserId = latestBrowserId(harness.snapshots)
-    harness.clock.flush(15_000)
-    await expect(opening).resolves.toMatchObject({ status: 'not_applied', code: 'timeout' })
-    expect(latestLifecycle(harness.snapshots, browserId)).toBe('failed')
-    expect(harness.host.livePageCount()).toBe(1)
-    expect(harness.host.grantsForPartition(harness.mounts.at(-1)?.guests[0]?.partition ?? '')).toEqual([])
-    expect(grants.inspect()).toEqual([])
-
-    const late = await harness.host.attach({
-      sessionId: 'sess_1',
-      browserId,
-      webContentsId: 31
+    await harness.host.attach({ browserId, webContentsId: 32 })
+    await expect(opening).resolves.toMatchObject({
+      status: 'applied', page: { browserId, url: newGuest.url, sessionId: 'sess_next' }
     })
-    expect(late).toMatchObject({ status: 'not_applied', code: 'unavailable' })
-    expect(latestLifecycle(harness.snapshots, browserId)).toBe('failed')
-    expect(harness.host.inspectBinding(browserId)?.webContentsId).toBeNull()
-
-    const second = harness.host.open({ url: 'https://example.com/other' }, { sessionId: 'sess_1' })
-    await Promise.resolve()
-    expect(harness.host.livePageCount()).toBe(2)
-
-    const closing = harness.host.close({ browserId }, { sessionId: 'sess_1' })
-    await Promise.resolve()
-    await Promise.resolve()
-    harness.clock.flush(1000)
-    await expect(closing).resolves.toEqual({ status: 'applied', browserId })
-    expect(harness.host.inspectBinding(browserId)).toBeNull()
-    expect(harness.host.livePageCount()).toBe(1)
-    harness.clock.flush(15_000)
-    await second
   })
 
   it('page-favicon-updated 投影 URL；主 frame 致命错误进 loadError，子资源与中止忽略', async () => {
@@ -532,7 +583,7 @@ describe('BrowserSessionHost 生命周期', () => {
     await Promise.resolve()
     const id2 = harness.snapshots.at(-1)?.pages.find((page) => page.url.includes('/two'))?.browserId
     expect(id2).toBeTruthy()
-    await harness.host.attach({ sessionId: 'sess_1', browserId: id2!, webContentsId: 52 })
+    await harness.host.attach({ browserId: id2!, webContentsId: 52 })
     await second
     await expect(harness.host.open({ url: 'https://example.com/three' }, { sessionId: 'sess_1' })).resolves.toMatchObject({
       status: 'not_applied',
@@ -746,7 +797,7 @@ describe('BrowserSessionHost 生命周期', () => {
     })
     await Promise.resolve()
     const browserId = latestBrowserId(harness.snapshots)
-    await harness.host.attach({ sessionId: 'sess_1', browserId, webContentsId: 30 })
+    await harness.host.attach({ browserId, webContentsId: 30 })
     harness.clock.flush(50)
     await Promise.resolve()
     expect(settled).toBe(false)
@@ -889,6 +940,7 @@ describe('BrowserSessionHost 生命周期', () => {
     const host = createBrowserSessionHost({
       resolveWorkspaceKey: (sessionId) => (sessionId.startsWith('sess') && workspaceBound ? 'ws_a' : null),
       lookupGuest: (id) => guests.get(id),
+      isGuestOfPartition: () => false,
       previewGrants: grants
     })
     const opening = host.open({ url: 'https://example.com' }, { sessionId: 'sess_1' })
@@ -919,6 +971,7 @@ describe('BrowserSessionHost 生命周期', () => {
     const host2 = createBrowserSessionHost({
       resolveWorkspaceKey: () => 'ws_a',
       lookupGuest: (id) => guests.get(id),
+      isGuestOfPartition: () => false,
       previewGrants: grants2
     })
     const opening2 = host2.open(
@@ -985,7 +1038,7 @@ describe('BrowserSessionHost 生命周期', () => {
     const opening = harness.host.open({ url: 'https://example.com' }, { sessionId: 'sess_1' })
     await Promise.resolve()
     const browserId = latestBrowserId(harness.snapshots)
-    await harness.host.attach({ sessionId: 'sess_1', browserId, webContentsId: 25 })
+    await harness.host.attach({ browserId, webContentsId: 25 })
     await opening
     expect(latestPage(harness.snapshots, browserId)?.control).toEqual({ holder: 'none' })
     const observed = await harness.host.observe({ browserId }, agentContext())
@@ -1007,7 +1060,7 @@ describe('BrowserSessionHost 生命周期', () => {
     await Promise.resolve()
     const pageB = harness.snapshots.at(-1)?.pages.find((page) => page.url.includes('/two'))?.browserId
     expect(pageB).toBeTruthy()
-    await harness.host.attach({ sessionId: 'sess_2', browserId: pageB!, webContentsId: 62 })
+    await harness.host.attach({ browserId: pageB!, webContentsId: 62 })
     await openingB
 
     const listed = await harness.host.listPages({ sessionId: 'sess_1' }, { sessionId: 'sess_1' })
@@ -1208,7 +1261,7 @@ describe('BrowserSessionHost 生命周期', () => {
     const publicId = harness.snapshots.at(-1)?.pages.at(-1)?.browserId
     expect(publicId).toBeDefined()
     await expect(harness.host.attach({
-      sessionId: 'sess_1', browserId: publicId!, webContentsId: 82
+      browserId: publicId!, webContentsId: 82
     })).resolves.toMatchObject({ status: 'applied' })
     await expect(openingPublic).resolves.toMatchObject({ status: 'applied' })
 
@@ -1242,7 +1295,7 @@ describe('BrowserSessionHost 生命周期', () => {
     await Promise.resolve()
     const browserId = latestBrowserId(harness.snapshots)
     await expect(harness.host.attach({
-      sessionId: 'sess_1', browserId, webContentsId: 83
+      browserId, webContentsId: 83
     })).resolves.toMatchObject({ status: 'applied' })
     await expect(opening).resolves.toMatchObject({ status: 'applied' })
     expect(harness.host.grantsForGuest(83)).toEqual(['http://127.0.0.1:5173'])
@@ -1283,6 +1336,212 @@ describe('BrowserSessionHost 生命周期', () => {
     await expect(opening).resolves.toMatchObject({ status: 'not_applied', code: 'cancelled' })
     expect(grants.inspect()).toEqual([])
     expect(harness.host.livePageCount()).toBe(0)
+  })
+})
+
+
+function latestOpeningBrowserId(harness: ReturnType<typeof createHarness>): string {
+  const pages = harness.snapshots.at(-1)?.pages ?? []
+  const page = [...pages].reverse().find((item) => item.lifecycle === 'opening') ?? pages.at(-1)
+  if (!page) throw new Error('没有待挂载页面')
+  return page.browserId
+}
+
+describe('BrowserSessionHost 用户作用域页面', () => {
+  it('无会话可打开用户页：跳过工作区与域名确认，生而为用户持有', async () => {
+    const guest = new FakeGuest({ id: 51, url: '' })
+    guest.loading = true
+    // 域名确认一律拒绝的 store 也拦不住用户手输
+    const denying: PreviewGrantStore = {
+      confirm: async () => ({ ok: false, code: 'invalid_request', detail: '拒绝一切' }),
+      activate: () => {},
+      release: () => {},
+      grantedOrigins: () => [],
+      inspect: () => []
+    }
+    const harness = createHarness(new Map([[51, guest]]), undefined, {
+      previewGrants: denying,
+      guestPartitions: new Map([[51, 'persist:nova-browser-user']])
+    })
+    const opening = harness.host.open({ url: 'https://example.com/private-lan' }, { sessionId: null })
+    await Promise.resolve()
+    const browserId = latestOpeningBrowserId(harness)
+    const attached = await harness.host.attach({ browserId, webContentsId: 51 })
+    expect(attached.status).toBe('applied')
+    const opened = await opening
+    expect(opened).toMatchObject({
+      status: 'applied',
+      page: { browserId, sessionId: null, control: { holder: 'user' } }
+    })
+    const mount = harness.mounts.at(-1)!.guests[0]!
+    expect(mount.partition).toBe('persist:nova-browser-user')
+    expect(mount.sessionId).toBeNull()
+  })
+
+  it('用户页配错 partition 时拒绝绑定', async () => {
+    const guest = new FakeGuest({ id: 52, url: '' })
+    const harness = createHarness(new Map([[52, guest]]), undefined, {
+      guestPartitions: new Map([[52, 'persist:nova-browser-slot-0']])
+    })
+    const opening = harness.host.open({ url: 'https://example.com' }, { sessionId: null })
+    await Promise.resolve()
+    const browserId = latestOpeningBrowserId(harness)
+    const rejected = await harness.host.attach({ browserId, webContentsId: 52 })
+    expect(rejected).toMatchObject({ status: 'not_applied', code: 'unavailable' })
+    expect(harness.host.inspectBinding(browserId)?.webContentsId).toBeNull()
+    void opening
+  })
+
+  it('AI 会话快照看不到用户页', async () => {
+    const guest = new FakeGuest({ id: 53, url: '' })
+    guest.loading = true
+    const harness = createHarness(new Map([[53, guest]]))
+    await openReady(harness, 53)
+    // 全量快照含用户页（界面用），AI 会话快照只含会话页
+    const userOpening = harness.host.open({ url: 'https://example.net' }, { sessionId: null })
+    await Promise.resolve()
+    const userBrowserId = latestOpeningBrowserId(harness)
+    void userBrowserId
+    const full = await harness.host.listPages({ sessionId: null }, { sessionId: null })
+    expect(full.status).toBe('applied')
+    if (full.status !== 'applied') return
+    expect(full.snapshot.pages.some((page) => page.sessionId === null)).toBe(true)
+    const sessionList = await harness.host.listPages({ sessionId: 'sess_1' }, { sessionId: 'sess_1' })
+    expect(sessionList.status).toBe('applied')
+    if (sessionList.status !== 'applied') return
+    expect(sessionList.snapshot.pages.some((page) => page.sessionId === null)).toBe(false)
+    void userOpening
+  })
+
+  it('用户页上限独立于 AI 页；到 4 个后拒绝并提示用户上限', async () => {
+    const guests = new Map<number, FakeGuest>()
+    const partitions = new Map<number, string>()
+    for (let i = 0; i < 5; i++) {
+      const guest = new FakeGuest({ id: 60 + i, url: '' })
+      guests.set(60 + i, guest)
+      partitions.set(60 + i, 'persist:nova-browser-user')
+    }
+    const harness = createHarness(guests, undefined, { guestPartitions: partitions })
+    for (let i = 0; i < 4; i++) {
+      const opening = harness.host.open({ url: 'https://example.com/tab' + i }, { sessionId: null })
+      await Promise.resolve()
+      const browserId = latestOpeningBrowserId(harness)
+      await harness.host.attach({ browserId, webContentsId: 60 + i })
+      expect(await opening).toMatchObject({ status: 'applied' })
+    }
+    const overflow = await harness.host.open({ url: 'https://example.com/tab5' }, { sessionId: null })
+    expect(overflow).toMatchObject({
+      status: 'not_applied',
+      code: 'resource_limit',
+      detail: '最多同时打开四个页面'
+    })
+  })
+
+  it('加载一直不结束但文档已提交：observe 降级观测而不是超时', async () => {
+    const guest = new FakeGuest({ id: 95, url: 'https://example.com/stream' })
+    guest.loading = true
+    const harness = createHarness(new Map([[95, guest]]), immediateControl())
+    const browserId = await openReady(harness, 95, 'https://example.com/stream')
+    const observing = harness.host.observe({ browserId }, { sessionId: 'sess_1' })
+    let settled = false
+    void observing.then(() => { settled = true }, () => { settled = true })
+    // 加载门控的期限走真实时间，轮询暂停走注入时钟：两者都要推进
+    const started = Date.now()
+    while (!settled && Date.now() - started < 9_500) {
+      harness.clock.flush()
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    await expect(observing).resolves.toMatchObject({ status: 'applied' })
+  }, 15_000)
+
+  it('删除会话关闭它的 AI 页并归还名额，用户页不受影响', async () => {
+    const aiGuest = new FakeGuest({ id: 90, url: 'https://example.com/ai' })
+    const userGuest = new FakeGuest({ id: 91, url: 'https://example.com/user' })
+    const harness = createHarness(new Map([[90, aiGuest], [91, userGuest]]), undefined, {
+      guestPartitions: new Map([[91, 'persist:nova-browser-user']])
+    })
+    const aiId = await openReady(harness, 90)
+    const userOpening = harness.host.open({ url: 'https://example.com/user' }, { sessionId: null })
+    await Promise.resolve()
+    const userId = latestOpeningBrowserId(harness)
+    await harness.host.attach({ browserId: userId, webContentsId: 91 })
+    await userOpening
+    expect(harness.host.livePageCount()).toBe(2)
+
+    harness.host.disposeSession('sess_1')
+    await Promise.resolve()
+    await Promise.resolve()
+    harness.clock.flush(1000)
+    await Promise.resolve()
+    aiGuest.destroy()
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+
+    expect(harness.host.inspectBinding(aiId)).toBeNull()
+    expect(harness.host.livePageCount()).toBe(1)
+    expect(harness.host.inspectBinding(userId)?.webContentsId).toBe(91)
+  })
+
+  it('revokeSession 不触碰用户页，AI 命令带 authority 不能打开用户页', async () => {
+    const guest = new FakeGuest({ id: 70, url: '' })
+    guest.loading = true
+    const harness = createHarness(new Map([[70, guest]]), undefined, {
+      guestPartitions: new Map([[70, 'persist:nova-browser-user']])
+    })
+    const opening = harness.host.open({ url: 'https://example.com' }, { sessionId: null })
+    await Promise.resolve()
+    const browserId = latestOpeningBrowserId(harness)
+    await harness.host.attach({ browserId, webContentsId: 70 })
+    await opening
+
+    harness.host.revokeSession('sess_1')
+    expect(harness.host.inspectBinding(browserId)?.webContentsId).toBe(70)
+    expect(latestLifecycle(harness.snapshots, browserId)).toBe('ready')
+
+    const aiOpen = await harness.host.open({ url: 'https://example.com' }, {
+      sessionId: null,
+      authority: { sessionId: 'sess_1', runId: 'run_1', resourceOwnerRunId: 'run_1', toolCallId: 'tc_1' }
+    })
+    expect(aiOpen).toMatchObject({ status: 'not_applied', code: 'invalid_request' })
+  })
+
+  it('用户页导航不走域名确认', async () => {
+    const guest = new FakeGuest({ id: 71, url: 'https://example.com' })
+    guest.loadURL = async (url) => {
+      guest.url = url
+      guest.emit('did-navigate')
+    }
+    const denying: PreviewGrantStore = {
+      confirm: async () => ({ ok: false, code: 'invalid_request', detail: '拒绝一切' }),
+      activate: () => {},
+      release: () => {},
+      grantedOrigins: () => [],
+      inspect: () => []
+    }
+    const control = immediateControl()
+    control.load = async () => ({ status: 'not_applied', code: 'timeout', detail: '页面没有在时限内就绪' })
+    const harness = createHarness(new Map([[71, guest]]), control, {
+      previewGrants: denying,
+      guestPartitions: new Map([[71, 'persist:nova-browser-user']])
+    })
+    const opening = harness.host.open({ url: 'https://example.com' }, { sessionId: null })
+    await Promise.resolve()
+    const browserId = latestOpeningBrowserId(harness)
+    await harness.host.attach({ browserId, webContentsId: 71 })
+    await opening
+
+    const navigated = await harness.host.navigate(
+      { browserId, action: { kind: 'url', url: 'https://internal.local/admin' } },
+      { sessionId: null }
+    )
+    expect(navigated).toMatchObject({ status: 'applied', page: { url: 'https://internal.local/admin' } })
+
+    const closing = harness.host.close({ browserId }, { sessionId: null })
+    await Promise.resolve()
+    await Promise.resolve()
+    harness.clock.flush(1000)
+    await Promise.resolve()
+    guest.destroy()
+    await expect(closing).resolves.toEqual({ status: 'applied', browserId })
   })
 })
 

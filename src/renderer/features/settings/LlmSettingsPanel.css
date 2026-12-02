@@ -1,0 +1,901 @@
+/* 模型服务商设置：轻量彩虹液态玻璃。底层为三色静态环境光晕，卡片通过半透明填充与内高光透出彩光，模糊仅用于模态弹窗。 */
+
+.llm-panel,
+dialog.llm-picker {
+  --glass-fill: light-dark(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.055));
+  --glass-fill-hover: light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.09));
+  --glass-fill-open: light-dark(rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.075));
+  --glass-well: light-dark(rgba(255, 255, 255, 0.58), rgba(255, 255, 255, 0.045));
+  --glass-edge: light-dark(rgba(70, 80, 130, 0.16), rgba(255, 255, 255, 0.1));
+  --glass-ring: light-dark(rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.11));
+  --glass-shadow:
+    0 10px 26px -14px light-dark(rgba(40, 50, 120, 0.16), rgba(0, 0, 0, 0.55)),
+    0 1px 2px light-dark(rgba(0, 0, 0, 0.03), rgba(0, 0, 0, 0.24));
+  --glass-inset:
+    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.14));
+  --glass-blur: blur(14px) saturate(140%);
+  --llm-ease: var(--ease-out-expo);
+}
+
+.llm-panel {
+  position: relative;
+  isolation: isolate;
+}
+
+/* 彩虹环境底光：保持靛紫、青绿、玫红三色光晕原位透出，单层静态绘制，零逐帧位移重绘 */
+.llm-panel__aurora {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(260px circle at 220px 140px, light-dark(rgba(129, 140, 248, 0.38), rgba(99, 102, 241, 0.3)), transparent 100%),
+    radial-gradient(230px circle at calc(100% - 140px) 46%, light-dark(rgba(34, 211, 238, 0.3), rgba(20, 184, 166, 0.2)), transparent 100%),
+    radial-gradient(240px circle at 48% calc(100% - 80px), light-dark(rgba(251, 113, 133, 0.26), rgba(236, 72, 153, 0.15)), transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 75% at 50% 42%, #000 38%, transparent 100%);
+  mask-image: radial-gradient(ellipse 80% 75% at 50% 42%, #000 38%, transparent 100%);
+}
+
+.llm-panel__scroll {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 8px 28px 4px;
+}
+
+.llm-panel__column {
+  display: grid;
+  gap: 22px;
+  max-width: 760px;
+  margin-inline: auto;
+}
+
+.llm-panel__error {
+  margin: -10px 4px 0;
+  color: var(--color-error);
+  font-size: 0.8rem;
+}
+
+/* 服务商列表 */
+.llm-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.llm-row,
+.llm-background {
+  position: relative;
+  border: 0.5px solid var(--glass-edge);
+  border-radius: 18px;
+  background-color: var(--glass-fill);
+  box-shadow: var(--glass-shadow), var(--glass-inset);
+}
+
+.llm-row {
+  transition:
+    background-color 0.18s var(--llm-ease),
+    border-color 0.18s var(--llm-ease),
+    transform 0.18s var(--llm-ease);
+}
+
+.llm-row:not(.llm-row--open):hover {
+  background-color: var(--glass-fill-hover);
+  border-color: light-dark(rgba(70, 80, 130, 0.24), rgba(255, 255, 255, 0.16));
+  transform: translateY(-1px);
+}
+
+.llm-row--open {
+  background-color: var(--glass-fill-open);
+}
+
+.llm-row__head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 58px;
+  padding: 12px 16px;
+  border-radius: 18px;
+  cursor: pointer;
+}
+
+.llm-row__title,
+.llm-row__aside {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.llm-row__aside {
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+/* 标题按钮：撑满左侧剩余宽度，保留整行观感 */
+.llm-row__title {
+  flex: 1;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.llm-row__title:disabled {
+  cursor: default;
+}
+
+.llm-row__title:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 4px;
+}
+
+.llm-row__name {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.llm-row__count {
+  margin-right: 4px;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.llm-row__chevron {
+  color: var(--text-muted);
+}
+
+.llm-row .llm-row__remove {
+  color: var(--color-error);
+}
+
+.llm-dot {
+  position: relative;
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--text-placeholder);
+}
+
+.llm-dot--ok {
+  background: var(--color-success);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--color-success) 55%, transparent);
+}
+
+.llm-tag {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border: 0.5px solid var(--glass-edge);
+  border-radius: 999px;
+  background-color: var(--glass-well);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.llm-tag--current {
+  border-color: color-mix(in srgb, var(--color-success) 38%, transparent);
+  background-color: color-mix(in srgb, var(--color-success) 14%, transparent);
+  color: light-dark(color-mix(in srgb, var(--color-success) 65%, var(--text-primary)), var(--color-success));
+}
+
+/* 保存成功反馈 */
+.llm-row--saved::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: color-mix(in srgb, var(--color-success) 10%, transparent);
+  pointer-events: none;
+  animation: llm-saved-sweep 420ms var(--llm-ease) forwards;
+}
+
+@keyframes llm-saved-sweep {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* 新增入口 */
+.llm-add-wrap {
+  list-style: none;
+}
+
+.llm-add {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 14px;
+  border: 0.5px dashed color-mix(in srgb, var(--text-muted) 55%, transparent);
+  border-radius: 18px;
+  background-color: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.86rem;
+  cursor: pointer;
+  transition:
+    background-color 0.18s var(--llm-ease),
+    border-color 0.18s var(--llm-ease),
+    color 0.18s var(--llm-ease);
+}
+
+.llm-add:hover:not(:disabled) {
+  border-style: solid;
+  border-color: var(--glass-edge);
+  background-color: var(--glass-fill);
+  color: var(--text-primary);
+}
+
+.llm-add:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+/* 后台任务模型 */
+.llm-background {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+}
+
+.llm-background__text {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.llm-background__label {
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.llm-background__hint {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+/* 编辑卡片：grid-template-rows 从 0fr 到 1fr 平滑展开与收起，不残留 transform 容器 */
+.llm-editor {
+  display: grid;
+  grid-template-rows: 1fr;
+  margin: 0 8px 8px;
+  border: 0.5px solid var(--glass-edge);
+  border-radius: 10px;
+  background-color: var(--glass-well);
+  animation: llm-unfold 200ms var(--llm-ease);
+}
+
+@keyframes llm-unfold {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    margin-bottom: 0;
+  }
+}
+
+/* 与 LlmSettingsPanel.tsx 的 FOLD_MS 保持一致 */
+.llm-editor--closing {
+  pointer-events: none;
+  animation: llm-fold 160ms var(--llm-ease) forwards;
+}
+
+@keyframes llm-fold {
+  to {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    margin-bottom: 0;
+    border-width: 0;
+  }
+}
+
+.llm-editor__inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.llm-editor__content {
+  padding: 16px 16px 14px;
+}
+
+.llm-editor__fields {
+  display: grid;
+  gap: 14px;
+}
+
+/* 与 Astryx 表单标签同档，自绘字段才不会比输入框标签小一号 */
+.llm-field__label,
+.llm-readonly__label {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.llm-readonly {
+  display: grid;
+  gap: 6px;
+}
+
+.llm-readonly__value {
+  padding: 9px 12px;
+  border-radius: 6px;
+  background-color: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.05));
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  word-break: break-all;
+}
+
+.llm-key-field {
+  position: relative;
+}
+
+.llm-key-field__toggle {
+  position: absolute;
+  right: 6px;
+  bottom: 4px;
+}
+
+.llm-advanced__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+  transition: color 0.16s var(--llm-ease);
+}
+
+.llm-advanced__toggle:hover {
+  color: var(--text-primary);
+}
+
+.llm-advanced__body {
+  display: grid;
+  gap: 6px;
+  padding: 10px 0 2px 18px;
+  animation: llm-fade-down 150ms var(--llm-ease);
+}
+
+@keyframes llm-fade-down {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+/* 模型目录 */
+.llm-models {
+  display: grid;
+  gap: 10px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 0.5px solid var(--glass-edge);
+}
+
+.llm-models__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.llm-models__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.llm-models__count {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background-color: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.09));
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+/* 7 行 = 7 * 行高 41px + 6 * 间距 6px，再加上下各 2px 内边距，留给焦点环 */
+.llm-models__list {
+  display: grid;
+  gap: 6px;
+  max-height: calc(7 * 41px + 6 * 6px + 4px);
+  margin: -2px;
+  padding: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  list-style: none;
+}
+
+.llm-models__empty {
+  padding: 22px 12px;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.llm-models__add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  animation: llm-fade-down 150ms var(--llm-ease);
+}
+
+.llm-models__add-row > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.llm-models .llm-models__add {
+  justify-self: start;
+}
+
+.llm-editor__notice {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.llm-editor__error {
+  margin: 14px 0 0;
+  color: var(--color-error);
+  font-size: 0.8rem;
+}
+
+.llm-editor__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.llm-model-row {
+  border: 0.5px solid var(--glass-edge);
+  /* 外层编辑卡圆角 10px、内边距 16px，同心公式已为 0；取明显小于外层的 6px，避免内外等圆角 */
+  border-radius: 6px;
+  background-color: light-dark(rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.04));
+  transition: background-color 0.16s var(--llm-ease);
+}
+
+.llm-model-row:not(.llm-model-row--open) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 41px;
+}
+
+.llm-model-row:hover,
+.llm-model-row--open {
+  background-color: light-dark(rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.075));
+}
+
+.llm-model-row__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 6px;
+}
+
+.llm-model-row__summary {
+  display: flex;
+  align-items: baseline;
+  flex: 1;
+  gap: 10px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 10px 6px 10px 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.llm-model-row__summary:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+.llm-model-row__name {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 0.86rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.llm-model-row__id {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.llm-model-row__chevron {
+  align-self: center;
+  margin-left: auto;
+  color: var(--text-muted);
+}
+
+.llm-model-row__panel {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 12px;
+  padding: 4px 12px 14px;
+  animation: llm-fade-down 150ms var(--llm-ease);
+}
+
+.llm-model-row__field {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+}
+
+@media (max-width: 720px) {
+  .llm-model-row__panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 获取可用模型弹窗：单层背景模糊，避免 ::backdrop 与 dialog 双重离屏模糊 */
+dialog.llm-picker {
+  padding: 0;
+  border: 0.5px solid var(--glass-edge);
+  border-radius: 24px;
+  background-color: light-dark(rgba(255, 255, 255, 0.84), rgba(28, 28, 34, 0.82));
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow:
+    0 24px 60px -20px light-dark(rgba(30, 40, 110, 0.32), rgba(0, 0, 0, 0.78)),
+    var(--glass-inset);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+dialog.llm-picker::backdrop {
+  background: light-dark(rgba(15, 23, 42, 0.22), rgba(0, 0, 0, 0.5));
+}
+
+.llm-picker__body {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  max-height: min(75vh, 640px);
+  animation: llm-pop 150ms var(--llm-ease);
+}
+
+.llm-picker__body::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(55% 45% at 0% 0%, light-dark(rgba(129, 140, 248, 0.16), rgba(99, 102, 241, 0.12)), transparent),
+    radial-gradient(50% 45% at 100% 100%, light-dark(rgba(34, 211, 238, 0.12), rgba(20, 184, 166, 0.08)), transparent);
+  pointer-events: none;
+}
+
+@keyframes llm-pop {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.llm-picker__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 20px 6px 24px;
+}
+
+.llm-picker__title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.llm-picker__summary {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.llm-picker__toolbar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 24px 8px;
+}
+
+.llm-picker__search {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border: 0.5px solid var(--glass-edge);
+  border-radius: 12px;
+  background-color: var(--glass-well);
+  color: var(--text-placeholder);
+  transition: border-color 0.16s var(--llm-ease);
+}
+
+.llm-picker__search:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-focus) 16%, transparent);
+}
+
+.llm-picker__search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.86rem;
+}
+
+.llm-picker__link {
+  padding: 4px 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+  transition: color 0.16s var(--llm-ease);
+}
+
+.llm-picker__link:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.llm-picker__link:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.llm-picker__list {
+  flex: 1;
+  min-height: 160px;
+  max-height: 380px;
+  overflow-y: auto;
+  padding: 4px 14px 8px 18px;
+}
+
+.llm-picker__row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  cursor: pointer;
+  /* 长列表只渲染可见行 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 40px;
+  transition: background-color 0.15s var(--llm-ease);
+}
+
+.llm-picker__row:hover:not(.llm-picker__row--added) {
+  background-color: var(--glass-fill-hover);
+}
+
+.llm-picker__row--checked:not(.llm-picker__row--added) {
+  background-color: light-dark(rgba(99, 102, 241, 0.1), rgba(255, 255, 255, 0.08));
+}
+
+.llm-picker__row--added {
+  cursor: default;
+}
+
+.llm-picker__input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.llm-picker__check {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid color-mix(in srgb, var(--text-muted) 60%, transparent);
+  border-radius: 6px;
+  background-color: var(--glass-well);
+  color: var(--bg-app);
+  transition:
+    background-color 0.16s var(--llm-ease),
+    border-color 0.16s var(--llm-ease);
+}
+
+.llm-picker__check svg {
+  transform: scale(0);
+  transition: transform 0.2s var(--llm-ease);
+}
+
+.llm-picker__input:checked + .llm-picker__check {
+  border-color: var(--text-primary);
+  background-color: var(--text-primary);
+}
+
+.llm-picker__input:checked + .llm-picker__check svg {
+  transform: scale(1);
+}
+
+.llm-picker__input:disabled + .llm-picker__check {
+  opacity: 0.5;
+}
+
+.llm-picker__input:focus-visible + .llm-picker__check {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.llm-picker__id {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.llm-picker__row--added .llm-picker__id {
+  color: var(--text-muted);
+}
+
+.llm-picker__tag {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background-color: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.09));
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.llm-picker__notice {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 36px 16px;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  text-align: center;
+}
+
+.llm-picker__notice p {
+  margin: 0;
+  word-break: break-word;
+}
+
+.llm-picker__skeleton-row {
+  display: block;
+  height: 38px;
+  margin: 4px 0;
+  border-radius: 12px;
+  background-color: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.05));
+}
+
+.llm-picker__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 24px 18px;
+  border-top: 0.5px solid var(--glass-edge);
+}
+
+/* 玻璃按钮：只用纯色半透明填充和内高光，不做 background-image 与 box-shadow 过渡 */
+.llm-panel .llm-glass-btn,
+dialog.llm-picker .llm-glass-btn {
+  border: 0.5px solid var(--glass-edge);
+  background-color: light-dark(rgba(255, 255, 255, 0.65), rgba(255, 255, 255, 0.08));
+  color: var(--text-primary);
+  box-shadow: var(--glass-inset);
+  transition:
+    transform 0.16s var(--llm-ease),
+    background-color 0.16s var(--llm-ease);
+}
+
+.llm-panel .llm-glass-btn:hover:not(:disabled),
+dialog.llm-picker .llm-glass-btn:hover:not(:disabled) {
+  background-color: light-dark(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.13));
+  transform: translateY(-1px);
+}
+
+.llm-panel .llm-glass-btn:active:not(:disabled),
+dialog.llm-picker .llm-glass-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.98);
+}
+
+.llm-panel .llm-glass-btn--primary,
+dialog.llm-picker .llm-glass-btn--primary {
+  border-color: light-dark(rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.55));
+  background: linear-gradient(
+    165deg,
+    light-dark(rgba(96, 165, 250, 0.95), rgba(255, 255, 255, 0.92)),
+    light-dark(rgba(59, 130, 246, 0.85), rgba(212, 212, 220, 0.82))
+  );
+  color: light-dark(#fff, #18181b);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+
+.llm-panel .llm-glass-btn--primary:hover:not(:disabled),
+dialog.llm-picker .llm-glass-btn--primary:hover:not(:disabled) {
+  background: linear-gradient(
+    165deg,
+    light-dark(rgba(125, 185, 252, 1), #fff),
+    light-dark(rgba(79, 140, 248, 0.92), rgba(228, 228, 235, 0.9))
+  );
+}
+
+.llm-panel .llm-glass-btn:disabled,
+dialog.llm-picker .llm-glass-btn:disabled {
+  opacity: 0.5;
+  box-shadow: none;
+}
+
+/* 折叠箭头 */
+.llm-row .llm-row__collapse {
+  color: var(--text-muted);
+}
+
+.llm-row .llm-row__collapse:hover {
+  color: var(--text-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .llm-panel *,
+  .llm-panel *::before,
+  .llm-panel *::after,
+  .llm-picker,
+  .llm-picker *,
+  .llm-picker *::before {
+    animation: none !important;
+    transition: none !important;
+  }
+}

@@ -353,7 +353,7 @@ describe('降级前置切换：可观测档案 reasoning_content 400', () => {
 
   it('不可观测档案（deepseek）reasoning_content 400 → 不切换，直接剥离降级', async () => {
     const client = new OpenAICompatibleModelClient({
-      baseUrl: 'https://api.deepseek.com/v1',
+      baseUrl: 'https://gateway.invalid/v1',
       apiKey: 'test',
       modelId: 'deepseek-chat',
       cacheProfile: 'deepseek'

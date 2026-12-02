@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizeQuotes, findActualString, preserveQuoteStyle } from '../../../../src/runtime/tools/editTool'
+import { normalizeQuotes, findActualString, resolveEdits } from '../../../../src/runtime/tools/editTool'
 
 describe('quoteNormalizer', () => {
   describe('normalizeQuotes', () => {
@@ -42,21 +42,31 @@ describe('quoteNormalizer', () => {
     })
   })
 
-  describe('preserveQuoteStyle', () => {
-    it('无弯引号时直接返回', () => {
-      const result = preserveQuoteStyle('"old"', '"old"', '"new"')
-      expect(result).toBe('"new"')
+  describe('弯引号容错只用于定位', () => {
+    it('newText 里的代码直引号原样写入，不被改成弯引号', () => {
+      const file = '// 他说\u201C你好\u201D\nconst s = "old"\n'
+      const resolved = resolveEdits(file, [{
+        oldText: '// 他说"你好"\nconst s = "old"',
+        newText: '// 他说"你好"\nconst s = "xyz"',
+      }], 'a.ts')
+      expect(resolved[0].matchedVia).toBe('quote')
+      expect(resolved[0].actualNewText).toBe('// 他说"你好"\nconst s = "xyz"')
     })
 
-    it('保持弯双引号风格', () => {
-      const result = preserveQuoteStyle('"old"', '\u201Cold\u201D', '"new"')
-      expect(result).toContain('\u201C')
-      expect(result).toContain('\u201D')
+    it('模型写什么就落什么，工具不做引号风格改写', () => {
+      const resolved = resolveEdits('say \u201Cold\u201D', [{
+        oldText: 'say "old"',
+        newText: 'say "new"',
+      }], 'a.ts')
+      expect(resolved[0].actualNewText).toBe('say "new"')
     })
 
-    it('缩写词撇号保留', () => {
-      const result = preserveQuoteStyle("don't", 'don\u2019t', "won't")
-      expect(result).toContain("'")
+    it('精确匹配时 newText 同样逐字保留', () => {
+      const resolved = resolveEdits('const s = "old"', [{
+        oldText: 'const s = "old"',
+        newText: 'const s = "new"',
+      }], 'a.ts')
+      expect(resolved[0].actualNewText).toBe('const s = "new"')
     })
   })
 })

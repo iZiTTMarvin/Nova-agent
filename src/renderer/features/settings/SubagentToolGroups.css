@@ -1,0 +1,128 @@
+.subagent-tools {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.subagent-tools__legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* 工具分组：以轻量微玻璃内衬卡片分块，风险分类一目了然 */
+.subagent-tools__group {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 0.5px solid var(--glass-edge);
+  border-radius: 14px;
+  background: light-dark(rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.025));
+  transition: background-color 0.25s var(--glass-ease), border-color 0.25s var(--glass-ease);
+}
+
+.subagent-tools__group + .subagent-tools__group {
+  padding-top: 12px;
+}
+
+.subagent-tools__title {
+  display: inline-flex;
+  align-items: center;
+  align-self: start;
+  gap: 6px;
+  width: fit-content;
+  padding: 2.5px 10px 2.5px 8px;
+  border: 0.5px solid var(--glass-edge);
+  border-radius: 999px;
+  background: var(--glass-well);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.subagent-tools__title::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  opacity: 0.6;
+}
+
+.subagent-tools__title--caution {
+  border-color: color-mix(in srgb, var(--color-warning) 32%, var(--glass-edge));
+  background: color-mix(in srgb, var(--color-warning) 8%, var(--glass-well));
+  color: var(--color-warning-text);
+}
+
+.subagent-tools__title--caution::before {
+  background: var(--color-warning);
+  opacity: 1;
+  box-shadow: 0 0 5px color-mix(in srgb, var(--color-warning) 50%, transparent);
+}
+
+.subagent-tools__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.subagent-tool code {
+  color: inherit;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+}
+
+.subagent-tool--toggle {
+  padding: 5px 12px 5px 8px;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color 0.25s var(--glass-ease),
+    border-color 0.25s var(--glass-ease),
+    color 0.25s var(--glass-ease);
+}
+
+.subagent-tool--toggle:hover:not(.glass-chip--accent):not(:disabled) {
+  background: var(--glass-fill-hover);
+  color: var(--text-primary);
+}
+
+.subagent-tool--toggle:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.subagent-tool--toggle:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.subagent-tool__mark {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 0.5px solid var(--glass-edge);
+  border-radius: 50%;
+  line-height: 1;
+}
+
+.glass-chip--accent .subagent-tool__mark {
+  border-color: var(--glass-accent-edge);
+  background: var(--accent-primary);
+  color: var(--color-on-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .subagent-tools__group,
+  .subagent-tool--toggle {
+    transition: none;
+  }
+}

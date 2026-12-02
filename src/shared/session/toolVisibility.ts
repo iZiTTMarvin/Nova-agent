@@ -1,10 +1,12 @@
 import type { Mode } from './types'
+import { isAgentSwitchableMode } from './mode'
 import type { PermissionCapabilityCeiling } from '../permissions/types'
 import {
   getToolPermissionDescriptor,
   isToolAvailableWithinCapabilityCeiling
 } from '../permissions/toolEffects'
 import type { ToolPermissionDescriptor } from '../permissions/types'
+import { isLearnVisibleTool, isLearningDomainTool } from '../learning/learnToolPolicy'
 
 function hasPlanHiddenEffects(
   descriptor: ToolPermissionDescriptor,
@@ -20,11 +22,14 @@ function hasPlanHiddenEffects(
 
 /** 当前产品模式下模型/UI 是否应该看见该工具 */
 export function isToolVisibleInMode(mode: Mode, toolName: string): boolean {
-  if (toolName === 'stage_transition') {
-    return mode === 'compose'
+  if (mode === 'learn') {
+    return isLearnVisibleTool(toolName)
   }
-  if (mode === 'compose' && toolName === 'switch_mode') {
+  if (isLearningDomainTool(toolName)) {
     return false
+  }
+  if (toolName === 'switch_mode') {
+    return isAgentSwitchableMode(mode)
   }
   if (mode !== 'plan') {
     return true
@@ -32,7 +37,6 @@ export function isToolVisibleInMode(mode: Mode, toolName: string): boolean {
 
   if (
     toolName === 'save_plan' ||
-    toolName === 'switch_mode' ||
     toolName === 'shell_session'
   ) {
     return true

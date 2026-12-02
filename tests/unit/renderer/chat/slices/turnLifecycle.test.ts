@@ -11,17 +11,12 @@ import {
   resetWorkspaceStoreForTests,
   useWorkspaceStore
 } from '../../../../../src/renderer/stores/useWorkspaceStore'
+import { reconcileFocusedSession } from '../../../../../src/renderer/stores/chat/internal/focusedSessionReconcile'
 
 const mockInvoke = vi.fn()
 
 function loadSessionCallCount(): number {
   return mockInvoke.mock.calls.filter(([channel]) => channel === 'load-session').length
-}
-
-function sentContents(): unknown[] {
-  return mockInvoke.mock.calls.filter(([channel]) => channel === 'send-message').map(([, payload]) => (
-    payload as { content?: unknown }
-  ).content)
 }
 
 function terminalErrorNoticeCount(): number {
@@ -80,6 +75,90 @@ describe('turnLifecycleSlice', () => {
         removeAllListeners: vi.fn()
       }
     } as unknown as Window & typeof globalThis
+  })
+
+  it('终态对账保留快照计数，迟到详情不能覆盖更新的隐私选择', async () => {
+    const summary = { id: 'sess-1', kind: 'primary' as const, workspaceRoot: '/tmp/project', mode: 'default' as const, permissionMode: 'auto' as const,
+      createdAt: 1, updatedAt: 1, messageCount: 0, memoryOptOut: true,
+      memorySnapshot: { capturedAt: 1, globalCoreCount: 1, projectCoreCount: 2, omittedCoreCount: 0 } }
+    useChatStore.setState({ currentSessionId: summary.id, sessions: [summary] })
+    mockInvoke.mockResolvedValue({ ...summary, memoryOptOut: false, memorySnapshot: summary.memorySnapshot, messages: [] })
+    await reconcileFocusedSession(useChatStore, summary.id)
+    expect(useChatStore.getState().sessions[0]).toMatchObject({ memoryOptOut: true, memorySnapshot: summary.memorySnapshot })
+  })
+
+  it('终态对账保留会话标题与置顶标记，发消息后不回落为新会话', async () => {
+    const summary = {
+      id: 'sess-titled',
+      kind: 'primary' as const,
+      workspaceRoot: '/tmp/project',
+      mode: 'default' as const,
+      permissionMode: 'auto' as const,
+      createdAt: 1,
+      updatedAt: 1,
+      messageCount: 2,
+      title: '供应商故障排查',
+      pinned: true
+    }
+    useChatStore.setState({ currentSessionId: summary.id, sessions: [summary] })
+    // 即使 detail 未携带 title/pinned（旧载荷）也应保留既有摘要；携带新标题时应更新
+    mockInvoke.mockResolvedValueOnce({
+      id: summary.id,
+      kind: 'primary',
+      workspaceRoot: summary.workspaceRoot,
+      mode: summary.mode,
+      permissionMode: summary.permissionMode,
+      createdAt: 1,
+      updatedAt: 2,
+      messageCount: 4,
+      messages: []
+    })
+    await reconcileFocusedSession(useChatStore, summary.id)
+    expect(useChatStore.getState().sessions[0]).toMatchObject({
+      title: '供应商故障排查',
+      pinned: true,
+      messageCount: 4
+    })
+
+    mockInvoke.mockResolvedValueOnce({
+      id: summary.id,
+      kind: 'primary',
+      workspaceRoot: summary.workspaceRoot,
+      mode: summary.mode,
+      permissionMode: summary.permissionMode,
+      createdAt: 1,
+      updatedAt: 3,
+      messageCount: 6,
+      title: '供应商恢复复盘',
+      pinned: true,
+      messages: []
+    })
+    await reconcileFocusedSession(useChatStore, summary.id)
+    expect(useChatStore.getState().sessions[0]).toMatchObject({
+      title: '供应商恢复复盘',
+      pinned: true
+    })
+  })
+
+  it('handleRunTerminal 遇到空 messageId 终态快照也清理运行中状态，避免界面永久转圈', async () => {
+    useChatStore.setState({
+      currentSessionId: 'sess-1',
+      sendInFlight: true,
+      currentGeneratingMessageId: 'msg_pending',
+      activeAgentSessionId: 'sess-1'
+    })
+    await useChatStore.getState().handleRunTerminal(
+      makeRunSnapshot({
+        sessionId: 'sess-1',
+        status: 'interrupted',
+        messageId: '',
+        terminalReason: 'LocalPersistenceError: EPERM'
+      })
+    )
+    const state = useChatStore.getState()
+    expect(state.sendInFlight).toBe(false)
+    expect(state.currentGeneratingMessageId).toBeNull()
+    expect(state.activeAgentSessionId).toBeNull()
   })
 
   it('handleMessageEnd 封存显示但不终止权威运行', async () => {
@@ -167,7 +246,6 @@ describe('turnLifecycleSlice', () => {
     useChatStore.getState().handleMessageStart('msg_err')
     useChatStore.getState().handleTextDelta('msg_err', '部分输出')
     useChatStore.getState().handleRecoveryState('msg_err', 'recovering')
-    useChatStore.getState().handleRecoveryHint('msg_err', '重试中', 1)
     useChatStore.getState().handleHookError('msg_err', 'tool_before', 'hook 崩了')
     useChatStore.setState({
       activeAgentSessionId: 'sess-1',
@@ -191,7 +269,6 @@ describe('turnLifecycleSlice', () => {
     expect(state.sendInFlight).toBe(true)
     expect(state.branchForkInProgress).toBe(true)
     expect(state.recoveryState).toEqual({})
-    expect(state.recoveryHints).toEqual({})
     expect(state.hookErrors).toEqual({})
   })
 
@@ -284,13 +361,11 @@ describe('turnLifecycleSlice', () => {
     }
   })
 
-  it.each(['message_end', 'error'] as const)('%s 只封存显示，不派发 steering 队列', async event => {
+  it.each(['message_end', 'error'] as const)('%s 只封存显示，等待权威终态', async event => {
     publishRunSnapshot(makeRunSnapshot({ sessionId: 'sess-1', messageId: 'msg_turn' }))
     useChatStore.getState().handleMessageStart('msg_turn')
-    useChatStore.getState().enqueuePendingMessage('排队消息', [])
     if (event === 'error') await useChatStore.getState().handleError('msg_turn', '模型连接失败')
     else await useChatStore.getState().handleMessageEnd('msg_turn')
-    expect(useChatStore.getState().pendingUserMessages.map(item => item.text)).toEqual(['排队消息'])
     expect(selectSessionIsRunning(useRunStore.getState(), 'sess-1')).toBe(true)
     expect(mockInvoke.mock.calls.filter(([channel]) => channel === 'send-message')).toEqual([])
   })
@@ -309,11 +384,10 @@ describe('turnLifecycleSlice', () => {
       .toBe('网络连接失败')
   })
 
-  it('实时 message-end 后再到终态快照时只对账一次，仍释放发送锁并派发队列', async () => {
+  it('实时 message-end 后再到终态快照时只对账一次，仍释放发送锁', async () => {
     mockTurnIpc()
     useChatStore.setState({ currentSessionId: 'sess-1', sendInFlight: true })
     useChatStore.getState().handleMessageStart('msg_1')
-    useChatStore.getState().enqueuePendingMessage('排队', [])
 
     await useChatStore.getState().handleMessageEnd('msg_1')
     expect(loadSessionCallCount()).toBe(1)
@@ -324,16 +398,13 @@ describe('turnLifecycleSlice', () => {
 
     expect(loadSessionCallCount()).toBe(1)
     expect(useChatStore.getState().sendInFlight).toBe(false)
-    expect(sentContents()).toEqual(['排队'])
-    expect(useChatStore.getState().pendingUserMessages).toEqual([])
   })
 
-  it('实时 error 后再到失败快照时错误提示只出现一次，仍释放发送锁并派发队列', async () => {
+  it('实时 error 后再到失败快照时错误提示只出现一次，仍释放发送锁', async () => {
     mockTurnIpc()
     useChatStore.setState({ currentSessionId: 'sess-1', sendInFlight: true })
     useChatStore.getState().handleMessageStart('msg_err')
     useChatStore.getState().applyStreamDeltas([{ kind: 'text', messageId: 'msg_err', delta: '部分输出' }])
-    useChatStore.getState().enqueuePendingMessage('失败后续', [])
 
     await useChatStore.getState().handleError('msg_err', '模型连接失败')
     expect(loadSessionCallCount()).toBe(1)
@@ -350,13 +421,11 @@ describe('turnLifecycleSlice', () => {
     expect(loadSessionCallCount()).toBe(1)
     expect(terminalErrorNoticeCount()).toBe(1)
     expect(useChatStore.getState().sendInFlight).toBe(false)
-    expect(sentContents()).toEqual(['失败后续'])
   })
 
-  it('空 messageId 的失败快照不创建空消息，仍释放发送锁并派发队列', async () => {
+  it('空 messageId 的失败快照不创建空消息，仍释放发送锁', async () => {
     mockTurnIpc()
     useChatStore.setState({ currentSessionId: 'sess-1', sendInFlight: true })
-    useChatStore.getState().enqueuePendingMessage('空 id 后续', [])
 
     await useChatStore.getState().handleRunTerminal(makeRunSnapshot({
       sessionId: 'sess-1', messageId: '', status: 'failed', sequence: 2, terminalReason: '执行失败'
@@ -365,6 +434,5 @@ describe('turnLifecycleSlice', () => {
     expect(useChatStore.getState().messages.some(message => message.id === '')).toBe(false)
     expect(loadSessionCallCount()).toBe(0)
     expect(useChatStore.getState().sendInFlight).toBe(false)
-    expect(sentContents()).toEqual(['空 id 后续'])
   })
 })

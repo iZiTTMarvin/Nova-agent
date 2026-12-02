@@ -1,7 +1,5 @@
-/**
- * Slash 补全候选项 — 技能与命令同源排序。命令候选位已预留，
- * 待原生命令 Owner（如压缩、goal）落地后接入，当前仅有技能候选。
- */
+/** Slash 补全候选项 — 技能与原生命令同源排序。 */
+import { NATIVE_COMMANDS } from '../../../shared/commands'
 import type { SkillSummary } from '../../../shared/skills/types'
 
 export interface SlashCandidate {
@@ -9,6 +7,8 @@ export interface SlashCandidate {
   description: string
   kind: 'skill' | 'command'
   source?: string
+  isAction?: boolean
+  action?: () => void
 }
 
 export function skillsToCandidates(skills: SkillSummary[]): SlashCandidate[] {
@@ -20,6 +20,42 @@ export function skillsToCandidates(skills: SkillSummary[]): SlashCandidate[] {
       kind: 'skill' as const,
       source: s.source
     }))
+}
+
+export function pilotSkillsToCandidates(
+  skills: SkillSummary[],
+  onOpenSettings?: () => void
+): SlashCandidate[] {
+  const normalSkills = skillsToCandidates(skills)
+  if (normalSkills.length === 0) {
+    return [
+      {
+        name: '选择技能…',
+        description: '从设置添加领航可用技能',
+        kind: 'skill',
+        isAction: true,
+        action: onOpenSettings
+      }
+    ]
+  }
+  return [
+    ...normalSkills,
+    {
+      name: '管理可用技能…',
+      description: '管理领航模式的 / 可用技能',
+      kind: 'skill',
+      isAction: true,
+      action: onOpenSettings
+    }
+  ]
+}
+
+export function nativeCommandsToCandidates(): SlashCandidate[] {
+  return NATIVE_COMMANDS.map(command => ({
+    name: command.name,
+    description: command.description,
+    kind: 'command' as const
+  }))
 }
 
 /** 评分：前缀匹配 100，子串 80，字符重叠 60；同分时 skill 优先 */
@@ -34,6 +70,9 @@ export function scoreCandidate(query: string, candidate: SlashCandidate): number
     const allCharsPresent = q.length >= 2 && [...q].every(ch => name.includes(ch))
     if (allCharsPresent) score = 60
   }
+  if (candidate.isAction && score === 0 && candidate.description.toLowerCase().includes(q)) {
+    score = 50
+  }
   if (candidate.kind === 'skill' && score > 0) score += 0.5
   return score
 }
@@ -45,7 +84,8 @@ export function filterAndRankCandidates(
   const token = query.replace(/^\//, '').toLowerCase()
   if (!token) {
     return [...candidates].sort((a, b) => {
-      if (a.kind !== b.kind) return a.kind === 'skill' ? -1 : 1
+      if (a.kind !== b.kind) return a.kind === 'command' ? -1 : 1
+      if (Boolean(a.isAction) !== Boolean(b.isAction)) return a.isAction ? 1 : -1
       return a.name.localeCompare(b.name)
     })
   }

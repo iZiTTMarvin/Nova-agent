@@ -4,8 +4,9 @@ import React from 'react'
 import { makeRunSnapshot, publishRunSnapshot } from './runSnapshotFixture'
 import { act, renderDom } from './renderDom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ChatPanel, type ChatPanelHandle } from '../../../src/renderer/features/chat/ChatPanel'
+import { ChatPanel } from '../../../src/renderer/features/chat/ChatPanel'
 import { useChatStore, resetChatStoreForTests } from '../../../src/renderer/stores/useChatStore'
+import { useSkillsStore } from '../../../src/renderer/features/skills/store'
 import {
   resetSettingsStoreForTests,
   useSettingsStore
@@ -13,18 +14,18 @@ import {
 import { useAgentStore, resetAgentStoreForTests } from '../../../src/renderer/stores/useAgentStore'
 import { useRunStore, selectSessionIsRunning } from '../../../src/renderer/stores/useRunStore'
 import { useWorkspaceStore } from '../../../src/renderer/stores/useWorkspaceStore'
+import { resetLayoutStoreForTests, useLayoutStore } from '../../../src/renderer/stores/useLayoutStore'
 import type { ExtendedMessage } from '../../../src/renderer/stores/types'
 
 /**
  * ChatPanel 接线测试。
  *
  * MessageItem 侧 isPausedForInput 全部就绪，但 ChatPanel 渲染时漏传 →
- * 等待用户决策期间流式动画常驻循环不停 → 卡死。sendOrchestration.test.ts 只验证
- * preSendGate 逻辑，无法捕捉"接线是否真的传了 isPausedForInput"。本文件通过 mock
+ * 等待用户决策期间会暂停流式动画。本文件通过 mock
  * MessageItem 捕获其实际收到的 props，断言 pendingAskQuestion / pendingPermissionRequest
  * 真值性正确流向 isPausedForInput。
  *
- * 这是 MessageItem.test.ts（只测 areEqual）与 sendOrchestration.test.ts（只测 dismiss）之间的
+ * 这是 MessageItem.test.ts 与实际渲染之间的
  * 关键衔接测试，三者互补。
  */
 
@@ -37,11 +38,13 @@ vi.mock('../../../src/renderer/features/chat/MessageItem', () => ({
   }
 }))
 
-vi.mock('../../../src/renderer/features/mode-switch/ModeSwitch', () => ({ ModeSwitch: () => null }))
-vi.mock('../../../src/renderer/features/chat/ModelSelector', () => ({ ModelSelector: () => null }))
+vi.mock('../../../src/renderer/features/mode-switch/ModeSwitch', () => ({
+  ModeSwitch: () => null
+}))
+vi.mock('../../../src/renderer/features/chat/model-selector', () => ({ ModelSelector: () => null }))
 vi.mock('../../../src/renderer/features/chat/ContextIndicator', () => ({ ContextIndicator: () => null }))
+vi.mock('../../../src/renderer/features/composer-context/ComposerContextBar', () => ({ ComposerContextBar: () => null }))
 vi.mock('../../../src/renderer/components/ImagePreviewBar', () => ({ ImagePreviewBar: () => null }))
-vi.mock('../../../src/renderer/features/todo/TodoPanel', () => ({ TodoPanel: () => null }))
 vi.mock('../../../src/renderer/features/ask/AskQuestionPanel', () => ({ AskQuestionPanel: () => null }))
 vi.mock('../../../src/renderer/features/chat/RecoveryBanner', () => ({ RecoveryBanner: () => null }))
 vi.mock('../../../src/renderer/components/ImagePreviewDialog', () => ({ ImagePreviewDialog: () => null }))
@@ -57,6 +60,14 @@ vi.mock('../../../src/renderer/components/Icons', () => ({
 }))
 vi.mock('framer-motion', () => import('./_framerMotionMock'))
 
+function defaultInvokeMock(channel: string): unknown {
+  if (channel === 'input-queue:command') return Promise.resolve({ kind: 'view', view: { sessionId: 'sess_1', items: [], paused: null } })
+  if (channel === 'input-queue:submit') return Promise.resolve({ kind: 'queued' })
+  if (channel === 'send-message') return { accepted: true }
+  if (channel === 'settings:get') return { pilotEntryGuideDismissed: true }
+  return undefined
+}
+
 const mockInvoke = vi.fn()
 
 function makeAssistantMessage(id: string): ExtendedMessage {
@@ -70,6 +81,11 @@ function makeAssistantMessage(id: string): ExtendedMessage {
   }
 }
 
+// 阅读宽度手柄用 ResizeObserver 跟随容器宽度；jsdom 未实现，渲染 ChatPanel 的用例都要它
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+})
+
 describe('ChatPanel → MessageItem isPausedForInput 接线', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -80,9 +96,7 @@ describe('ChatPanel → MessageItem isPausedForInput 接线', () => {
     resetSettingsStoreForTests()
     resetAgentStoreForTests()
 
-    mockInvoke.mockImplementation(async (channel: string) =>
-      channel === 'send-message' ? { accepted: true } : undefined
-    )
+    mockInvoke.mockImplementation(defaultInvokeMock)
     Object.assign(window, {
       api: { invoke: mockInvoke, on: vi.fn(() => () => {}), removeAllListeners: vi.fn() },
       nova: {
@@ -119,6 +133,27 @@ describe('ChatPanel → MessageItem isPausedForInput 接线', () => {
     const captured = messageItemPropsByRender.find(p => p.msgId === 'msg_1')
     expect(captured).toBeDefined()
     expect(captured!.isPausedForInput).toBe(false)
+  })
+
+  it('记忆提示仅使用当前会话计数，打开设置；关闭后切换回来不重复，opt-out 隐藏', () => {
+    const session = { id: 'sess_1', kind: 'primary' as const, mode: 'default' as const, permissionMode: 'auto' as const,
+      workspaceRoot: '/workspace', createdAt: 1, updatedAt: 1, messageCount: 1,
+      memorySnapshot: { capturedAt: 1, globalCoreCount: 2, projectCoreCount: 3, omittedCoreCount: 1 } }
+    act(() => { useWorkspaceStore.setState({ isSessionLoading: false }); useChatStore.setState({ currentSessionId: session.id, sessions: [session], messages: [makeAssistantMessage('m1')] }) })
+    const renderer = renderDom(React.createElement(ChatPanel))
+    const notice = Array.from(renderer.container.querySelectorAll('button')).find(button => button.textContent === '已加载 5 条记忆')
+    expect(notice).toBeDefined()
+    act(() => notice!.click())
+    expect(useSettingsStore.getState().isConfigModalOpen).toBe(true)
+    expect(sessionStorage.getItem('nova-settings-nav')).toBe('memory')
+    act(() => renderer.container.querySelector<HTMLButtonElement>('[aria-label="关闭记忆提示"]')!.click())
+    expect(renderer.container.textContent).not.toContain('已加载 5 条记忆')
+    act(() => useChatStore.setState({ currentSessionId: 'other' }))
+    act(() => useChatStore.setState({ currentSessionId: session.id }))
+    expect(renderer.container.textContent).not.toContain('已加载 5 条记忆')
+    act(() => useChatStore.setState({ sessions: [{ ...session, memoryOptOut: true, memorySnapshot: { ...session.memorySnapshot, capturedAt: 2 } }] }))
+    expect(renderer.container.textContent).not.toContain('已加载 5 条记忆')
+    renderer.unmount()
   })
 
   it('有 pending askQuestion 时（面板开着等回答），只有当前生成消息收到 isPausedForInput=true', () => {
@@ -206,9 +241,7 @@ describe('ChatPanel → 自动滚动轮询在 askQuestion 答完后重启', () =
     useRunStore.getState().resetForTests()
     resetSettingsStoreForTests()
     resetAgentStoreForTests()
-    mockInvoke.mockImplementation(async (channel: string) =>
-      channel === 'send-message' ? { accepted: true } : undefined
-    )
+    mockInvoke.mockImplementation(defaultInvokeMock)
     Object.assign(window, {
       api: { invoke: mockInvoke, on: vi.fn(() => () => {}), removeAllListeners: vi.fn() },
       nova: { skill: { onChange: vi.fn(() => () => {}), list: vi.fn(() => Promise.resolve({ skills: [], loading: false, error: null, refreshedAt: null, diagnostics: [] })), reload: vi.fn(() => Promise.resolve({ count: 0, errors: [] })) } }
@@ -292,9 +325,7 @@ describe('ChatPanel → 流尾状态指示器接线', () => {
     useRunStore.getState().resetForTests()
     resetSettingsStoreForTests()
     resetAgentStoreForTests()
-    mockInvoke.mockImplementation(async (channel: string) =>
-      channel === 'send-message' ? { accepted: true } : undefined
-    )
+    mockInvoke.mockImplementation(defaultInvokeMock)
     Object.assign(window, {
       api: { invoke: mockInvoke, on: vi.fn(() => () => {}), removeAllListeners: vi.fn() },
       nova: { skill: { onChange: vi.fn(() => () => {}), list: vi.fn(() => Promise.resolve({ skills: [], loading: false, error: null, refreshedAt: null, diagnostics: [] })), reload: vi.fn(() => Promise.resolve({ count: 0, errors: [] })) } }
@@ -369,9 +400,7 @@ describe('ChatPanel → 取消/中断状态归属会话', () => {
     resetSettingsStoreForTests()
     resetAgentStoreForTests()
     useRunStore.getState().resetForTests()
-    mockInvoke.mockImplementation(async (channel: string) =>
-      channel === 'send-message' ? { accepted: true } : undefined
-    )
+    mockInvoke.mockImplementation(defaultInvokeMock)
     Object.assign(window, {
       api: { invoke: mockInvoke, on: vi.fn(() => () => {}), removeAllListeners: vi.fn() },
       nova: { skill: { onChange: vi.fn(() => () => {}), list: vi.fn(() => Promise.resolve({ skills: [], loading: false, error: null, refreshedAt: null, diagnostics: [] })), reload: vi.fn(() => Promise.resolve({ count: 0, errors: [] })) } }
@@ -432,49 +461,25 @@ sessions: [primarySession('sessA')]})
     renderer.unmount()
   })
 
-  it('异常提示只出现在所属会话消息流，正常停止不显示恢复操作', () => {
-    act(() => {
-      useChatStore.setState({
-        currentSessionId: 'sessB',
-        sessions: [primarySession('sessB')],
-        messages: [{ id: 'msgA', role: 'assistant', content: '保留内容', timestamp: 1 }]
-      })
-      useRunStore.setState({
-        snapshot: {
-          runId: 'runA', sessionId: 'sessA', kind: 'agent', workspaceId: '/ws',
-          status: 'interrupted', terminalReason: 'process_exit', sequence: 1,
-          createdAt: 1, updatedAt: 1, lastHeartbeatAt: 1, messageId: 'msgA',
-          pendingInteractions: [], currentAttempt: null, progress: null
-        }
-      })
+  it('继续按钮只读取当前会话激活路径的轮次', () => {
+    Object.defineProperty(window.HTMLElement.prototype, 'scrollTo', {
+      configurable: true, value: vi.fn()
     })
-
+    const active = makeRunSnapshot({ sessionId: 'sessA', messageId: 'msgA', status: 'interrupted' })
+    const sibling = makeRunSnapshot({
+      runId: 'sibling', sessionId: 'sessA', messageId: 'msgB', status: 'completed', createdAt: active.createdAt + 1
+    })
+    useRunStore.setState({ snapshotsByRunId: { [active.runId]: active, [sibling.runId]: sibling } })
+    useChatStore.setState({
+      currentSessionId: 'sessA',
+      sessions: [primarySession('sessA')],
+      messages: [makeAssistantMessage('msgA')]
+    })
     const renderer = renderDom(React.createElement(ChatPanel))
-    expect(renderer.container.textContent ?? '').not.toContain('上次任务异常中断')
-
-    // 切回所属会话后，在消息流中显示具体问题。
-    act(() => {
-      useChatStore.setState({
-        currentSessionId: 'sessA',
-        sessions: [primarySession('sessA')]
-      })
-    })
-    expect(renderer.container.querySelector('.chat-messages__interruption')?.textContent).toContain('任务意外中断')
-    expect(renderer.container.querySelector('.chat-panel__composer-area')?.textContent).not.toContain('任务意外中断')
-    expect(renderer.container.textContent).not.toMatch(/继续分析|回滚本轮|查看已执行步骤/)
-    // 用户主动停止（含 grace 超时与强制终止）保持沉默，不产生中断提示。
-    for (const terminalReason of ['cancel_execution:grace_expired', 'force_terminate', 'force_terminate_grace_expired']) {
-      act(() => {
-        const snapshot = useRunStore.getState().snapshot!
-        useRunStore.setState({ snapshot: { ...snapshot, terminalReason } })
-      })
-      expect(renderer.container.querySelector('.chat-messages__interruption')).toBeNull()
-    }
-    act(() => {
-      const snapshot = useRunStore.getState().snapshot!
-      useRunStore.setState({ snapshot: { ...snapshot, status: 'cancelled', terminalReason: 'cancel_execution' } })
-    })
-    expect(renderer.container.querySelector('.chat-messages__interruption')).toBeNull()
+    const resume = () => renderer.container.querySelector('[aria-label="继续执行"]')
+    expect(resume()).not.toBeNull()
+    act(() => useChatStore.setState({ messages: [makeAssistantMessage('msgB')] }))
+    expect(resume()).toBeNull()
     renderer.unmount()
   })
 
@@ -500,7 +505,7 @@ sessions: [primarySession('sessA')]})
     renderer.unmount()
   })
 
-  it('存在 pending 权限请求时禁用盾牌，Compose 仍使用同一权限入口', async () => {
+  it('存在 pending 权限请求时禁用盾牌，领航仍使用同一权限入口', async () => {
     const session = primarySession('sessA')
     act(() => {
       useChatStore.setState({ currentSessionId: session.id, sessions: [session] })
@@ -524,9 +529,9 @@ sessions: [primarySession('sessA')]})
 
     await act(async () => {
       useAgentStore.setState({ pendingPermissionRequest: null })
-      useSettingsStore.setState({ currentMode: 'compose' })
+      useSettingsStore.setState({ currentMode: 'pilot' })
       useChatStore.setState({
-        sessions: [{ ...session, mode: 'compose' }]
+        sessions: [{ ...session, mode: 'pilot' }]
       })
       await Promise.resolve()
     })
@@ -551,10 +556,9 @@ describe('ChatPanel → sendMessage 拒绝时草稿与附件保留', () => {
     useRunStore.getState().resetForTests()
     resetSettingsStoreForTests()
     resetAgentStoreForTests()
+    useSkillsStore.setState({ skills: [], loading: false, error: null, diagnostics: [] })
     useRunStore.getState().resetForTests()
-    mockInvoke.mockImplementation(async (channel: string) =>
-      channel === 'send-message' ? { accepted: true } : undefined
-    )
+    mockInvoke.mockImplementation(defaultInvokeMock)
     Object.assign(window, {
       api: { invoke: mockInvoke, on: vi.fn(() => () => {}), removeAllListeners: vi.fn() },
       nova: { skill: { onChange: vi.fn(() => () => {}), list: vi.fn(() => Promise.resolve({ skills: [], loading: false, error: null, refreshedAt: null, diagnostics: [] })), reload: vi.fn(() => Promise.resolve({ count: 0, errors: [] })) } }
@@ -609,9 +613,12 @@ sendInFlight: false})
 
   it('发送被接收即清空原稿，整轮结束不清空后来输入的补充', async () => {
     let finish!: () => void
-    mockInvoke.mockImplementation((channel: string) => channel === 'send-message'
-      ? new Promise<{ accepted: true }>(resolve => { finish = () => resolve({ accepted: true }) })
-      : Promise.resolve(undefined))
+    mockInvoke.mockImplementation((channel: string) => {
+      if (channel === 'settings:get') return Promise.resolve({ pilotEntryGuideDismissed: true })
+      return channel === 'send-message'
+        ? new Promise<{ accepted: true }>(resolve => { finish = () => resolve({ accepted: true }) })
+        : Promise.resolve(undefined)
+    })
     const renderer = renderDom(React.createElement(ChatPanel))
     const editable = renderer.container.querySelector<HTMLElement>('[contenteditable="true"]')!
     act(() => {
@@ -631,6 +638,49 @@ sendInFlight: false})
     renderer.unmount()
   })
 
+  it('本地命令 completion 释放发送与 Agent 归属状态，后续普通发送不受影响', async () => {
+    mockInvoke.mockImplementation(async (channel: string, params?: { content?: string }) => {
+      if (channel === 'settings:get') return defaultInvokeMock(channel)
+      if (channel !== 'send-message') return undefined
+      return params?.content === '/plan'
+        ? { accepted: true, completion: { commandName: 'plan' } }
+        : { accepted: true }
+    })
+    const renderer = renderDom(React.createElement(ChatPanel))
+    const editable = renderer.container.querySelector<HTMLElement>('[contenteditable="true"]')!
+    const sendBtn = renderer.container.querySelector<HTMLElement>('[aria-label="发送"]')!
+    const submit = async (text: string) => {
+      act(() => {
+        editable.textContent = text
+        editable.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => {
+        sendBtn.click()
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+    }
+
+    await submit('/plan')
+    let state = useChatStore.getState()
+    expect(state.sendInFlight).toBe(false)
+    expect(state.sendRequestId).toBeNull()
+    expect(state.activeAgentSessionId).toBeNull()
+    expect(selectSessionIsRunning(useRunStore.getState(), state.currentSessionId)).toBe(false)
+
+    await submit('后续普通消息')
+    state = useChatStore.getState()
+    expect(state.messages.some(message => message.content === '后续普通消息')).toBe(true)
+    expect(state.sendInFlight).toBe(false)
+    expect(state.activeAgentSessionId).toBe('sess_1')
+    expect(mockInvoke).toHaveBeenCalledWith(
+      'send-message',
+      expect.objectContaining({ content: '后续普通消息' })
+    )
+    renderer.unmount()
+  })
+
   it('运行中 Enter 将补充放入已有队列', async () => {
     const renderer = renderDom(React.createElement(ChatPanel))
     act(() => { useChatStore.setState({sendInFlight: true})
@@ -643,7 +693,9 @@ sendInFlight: false})
     await act(async () => {
       editable.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
-    expect(useChatStore.getState().pendingUserMessages.map(item => item.text)).toEqual(['页面标题叫小账本'])
+    expect(mockInvoke).toHaveBeenCalledWith('input-queue:submit', expect.objectContaining({
+      sessionId: 'sess_1', mode: 'steer', content: '页面标题叫小账本', images: []
+    }))
     expect(editable.textContent).not.toContain('页面标题叫小账本')
     renderer.unmount()
   })
@@ -687,11 +739,12 @@ sendInFlight: false})
   })
 
   it('主进程本地拒绝无效 slash：草稿恢复、乐观消息回滚、展示原因与推荐', async () => {
-    mockInvoke.mockImplementation(async (channel: string) =>
-      channel === 'send-message'
+    mockInvoke.mockImplementation(async (channel: string) => {
+      if (channel === 'settings:get') return defaultInvokeMock(channel)
+      return channel === 'send-message'
         ? { accepted: false, rejection: { reason: 'not_found', skillName: 'typo', suggestions: ['todo'] } }
         : undefined
-    )
+    })
     const renderer = renderDom(React.createElement(ChatPanel))
     const editable = renderer.container.querySelector(
       '[contenteditable="true"]'
@@ -722,111 +775,175 @@ sendInFlight: false})
     expect(state.sendInFlight).toBe(false)
     renderer.unmount()
   })
+
+  it('原生命令拒绝直接展示共享 message，并恢复草稿与发送状态', async () => {
+    const message = '命令 /compact 不接受参数'
+    mockInvoke.mockImplementation(async (channel: string) => {
+      if (channel === 'settings:get') return defaultInvokeMock(channel)
+      return channel === 'send-message'
+        ? {
+            accepted: false,
+            rejection: {
+              type: 'command',
+              commandName: 'compact',
+              reason: 'invalid_arguments',
+              message
+            }
+          }
+        : undefined
+    })
+    const renderer = renderDom(React.createElement(ChatPanel))
+    const editable = renderer.container.querySelector<HTMLElement>('[contenteditable="true"]')!
+    act(() => {
+      editable.textContent = '/compact 多余参数'
+      editable.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      renderer.container.querySelector<HTMLElement>('[aria-label="发送"]')!.click()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const state = useChatStore.getState()
+    expect(editable.textContent).toContain('/compact 多余参数')
+    expect(state.messages.filter(item => item.role === 'user')).toHaveLength(0)
+    const errors = state.messages.filter(item => item.isError)
+    expect(errors).toHaveLength(1)
+    expect(errors[0].content).toBe(message)
+    expect(state.sendInFlight).toBe(false)
+    expect(state.activeAgentSessionId).toBeNull()
+    renderer.unmount()
+  })
 })
 
-/**
- * 阅读宽度冻结接口回归（Inspector 拖拽会话调用）。
- *
- * 冻结值必须来自消息流与 Composer 两个容器各自的实际渲染宽度
- * （窄窗口、滚动条、响应式 padding 下互不相同），不能用主区宽度或
- * 单一 max-width 代替；接口幂等，空状态/消息流未挂载时安全。
- */
-describe('ChatPanel → 阅读宽度冻结接口', () => {
+describe('ChatPanel → 阅读区宽度手柄只随阅读柱出现', () => {
+  beforeEach(() => {
+    resetChatStoreForTests()
+    useRunStore.getState().resetForTests()
+    resetSettingsStoreForTests()
+    resetAgentStoreForTests()
+    resetLayoutStoreForTests()
+    mockInvoke.mockImplementation(defaultInvokeMock)
+    Object.assign(window, {
+      api: { invoke: mockInvoke, on: vi.fn(() => () => {}), removeAllListeners: vi.fn() },
+      nova: {
+        skill: {
+          onChange: vi.fn(() => () => {}),
+          list: vi.fn(() =>
+            Promise.resolve({ skills: [], loading: false, error: null, refreshedAt: null, diagnostics: [] })
+          ),
+          reload: vi.fn(() => Promise.resolve({ count: 0, errors: [] }))
+        }
+      }
+    })
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    useWorkspaceStore.setState({ isSessionLoading: false })
+  })
+
+  it('空会话不挂载手柄也不写宽度变量，首条消息进来才出现', () => {
+    // 面板 1600px、偏好 1000px：读出的值要能被断言成偏好本身，而不是被 jsdom 的 0 宽钳死
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1600)
+    act(() => {
+      useChatStore.setState({ currentSessionId: 'sess_1', messages: [] })
+    })
+    const renderer = renderDom(React.createElement(ChatPanel))
+    const shell = renderer.container.querySelector<HTMLElement>('.chat-panel')!
+
+    act(() => useLayoutStore.getState().setChatContentWidth(1000))
+    expect(shell.querySelector('.chat-width-handle')).toBeNull()
+    expect(shell.style.getPropertyValue('--chat-content-max-width')).toBe('')
+
+    act(() => {
+      useChatStore.setState({ messages: [makeAssistantMessage('msg_1')] })
+    })
+    expect(shell.querySelector('.chat-width-handle')).not.toBeNull()
+    expect(shell.style.getPropertyValue('--chat-content-max-width')).toBe('1000px')
+    renderer.unmount()
+    vi.restoreAllMocks()
+  })
+})
+
+describe('ChatPanel → 历史读取失败', () => {
+  const session = (id: string) => ({
+    id, kind: 'primary' as const, mode: 'default' as const, permissionMode: 'auto' as const,
+    workspaceRoot: '/workspace', createdAt: 1, updatedAt: 1, messageCount: 0
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     resetChatStoreForTests()
     useRunStore.getState().resetForTests()
     resetSettingsStoreForTests()
     resetAgentStoreForTests()
-    mockInvoke.mockImplementation(async (channel: string) =>
-      channel === 'send-message' ? { accepted: true } : undefined
-    )
+    mockInvoke.mockImplementation(defaultInvokeMock)
     Object.assign(window, {
       api: { invoke: mockInvoke, on: vi.fn(() => () => {}), removeAllListeners: vi.fn() },
       nova: { skill: { onChange: vi.fn(() => () => {}), list: vi.fn(() => Promise.resolve({ skills: [], loading: false, error: null, refreshedAt: null, diagnostics: [] })), reload: vi.fn(() => Promise.resolve({ count: 0, errors: [] })) } }
     })
-    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
-    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    act(() => { useWorkspaceStore.setState({ currentSessionId: null, isSessionLoading: false, initialized: true, availableSessions: [] }) })
   })
+  afterEach(() => { vi.unstubAllGlobals() })
 
-  afterEach(() => {
-    vi.unstubAllGlobals()
-  })
-
-  function stubWidth(el: HTMLElement, width: number) {
-    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ width } as DOMRect)
-  }
-
-  it('冻结值取自两个容器各自的实际宽度，恢复后移除 class 与变量', () => {
+  it('读取失败时显示原因与重试，不显示欢迎页和输入框；切到其他会话后输入框恢复', async () => {
+    const retrySessionHydration = vi.fn().mockResolvedValue(undefined)
     act(() => {
+      useWorkspaceStore.setState({ currentSessionId: 'sess_bad', availableSessions: [session('sess_bad'), session('sess_ok')] })
       useChatStore.setState({
-        currentSessionId: 'sess_1',
-        messages: [makeAssistantMessage('msg_1')]
+        currentSessionId: 'sess_bad',
+        sessions: [session('sess_bad'), session('sess_ok')],
+        messages: [],
+        retrySessionHydration,
+        sessionHydration: { sessionId: 'sess_bad', status: 'error', error: '会话记录的消息文件已损坏' }
       })
     })
-    const handleRef = React.createRef<ChatPanelHandle>()
-    const renderer = renderDom(React.createElement(ChatPanel, { ref: handleRef }))
-    const root = renderer.container.querySelector<HTMLElement>('.chat-panel')
-    const flow = renderer.container.querySelector<HTMLElement>('.chat-messages__flow-inner')
-    const composer = renderer.container.querySelector<HTMLElement>('.chat-panel__composer-inner')
-    expect(root).not.toBeNull()
-    expect(flow).not.toBeNull()
-    expect(composer).not.toBeNull()
 
-    // 两个容器宽度刻意不同，证明冻结值分别来自各自容器
-    stubWidth(flow!, 700)
-    stubWidth(composer!, 640)
+    const renderer = renderDom(React.createElement(ChatPanel))
+    const alert = renderer.container.querySelector('[role="alert"]')
+    expect(alert?.textContent).toContain('无法读取这个会话')
+    expect(alert?.textContent).toContain('会话记录的消息文件已损坏')
+    // 发送、编辑、分支都挂在输入框与消息列表上，二者都不渲染
+    expect(renderer.container.querySelector('.chat-composer-box')).toBeNull()
+    expect(renderer.container.querySelector('.chat-session-loading')).toBeNull()
 
+    const retry = Array.from(renderer.container.querySelectorAll('button')).find(button => button.textContent?.includes('重试'))
+    expect(retry).toBeDefined()
+    await act(async () => { retry!.click() })
+    expect(retrySessionHydration).toHaveBeenCalledTimes(1)
+
+    // 失败状态属于 sess_bad：切到 sess_ok 后不再是错误视图
     act(() => {
-      handleRef.current!.freezeReadingWidth()
+      useWorkspaceStore.setState({ currentSessionId: 'sess_ok' })
+      useChatStore.setState({ currentSessionId: 'sess_ok' })
     })
-    expect(root!.classList.contains('chat-panel--reading-width-frozen')).toBe(true)
-    expect(root!.style.getPropertyValue('--chat-frozen-flow-width')).toBe('700px')
-    expect(root!.style.getPropertyValue('--chat-frozen-composer-width')).toBe('640px')
-
-    // 幂等：已冻结时重复调用保持首次测量值
-    stubWidth(flow!, 900)
-    act(() => {
-      handleRef.current!.freezeReadingWidth()
-    })
-    expect(root!.style.getPropertyValue('--chat-frozen-flow-width')).toBe('700px')
-
-    act(() => {
-      handleRef.current!.restoreReadingWidth()
-    })
-    expect(root!.classList.contains('chat-panel--reading-width-frozen')).toBe(false)
-    expect(root!.style.getPropertyValue('--chat-frozen-flow-width')).toBe('')
-    expect(root!.style.getPropertyValue('--chat-frozen-composer-width')).toBe('')
-
-    // 恢复幂等：重复恢复无副作用
-    act(() => {
-      handleRef.current!.restoreReadingWidth()
-    })
-    expect(root!.className).not.toContain('chat-panel--reading-width-frozen')
+    expect(renderer.container.querySelector('.chat-session-error')).toBeNull()
+    expect(renderer.container.querySelector('.chat-composer-box')).not.toBeNull()
     renderer.unmount()
   })
 
-  it('空状态（消息流未挂载）也能安全冻结 Composer 宽度', () => {
-    const handleRef = React.createRef<ChatPanelHandle>()
-    const renderer = renderDom(React.createElement(ChatPanel, { ref: handleRef }))
-    const root = renderer.container.querySelector<HTMLElement>('.chat-panel')
-    const flow = renderer.container.querySelector<HTMLElement>('.chat-messages__flow-inner')
-    const composer = renderer.container.querySelector<HTMLElement>('.chat-panel__composer-inner')
-    expect(flow).toBeNull()
-    expect(composer).not.toBeNull()
-    stubWidth(composer!, 660)
-
+  it('加载更早的消息失败时在列表顶部显示原因并可重试', async () => {
+    const loadOlderMessages = vi.fn().mockResolvedValue(undefined)
     act(() => {
-      handleRef.current!.freezeReadingWidth()
+      useWorkspaceStore.setState({ currentSessionId: 'sess_1' })
+      useChatStore.setState({
+        currentSessionId: 'sess_1',
+        sessions: [session('sess_1')],
+        messages: [makeAssistantMessage('msg_1')],
+        hasMoreMessagesAbove: true,
+        oldestLoadedMessageId: 'msg_1',
+        olderMessagesError: '磁盘暂时不可读',
+        loadOlderMessages
+      })
     })
-    expect(root!.classList.contains('chat-panel--reading-width-frozen')).toBe(true)
-    expect(root!.style.getPropertyValue('--chat-frozen-flow-width')).toBe('')
-    expect(root!.style.getPropertyValue('--chat-frozen-composer-width')).toBe('660px')
 
-    act(() => {
-      handleRef.current!.restoreReadingWidth()
-    })
-    expect(root!.classList.contains('chat-panel--reading-width-frozen')).toBe(false)
+    const renderer = renderDom(React.createElement(ChatPanel))
+    const hint = renderer.container.querySelector('.chat-messages__history-hint')
+    expect(hint?.textContent).toContain('加载更早的消息失败：磁盘暂时不可读')
+
+    const retry = Array.from(renderer.container.querySelectorAll('button')).find(button => button.textContent?.includes('重试'))
+    await act(async () => { retry!.click() })
+    expect(loadOlderMessages).toHaveBeenCalledTimes(1)
     renderer.unmount()
   })
 })

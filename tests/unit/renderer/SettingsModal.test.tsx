@@ -6,7 +6,7 @@ import { SettingsModal } from '../../../src/renderer/features/settings/SettingsM
 import { useSettingsStore, resetSettingsStoreForTests } from '../../../src/renderer/stores/useSettingsStore'
 import { GET_APP_UPDATE_STATE } from '../../../src/shared/ipc/channels'
 import { createNovaSkillMock } from './_novaSkillMock'
-import { renderDom, act } from './renderDom'
+import { renderDom, act, waitFor } from './renderDom'
 
 describe('SettingsModal 设置导航与视觉样式', () => {
   beforeEach(() => {
@@ -88,6 +88,10 @@ describe('SettingsModal 设置导航与视觉样式', () => {
     const backButton = container.querySelector('.settings-shell__back')
     expect(backButton).not.toBeNull()
     expect(backButton?.textContent).toContain('返回应用')
+    expect(container.querySelector('.settings-shell__titlebar')).not.toBeNull()
+    expect(container.querySelector('.content-topbar__btn--minimize')).not.toBeNull()
+    expect(container.querySelector('.content-topbar__btn--maximize')).not.toBeNull()
+    expect(container.querySelector('.content-topbar__btn--close')).not.toBeNull()
 
     const groupTitles = [...container.querySelectorAll('.settings-nav__group-title')].map(
       el => el.textContent?.trim()
@@ -108,6 +112,7 @@ describe('SettingsModal 设置导航与视觉样式', () => {
     expect(itemLabels).toContain('子 Agent')
     expect(itemLabels).toContain('记忆')
     expect(itemLabels).toContain('规则')
+    expect(itemLabels).toContain('领航模式')
     expect(itemLabels).toContain('技能')
     expect(itemLabels).toContain('代码索引')
     expect(itemLabels).toContain('联网搜索')
@@ -170,6 +175,38 @@ describe('SettingsModal 设置导航与视觉样式', () => {
     unmount()
   })
 
+  it('侧栏搜索按名称、描述与关键词过滤分区，回车进入首个结果', async () => {
+    useSettingsStore.setState({ isConfigModalOpen: true })
+    const { container, unmount } = renderDom(<SettingsModal />)
+    const search = container.querySelector<HTMLInputElement>('.settings-search__input')!
+    const type = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, value)
+        search.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    const labels = () => [...container.querySelectorAll('.settings-nav__item-label')].map(el => el.textContent)
+
+    await type('THEME')
+    expect(labels()).toEqual(['通用'])
+
+    await type('Tavily')
+    expect(labels()).toEqual(['联网搜索'])
+    expect(container.querySelectorAll('.settings-nav__group-title')).toHaveLength(1)
+    // 当前分区被过滤掉时，Tab 落点交给首个可见项
+    expect(container.querySelector('.settings-nav__item')?.getAttribute('tabindex')).toBe('0')
+
+    await act(async () => {
+      search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(container.querySelector('.settings-shell__title')?.textContent).toBe('联网搜索')
+
+    await type('不存在的设置项')
+    expect(labels()).toEqual([])
+    expect(container.textContent).toContain('没有匹配的设置')
+    unmount()
+  })
+
   it('点击「返回应用」按钮触发关闭设置', async () => {
     useSettingsStore.setState({ isConfigModalOpen: true })
     const { container, unmount } = renderDom(<SettingsModal />)
@@ -179,6 +216,37 @@ describe('SettingsModal 设置导航与视觉样式', () => {
       backButton.click()
     })
 
+    expect(useSettingsStore.getState().isConfigModalOpen).toBe(false)
+    unmount()
+  })
+
+  it('嵌套对话框先消费 Escape，第二次才关闭设置壳', async () => {
+    useSettingsStore.setState({ isConfigModalOpen: true })
+    const { container, unmount } = renderDom(<SettingsModal />)
+    const settingsDialog = container.querySelector<HTMLDialogElement>('dialog.settings-shell')!
+    const nestedDialog = document.createElement('dialog')
+    nestedDialog.open = true
+    settingsDialog.appendChild(nestedDialog)
+    // 真实按键下子 Dialog 会在冒泡到壳层前先卸载，壳层不能再靠 DOM 现状判断归属。
+    nestedDialog.addEventListener('keydown', () => nestedDialog.remove())
+
+    await act(async () => {
+      nestedDialog.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true
+      }))
+    })
+    expect(useSettingsStore.getState().isConfigModalOpen).toBe(true)
+
+    nestedDialog.remove()
+    await act(async () => {
+      settingsDialog.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true
+      }))
+    })
     expect(useSettingsStore.getState().isConfigModalOpen).toBe(false)
     unmount()
   })
@@ -238,12 +306,26 @@ describe('SettingsModal 设置导航与视觉样式', () => {
     )!
     await act(async () => {
       skillsButton.click()
-      await Promise.resolve()
-      await Promise.resolve()
     })
+    // 面板按需加载：等它真正挂载后再断言，避免断言落在加载完成之前
+    await waitFor(() => vi.mocked(window.nova.skill.list).mock.calls.length > 0)
 
     expect(window.nova.skill.list).toHaveBeenCalled()
     expect(window.nova.skill.reload).not.toHaveBeenCalled()
+    unmount()
+  })
+
+  it('openPilotSettings 唤起并切到领航模式分区', async () => {
+    useSettingsStore.setState({ isConfigModalOpen: false })
+    const { container, unmount } = renderDom(<SettingsModal />)
+
+    await act(async () => {
+      useSettingsStore.getState().openPilotSettings()
+    })
+
+    const selectedItem = container.querySelector('.settings-nav__item--selected')
+    expect(selectedItem?.textContent).toContain('领航模式')
+    expect(container.querySelector('.settings-shell__title')?.textContent).toBe('领航模式')
     unmount()
   })
 })

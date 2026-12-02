@@ -6,17 +6,22 @@
  *
  * 设计原则：
  * - 主进程是唯一写入方：selectProject / createSession / deleteSession / selectSession /
- *   setMode / prepareEditResend / prepareRegenerate / switchBranch 全部在这里完成状态转换 + 副作用，再广播。
+ *   setMode / switchBranch 全部在这里完成状态转换 + 副作用，再广播。
  * - renderer 只订阅 workspace:changed，不反向写其它 store。
  * - 会话列表（availableSessions）随状态一起广播，避免 renderer 二次拉取。
  */
 import { app, dialog, BrowserWindow } from 'electron'
+import { existsSync, mkdirSync, statSync } from 'fs'
+import * as path from 'path'
 import type { SessionStore } from '../../runtime/sessions/SessionStore'
+import { getSessionMemorySnapshotSummary } from '../../runtime/sessions/memorySnapshot'
 import type { SessionControlIntent, SessionData, SessionSummary } from '../../runtime/sessions/types'
 import { clampSessionTitle } from '../../shared/session/title'
-import { getSessionActiveMessages, buildChildrenIndex, ensureMessageParentChain, findCommonAncestor, findSubtreeLeaf, resolveCurrentLeafId, computeActivePath, getBranchPosition } from '../../runtime/sessions/tree'
+import { getSessionActiveMessages, buildChildrenIndex, ensureMessageParentChain, findSubtreeLeaf, computeActivePath } from '../../runtime/sessions/tree'
 import type { Mode, PermissionMode, SessionDetail } from '../../shared/session'
+import { assertSessionModeMutable, isAgentSwitchableMode, parseStrictMode } from '../../shared/session/mode'
 import type { LlmRegistry, ReasoningEffort, ActiveModelRef } from '../../shared/config/llmRegistry'
+import { normalizeReasoningEffort } from '../../shared/config'
 import {
   getSupportedReasoningEfforts,
   resolveModelReference,
@@ -26,13 +31,14 @@ import type {
   ActivePlanDocument,
   ReadActivePlanParams,
   SetSessionModelParams,
-  WorkspaceState,
-  Tier1BranchContext
+  WorkspaceState
 } from '../../shared/workspace/types'
-import { revertWorkspaceForMessageIds, applyForwardForMessageIds, listManifests } from '../../runtime/checkpoints/restore'
 import { processRegistry } from '../../runtime/process'
 import { loadLlmRegistry } from '../../runtime/model/config'
 import { DiffReviewService } from '../../runtime/checkpoints/DiffReviewService'
+import type { ReviewRejectTarget } from '../../runtime/checkpoints/reviewRestore'
+import { writerLeaseRegistry } from '../../runtime/workspace'
+import { toWorkspaceRelativePath } from '../../runtime/permissions/pathAccess'
 import {
   clearReadStateForSession,
   deleteReadStateForSession,
@@ -40,12 +46,13 @@ import {
   isSessionTurnInProgress
 } from '../agent/state'
 import { reloadSkillsForWorkspace } from './SkillServiceHost'
-import { clearSteeringQueue } from '../agent/turn/SteeringQueue'
+import { clearLearningHandoffs } from '../agent/turn/LearningHandoffQueue'
+import { pauseSessionInputQueue } from './SessionInputQueueHost'
 import { planReviewWaiters } from '../agent/interaction/planReviewWaiters'
 import { buildSessionContextBreakdown } from './SessionContextView'
 import { readPlanDocumentInWorkspace } from '../../runtime/plans'
 import type { RunCoordinator } from '../../runtime/run'
-import { loadNovaSettings } from '../../runtime/settings/novaSettings'
+import { loadNovaSettings, resolveDefaultWorkspacePath } from '../../runtime/settings/novaSettings'
 import {
   clearSessionWhitelist,
   hydrateSessionWhitelistFromSession
@@ -87,6 +94,7 @@ export interface WorkspaceServiceDeps {
   onSessionLeaving?: (sessionId: string, workspaceRoot: string) => void
   /** 会话采集收尾：清 pending/buffer 注册表 */
   onSessionCaptureCleanup?: (sessionId: string) => void
+  onSessionDeleted?: (sessionId: string) => void
   /** 删除前把会话的 queued 接力预约结算为 cancelled 并解绑源，保证 durable 删除门禁通过。 */
   settleQueuedRelayReservations?: (sessionIds: ReadonlySet<string>) => void
 }
@@ -101,13 +109,9 @@ export type WorkspaceRootChangeListener = (
 ) => void | Promise<void>
 
 export class WorkspaceService {
-  /**
-   * 内部状态不含 messagesRevision / tier1 字段：revision 与 tier1 由独立成员维护，
-   * 在 getState() / broadcast() 出口统一盖章，避免每处状态字面量都漏写。
-   */
   private state: Omit<
     WorkspaceState,
-    'messagesRevision' | 'tier1BranchContext' | 'tier1StaleDiffMessageIds'
+    'messagesRevision' | 'defaultWorkspacePath'
   > = {
     currentSessionId: null,
     currentProjectPath: null,
@@ -134,21 +138,25 @@ export class WorkspaceService {
     return resolveSessionModelRef(registry, session?.modelOverride)
   }
 
+  /** 旧覆盖在进入工作区状态前归一，仅在值变化时写回元数据。 */
+  private normalizeSessionReasoning(session: SessionData | null): SessionData | null {
+    if (!session || session.kind !== 'primary' || !session.reasoningEffortOverride) return session
+    const ref = this.resolveEffectiveModelRef(session)
+    if (!ref) return session
+    const registry = loadLlmRegistry(app.getPath('userData'))
+    const resolved = registry ? resolveModelReference(registry, ref) : null
+    const normalized = resolved?.status === 'available'
+      ? normalizeReasoningEffort(resolved.entry.modelId, session.reasoningEffortOverride) ?? null
+      : null
+    if (normalized === session.reasoningEffortOverride) return session
+    return this.deps.getSessionStore().updateReasoningEffortOverride(session.id, normalized)
+  }
+
   /**
    * 「同会话内消息序列变化」的版本号。切分支、分叉完成后补同步、desync 纠正等 +1，
    * renderer 据此绕过 sessionChanged 守卫重拉消息（含 branch 元信息）。
    */
   private messagesRevision = 0
-
-  /** Tier 1 切分支提示上下文；随 workspace:changed 下发给 renderer */
-  private tier1BranchContext: Tier1BranchContext | null = null
-
-  /**
-   * Tier 1/2 未重放消息的 diff 灰显标记（安全禁用 diff 卡裁决）。与横幅
-   * tier1BranchContext 分离：bumpMessagesRevision 只收横幅不收标记；标记只在
-   * switchBranch 按重放结果重写、或分叉/离开会话时清空。
-   */
-  private tier1StaleDiffMessageIds: string[] = []
 
   /** 广播回调：由 workspaceHandler 注入，负责把状态推给 renderer */
   private broadcaster: ((state: WorkspaceState) => void) | null = null
@@ -198,6 +206,13 @@ export class WorkspaceService {
     this.broadcaster = fn
   }
 
+  /** 设置等外部 Owner 改变 WorkspaceState 派生字段后，重新发布权威快照。 */
+  refreshProjection(): WorkspaceState {
+    const state = this.getState()
+    this.broadcaster?.(state)
+    return state
+  }
+
   subscribeWorkspaceRootChanges(listener: WorkspaceRootChangeListener): () => void {
     this.workspaceRootChangeListeners.add(listener)
     return () => {
@@ -216,9 +231,6 @@ export class WorkspaceService {
    * 递增 messagesRevision 并广播。用于切分支、分叉轮次结束补 branch 元信息、desync 强制重拉。
    */
   bumpMessagesRevision(): WorkspaceState {
-    // 只收横幅，不收 diff 灰显标记：bump 只是元信息刷新（分叉轮次结束/desync），
-    // 工作区并未真正重放，未重放消息的 diff 卡必须继续保持安全禁用
-    this.tier1BranchContext = null
     this.messagesRevision++
     this.broadcast()
     return this.getState()
@@ -230,20 +242,35 @@ export class WorkspaceService {
     throw new Error(message)
   }
 
-  /** 读取当前状态（不广播）；在此处盖上 messagesRevision 与 tier1 上下文 */
+  /** 读取当前状态（不广播） */
   getState(): WorkspaceState {
+    const drafts = this.deps.getSessionStore().listDrafts().map(data => ({
+      ...this.summaryFromMetadata(data), isDraft: true as const
+    }))
     return {
       ...this.state,
-      messagesRevision: this.messagesRevision,
-      tier1BranchContext: this.tier1BranchContext,
-      tier1StaleDiffMessageIds: this.tier1StaleDiffMessageIds
+      availableSessions: drafts.length > 0 ? [...this.state.availableSessions, ...drafts] : this.state.availableSessions,
+      defaultWorkspacePath: resolveDefaultWorkspacePath(loadNovaSettings()),
+      messagesRevision: this.messagesRevision
     }
   }
 
-  /** 分叉/切会话时清除 Tier 1 视图上下文与 diff 灰显标记（真正重放开始 / 离开会话） */
-  private clearTier1View(): void {
-    this.tier1BranchContext = null
-    this.tier1StaleDiffMessageIds = []
+  /**
+   * 已打开过的工作区根目录：有会话或草稿的项目，加上当前项目路径。
+   * 主进程据此判定打开目录、读写项目规则的操作范围，不采用渲染页自报的项目根。
+   */
+  getRegisteredWorkspaceRoots(): string[] {
+    const roots = new Set<string>()
+    for (const session of this.getState().availableSessions) {
+      if (session.kind === 'primary' && !session.loadError) roots.add(session.workspaceRoot)
+    }
+    const current = this.state.availableSessions.find(session => session.id === this.state.currentSessionId)
+    if (this.state.currentProjectPath && !current?.loadError) roots.add(this.state.currentProjectPath)
+    return [...roots]
+  }
+
+  private defaultDevelopmentMode(): Mode {
+    return loadNovaSettings().defaultMode
   }
 
   /**
@@ -253,27 +280,26 @@ export class WorkspaceService {
   initOnStartup(): void {
     const store = this.deps.getSessionStore()
     const sessions = store.list()
-    let selected: SessionSummary | null = sessions[0] ?? null
+    let selected: SessionSummary | null = sessions.find(session => session.workspaceRoot) ?? null
     const visited = new Set<string>()
     while (selected?.kind === 'subagent' && !visited.has(selected.id)) {
       visited.add(selected.id)
       const parentId: string = selected.subagent.lineage.parentSessionId
       selected = sessions.find(session => session.id === parentId) ?? null
     }
-    if (selected?.kind !== 'primary') selected = sessions.find(session => session.kind === 'primary') ?? null
+    if (selected?.kind !== 'primary') {
+      selected = sessions.find(session => session.kind === 'primary' && session.workspaceRoot) ?? null
+    }
     const previousRoot = this.state.currentProjectPath
     // 选中详情只读元数据（白名单与思考强度），不读对话正文
-    const selectedDetail = selected ? store.loadMetadata(selected.id) : null
+    const selectedDetail = this.normalizeSessionReasoning(selected ? store.loadMetadata(selected.id) : null)
     this.state = {
       currentSessionId: selected?.id ?? null,
       currentProjectPath: selected?.workspaceRoot ?? null,
-      currentMode: selected?.mode ?? 'default',
+      currentMode: selected?.mode ?? this.defaultDevelopmentMode(),
       reasoningEffortOverride: selectedDetail?.reasoningEffortOverride ?? null,
       activeModelRef: this.resolveEffectiveModelRef(selectedDetail ?? undefined),
       availableSessions: sessions
-    }
-    if (selected) {
-      reloadSkillsForWorkspace(selected.workspaceRoot)
     }
     hydrateSessionWhitelistFromSession(selectedDetail)
     this.notifyWorkspaceRootChanged(previousRoot, selected?.workspaceRoot ?? null)
@@ -281,14 +307,12 @@ export class WorkspaceService {
 
   /**
    * 选择项目工作区。
-   * - params.path 非空：直接使用该路径。
+   * - params.path 非空：直接使用该路径（必须是已存在的目录）。
    * - params 为空：弹出文件夹选择对话框。
    * 选择成功后自动创建新会话。
    */
   async selectProject(params?: { path?: string }): Promise<WorkspaceState> {
-    const store = this.deps.getSessionStore()
-    const previousRoot = this.state.currentProjectPath
-    let selectedPath = params?.path ?? null
+    let selectedPath = params?.path?.trim() ?? ''
 
     if (!selectedPath) {
       const window = this.deps.getMainWindow()
@@ -301,46 +325,71 @@ export class WorkspaceService {
         return this.getState()
       }
       selectedPath = result.filePaths[0]
+    } else {
+      try {
+        if (!existsSync(selectedPath) || !statSync(selectedPath).isDirectory()) {
+          throw new Error('invalid-directory')
+        }
+      } catch {
+        throw new Error('工作区目录不存在或不可访问')
+      }
     }
 
+    return this.openProjectPath(selectedPath)
+  }
+
+  /**
+   * 使用 Nova 默认工作区创建会话：目录不存在时按需创建（幂等）。
+   * 目录不可创建/不可访问时抛错，不静默建出坏会话。
+   */
+  selectDefaultWorkspace(): WorkspaceState {
+    const targetPath = resolveDefaultWorkspacePath(loadNovaSettings())
+    try {
+      mkdirSync(targetPath, { recursive: true })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(`无法创建默认工作区目录：${targetPath}（${message}）`)
+    }
+    if (!statSync(targetPath).isDirectory()) {
+      throw new Error(`默认工作区路径不是目录：${targetPath}`)
+    }
+    return this.openProjectPath(targetPath)
+  }
+
+  /**
+   * 在指定项目路径上新建会话并切换过去（selectProject / selectDefaultWorkspace 共用）。
+   * 建会话必须走 createSession：它负责离开旧会话的收尾（记忆提取、浏览器会话撤销）与视图上下文清理。
+   */
+  private openProjectPath(selectedPath: string): WorkspaceState {
     reloadSkillsForWorkspace(selectedPath)
-
-    // 创建新会话
-    const settings = loadNovaSettings()
-    const inheritedModelRef = this.state.activeModelRef ?? this.resolveEffectiveModelRef() ?? undefined
-    const data = store.create(selectedPath, this.state.currentMode, {
-      codeIndexEnabled: settings.codeIndexEnabled,
-      permissionMode: settings.defaultPermissionMode,
-      ...(inheritedModelRef ? { modelOverride: inheritedModelRef } : {}),
-      ...(this.state.reasoningEffortOverride
-        ? { reasoningEffortOverride: this.state.reasoningEffortOverride }
-        : {})
-    })
-
-    this.state = {
-      currentSessionId: data.id,
-      currentProjectPath: selectedPath,
-      currentMode: data.mode,
-      reasoningEffortOverride: data.reasoningEffortOverride ?? null,
-      activeModelRef: this.resolveEffectiveModelRef(data),
-      availableSessions: store.list()
-    }
-    this.notifyWorkspaceRootChanged(previousRoot, selectedPath)
-    this.broadcast()
-    pushContextBreakdownForSession(data, this.deps.getMainWindow, this.deps.getSessionStore())
-    return this.getState()
+    return this.createSession({ workspaceRoot: selectedPath })
   }
 
   /** 显式创建新会话（使用给定 workspaceRoot，或沿用当前项目） */
   createSession(params: { workspaceRoot: string; mode?: Mode }): WorkspaceState {
-    this.clearTier1View()
     const store = this.deps.getSessionStore()
+    const mode = parseStrictMode(params.mode ?? (
+      this.state.currentSessionId ? this.state.currentMode : this.defaultDevelopmentMode()
+    ))
+    const existing = store.listDrafts().find(draft =>
+      path.relative(draft.workspaceRoot, params.workspaceRoot) === '' &&
+      (draft.mode === 'learn') === (mode === 'learn')
+    )
+    if (existing) {
+      if (params.mode !== undefined && existing.mode !== mode) {
+        this.setMode({ sessionId: existing.id, mode })
+        return this.selectSession(existing.id)
+      }
+      if (existing.id === this.state.currentSessionId) return this.getState()
+      return this.selectSession(existing.id)
+    }
     const previousRoot = this.state.currentProjectPath
     this.maybeLeaveCurrentSession(store)
     const settings = loadNovaSettings()
     // 新会话固化当前显示的模型，避免旧会话随全局默认值漂移。
     const inheritedModelRef = this.state.activeModelRef ?? this.resolveEffectiveModelRef() ?? undefined
-    const data = store.create(params.workspaceRoot, params.mode ?? this.state.currentMode, {
+    const data = store.create(params.workspaceRoot, mode, {
+      deferPersistence: true,
       codeIndexEnabled: settings.codeIndexEnabled,
       permissionMode: settings.defaultPermissionMode,
       ...(inheritedModelRef ? { modelOverride: inheritedModelRef } : {}),
@@ -459,15 +508,15 @@ export class WorkspaceService {
     // run 先于会话元数据删除；会话按后序遍历子先父后，父元数据（含删除意图）最后移除。
     // 中途失败保留删除意图，启动重放按同一冻结目标补完剩余删除。
     runCoordinator.deleteRunsForSessions(effectiveDeletingIdSet)
-    this.clearTier1View()
     for (const id of orderedDeletingIds) {
-      const detail = store.load(id)
+      const detail = store.loadMetadata(id)
       if (detail) this.leaveSession(id, detail.workspaceRoot)
       store.delete(id)
+      this.deps.onSessionDeleted?.(id)
       clearSessionWhitelist(id)
       deleteReadStateForSession(id)
       this.deps.disposeIdleLoopForSession(id)
-      clearSteeringQueue(id)
+      clearLearningHandoffs(id)
     }
     // 意图随父元数据删除而消失；幂等清除防御「父会话删除失败但意图已读旧值」的边角
     store.clearControlIntent(sessionId, deleteIntent.operationId)
@@ -484,7 +533,7 @@ export class WorkspaceService {
       if (remaining.length > 0) {
         // 切到剩余的第一条
         const next = remaining[0]
-        const detail = store.load(next.id)
+        const detail = this.normalizeSessionReasoning(store.loadMetadata(next.id))
         if (detail) {
           // readState 已按会话隔离，切换不清空：切到正在后台跑的会话若清空 readState，
           // 会让该 turn 后续 edit 全部撞「File has not been read yet」。
@@ -497,7 +546,7 @@ export class WorkspaceService {
             availableSessions: remaining
           }
           hydrateSessionWhitelistFromSession(detail)
-          pushContextBreakdownForSession(detail, this.deps.getMainWindow, this.deps.getSessionStore())
+          this.scheduleContextBreakdown(detail.id)
         } else {
           this.state = { ...this.state, availableSessions: remaining }
         }
@@ -505,7 +554,7 @@ export class WorkspaceService {
         this.state = {
           currentSessionId: null,
           currentProjectPath: null,
-          currentMode: 'default',
+          currentMode: this.defaultDevelopmentMode(),
           reasoningEffortOverride: null,
           activeModelRef: null,
           availableSessions: []
@@ -530,9 +579,9 @@ export class WorkspaceService {
       throw new Error('标题不能为空')
     }
     const finalTitle = clampSessionTitle(trimmed)
-    store.updateTitle(params.sessionId, finalTitle, 'manual')
-
-    this.state = { ...this.state, availableSessions: store.list() }
+    const updated = store.updateTitle(params.sessionId, finalTitle, 'manual')
+    if (updated) this.upsertSessionSummary(updated)
+    else this.state = { ...this.state, availableSessions: store.list() }
     this.broadcast()
     return this.getState()
   }
@@ -540,9 +589,9 @@ export class WorkspaceService {
   /** 设置会话置顶标记，刷新侧边栏列表并广播。 */
   setSessionPinned(params: { sessionId: string; pinned: boolean }): WorkspaceState {
     const store = this.deps.getSessionStore()
-    store.updatePinned(params.sessionId, params.pinned)
-
-    this.state = { ...this.state, availableSessions: store.list() }
+    const updated = store.updatePinned(params.sessionId, params.pinned)
+    if (updated) this.upsertSessionSummary(updated)
+    else this.state = { ...this.state, availableSessions: store.list() }
     this.broadcast()
     return this.getState()
   }
@@ -561,21 +610,9 @@ export class WorkspaceService {
   refreshModelSelection(): WorkspaceState {
     const store = this.deps.getSessionStore()
     const sessionId = this.state.currentSessionId
-    const session = sessionId ? store.loadMetadata(sessionId) : null
+    const session = this.normalizeSessionReasoning(sessionId ? store.loadMetadata(sessionId) : null)
     const activeModelRef = session ? this.resolveEffectiveModelRef(session) : null
-    let reasoningEffortOverride = session?.reasoningEffortOverride ?? null
-
-    if (session && activeModelRef && reasoningEffortOverride) {
-      const registry = loadLlmRegistry(app.getPath('userData'))
-      const resolved = registry ? resolveModelReference(registry, activeModelRef) : null
-      const supported = resolved?.status === 'available'
-        ? getSupportedReasoningEfforts(resolved.entry)
-        : null
-      if (!supported?.includes(reasoningEffortOverride)) {
-        reasoningEffortOverride = null
-        store.updateReasoningEffortOverride(session.id, null)
-      }
-    }
+    const reasoningEffortOverride = session?.reasoningEffortOverride ?? null
 
     this.state = {
       ...this.state,
@@ -589,26 +626,26 @@ export class WorkspaceService {
 
   /** 切换当前会话（并同步主进程项目路径/模式） */
   selectSession(sessionId: string): WorkspaceState {
-    this.clearTier1View()
     const store = this.deps.getSessionStore()
     const previousRoot = this.state.currentProjectPath
-    this.maybeLeaveCurrentSession(store, sessionId)
-    const meta = store.loadMetadata(sessionId)
-    if (!meta) {
+    const meta = this.normalizeSessionReasoning(store.loadMetadata(sessionId))
+    const selected = meta ?? this.state.availableSessions.find(session => session.id === sessionId && session.workspaceRoot)
+    if (!selected) {
       throw new Error(`会话 ${sessionId} 不存在`)
     }
+    this.maybeLeaveCurrentSession(store, sessionId)
 
     // readState 已按会话隔离，切换不清空：切到正在后台跑的会话若清空 readState，
     // 会让该 turn 后续 edit 全部撞「File has not been read yet」。
     this.state = {
-      currentSessionId: meta.id,
-      currentProjectPath: meta.workspaceRoot,
-      currentMode: meta.mode,
-      reasoningEffortOverride: meta.reasoningEffortOverride ?? null,
-      activeModelRef: this.resolveEffectiveModelRef(meta),
-      availableSessions: this.retainAvailableSessions(meta)
+      currentSessionId: selected.id,
+      currentProjectPath: selected.workspaceRoot,
+      currentMode: selected.mode,
+      reasoningEffortOverride: meta?.reasoningEffortOverride ?? null,
+      activeModelRef: this.resolveEffectiveModelRef(meta ?? undefined),
+      availableSessions: meta ? this.retainAvailableSessions(meta) : store.list()
     }
-    this.notifyWorkspaceRootChanged(previousRoot, meta.workspaceRoot)
+    this.notifyWorkspaceRootChanged(previousRoot, selected.workspaceRoot)
     this.broadcast()
     hydrateSessionWhitelistFromSession(meta)
     return this.getState()
@@ -629,6 +666,7 @@ export class WorkspaceService {
 
   /** 只更新被选中那一条摘要，不扫全部会话目录 */
   private retainAvailableSessions(meta: SessionData): SessionSummary[] {
+    if (this.deps.getSessionStore().isDraft(meta.id)) return this.state.availableSessions
     const current = this.state.availableSessions
     const index = current.findIndex(session => session.id === meta.id)
     if (index >= 0) return current
@@ -642,6 +680,7 @@ export class WorkspaceService {
 
   /** 就地更新单条会话摘要（模型/强度等元数据变化），不重扫全部会话目录 */
   private upsertSessionSummary(data: SessionData): void {
+    if (this.deps.getSessionStore().isDraft(data.id)) return
     const next = [...this.state.availableSessions]
     const index = next.findIndex(session => session.id === data.id)
     if (index >= 0) {
@@ -667,6 +706,8 @@ export class WorkspaceService {
       messageCount: data.messageCount ?? 0,
       title: data.title,
       titleSource: data.titleSource,
+      ...(data.memoryOptOut !== undefined ? { memoryOptOut: data.memoryOptOut } : {}),
+      ...(data.memorySnapshot ? { memorySnapshot: getSessionMemorySnapshotSummary(data) } : {}),
       ...(data.pinned ? { pinned: true as const } : {}),
       ...(data.modelOverride ? { modelOverride: data.modelOverride } : {}),
       ...(data.reasoningEffortOverride
@@ -698,21 +739,30 @@ export class WorkspaceService {
     sessionId?: string
     source?: 'user' | 'agent'
   }): WorkspaceState {
+    const mode = parseStrictMode(params.mode)
     const store = this.deps.getSessionStore()
     const sessionId = params.sessionId ?? this.state.currentSessionId
     const source = params.source ?? 'user'
+    const targetSession = sessionId ? store.loadMetadata(sessionId) : null
+    if (sessionId && !targetSession) {
+      throw new Error(`会话不存在: ${sessionId}`)
+    }
+    if (source === 'agent' && (
+      !isAgentSwitchableMode(targetSession?.mode ?? this.state.currentMode) ||
+      !isAgentSwitchableMode(mode)
+    )) {
+      throw new Error('Agent 只能在 plan 与 default 模式之间切换')
+    }
 
-    if (sessionId) {
-      const session = store.load(sessionId)
-      if (!session) {
-        throw new Error(`会话不存在: ${sessionId}`)
-      }
-      if (source === 'user' && isSessionTurnInProgress(sessionId)) {
+    if (targetSession) {
+      if (source === 'user' && isSessionTurnInProgress(targetSession.id)) {
         throw new Error('当前会话仍在运行，不能切换模式。请先等待完成或停止当前任务。')
       }
-      store.updateMode(sessionId, params.mode)
+      assertSessionModeMutable(targetSession.mode, mode)
+      const updated = store.updateMode(targetSession.id, mode)
       // 同步 availableSessions 里的 mode 字段
-      this.state.availableSessions = store.list()
+      if (updated) this.upsertSessionSummary(updated)
+      else this.state.availableSessions = store.list()
     }
 
     // 只有目标会话仍是当前会话时才改全局 currentMode。
@@ -720,7 +770,7 @@ export class WorkspaceService {
     // 全局模式不应被后台 run 篡改（否则 UI 模式随机跳变）。
     const targetIsCurrent = !sessionId || sessionId === this.state.currentSessionId
     if (targetIsCurrent) {
-      this.state = { ...this.state, currentMode: params.mode }
+      this.state = { ...this.state, currentMode: mode }
     }
     this.broadcast()
 
@@ -743,7 +793,7 @@ export class WorkspaceService {
       throw new Error('当前没有可切换权限模式的会话')
     }
 
-    const session = store.load(sessionId)
+    const session = store.loadMetadata(sessionId)
     if (!session) {
       throw new Error(`会话不存在: ${sessionId}`)
     }
@@ -760,8 +810,9 @@ export class WorkspaceService {
     ) {
       throw new Error('未知的权限模式')
     }
-    store.updatePermissionMode(sessionId, params.permissionMode)
-    this.state.availableSessions = store.list()
+    const updated = store.updatePermissionMode(sessionId, params.permissionMode)
+    if (updated) this.upsertSessionSummary(updated)
+    else this.state.availableSessions = store.list()
     this.broadcast()
     return this.getState()
   }
@@ -845,10 +896,9 @@ export class WorkspaceService {
       throw new Error('所选模型不可用（可能已被删除、禁用或未配置密钥）')
     }
 
-    const supported = getSupportedReasoningEfforts(resolved.entry)
     const currentEffort = target.reasoningEffortOverride
-    const nextEffort = currentEffort && supported?.includes(currentEffort)
-      ? currentEffort
+    const nextEffort = currentEffort
+      ? normalizeReasoningEffort(resolved.entry.modelId, currentEffort) ?? null
       : null
 
     const session = store.updateModelSelection(sessionId, params.ref, nextEffort)
@@ -874,7 +924,7 @@ export class WorkspaceService {
     const sessionId = params.sessionId ?? this.state.currentSessionId
     if (!sessionId) return null
 
-    const session = this.deps.getSessionStore().load(sessionId)
+    const session = this.deps.getSessionStore().loadMetadata(sessionId)
     const activePlan = session?.activePlan
     if (!session || !activePlan) return null
     if (params.expectedPath && activePlan.path !== params.expectedPath) return null
@@ -884,252 +934,43 @@ export class WorkspaceService {
     return { ...activePlan, content }
   }
 
-  /**
-   * 对指定消息 id 集合执行文件物理回退（仅当集合内存在 active checkpoint 时）。
-   * 裁剪对话树与 setCurrentLeaf 由调用方负责。
-   */
-  private revertFileChangesForMessageIds(session: SessionData, messageIds: Set<string>): void {
-    if (messageIds.size === 0) return
-
-    const store = this.deps.getSessionStore()
-    const checkpointRoot = store.getSessionsDir()
-    const allManifests = listManifests(checkpointRoot, session.id)
-    const hasActive = allManifests.some(
-      m => messageIds.has(m.messageId) && m.status === 'active'
-    )
-    if (!hasActive) return
-
-    revertWorkspaceForMessageIds(
-      checkpointRoot,
-      session.workspaceRoot,
-      session.id,
-      messageIds,
-      allManifests
-    )
+  invalidateConversationBranch(sessionId: string, discardedIds: ReadonlySet<string>): void {
+    this.deps.invalidateBranchDelivery?.(sessionId, discardedIds)
+    pauseSessionInputQueue(sessionId, 'branch_changed', this.deps.getSessionStore())
   }
 
-  /**
-   * 重新生成 assistant 消息的「分叉准备」步骤。
-   *
-   * 流程：在激活路径定位 assistant → undo 该条及之后文件改动 →
-   * setCurrentLeaf 倒回其父 user 消息 → 清快照；不 bump messagesRevision。
-   * renderer 随后以 regenerate 模式 send-message，跳过用户 append，直接流式新回答。
-   */
-  prepareRegenerate(params: { sessionId: string; messageId: string }): WorkspaceState {
-    this.assertNotAgentExecuting()
-    this.clearTier1View()
+  /** 对话分支改变后，清除只属于旧历史的运行上下文。 */
+  conversationBranchChanged(sessionId: string): WorkspaceState {
     const store = this.deps.getSessionStore()
-    const { sessionId, messageId } = params
-    const session = store.load(sessionId)
-    if (!session) {
-      throw new Error(`会话 ${sessionId} 不存在`)
-    }
-
-    const activePath = getSessionActiveMessages(session)
-    const targetIdx = activePath.findIndex(m => m.id === messageId)
-    if (targetIdx === -1) {
-      this.failPathDesync('目标消息不在当前激活路径上')
-    }
-    const target = activePath[targetIdx]!
-    if (target.role !== 'assistant') {
-      throw new Error('重新生成失败：只能重新生成助手消息')
-    }
-    const userParentId = target.parentId
-    if (!userParentId) {
-      throw new Error('重新生成失败：找不到对应的用户消息')
-    }
-    const userOnPath = activePath[targetIdx - 1]
-    if (!userOnPath || userOnPath.id !== userParentId || userOnPath.role !== 'user') {
-      throw new Error('重新生成失败：用户消息链不一致')
-    }
-
-    // 失效化先于 leaf 变更：锚点离开激活路径的派遣通知与接力预约先持久作废
-    const discardedIds = new Set(activePath.slice(targetIdx).map(m => m.id))
-    this.deps.invalidateBranchDelivery?.(sessionId, discardedIds)
-
-    this.revertFileChangesForMessageIds(session, discardedIds)
-
-    store.setCurrentLeaf(sessionId, userParentId)
     store.clearContextSnapshot(sessionId)
     clearReadStateForSession(sessionId)
-
-    this.state = {
-      ...this.state,
-      availableSessions: store.list()
-    }
-    this.broadcast()
-    return this.getState()
+    this.state = { ...this.state, availableSessions: store.list() }
+    const refreshed = store.load(sessionId)
+    if (refreshed) pushContextBreakdownForSession(refreshed, this.deps.getMainWindow, store)
+    return this.bumpMessagesRevision()
   }
 
-  /**
-   * 切换到兄弟分支：LCA undo + forward 重放 + setCurrentLeaf + bump revision。
-   *
-   * @param targetMessageId 翻页器选中的兄弟节点 id（须为当前激活路径上某节点的兄弟）
-   */
   switchBranch(params: { sessionId: string; targetMessageId: string }): WorkspaceState {
     this.assertNotAgentExecuting()
     const store = this.deps.getSessionStore()
     const { sessionId, targetMessageId } = params
     const session = store.load(sessionId)
-    if (!session) {
-      throw new Error(`会话 ${sessionId} 不存在`)
-    }
+    if (!session) throw new Error(`会话 ${sessionId} 不存在`)
 
-    const checkpointRoot = store.getSessionsDir()
-    const allManifests = listManifests(checkpointRoot, session.id)
-
-    const allMessages = ensureMessageParentChain(session.messages)
+    const messages = ensureMessageParentChain(session.messages)
     const activePath = getSessionActiveMessages(session)
-    const childrenIndex = buildChildrenIndex(allMessages)
-
-    const isReachableSibling = activePath.some(m => {
-      const siblings = childrenIndex.get(m.parentId ?? null) ?? []
-      return siblings.some(s => s.id === targetMessageId)
-    })
-    if (!isReachableSibling) {
+    const children = buildChildrenIndex(messages)
+    if (!activePath.some(message => children.get(message.parentId ?? null)?.some(sibling => sibling.id === targetMessageId))) {
       this.failPathDesync('目标不在当前可视分支族内')
     }
 
-    const currentLeaf = resolveCurrentLeafId(allMessages, session.currentLeafId)
-    const targetLeaf = findSubtreeLeaf(allMessages, targetMessageId)
-    let lcaId: string | null = null
-
-    if (currentLeaf && currentLeaf !== targetLeaf) {
-      lcaId = findCommonAncestor(allMessages, currentLeaf, targetLeaf)
-      const currentPath = computeActivePath(allMessages, currentLeaf)
-      const lcaIdx = lcaId ? currentPath.findIndex(m => m.id === lcaId) : -1
-      const toRevertIds = new Set(
-        lcaIdx === -1
-          ? currentPath.map(m => m.id)
-          : currentPath.slice(lcaIdx + 1).map(m => m.id)
-      )
-      // 失效化先于 leaf 变更：锚点离开激活路径的派遣通知与接力预约先持久作废
-      this.deps.invalidateBranchDelivery?.(sessionId, toRevertIds)
-      this.revertFileChangesForMessageIds(session, toRevertIds)
-    }
-
-    // Tier 2：从 LCA 正向重放目标分支 assistant checkpoint
-    const targetPath = computeActivePath(allMessages, targetLeaf)
-    const targetLcaIdx = lcaId ? targetPath.findIndex(m => m.id === lcaId) : -1
-    const forwardAssistantIds = targetPath
-      .slice(targetLcaIdx + 1)
-      .filter(m => m.role === 'assistant')
-      .map(m => m.id)
-
-    let incompleteForwardIds: string[] = []
-    if (forwardAssistantIds.length > 0) {
-      const forwardResult = applyForwardForMessageIds(
-        checkpointRoot,
-        session.workspaceRoot,
-        session.id,
-        forwardAssistantIds,
-        allManifests
-      )
-      incompleteForwardIds = forwardResult.incompleteMessageIds
-    }
-
-    const replayableAssistantIds = forwardAssistantIds.filter(id => {
-      const manifest = allManifests.find(m => m.messageId === id && m.status === 'active')
-      if (!manifest) return false
-      return (
-        manifest.modifiedFiles.length > 0
-        || manifest.createdFiles.length > 0
-        || manifest.deletedFiles.length > 0
-      )
-    })
-
+    const targetLeaf = findSubtreeLeaf(messages, targetMessageId)
+    if (targetLeaf === session.currentLeafId) return this.getState()
+    const nextIds = new Set(computeActivePath(messages, targetLeaf).map(message => message.id))
+    const discardedIds = new Set(activePath.filter(message => !nextIds.has(message.id)).map(message => message.id))
+    this.invalidateConversationBranch(sessionId, discardedIds)
     store.setCurrentLeaf(sessionId, targetLeaf)
-    store.clearContextSnapshot(sessionId)
-    clearReadStateForSession(sessionId)
-
-    this.state = {
-      ...this.state,
-      availableSessions: store.list()
-    }
-
-    // 灰显标记随重放结果重写：未重放完成则列出对应消息，全额重放则清空
-    this.tier1StaleDiffMessageIds = incompleteForwardIds
-
-    const refreshed = store.load(sessionId)
-    if (refreshed) {
-      const branchPos = getBranchPosition(allMessages, targetMessageId)
-      if (incompleteForwardIds.length > 0) {
-        this.tier1BranchContext = {
-          branchIndex: branchPos.index,
-          branchTotal: branchPos.total,
-          staleDiffMessageIds: incompleteForwardIds,
-          partialReplay:
-            incompleteForwardIds.length > 0
-            && incompleteForwardIds.length < replayableAssistantIds.length
-        }
-      } else {
-        this.tier1BranchContext = null
-      }
-      pushContextBreakdownForSession(refreshed, this.deps.getMainWindow, this.deps.getSessionStore())
-    } else {
-      this.tier1BranchContext = null
-    }
-
-    this.messagesRevision++
-    this.broadcast()
-    return this.getState()
-  }
-
-  /**
-   * 编辑用户消息并重发的「分叉准备」步骤。
-   *
-   * 与旧版截断式回退不同：edit-resend 只把激活叶子**倒回分叉点**，旧分支节点原样保留在树里（可在后续阶段切回）。
-   *
-   * 流程：
-   * 1. 在当前激活路径上定位目标，必须是 user 消息。
-   * 2. 文件 undo：恢复「目标消息及其之后」区间内 active checkpoint 的改动。
-   * 3. setCurrentLeaf 倒回目标消息的父节点（分叉点，可能为 null=编辑首条消息）。
-   * 4. 清上下文快照 + readState；广播。
-   *
-   * 关键设计：**不 bump messagesRevision**。随后由 renderer 乐观截断视图 + 复用普通
-   * send-message 流式渲染来驱动 UI；若此处也触发 reload，异步回来的消息会覆盖流式中的新消息。
-   * appendMessage 会在 send 时自动把新用户消息的 parentId 设为分叉点，天然形成兄弟分支。
-   */
-  prepareEditResend(params: { sessionId: string; messageId: string }): WorkspaceState {
-    this.assertNotAgentExecuting()
-    this.clearTier1View()
-    const store = this.deps.getSessionStore()
-    const { sessionId, messageId } = params
-    const session = store.load(sessionId)
-    if (!session) {
-      throw new Error(`会话 ${sessionId} 不存在`)
-    }
-
-    // 1. 在激活路径上定位目标（防 desync：目标必须在当前激活路径上）
-    const activePath = getSessionActiveMessages(session)
-    const targetIdx = activePath.findIndex(m => m.id === messageId)
-    if (targetIdx === -1) {
-      this.failPathDesync('目标消息不在当前激活路径上')
-    }
-    const target = activePath[targetIdx]!
-    if (target.role !== 'user') {
-      throw new Error('编辑重发失败：只能编辑用户消息')
-    }
-
-    // 失效化先于 leaf 变更：锚点离开激活路径的派遣通知与接力预约先持久作废
-    const discardedIds = new Set(activePath.slice(targetIdx).map(m => m.id))
-    this.deps.invalidateBranchDelivery?.(sessionId, discardedIds)
-
-    // 2. 文件 undo：恢复「目标消息及其之后」区间内仍 active 的 checkpoint
-    this.revertFileChangesForMessageIds(session, discardedIds)
-
-    // 3. 倒回 currentLeafId 到分叉点（目标用户消息的父；首条消息时为 null）
-    store.setCurrentLeaf(sessionId, target.parentId)
-    store.clearContextSnapshot(sessionId)
-    clearReadStateForSession(sessionId)
-
-    this.state = {
-      ...this.state,
-      availableSessions: store.list()
-    }
-    // 故意不 bump messagesRevision：见方法注释（避免 reload 覆盖随后的流式消息）
-    this.broadcast()
-    return this.getState()
+    return this.conversationBranchChanged(sessionId)
   }
 
   // ── Diff 审阅操作委托给 DiffReviewService（PRD §5.3） ──
@@ -1141,26 +982,61 @@ export class WorkspaceService {
     this.getDiffReviewService().acceptFile(sessionId, messageId, filePath)
   }
 
-  /** 拒绝单个文件改动（从 checkpoint 恢复） */
-  rejectFile(sessionId: string, messageId: string, filePath: string): void {
-    this.getDiffReviewService().rejectFile(sessionId, messageId, filePath)
+  /**
+   * 拒绝会改写工作区文件：同工作区有 run 持写租约或仍在跑 turn 时禁止，
+   * 否则恢复内容与 agent 后续写入会互相覆盖。
+   * 会话可用链接目录指向同一工作区，忙碌判断需按真实目录身份比较。
+   */
+  private assertWorkspaceIdleForReject(sessionId: string): void {
+    const workspaceRoot = this.deps.getSessionStore().loadMetadata(sessionId)?.workspaceRoot
+    if (!workspaceRoot) return
+    const sessions = this.deps.getSessionStore().listInternal()
+    const sameWorkspace = (otherRoot: string): boolean =>
+      otherRoot === workspaceRoot || toWorkspaceRelativePath(workspaceRoot, otherRoot) === '.'
+    const leaseBusy = writerLeaseRegistry.holder(workspaceRoot) !== null || sessions.some(s =>
+      writerLeaseRegistry.holder(s.workspaceRoot) !== null && sameWorkspace(s.workspaceRoot)
+    )
+    const turnBusy = sessions.some(s =>
+      isSessionTurnInProgress(s.id) && sameWorkspace(s.workspaceRoot)
+    )
+    if (leaseBusy || turnBusy) {
+      throw new Error('当前工作区还有任务正在运行，请先停止后再拒绝改动。')
+    }
   }
 
-  /** 批量接受多个文件（Phase E） */
+  /**
+   * 拒绝单个文件改动（从 checkpoint 恢复）。
+   * expectedDigest 为调用方审阅时看到的版本摘要，不匹配则拒绝覆盖。
+   */
+  rejectFile(
+    sessionId: string,
+    messageId: string,
+    filePath: string,
+    expectedDigest: string | null
+  ): void {
+    this.assertWorkspaceIdleForReject(sessionId)
+    this.getDiffReviewService().rejectFile(sessionId, messageId, filePath, expectedDigest)
+    // 工作区字节已变化：清掉该会话的 readState，防止 agent 用旧读取状态继续改
+    clearReadStateForSession(sessionId)
+  }
+
+  /** 批量接受多个文件 */
   acceptAllFiles(sessionId: string, messageId: string, filePaths: string[]): void {
     this.getDiffReviewService().acceptAllFiles(sessionId, messageId, filePaths)
   }
 
-  /**
-   * 批量拒绝多个文件（Phase E，PRD §5.3.3 事务性）。
-   * 委托给 DiffReviewService，逐个恢复，任一失败则回滚已恢复文件（保持原子性）。
-   */
+  /** 批量拒绝成功后失效化该会话的读取状态。 */
   rejectAllFiles(
     sessionId: string,
     messageId: string,
-    filePaths: string[]
+    files: ReviewRejectTarget[]
   ): { restored: string[]; failed: Array<{ filePath: string; error: string }> } {
-    return this.getDiffReviewService().rejectAllFiles(sessionId, messageId, filePaths)
+    this.assertWorkspaceIdleForReject(sessionId)
+    const result = this.getDiffReviewService().rejectAllFiles(sessionId, messageId, files)
+    if (result.restored.length > 0) {
+      clearReadStateForSession(sessionId)
+    }
+    return result
   }
 
   /** 懒加载 DiffReviewService（首次访问时用 SessionStore 构造） */

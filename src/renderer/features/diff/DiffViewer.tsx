@@ -15,6 +15,7 @@ import { IconButton } from '@astryxdesign/core/IconButton'
 import type { DiffEntry, DiffReviewStatus, SkippedFileInfo } from '../../../shared/diff/types'
 import { ChevronIcon, CheckIcon, UndoIcon } from '../../components/Icons'
 import { useLayoutStore } from '../../stores/useLayoutStore'
+import { scrollBehavior } from '../../hooks/usePrefersReducedMotion'
 import { useFileTreeStore } from '../inspector/useFileTreeStore'
 import { HunkView, countEntryChanges } from './diffLines'
 import './DiffViewer.css'
@@ -42,7 +43,6 @@ export interface DiffViewerProps {
   /** 因过大或命中排除规则而跳过备份的文件 */
   skippedFiles?: SkippedFileInfo[]
   /** Tier 1：工作区未重放此分支改动，diff 仅历史展示、不可审阅 */
-  tier1Stale?: boolean
   onRejectFile?: (filePath: string) => Promise<void>
   onAcceptFile?: (filePath: string) => Promise<void>
   /** 批量接受（接受全部 pending 文件） */
@@ -97,7 +97,7 @@ const FileDiffPanel: React.FC<{
     try {
       await onReject?.(entry.filePath)
     } catch (err) {
-      setError('拒绝失败，文件未能恢复')
+      setError(err instanceof Error ? err.message : '拒绝失败，文件未能恢复')
     } finally {
       setRejecting(false)
     }
@@ -110,7 +110,7 @@ const FileDiffPanel: React.FC<{
       try {
         await onAccept?.(entry.filePath)
       } catch (err) {
-        setError('接受失败，未能更新审查状态')
+        setError(err instanceof Error ? err.message : '接受失败，未能更新审查状态')
       } finally {
         setAccepting(false)
       }
@@ -119,20 +119,6 @@ const FileDiffPanel: React.FC<{
 
   const stopPropagation = (e: React.MouseEvent | React.KeyboardEvent) => e.stopPropagation()
 
-  const headerProps = {
-    className: 'diff-file__header',
-    role: 'button' as const,
-    tabIndex: 0,
-    'aria-expanded': expanded,
-    onClick: toggleExpanded,
-    onKeyDown: (event: React.KeyboardEvent) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault()
-        toggleExpanded()
-      }
-    }
-  }
-
   const fileStatusClass =
     reviewStatus === 'rejected' ? 'diff-file--rejected' :
     reviewStatus === 'accepted' ? 'diff-file--accepted' :
@@ -140,11 +126,15 @@ const FileDiffPanel: React.FC<{
 
   return (
     <div className={`diff-file ${fileStatusClass}${expanded ? ' diff-file--expanded' : ''}`}>
-      <div {...headerProps}>
-        <ChevronIcon size={14} direction={expanded ? 'down' : 'right'} />
-        <span className="diff-file__name">{entry.filePath}</span>
-        <span className="diff-file__status-badge">{statusLabel}</span>
-        <FileChangeStats entry={entry} />
+      {/* 整行点击都能展开：折叠按钮自身不挂处理器，点击与 Enter/Space 冒泡到行上统一处理；
+          操作区与折叠按钮同级并阻止冒泡，避免交互控件互相嵌套 */}
+      <div className="diff-file__header" onClick={toggleExpanded}>
+        <button type="button" className="diff-file__toggle" aria-expanded={expanded}>
+          <ChevronIcon size={14} direction={expanded ? 'down' : 'right'} />
+          <span className="diff-file__name">{entry.filePath}</span>
+          <span className="diff-file__status-badge">{statusLabel}</span>
+          <FileChangeStats entry={entry} />
+        </button>
         <div className="diff-file__actions" onClick={stopPropagation} onKeyDown={stopPropagation}>
           {messageId && (
             <button
@@ -173,24 +163,24 @@ const FileDiffPanel: React.FC<{
           {reviewStatus === 'pending' && (
             <>
               <IconButton
-                label="接受改动（标记为已审查）"
+                label="接受改动"
                 icon={<CheckIcon size={13} />}
                 variant="ghost"
                 size="sm"
                 className="diff-action-btn diff-action-btn--accept"
                 onClick={handleAccept}
                 isDisabled={accepting || rejecting}
-                tooltip="接受改动（标记为已审查）"
+                tooltip="接受改动"
               />
               <IconButton
-                label="拒绝改动（恢复原始文件）"
+                label="拒绝并恢复"
                 icon={<UndoIcon size={13} />}
                 variant="ghost"
                 size="sm"
                 className="diff-action-btn diff-action-btn--reject"
                 onClick={handleReject}
                 isDisabled={accepting || rejecting}
-                tooltip="拒绝改动（恢复原始文件）"
+                tooltip="拒绝并恢复"
               />
             </>
           )}
@@ -214,7 +204,7 @@ const FileDiffPanel: React.FC<{
       )}
 
       {error && (
-        <div className="diff-file__error">{error}</div>
+        <div className="diff-file__error" role="alert">{error}</div>
       )}
     </div>
   )
@@ -239,7 +229,6 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   isLoading = false,
   loadingPlaceholders,
   skippedFiles,
-  tier1Stale = false,
   onRejectFile,
   onAcceptFile,
   onAcceptAll,
@@ -317,7 +306,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     try {
       await onAcceptAll(pendingFiles.map(d => d.filePath))
     } catch (err) {
-      setBatchError('批量接受失败')
+      setBatchError(err instanceof Error ? err.message : '批量接受失败')
     } finally {
       setBatching(false)
     }
@@ -331,10 +320,10 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     try {
       const result = await onRejectAll(pendingFiles.map(d => d.filePath))
       if (result.failed.length > 0) {
-        setBatchError(`${result.failed.length} 个文件拒绝失败：${result.failed.map(f => f.filePath).join(', ')}`)
+        setBatchError(`${result.failed.length} 个文件拒绝失败：${result.failed.map(f => `${f.filePath}：${f.error}`).join('；')}`)
       }
     } catch (err) {
-      setBatchError('批量拒绝失败')
+      setBatchError(err instanceof Error ? err.message : '批量拒绝失败')
     } finally {
       setBatching(false)
     }
@@ -362,18 +351,16 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     if (showAllFiles) {
       setShowAllFiles(false)
       // 收起时平滑滚动回卡片头部，避免列表变短后画面位置丢失
-      headerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      headerRef.current?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
     } else {
       setShowAllFiles(true)
     }
   }
 
   return (
-    <div className={`diff-viewer${tier1Stale ? ' diff-viewer--tier1-stale' : ''}`} title={tier1Stale ? '此消息的文件改动未同步到当前工作区，以下 diff 仅作历史参考' : undefined}>
+    <div className="diff-viewer">
       <div className="diff-viewer__header" ref={headerRef}>
-        <span className="diff-viewer__title">
-          {tier1Stale ? '文件变更（历史记录，工作区未同步）' : `已编辑 ${diffs.length} 个文件`}
-        </span>
+        <span className="diff-viewer__title">已编辑 {diffs.length} 个文件</span>
         {reviewedCount > 0 && (
           <span className="diff-viewer__stat diff-viewer__stat--reviewed">
             {reviewedCount}/{diffs.length} 已审
@@ -393,7 +380,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                 className="diff-header-btn"
                 onClick={() => void handleRejectAll()}
                 isDisabled={batching}
-                tooltip={`撤销全部 ${pendingCount} 个待审阅文件（从 checkpoint 恢复原始内容）`}
+                tooltip={`撤销并恢复 ${pendingCount} 个待审文件`}
               >
                 撤销
               </Button>
@@ -406,7 +393,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                 className="diff-header-btn diff-header-btn--primary"
                 onClick={() => void handleAcceptAll()}
                 isDisabled={batching}
-                tooltip={`接受全部 ${pendingCount} 个待审阅文件（标记为已审查）`}
+                tooltip={`接受全部 ${pendingCount} 个待审文件`}
               >
                 接受
               </Button>
@@ -421,7 +408,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             <div className="diff-viewer__skipped">
               <div className="diff-viewer__skipped-header">
                 <span className="diff-viewer__skipped-icon">!</span>
-                <span>以下文件未生成快照（无法回退/拒绝恢复）</span>
+                <span>以下文件未生成快照，无法回退</span>
                 <span className="diff-viewer__skipped-count">{skippedFiles.length} 个</span>
               </div>
               <div className="diff-viewer__skipped-list">
@@ -462,7 +449,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             <div className="diff-viewer__empty">没有待审阅的文件</div>
           )}
 
-          {batchError && <div className="diff-viewer__batch-error">{batchError}</div>}
+          {batchError && <div className="diff-viewer__batch-error" role="alert">{batchError}</div>}
 
           {/* 按目录分组渲染 */}
           {groupByDir ? (
@@ -518,7 +505,7 @@ const DiffDirGroup: React.FC<{ dir: string; entries: DiffEntry[]; children: Reac
       const next = !value
       if (!next) {
         // 折叠时平滑滚动回分组头部，避免内容突然消失导致画面位置丢失
-        headerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        headerRef.current?.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' })
       }
       return next
     })

@@ -1,0 +1,263 @@
+/*
+ * 输入区外壳：开发与学习两个表面共用同一套输入区版式与卡片外观。
+ * 类名保持 chat-* 前缀不变，改这里会同时影响两个表面。
+ */
+.chat-scroll-to-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  transform: translateX(-50%);
+  margin-bottom: 8px;
+  z-index: 5;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-warm);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-popup);
+  animation: scroll-to-bottom-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), transform var(--transition-fast);
+}
+
+.chat-scroll-to-bottom:hover {
+  background: var(--bg-sand);
+  border-color: var(--text-muted);
+  color: var(--text-primary);
+  transform: translateX(-50%) translateY(-2px);
+}
+
+.chat-scroll-to-bottom:active {
+  transform: translateX(-50%) scale(0.92);
+}
+
+.chat-scroll-to-bottom:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.chat-composer__input {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+
+/* 官方输入区空态仅一行高，抬到约两行半，避免卡片显得扁长 */
+.chat-composer__input [aria-multiline='true'] {
+  min-height: 3.75rem;
+}
+
+.chat-composer__input [data-astryx-token] {
+  margin-inline: 2px;
+}
+
+.chat-panel__composer-area {
+  flex-shrink: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* 底部 12px 是输入区延伸条外阴影（向下外扩约 16px）的物理余量，再收会被面板裁切 */
+  padding: 8px 16px 12px;
+  pointer-events: none;
+  z-index: 20;
+  background: transparent;
+}
+
+@media (min-width: 768px) {
+  .chat-panel__composer-area {
+    padding-inline: 24px;
+  }
+}
+
+.chat-panel__composer-area--empty {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  justify-content: center;
+  padding: 1.5rem 16px;
+}
+
+@media (min-width: 768px) {
+  .chat-panel__composer-area--empty {
+    padding-inline: 24px;
+  }
+}
+
+/* composer 卡片与子会话只读提示：表面/边框/投影全部走主题变量，深浅色一致 */
+.chat-composer-box {
+  --beam-host-border-width: 0.5px;
+  position: relative;
+  z-index: 2;
+  background-color: var(--bg-card);
+  border: var(--beam-host-border-width) solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-composer);
+  pointer-events: auto;
+  transition:
+    box-shadow 220ms var(--ease-out-expo),
+    border-color 220ms var(--ease-out-expo);
+}
+
+.chat-composer-box:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-composer-hover);
+}
+
+.chat-composer-box:focus-within {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-composer-focus);
+}
+
+.chat-composer-box--dragover {
+  border-color: var(--color-focus);
+  box-shadow: var(--ring-focus);
+}
+
+.chat-panel__composer-inner {
+  --status-shift: round(
+    nearest,
+    min(
+      max(0px, calc((100cqi - 48px - var(--chat-content-max-width)) / 2)),
+      max(0px, calc(312px - max(0px, (100cqi - 48px - var(--chat-content-max-width)) / 2)))
+    ),
+    1px
+  );
+  position: relative;
+  width: 100%;
+  max-width: var(--chat-content-max-width);
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+  container: chat-composer / inline-size;
+}
+
+.composer-notice-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-card);
+  box-shadow: var(--shadow-whisper);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  pointer-events: auto;
+  animation: fade-slide-up-in 160ms var(--ease-out-expo) both;
+}
+
+.composer-notice-banner--warning {
+  border-color: color-mix(in srgb, var(--color-warning) 35%, var(--border-subtle));
+}
+
+.composer-notice-banner--error {
+  border-color: var(--border-danger);
+}
+
+.composer-notice-banner__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background-color: var(--color-warning);
+}
+
+.composer-notice-banner--error .composer-notice-banner__dot {
+  background-color: var(--color-error);
+}
+
+.composer-notice-banner__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-notice-banner__dismiss {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.composer-notice-banner__dismiss:hover {
+  color: var(--text-primary);
+  background-color: var(--surface-hover);
+}
+
+/* trigger 菜单层（/ 与 @ 共用）：钉在 composer 盒上沿并与盒等宽。
+ * 官方以光标 span 为锚、内联 position-area/try-fallbacks；这里接管几何，
+ * 消除视口翻转抖动和随光标左右跳动。变量由 useTriggerMenuGeometry 写到盒上。 */
+[popover]:has(.astryx-trigger-menu) {
+  position: fixed !important;
+  inset: auto auto var(--trigger-menu-bottom, 0px) var(--trigger-menu-left, 0px) !important;
+  width: var(--trigger-menu-width, auto) !important;
+  margin: 0 !important;
+  position-area: none !important;
+  position-try-fallbacks: none !important;
+}
+
+/* 菜单内容跟随层宽；滚动条收敛为细手柄，与活动组滚动框同款 */
+.astryx-trigger-menu {
+  width: 100%;
+  max-width: calc(100vw - 2rem);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-muted) 40%, transparent) transparent;
+}
+
+.astryx-trigger-menu::-webkit-scrollbar {
+  width: 5px;
+}
+
+.astryx-trigger-menu::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.astryx-trigger-menu::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 45%, transparent);
+  border-radius: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-scroll-to-bottom,
+  .composer-notice-banner {
+    animation: none;
+  }
+}
+
+.chat-composer__primary-action {
+  position: relative;
+}
+
+.chat-composer__esc-hint {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  z-index: 1;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--surface-overlay, var(--surface));
+  color: var(--text-secondary);
+  font-size: 12px;
+  pointer-events: none;
+}

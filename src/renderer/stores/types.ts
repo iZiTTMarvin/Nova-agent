@@ -17,7 +17,6 @@ import type {
 } from '../../shared/session/types'
 import type { DiffEntry, DiffReviewStatus, SkippedFileInfo } from '../../shared/diff/types'
 import type { AgentToolProcessHandle } from '../../shared/ipc/types'
-import type { TerminalErrorAction } from '../../shared/session/terminalErrorBlocks'
 
 /**
  * 嵌套工具活动（run_code 沙箱内的 tools.* 调用）：瞬态观测信息，
@@ -32,6 +31,7 @@ export interface NestedToolActivity {
 
 /** 流式增量阶段携带的额外字段：原始 JSON 字符串；嵌套活动与进程句柄仅 renderer 瞬态 */
 export type RendererToolBlock = ToolBlock & {
+  /** 流式参数原文；可视化块在参数收齐后仍保留到回合结束，供预览帧交接 */
   argumentsRaw?: string
   nestedActivities?: NestedToolActivity[]
   /** 运行中进程会话句柄（bash 让出时工具仍在跑）；随事件更新，不持久化 */
@@ -93,11 +93,6 @@ export interface ExtendedMessage {
   turnStartedAt?: number
   /** L1 计时终点；终态由 renderer 写入并随消息持久化 */
   turnEndedAt?: number
-  /**
-   * 终态错误的恢复动作（从 ModelFailure 前缀解析），驱动错误消息下方的
-   * 行动按钮。仅运行期存在：历史会话从落盘文案重建时无原始前缀，按钮不显示。
-   */
-  errorActions?: TerminalErrorAction[]
 }
 
 /** 等待用户决策的权限请求 */
@@ -132,32 +127,4 @@ export interface MessageDiffCache {
 /** 工具调用持久化时携带的 tool_call 结果映射（仅后端 IPC 协议用） */
 export type SessionMessagePayload = Message & { _toolCallResults?: Record<string, string> }
 
-/** 会话级 token 用量聚合统计 */
-export interface SessionUsageStats {
-  cacheCountCoverage: import('../../shared/model/types').CacheCountCoverage
-  totalUncachedInputTokens: number
-  totalCacheReadTokens: number
-  totalCacheWriteTokens: number
-  totalOutputTokens: number
-  /**
-   * 兼容别名：= totalUncachedInputTokens + totalCacheReadTokens
-   */
-  totalPromptTokens: number
-  /** 兼容别名：= totalOutputTokens */
-  totalCompletionTokens: number
-  /** 兼容别名：= totalCacheReadTokens */
-  totalCachedTokens: number
-  /**
-   * 缓存未命中累计（仅当某轮 usage 确有 cacheMissTokens 时累计）。
-   * optional：无 miss 报告的会话不出现该字段，UI 不得显示为 0。
-   */
-  totalCacheMissTokens?: number
-  /**
-   * 会话累计命中率：cacheRead / (uncached + cacheRead + cacheWrite)
-   */
-  hitRate: number
-  /** 最近一轮命中率（同上公式，单轮四元组） */
-  lastRoundHitRate: number
-  /** 估算节省的输入 tokens（累计 cacheRead） */
-  estimatedSavedInputTokens: number
-}
+export type { SessionUsageStats } from '../../shared/session/usage'

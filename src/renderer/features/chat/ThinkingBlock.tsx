@@ -1,18 +1,21 @@
 /**
- * ThinkingBlock — 「Think · 摘要」轻量单行折叠行
+ * ThinkingBlock — 「思考」轻量单行折叠行
  *
- * 运行中保持单行在行内流式吐字（不展开大卡片），结束后显示首行/耗时摘要；
+ * 运行中保持单行在行内流式吐字（不展开大卡片），结束后只显示耗时摘要；
  * 用户点击整行或箭头时展开完整 Markdown 思考内容。
  */
 import React, { useState, useEffect, useMemo, useRef } from 'react'
 import { ChevronIcon, ThinkIcon } from '../../components/Icons'
+import { useScrollFadeMask } from '../../hooks/useScrollFadeMask'
 import { MarkdownRenderer } from './MarkdownRenderer'
+import { TurnProcessCollapsible } from './TurnProcessCollapsible'
 import {
   markThinkingEnded,
   markThinkingStarted,
   readThinkingElapsedSec
 } from '../../lib/thinkingTimingMemory'
 import { normalizeThinkingForDisplay } from './turnProcessModel'
+import { formatDurationMs } from './turnSummaryDisplay'
 import './ThinkingBlock.css'
 
 interface ThinkingBlockProps {
@@ -26,9 +29,8 @@ interface ThinkingBlockProps {
 }
 
 function formatElapsed(seconds: number): string {
-  if (seconds <= 0) return '0s'
-  if (seconds < 10) return `${seconds.toFixed(1)}s`
-  return `${Math.round(seconds)}s`
+  if (seconds >= 60) return formatDurationMs(seconds * 1000)
+  return `${Math.max(1, Math.round(seconds))} 秒`
 }
 
 function resolveDisplayElapsedSec(options: {
@@ -70,7 +72,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = React.memo(function T
   const [isOpen, setIsOpen] = useState(false)
   const [elapsed, setElapsed] = useState<number | null>(null)
   const startTimeRef = useRef<number | null>(null)
-  const summaryRef = useRef<HTMLSpanElement>(null)
+  const headerRef = useRef<HTMLButtonElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
 
   const displayThinking = useMemo(
@@ -108,23 +110,14 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = React.memo(function T
     }
   }, [active])
 
-  // 运行中单行文本自动横向跟随最新流式字；结束后复位为 0，保证完整从头展示首行摘要
-  useEffect(() => {
-    const el = summaryRef.current
-    if (!el) return
-    if (active) {
-      el.scrollLeft = el.scrollWidth - el.clientWidth
-    } else {
-      el.scrollLeft = 0
-    }
-  }, [displayThinking, active])
-
   // 展开状态下将完整 Markdown 内容钉在底部（流式追加时）
   useEffect(() => {
     if (!isOpen) return
     const el = viewportRef.current
     if (el) el.scrollTop = el.scrollHeight
   }, [displayThinking, isOpen])
+
+  useScrollFadeMask(viewportRef, { enabled: isOpen, fadeSize: 18 })
 
   if (!thinking) return null
 
@@ -135,26 +128,30 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = React.memo(function T
     localElapsed: elapsed
   })
 
-  // 单行摘要文本：流式运行中取最新一行；完成后取首行/总览
+  // 进行中流式展示最新一行；结束后只给耗时，原文点开再看（缺耗时的旧消息退回首行）
+  const title = active ? '思考中' : '已思考'
   const summaryText = active
-    ? latestLine(displayThinking) || 'Thinking…'
-    : firstLine(displayThinking) || (displayElapsed !== null ? `Thought for ${formatElapsed(displayElapsed)}` : 'Thought')
+    ? latestLine(displayThinking)
+    : displayElapsed !== null
+      ? formatElapsed(displayElapsed)
+      : firstLine(displayThinking)
 
   return (
     <div className={`thinking-block ${active ? 'thinking-block--active' : ''} ${isOpen ? 'thinking-block--open' : ''}`}>
       <button
+        ref={headerRef}
         type="button"
         className="thinking-block__summary"
         aria-expanded={isOpen}
         onClick={() => setIsOpen(v => !v)}
       >
-        <ThinkIcon size={14} className="thinking-block__icon" />
-        <span className="thinking-block__title">
-          Think
+        <span className="thinking-block__icon-slot" aria-hidden="true">
+          <ThinkIcon size={12} className="thinking-block__icon" />
         </span>
-        <span className="thinking-block__sep" aria-hidden="true">·</span>
+        <span className="thinking-block__title">
+          {title}
+        </span>
         <span
-          ref={summaryRef}
           className={`thinking-block__line-text ${active ? 'thinking-block__line-text--active' : ''}`}
         >
           {summaryText}
@@ -166,15 +163,19 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = React.memo(function T
         />
       </button>
 
-      {isOpen && (
+      <TurnProcessCollapsible
+        open={isOpen}
+        pinHeaderRef={headerRef}
+        className="thinking-block__collapsible-shell"
+      >
         <div className="thinking-block__collapsible">
           <div className="thinking-block__content">
-            <div className="thinking-block__markdown" ref={viewportRef}>
+            <div className="thinking-block__markdown scroll-fade-y" ref={viewportRef}>
               <MarkdownRenderer content={displayThinking} isStreaming={active} chunkFade />
             </div>
           </div>
         </div>
-      )}
+      </TurnProcessCollapsible>
     </div>
   )
 })

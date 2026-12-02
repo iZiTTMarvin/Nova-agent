@@ -1,7 +1,7 @@
 /**
  * AgentTurnService 路由行为级集成测试。
  * 真实执行 sendAgentMessage，观察 startRun / appendMessageFast 的调用，
- * 证明 compose 与 default 都沿普通 AgentLoop durable run 进入执行。
+ * 证明 pilot 与 default 都沿普通 AgentLoop durable run 进入执行。
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
@@ -62,6 +62,7 @@ const stubAgentLoop = vi.hoisted(() => ({
   setExecutionFence: vi.fn(),
   cancel: vi.fn(),
   dispose: vi.fn(),
+  hasPendingIdleCompaction: vi.fn(() => true),
   getHookManager: vi.fn(() => ({ trigger: vi.fn() })),
   sendMessage: vi.fn(async (_content: any, route: any, options: any) => {
     sentRoutes.push(route)
@@ -83,6 +84,7 @@ const codeGraphHost = vi.hoisted(() => ({
 const workspaceServiceMock = vi.hoisted(() => ({
   refreshAvailableSessions: vi.fn(),
   setMode: vi.fn(),
+  bumpMessagesRevision: vi.fn(),
   getState: vi.fn(() => ({
     currentSessionId: 'sess-1',
     currentProjectPath: '/tmp/ws'
@@ -149,6 +151,7 @@ vi.mock('../../../src/main/services/SkillServiceHost', () => ({
 
 
 vi.mock('../../../src/main/services/MemoryExtractHost', () => ({
+  onMemoryExtractTurnStarted: vi.fn(),
   onUserTurnCompleteForExtract: vi.fn()
 }))
 
@@ -222,10 +225,10 @@ import {
   sendAgentMessage
 } from '../../../src/main/agent/turn/AgentTurnService'
 import { SkillRegistry } from '../../../src/runtime/skills/SkillRegistry'
-import {
-  hasSteeringMessage,
-  resetSteeringQueueForTests
-} from '../../../src/main/agent/turn/SteeringQueue'
+import { createSkillId } from '../../../src/shared/skills/identity'
+import { loadNovaSettings } from '../../../src/runtime/settings/novaSettings'
+import { resetLearningHandoffsForTests } from '../../../src/main/agent/turn/LearningHandoffQueue'
+import { getSessionInputQueue } from '../../../src/main/services/SessionInputQueueHost'
 
 const roots: string[] = []
 
@@ -253,7 +256,7 @@ function createRegistry(skills: Array<{ name: string }>): SkillRegistry {
 }
 
 function makeSession(
-  mode: 'default' | 'compose' = 'default',
+  mode: 'default' | 'pilot' = 'default',
   codeIndexEnabled = false
 ) {
   return {
@@ -271,9 +274,13 @@ function makeSession(
 }
 
 const sessionStore = {
+  getControlIntent: vi.fn(() => null),
+  isDraft: () => false,
   load: vi.fn(() => makeSession()),
+  loadMetadata: vi.fn(() => makeSession()),
   save: vi.fn(),
   getSessionsDir: vi.fn(() => '/tmp/sessions'),
+  listInternal: vi.fn(() => []),
   ensureCacheRoutingKey: vi.fn(() => null),
   appendMessageFast: vi.fn(() => ({ ok: true })),
   updateTitle: vi.fn(() => false),
@@ -294,7 +301,7 @@ beforeEach(() => {
   eventPipeline.listeners.length = 0
   registryHolder.current = null
   preparedRuntimeInputs.length = 0
-  resetSteeringQueueForTests()
+  resetLearningHandoffsForTests()
   turnGate.inProgress = false
   defaultSnapshot.status = 'running'
   codeGraphHost.getQueryPort.mockReturnValue(codeGraphHost.port)
@@ -309,6 +316,7 @@ beforeEach(() => {
   deliveryCoordinator.reconcileDeliveryOnStartup.mockReturnValue([])
   deliveryCoordinator.listSessionsAwaitingRelay.mockReturnValue([])
   sessionStore.load.mockReturnValue(makeSession())
+  sessionStore.loadMetadata.mockReturnValue(makeSession())
 })
 
 describe('sendAgentMessage 路由行为级集成', () => {
@@ -339,9 +347,9 @@ describe('sendAgentMessage 路由行为级集成', () => {
     expect(codeGraphHost.ensure).toHaveBeenCalledWith('/tmp/ws')
   })
 
-  it('compose + 普通文本 → 创建 agent run，且 route 传给 sendMessage', async () => {
+  it('pilot + 普通文本 → 创建 agent run，且 route 传给 sendMessage', async () => {
     registryHolder.current = createRegistry([])
-    sessionStore.load.mockReturnValue(makeSession('compose'))
+    sessionStore.load.mockReturnValue(makeSession('pilot'))
 
     await sendAgentMessage({ sessionId: 'sess-1', content: '实现登录功能' }, deps)
 
@@ -352,19 +360,25 @@ describe('sendAgentMessage 路由行为级集成', () => {
     expect(sentRoutes[0]).toEqual({ kind: 'agent', dispatch: { kind: 'passthrough' } })
   })
 
-  it('compose + 普通 slash skill → 仍创建 agent run', async () => {
-    registryHolder.current = createRegistry([{ name: 'onboard' }])
-    sessionStore.load.mockReturnValue(makeSession('compose'))
-
-    await sendAgentMessage({ sessionId: 'sess-1', content: '/onboard 当前项目' }, deps)
-
-    expect(coordinator.startRun).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: 'agent' })
-    )
-    expect(sentRoutes[0]).toEqual(expect.objectContaining({
-      kind: 'agent',
-      dispatch: expect.objectContaining({ kind: 'inject' })
-    }))
+  it('pilot + 已许可 slash skill → 仍创建 agent run', async () => {
+    const registry = createRegistry([{ name: 'onboard' }])
+    registryHolder.current = registry
+    sessionStore.load.mockReturnValue(makeSession('pilot'))
+    const settings = loadNovaSettings()
+    vi.mocked(loadNovaSettings).mockReturnValue({
+      ...settings,
+      pilotSkillIds: [createSkillId(registry.get('onboard')!, '/tmp/ws')]
+    })
+    try {
+      const result = await sendAgentMessage({ sessionId: 'sess-1', content: '/onboard 当前项目' }, deps)
+      expect(result).toEqual({ accepted: true })
+      expect(coordinator.startRun).toHaveBeenCalledWith(expect.objectContaining({ kind: 'agent' }))
+      expect(sentRoutes[0]).toEqual(expect.objectContaining({
+        kind: 'agent', dispatch: expect.objectContaining({ kind: 'inject' })
+      }))
+    } finally {
+      vi.mocked(loadNovaSettings).mockReturnValue(settings)
+    }
   })
 
   it('default + 普通文本 → 创建 agent run', async () => {
@@ -407,9 +421,45 @@ describe('sendAgentMessage 路由行为级集成', () => {
     )
   })
 
-  it('compose 图片消息 → 创建 agent run', async () => {
+  it('/plan 复用模式 Owner，持久化回执且不启动模型回合', async () => {
     registryHolder.current = createRegistry([])
-    sessionStore.load.mockReturnValue(makeSession('compose'))
+
+    const result = await sendAgentMessage({
+      sessionId: 'sess-1',
+      content: '/plan',
+      userMessageId: 'msg-plan-user'
+    }, deps)
+
+    expect(result).toEqual({ accepted: true, completion: { commandName: 'plan' } })
+    expect(workspaceServiceMock.setMode).toHaveBeenCalledWith({
+      sessionId: 'sess-1', mode: 'plan', source: 'user'
+    })
+    expect(sessionStore.appendMessageFast.mock.calls.map(([, message]) => message)).toEqual([
+      expect.objectContaining({ id: 'msg-plan-user', role: 'user', content: '/plan' }),
+      expect.objectContaining({ id: 'msg-plan-user_assistant', role: 'assistant', content: expect.stringContaining('规划模式') })
+    ])
+    expect(workspaceServiceMock.bumpMessagesRevision).toHaveBeenCalledOnce()
+    expect(preparedRuntimeInputs).toHaveLength(0)
+    expect(coordinator.startRun).not.toHaveBeenCalled()
+  })
+
+  it('原生命令参数错误在落盘和模型装配前拒绝', async () => {
+    registryHolder.current = createRegistry([])
+
+    const result = await sendAgentMessage({ sessionId: 'sess-1', content: '/compact 只保留代码' }, deps)
+
+    expect(result).toEqual({
+      accepted: false,
+      rejection: expect.objectContaining({ type: 'command', commandName: 'compact', reason: 'invalid_arguments' })
+    })
+    expect(sessionStore.appendMessageFast).not.toHaveBeenCalled()
+    expect(preparedRuntimeInputs).toHaveLength(0)
+    expect(coordinator.startRun).not.toHaveBeenCalled()
+  })
+
+  it('pilot 图片消息 → 创建 agent run', async () => {
+    registryHolder.current = createRegistry([])
+    sessionStore.load.mockReturnValue(makeSession('pilot'))
 
     await sendAgentMessage({
       sessionId: 'sess-1',
@@ -577,7 +627,7 @@ describe('sendAgentMessage 内部接力入场', () => {
     const result = await sendAgentMessage({ sessionId: 'sess-1', internalRelay: { relayRunId } }, deps)
 
     expect(result).toEqual({ accepted: true })
-    expect(hasSteeringMessage('sess-1')).toBe(false)
+    expect(getSessionInputQueue().list('sess-1')).toEqual([])
     expect(snapshotTable.entries.get(relayRunId).status).toBe('queued')
     expect(stubAgentLoop.sendMessage).not.toHaveBeenCalled()
   })

@@ -1,138 +1,105 @@
 /**
- * 右侧 Inspector 面板：审阅 / 文件 Tab，宽度可拖拽。
+ * 右侧 Inspector 面板，宽度可拖拽，开合带宽度过渡。顶栏是标签条：每个已打开的视图一个标签
+ * （开发会话：审阅 / 文件 / 浏览；学习会话：大纲 / 文件 / 浏览），没有标签时显示启动器。
+ * 浏览器标签承载内置浏览器（用户页与 AI 页）。
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { CloseIcon } from '../../components/Icons'
-import { useLayoutStore, INSPECTOR_WIDTH_MIN, INSPECTOR_WIDTH_MAX } from '../../stores/useLayoutStore'
-import type { InspectorTab as InspectorTabId } from '../../stores/useLayoutStore'
-import { ReviewTab } from './ReviewTab'
+import React, { lazy, Suspense, useEffect, useRef } from 'react'
+import {
+  useLayoutStore,
+  INSPECTOR_WIDTH_MIN,
+  BROWSER_PANE_WIDTH_MIN,
+  type InspectorViewKey
+} from '../../stores/useLayoutStore'
+const ReviewTab = lazy(() => import('./ReviewTab').then(m => ({ default: m.ReviewTab })))
 import { FilesTab } from './FilesTab'
 import { PlanInspectorView } from './PlanInspectorView'
+import { BrowserPanel } from '../browser/BrowserPanel'
+import { InspectorLauncher, InspectorOpenMenu } from './InspectorLauncher'
+import { InspectorResizeHandle } from './InspectorResizeHandle'
+import { InspectorTabStrip, inspectorTabId, inspectorTabPanelId } from './InspectorTabStrip'
+import { useInspectorResize } from './useInspectorResize'
+import { useInspectorSlide } from './useInspectorSlide'
+import { useInspectorTabs } from './useInspectorTabs'
+import { usePanelPresence } from '../../hooks/usePanelPresence'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import './InspectorPanel.css'
 
+// 大纲只属于学习会话：开发会话首屏不加载这一整套学习交互面。
+const LearningOutlinePane = lazy(() =>
+  import('../learning/outline/LearningOutlinePane').then(m => ({ default: m.LearningOutlinePane }))
+)
+const SubagentInspectorView = lazy(() =>
+  import('./SubagentInspectorView').then(m => ({ default: m.SubagentInspectorView }))
+)
+const ProcessInspectorView = lazy(() =>
+  import('../background-tasks/ProcessInspectorView').then(m => ({ default: m.ProcessInspectorView }))
+)
+const SessionStatusPanel = lazy(() =>
+  import('../session-status/SessionStatusPanel').then(m => ({ default: m.SessionStatusPanel }))
+)
+
 /**
- * 展开/收起统一用 transform 合成器动画（width 是布局属性，会触发每帧主线程 layout+paint）。
- * 宽度在开合瞬间一次性切换（布局只重排一次），动画帧走 GPU、不触发布局。
+ * 开合用宽度过渡：内层固定宽度并靠右，外壳只做裁剪，所以动画期间面板内容不重排；
+ * 相邻聊天区经过渡会话通知提前排到终态宽度。
  * 拖拽期间：宽度只写 DOM（ref），过渡关闭、不触发 store / localStorage，松手一次性提交。
  */
-const SLIDE_TRANSITION = 'transform var(--transition-normal), opacity var(--transition-normal)'
+const SLIDE_TRANSITION = 'width var(--transition-normal), opacity var(--transition-normal)'
 
 export interface InspectorPanelProps {
   /** 拖拽会话开始/结束成对通知；连接方负责冻结/恢复相邻布局，Inspector 自身不持有外部状态 */
   onDragSessionChange?: (active: boolean) => void
+  /** 宽度过渡开始（主区宽度变化量）/结束（null）成对通知，语义同上 */
+  onSlideChange?: (mainWidthDelta: number | null) => void
 }
 
-export const InspectorPanel: React.FC<InspectorPanelProps> = ({ onDragSessionChange }) => {
-  const inspectorOpen = useLayoutStore(s => s.inspectorOpen)
-  const inspectorTab = useLayoutStore(s => s.inspectorTab)
+export const InspectorPanel: React.FC<InspectorPanelProps> = ({ onDragSessionChange, onSlideChange }) => {
+  const learnSessionId = useWorkspaceStore(s => s.currentMode === 'learn' ? s.currentSessionId : null)
+  const isLearn = learnSessionId !== null
+  const devOpen = useLayoutStore(s => s.inspectorOpen)
+  const learnOpen = useLayoutStore(s => s.learnInspectorOpen)
+  const inspectorOpen = isLearn ? learnOpen : devOpen
+  const closeLearnInspector = useLayoutStore(s => s.closeLearnInspector)
   const inspectorWidth = useLayoutStore(s => s.inspectorWidth)
   const inspectorSurface = useLayoutStore(s => s.inspectorSurface)
-  const setInspectorTab = useLayoutStore(s => s.setInspectorTab)
-  const closeInspector = useLayoutStore(s => s.closeInspector)
-  const setInspectorWidth = useLayoutStore(s => s.setInspectorWidth)
+  const statusSessionId = useLayoutStore(s => s.statusSessionId)
+  const processTarget = useLayoutStore(s => s.processTarget)
+  const currentSessionId = useWorkspaceStore(s => s.currentSessionId)
+  const closeDevInspector = useLayoutStore(s => s.closeInspector)
+  const closeInspector = isLearn ? closeLearnInspector : closeDevInspector
+  const { tabs, activeTab, activate, close } = useInspectorTabs(isLearn)
 
-  const [mounted, setMounted] = useState(false)
-  const [visitedReview, setVisitedReview] = useState(false)
-  const [visitedFiles, setVisitedFiles] = useState(false)
-  const [dragging, setDragging] = useState(false)
-  const dragStartX = useRef(0)
-  const dragStartWidth = useRef(0)
-  const latestClientX = useRef(0)
-  const rafId = useRef<number | null>(null)
   /** 拖拽期间宽度直写面板 DOM，避免每次 mousemove 触发 store 重渲染 */
   const asideRef = useRef<HTMLElement>(null)
-  /** 拖拽会话通知去重：保证开始/结束严格成对，重复清理无副作用 */
-  const dragSessionActive = useRef(false)
-  const onDragSessionChangeRef = useRef(onDragSessionChange)
-  onDragSessionChangeRef.current = onDragSessionChange
+  const innerRef = useRef<HTMLDivElement>(null)
 
-  const notifyDragSession = useCallback((active: boolean) => {
-    if (active === dragSessionActive.current) return
-    dragSessionActive.current = active
-    onDragSessionChangeRef.current?.(active)
-  }, [])
-
-  const widthFromClientX = useCallback((clientX: number) => {
-    const delta = dragStartX.current - clientX
-    return Math.min(INSPECTOR_WIDTH_MAX, Math.max(INSPECTOR_WIDTH_MIN, dragStartWidth.current + delta))
-  }, [])
-
-  /** 拖拽期间直接写外壳 DOM 宽度：过渡已关闭，不触发 store / localStorage / 重渲染 */
-  const applyShellWidth = useCallback((clientX: number) => {
-    const el = asideRef.current
-    if (el) el.style.width = `${widthFromClientX(clientX)}px`
-  }, [widthFromClientX])
-
-  const onResizeMouseDown = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault()
-      dragStartX.current = e.clientX
-      latestClientX.current = e.clientX
-      dragStartWidth.current = useLayoutStore.getState().inspectorWidth
-      notifyDragSession(true)
-      setDragging(true)
-      document.body.style.userSelect = 'none'
-      document.body.style.cursor = 'col-resize'
-    },
-    [notifyDragSession]
-  )
+  // 浏览器标签需要更宽的舞台；其余标签维持原有边界
+  const widthMin = activeTab === 'browser' ? BROWSER_PANE_WIDTH_MIN : INSPECTOR_WIDTH_MIN
+  const { dragging, onResizeMouseDown, onResizeDoubleClick, onResizeKeyDown, widthMax } = useInspectorResize({
+    shellRef: asideRef,
+    widthMin,
+    open: inspectorOpen,
+    onCollapse: closeInspector,
+    onDragSessionChange,
+    onLiveWidthChange: (nextWidth) => {
+      if (innerRef.current) innerRef.current.style.width = `${nextWidth}px`
+    }
+  })
+  const showContent = usePanelPresence({ open: inspectorOpen, shellRef: asideRef })
 
   useEffect(() => {
-    if (!dragging) return
-
-    // 高频 mousemove 只保存最新 clientX，每帧最多写一次外壳宽度
-    const onMove = (e: MouseEvent) => {
-      latestClientX.current = e.clientX
-      if (rafId.current === null) {
-        rafId.current = requestAnimationFrame(() => {
-          rafId.current = null
-          applyShellWidth(latestClientX.current)
-        })
-      }
-    }
-    const onUp = () => {
-      // 先消费最后指针位置（含未执行的帧），再提交宽度和结束冻结
-      if (rafId.current !== null) {
-        cancelAnimationFrame(rafId.current)
-        rafId.current = null
-      }
-      applyShellWidth(latestClientX.current)
-      setInspectorWidth(widthFromClientX(latestClientX.current))
-      notifyDragSession(false)
-      setDragging(false)
-      document.body.style.userSelect = ''
-      document.body.style.cursor = ''
-    }
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
-    return () => {
-      if (rafId.current !== null) {
-        cancelAnimationFrame(rafId.current)
-        rafId.current = null
-      }
-      window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup', onUp)
-      document.body.style.userSelect = ''
-      document.body.style.cursor = ''
-      // 卸载/中断路径同样结束拖拽会话，恢复相邻布局
-      notifyDragSession(false)
-    }
-  }, [dragging, applyShellWidth, widthFromClientX, setInspectorWidth, notifyDragSession])
+    if (inspectorSurface === 'status' && statusSessionId !== currentSessionId) closeDevInspector()
+  }, [inspectorSurface, statusSessionId, currentSessionId, closeDevInspector])
 
   useEffect(() => {
-    if (inspectorOpen) setMounted(true)
-  }, [inspectorOpen])
-
-  useEffect(() => {
-    if (!inspectorOpen) return
-    if (inspectorTab === 'review') setVisitedReview(true)
-    if (inspectorTab === 'files') setVisitedFiles(true)
-  }, [inspectorOpen, inspectorTab])
+    if (inspectorSurface === 'process' && processTarget?.sessionId !== currentSessionId) closeDevInspector()
+  }, [inspectorSurface, processTarget, currentSessionId, closeDevInspector])
 
   useEffect(() => {
     if (!inspectorOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
+      // 菜单/弹层先消费 Escape；捕获阶段会绕过它们的关闭与焦点恢复。
+      if (e.defaultPrevented) return
       // 输入类控件内的 Esc 属于编辑取消（重命名、问答面板等），不抢占
       const target = e.target as HTMLElement | null
       if (
@@ -146,16 +113,42 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ onDragSessionCha
       }
       e.preventDefault()
       closeInspector()
+
+      // 面板内的按钮会随收起过渡卸载，焦点交给收起后仍可见的顶栏开关。
+      requestAnimationFrame(() => {
+        const label = isLearn ? '大纲、文件与浏览面板' : '审阅、文件与浏览面板'
+        const toggle = Array.from(
+          document.querySelectorAll<HTMLButtonElement>(`button[aria-label="${label}"]`)
+        ).find(button => !asideRef.current?.contains(button) && !button.closest('[aria-hidden="true"]'))
+        toggle?.focus()
+      })
     }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [inspectorOpen, closeInspector])
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [inspectorOpen, closeInspector, isLearn])
 
-  const width = inspectorOpen ? inspectorWidth : 0
-  const showContent = mounted && inspectorOpen
+  // 浏览器标签激活时渲染宽度不低于舞台下限；不回写 store，切回其它标签恢复原宽
+  const effectiveWidth = activeTab === 'browser'
+    ? Math.max(inspectorWidth, BROWSER_PANE_WIDTH_MIN)
+    : inspectorWidth
+  const width = inspectorOpen ? effectiveWidth : 0
+  useInspectorSlide({ shellRef: asideRef, width, dragging, onSlideChange })
 
-  const switchTab = (tab: InspectorTabId) => {
-    setInspectorTab(tab)
+  const renderPane = (key: InspectorViewKey): React.ReactNode => {
+    switch (key) {
+      case 'review':
+        return <Suspense fallback={null}><ReviewTab /></Suspense>
+      case 'files':
+        return <FilesTab />
+      case 'browser':
+        return <BrowserPanel />
+      case 'outline':
+        return learnSessionId ? (
+          <Suspense fallback={null}>
+            <LearningOutlinePane sessionId={learnSessionId} />
+          </Suspense>
+        ) : null
+    }
   }
 
   return (
@@ -164,7 +157,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ onDragSessionCha
       className={`inspector-panel${inspectorOpen ? ' inspector-panel--open' : ''}${dragging ? ' inspector-panel--dragging' : ''}`}
       style={{
         width,
-        transform: inspectorOpen ? 'translateX(0)' : 'translateX(100%)',
         transition: dragging ? 'none' : SLIDE_TRANSITION,
         opacity: inspectorOpen ? 1 : 0
       }}
@@ -172,71 +164,58 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ onDragSessionCha
     >
       {showContent && (
         <>
-          <div
-            className="inspector-panel__resize"
+          <InspectorResizeHandle
             onMouseDown={onResizeMouseDown}
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="调整面板宽度"
+            onDoubleClick={onResizeDoubleClick}
+            onKeyDown={onResizeKeyDown}
+            valueNow={effectiveWidth}
+            valueMin={widthMin}
+            valueMax={widthMax}
+            active={dragging}
           />
           <div
+            ref={innerRef}
             className="inspector-panel__inner"
-            style={{ width: inspectorWidth }}
+            style={{ width: effectiveWidth }}
           >
-            {inspectorSurface === 'plan' ? (
+            {!isLearn && inspectorSurface === 'plan' ? (
               <PlanInspectorView />
+            ) : !isLearn && inspectorSurface === 'subagent' ? (
+              <Suspense fallback={null}><SubagentInspectorView /></Suspense>
+            ) : !isLearn && inspectorSurface === 'process' && processTarget?.sessionId === currentSessionId && currentSessionId ? (
+              <Suspense fallback={null}><ProcessInspectorView /></Suspense>
+            ) : !isLearn && inspectorSurface === 'status' && statusSessionId === currentSessionId && currentSessionId ? (
+              <Suspense fallback={null}>
+                <SessionStatusPanel key={currentSessionId} sessionId={currentSessionId} surface="inspector" />
+              </Suspense>
             ) : (
               <>
                 <header className="inspector-panel__header">
-                  <div className="inspector-panel__tabs" role="tablist">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={inspectorTab === 'review'}
-                      className={`inspector-panel__tab${inspectorTab === 'review' ? ' inspector-panel__tab--active' : ''}`}
-                      onClick={() => switchTab('review')}
-                    >
-                      审阅
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={inspectorTab === 'files'}
-                      className={`inspector-panel__tab${inspectorTab === 'files' ? ' inspector-panel__tab--active' : ''}`}
-                      onClick={() => switchTab('files')}
-                    >
-                      文件
-                    </button>
+                  <InspectorTabStrip tabs={tabs} activeTab={activeTab} onActivate={activate} onClose={close} />
+                  <div className="inspector-panel__actions">
+                    <InspectorOpenMenu />
                   </div>
-                  <button
-                    type="button"
-                    className="inspector-icon-btn"
-                    aria-label="关闭面板"
-                    onClick={() => closeInspector()}
-                  >
-                    <CloseIcon size={14} />
-                  </button>
                 </header>
-                <div className="inspector-panel__body">
-                  {visitedReview && (
-                    <div
-                      className="inspector-panel__pane"
-                      hidden={inspectorTab !== 'review'}
-                      role="tabpanel"
-                    >
-                      <ReviewTab />
-                    </div>
-                  )}
-                  {visitedFiles && (
-                    <div
-                      className="inspector-panel__pane"
-                      hidden={inspectorTab !== 'files'}
-                      role="tabpanel"
-                    >
-                      <FilesTab />
-                    </div>
-                  )}
-                </div>
+                {tabs.length === 0 ? (
+                  <div className="inspector-panel__home">
+                    <InspectorLauncher />
+                  </div>
+                ) : (
+                  <div className="inspector-panel__body">
+                    {tabs.map(key => (
+                      <div
+                        key={key}
+                        className={`inspector-panel__pane${key === 'browser' ? ' inspector-panel__pane--browser' : ''}`}
+                        hidden={key !== activeTab}
+                        role="tabpanel"
+                        id={inspectorTabPanelId(key)}
+                        aria-labelledby={inspectorTabId(key)}
+                      >
+                        {renderPane(key)}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </>
             )}
           </div>

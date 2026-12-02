@@ -1,10 +1,10 @@
 /**
- * 按宿主 guest 描述挂载 <webview>，did-attach 用页面所属 sessionId 上报。
+ * 按宿主描述挂载 <webview>，并用页面身份上报挂载结果。
  * 位置跟随当前会话的浏览舞台；其它会话的 guest 只隐藏不卸载。
  */
 import { useEffect, useRef, type ReactNode } from 'react'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
-import { useLayoutStore } from '../../stores/useLayoutStore'
+import { selectBrowserPaneActive, useLayoutStore } from '../../stores/useLayoutStore'
 import { BROWSER_ATTACH } from '../../../shared/ipc/channels'
 import type { BrowserGuestMount } from '../../../shared/browser'
 import { useBrowserStore } from './useBrowserStore'
@@ -12,26 +12,19 @@ import { guestShownInSession, pagesForSession, pickFocusedPage } from './session
 import './BrowserGuestLayer.css'
 
 interface WebviewGuest extends HTMLElement {
-  getWebContentsId: () => number
-  getURL?: () => string
-}
-
-function readGuestUrl(node: WebviewGuest): string {
-  try {
-    return node.getURL?.() ?? ''
-  } catch {
-    return ''
-  }
+  getWebContentsId?: () => number
 }
 
 export function BrowserGuestLayer(): ReactNode {
   const sessionId = useWorkspaceStore((state) => state.currentSessionId)
-  const surfaceOpen = useLayoutStore((state) => state.browserSurfaceOpen)
+  const currentMode = useWorkspaceStore((state) => state.currentMode)
+  const isLearnSurface = currentMode === 'learn' && sessionId !== null
+  const paneBrowserActive = useLayoutStore((state) => selectBrowserPaneActive(state, isLearnSurface))
   const snapshot = useBrowserStore((state) => state.snapshot)
   const guests = useBrowserStore((state) => state.guests)
   const focusedBrowserId = useBrowserStore((state) => state.focusedBrowserId)
   const layerRef = useRef<HTMLDivElement>(null)
-  const guestsRef = useRef<Map<string, { spec: BrowserGuestMount; node: WebviewGuest }>>(new Map())
+  const guestsRef = useRef<Map<string, WebviewGuest>>(new Map())
 
   const pages = pagesForSession(snapshot, sessionId)
   const focused = pickFocusedPage(pages, focusedBrowserId, snapshot?.activeBrowserId ?? null)
@@ -56,10 +49,11 @@ export function BrowserGuestLayer(): ReactNode {
     const layer = layerRef.current
     if (!layer) return
     let frame = 0
+    const panel = document.querySelector<HTMLElement>('.inspector-panel')
     const apply = (): void => {
       frame = 0
       const slot = document.querySelector<HTMLElement>('[data-browser-guest-slot]')
-      const box = slot && surfaceOpen ? slot.getBoundingClientRect() : null
+      const box = slot && paneBrowserActive ? slot.getBoundingClientRect() : null
       const visible = Boolean(box && shown && !overlayBlocksGuest && box.width > 1 && box.height > 1)
       layer.hidden = !visible
       if (!visible || !box) return
@@ -73,31 +67,50 @@ export function BrowserGuestLayer(): ReactNode {
         guest.style.width = simulated ? `${layoutWidth}px` : '100%'
         guest.style.height = simulated ? `${layoutHeight}px` : '100%'
       }
+      // transform 不触发 ResizeObserver，按真实面板动画逐帧跟随位置。
+      if (panel?.getAnimations().some((animation) => animation.playState === 'running')) {
+        frame = requestAnimationFrame(apply)
+      }
     }
     const schedule = (): void => {
       if (frame !== 0) return
       frame = requestAnimationFrame(apply)
     }
     schedule()
-    const slot = document.querySelector('[data-browser-guest-slot]')
-    const ro = slot ? new ResizeObserver(schedule) : null
-    if (slot && ro) ro.observe(slot)
+    const transitionEvents = ['transitionrun', 'transitionend', 'transitioncancel'] as const
+    for (const name of transitionEvents) panel?.addEventListener(name, schedule)
+    let observedSlot: HTMLElement | null = null
+    const ro = new ResizeObserver(schedule)
+    const observeSlot = (): void => {
+      const slot = panel?.querySelector<HTMLElement>('[data-browser-guest-slot]') ?? null
+      if (slot === observedSlot) return
+      ro.disconnect()
+      observedSlot = slot
+      if (slot) ro.observe(slot)
+      schedule()
+    }
+    // 页签内容懒挂载，舞台出现或替换时重新绑定尺寸观察。
+    const mo = new MutationObserver(observeSlot)
+    if (panel) mo.observe(panel, { childList: true, subtree: true })
+    observeSlot()
     window.addEventListener('resize', schedule)
     visualViewport?.addEventListener('resize', schedule)
     visualViewport?.addEventListener('scroll', schedule)
     return () => {
       if (frame !== 0) cancelAnimationFrame(frame)
-      ro?.disconnect()
+      for (const name of transitionEvents) panel?.removeEventListener(name, schedule)
+      ro.disconnect()
+      mo.disconnect()
       window.removeEventListener('resize', schedule)
       visualViewport?.removeEventListener('resize', schedule)
       visualViewport?.removeEventListener('scroll', schedule)
     }
-  }, [surfaceOpen, shown?.browserId, sessionId, overlayBlocksGuest, layoutWidth, layoutHeight])
+  }, [paneBrowserActive, shown?.browserId, sessionId, overlayBlocksGuest, layoutWidth, layoutHeight])
 
   useEffect(() => {
     return () => {
       for (const mounted of guestsRef.current.values()) {
-        mounted.node.remove()
+        mounted.remove()
       }
       guestsRef.current.clear()
     }
@@ -115,7 +128,7 @@ export function BrowserGuestLayer(): ReactNode {
 
 function reconcileGuests(
   layer: HTMLDivElement,
-  mounted: Map<string, { spec: BrowserGuestMount; node: WebviewGuest }>,
+  mounted: Map<string, WebviewGuest>,
   guests: readonly BrowserGuestMount[],
   shownBrowserId: string | null,
   overlayBlocksGuest: boolean
@@ -123,7 +136,7 @@ function reconcileGuests(
   const nextIds = new Set(guests.map((guest) => guest.browserId))
   for (const [browserId, current] of mounted) {
     if (!nextIds.has(browserId)) {
-      current.node.remove()
+      current.remove()
       mounted.delete(browserId)
     }
   }
@@ -132,16 +145,10 @@ function reconcileGuests(
     const current = mounted.get(spec.browserId)
     if (!current) {
       const node = createGuestNode(spec)
-      mounted.set(spec.browserId, { spec, node })
+      mounted.set(spec.browserId, node)
       layer.appendChild(node)
-    } else {
-      if (current.spec.src !== spec.src) {
-        const live = readGuestUrl(current.node)
-        if (live !== spec.src) current.node.setAttribute('src', spec.src)
-      }
-      current.spec = spec
     }
-    const node = mounted.get(spec.browserId)!.node
+    const node = mounted.get(spec.browserId)!
     const hide = overlayBlocksGuest || shownBrowserId !== spec.browserId
     node.classList.toggle('is-hidden', hide)
   }
@@ -150,28 +157,25 @@ function reconcileGuests(
 function createGuestNode(spec: BrowserGuestMount): WebviewGuest {
   const node = document.createElement('webview') as WebviewGuest
   node.setAttribute('partition', spec.partition)
+  // 存活页面的导航由主进程负责，src 只用于首次挂载。
   node.setAttribute('src', spec.src)
   node.setAttribute('allowpopups', 'true')
   node.setAttribute('data-browser-id', spec.browserId)
   node.className = 'browser-guest is-hidden'
   let reported = false
-
   const report = (): void => {
     if (reported) return
+    let webContentsId: number | undefined
     try {
-      const webContentsId = node.getWebContentsId()
-      if (!Number.isInteger(webContentsId) || webContentsId < 1) return
-      reported = true
-      void window.api.invoke(BROWSER_ATTACH, {
-        sessionId: spec.sessionId,
-        browserId: spec.browserId,
-        webContentsId
-      })
+      webContentsId = node.getWebContentsId?.()
     } catch {
-      reported = false
+      // did-attach 早于 Electron 分配 ID 时，等 dom-ready 再上报。
+      return
     }
+    if (webContentsId === undefined || !Number.isInteger(webContentsId) || webContentsId < 1) return
+    reported = true
+    void window.api.invoke(BROWSER_ATTACH, { browserId: spec.browserId, webContentsId })
   }
-
   node.addEventListener('did-attach', report)
   node.addEventListener('dom-ready', report)
   return node

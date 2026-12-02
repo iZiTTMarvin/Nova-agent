@@ -19,6 +19,7 @@ import {
   bumpRevision,
   commitMessageList,
   emptyStreamTransientState,
+  reconcileFocusedSession,
   removeLiveTurnEntry,
   stripInlinePseudoToolCalls
 } from '../internal'
@@ -73,8 +74,10 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
   ...initialStreamState(),
 
   handleMessageStart: (messageId: string) => {
-    const { currentSessionId } = get()
+    const { currentSessionId, sessions } = get()
+    const currentSessionMode = sessions.find(session => session.id === currentSessionId)?.mode
     const activeSessionId = currentSessionId || 'session_default'
+    let insertedNewAssistant = false
 
     set(state => {
       const existingIndex = state.messageIndexById[messageId]
@@ -84,6 +87,7 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
         }
       }
 
+      insertedNewAssistant = true
       // 会话切回时 delta 可能先于 message_start 抵达；仅为当前运行中的同一消息补壳，
       // 让重复或乱序事件仍落到同一个 assistant 消息，而不误建历史消息。
       const assistantMsg = createAssistantMessage(activeSessionId, messageId)
@@ -95,6 +99,32 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
           skipWindowTrim: true
         }),
         currentGeneratingMessageId: messageId
+      }
+    })
+
+    // 学习会话的用户消息由主进程受信任投递落盘，回合启动时立即对账一次，使提问气泡与流式回复同屏可见
+    if (insertedNewAssistant && currentSessionId && currentSessionMode === 'learn') {
+      void reconcileFocusedSession({ getState: get, setState: set }, currentSessionId).catch(error => {
+        console.error('[useChatStore] learn 回合起点消息对账失败:', error)
+      })
+    }
+  },
+
+  handleUserSteering: ({ messageId, sessionId, block }) => {
+    set(state => {
+      if (state.currentSessionId !== sessionId || state.currentGeneratingMessageId !== messageId) return state
+      const idx = state.messageIndexById[messageId]
+      const message = state.messages[idx]
+      if (!message || message.blocks?.some(existing =>
+        existing.type === 'runtime_input' && existing.inputKind === 'user_steering' &&
+        existing.submissionId === block.submissionId)) return state
+      const live = state.liveTurn[messageId]
+      const base = live ? appendLiveBlock(message, live) : message
+      const nextMessages = state.messages.slice()
+      nextMessages[idx] = bumpRevision({ ...base, blocks: [...(base.blocks ?? []), block] })
+      return {
+        ...commitMessageList(state, { nextMessages, nextIndex: state.messageIndexById, skipWindowTrim: true }),
+        liveTurn: removeLiveTurnEntry(state.liveTurn, messageId)
       }
     })
   },
@@ -242,7 +272,7 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
       if (existingBlockIdx !== -1) {
         const existing = blocks[existingBlockIdx]
         if (existing.type === 'tool') {
-          const { argumentsRaw: _drop, ...restBlock } = existing as RendererToolBlock
+          const { argumentsRaw: _raw, ...restBlock } = existing as RendererToolBlock
           blocks[existingBlockIdx] = {
             ...restBlock,
             type: 'tool',
@@ -384,7 +414,8 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
     result: string,
     parentToolCallId?: string,
     failed?: boolean,
-    processHandle?: AgentToolProcessHandle
+    processHandle?: AgentToolProcessHandle,
+    evidence?: import('../../../../shared/evidence').EvidenceReference[]
   ) => {
     const isError = failed ?? (result.startsWith('工具执行失败') || result.startsWith('权限拒绝:'))
 
@@ -415,6 +446,7 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
             ...b,
             status: isError ? 'error' as const : 'success' as const,
             result: sanitizedResult,
+            evidence,
             ...(processHandle ? { processHandle } : {})
           }
         }
@@ -551,7 +583,8 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
             const toolBlock = blockIdx !== -1 && sourceBlocks[blockIdx].type === 'tool'
               ? sourceBlocks[blockIdx]
               : null
-            if (toolBlock && toolBlock.argumentsRaw === undefined) continue
+            // 已收到最终参数的块（流式登记已清除）不再接受迟到片段
+            if (toolBlock && (toolBlock.argumentsRaw === undefined || !(delta.toolCallId in nextStreaming))) continue
             let arr = fragmentsById.get(delta.toolCallId)
             if (!arr) {
               arr = []

@@ -22,13 +22,13 @@ import {
   ACCEPT_ALL_FILES,
   REJECT_ALL_FILES
 } from '../../shared/ipc/channels'
-import { initSessionStoreHost, getSessionStore } from '../services/SessionStoreHost'
-import { rejectFile } from '../../runtime/checkpoints/restore'
+import { initSessionStoreHost } from '../services/SessionStoreHost'
 import { buildMessageDiffState } from '../../runtime/checkpoints/diffState'
 import { buildSessionDiffState } from '../../runtime/checkpoints/sessionDiffState'
 import type { MessageDiffsState } from '../../shared/diff/types'
 import type { SessionDetail, Message, BranchMeta } from '../../shared/session'
 import type { Mode } from '../../shared/session'
+import type { SessionUsageSnapshot } from '../../shared/session/usage'
 import {
   extractTextFromSerializableContent,
   type SessionData,
@@ -37,13 +37,16 @@ import {
 import { getSessionActiveMessages, attachBranchMeta, ensureMessageParentChain, resolveCurrentLeafId } from '../../runtime/sessions/tree'
 import { exportSessionToMarkdown } from '../../runtime/sessions/sessionMarkdown'
 import { writeFileSync } from 'fs'
-import { readManifest, writeManifest } from '../../runtime/checkpoints/manifest'
 import { GET_MESSAGE_DIFFS, GET_SESSION_DIFFS } from '../../shared/ipc/channels'
 import { toSharedMessage } from './sessionMessageMapper'
 import { getWorkspaceService } from '../services/WorkspaceService'
 import { hydrateSessionWhitelistFromSession } from '../../runtime/permissions/PermissionManager'
 import { INITIAL_SESSION_DISPLAY_PAGE_SIZE } from '../../shared/session/messagePagination'
 import { getSubagentProjectionService } from '../services/SubagentProjectionServiceHost'
+import { getSessionMemorySnapshotSummary } from '../../runtime/sessions/memorySnapshot'
+import { SESSION_SET_MEMORY_OPT_OUT } from '../../shared/ipc/channels'
+import { skipMemoryExtractionThroughCurrentTail } from '../services/MemoryExtractHost'
+import { cleanupObservationCaptureSession } from '../services/MemoryConsolidationHost'
 
 /** 将持久化 SessionMessage 转换为共享 Message 格式，保留工具调用结果与分支元信息 */
 function toMessage(msg: SessionMessage & { branch?: BranchMeta }): Message & { _toolCallResults?: Record<string, string> } {
@@ -54,7 +57,7 @@ function toMessage(msg: SessionMessage & { branch?: BranchMeta }): Message & { _
 /** 将持久化 SessionData 转换为共享 SessionDetail 格式 */
 function toSessionDetail(
   data: SessionData,
-  options?: { displayPage?: boolean; hasMore?: boolean; subagentTask?: string }
+  options?: { displayPage?: boolean; hasMore?: boolean; subagentTask?: string; isDraft?: boolean }
 ): SessionDetail {
   const displayPage = options?.displayPage === true
   const activeMessages = displayPage ? data.messages : getSessionActiveMessages(data)
@@ -81,15 +84,14 @@ function toSessionDetail(
     permissionMode: data.permissionMode,
     createdAt: data.createdAt,
     updatedAt: data.updatedAt,
+    ...(data.title !== undefined ? { title: data.title } : {}),
+    ...(data.pinned ? { pinned: true as const } : {}),
+    ...(data.memoryOptOut !== undefined ? { memoryOptOut: data.memoryOptOut } : {}),
+    ...(data.memorySnapshot ? { memorySnapshot: getSessionMemorySnapshotSummary(data) } : {}),
     messageCount: totalCount,
     hasMoreMessagesAbove,
     currentLeafId,
-    // compose 阶段表随会话详情透出，renderer 水合阶段条；旧会话为 undefined
-    composeStages: data.composeStages,
-    composeReviewLoops: data.composeReviewLoops,
-    // 计划确认门状态随详情水合，renderer 据此决定审阅卡是否已放行；旧会话为 undefined
-    composePlanApproval: data.composePlanApproval,
-    // 会话级待办随详情水合，renderer 恢复 TodoPanel 与 compose 阶段条进度；旧会话为 undefined
+    // 会话级待办随详情水合，renderer 恢复 TodoPanel；旧会话为 undefined
     todos: data.todos,
     messages: withBranch.map(msg => ({
       ...toMessage(msg),
@@ -121,13 +123,23 @@ function toSessionDetail(
       subagentTask
     }
   }
-  return { ...base, kind: 'primary' }
+  return { ...base, kind: 'primary', ...(options?.isDraft ? { isDraft: true as const } : {}) }
 }
 
 
 export function registerSessionHandler(): void {
   const appDataPath = app.getPath('userData')
   const sessionStore = initSessionStoreHost(appDataPath)
+
+  handle(SESSION_SET_MEMORY_OPT_OUT, async (_event, raw: unknown) => {
+    if (!raw || typeof raw !== 'object' || !('sessionId' in raw) || typeof raw.sessionId !== 'string' || !('optOut' in raw) || typeof raw.optOut !== 'boolean') throw new Error('session:set-memory-opt-out 参数不合法')
+    const session = sessionStore.loadMetadata(raw.sessionId)
+    if (!session || session.kind !== 'primary') throw new Error('主会话不存在')
+    if (!raw.optOut && session.memoryOptOut) skipMemoryExtractionThroughCurrentTail(session.id, sessionStore)
+    sessionStore.updateMemoryOptOut(session.id, raw.optOut)
+    try { if (raw.optOut) skipMemoryExtractionThroughCurrentTail(session.id, sessionStore) }
+    finally { if (raw.optOut) cleanupObservationCaptureSession(session.id); getWorkspaceService().refreshAvailableSessions() }
+  })
 
   // 加载会话列表
   handle(LOAD_SESSIONS, async () => {
@@ -164,6 +176,16 @@ export function registerSessionHandler(): void {
   })
 
 
+  // 用量文件损坏时按「未知」展示，会话照常打开；原文件保留，由 SessionStore 拒绝覆盖。
+  const loadUsageForDisplay = (sessionId: string): SessionUsageSnapshot | null => {
+    try {
+      return sessionStore.loadUsage(sessionId)
+    } catch (err) {
+      console.warn(`[sessionHandler] 会话 ${sessionId} 用量读取失败，按未知展示:`, err)
+      return null
+    }
+  }
+
   // 加载单个会话的展示页（尾部消息）；上下文拆分延后全量计算后推送
   handle(LOAD_SESSION, async (_event, params: { sessionId: string }) => {
     // 与启动归档、sendAgentMessage 注入同一结算闭包：打开会话触发的归档同样要精确结算
@@ -176,13 +198,19 @@ export function registerSessionHandler(): void {
     if (!display) {
       throw new Error(`会话 ${params.sessionId} 不存在`)
     }
+    // 文件损坏、版本过新等读得出来原因的失败按结构返回；不存在与其他异常仍抛错
+    if ('loadError' in display) return { loadError: display.loadError }
     hydrateSessionWhitelistFromSession(display.session)
     getWorkspaceService().scheduleContextBreakdown(params.sessionId)
-    return toSessionDetail(display.session, {
-      displayPage: true,
-      hasMore: display.hasMore,
-      subagentTask: display.subagentTask
-    })
+    return {
+      ...toSessionDetail(display.session, {
+        isDraft: sessionStore.isDraft(params.sessionId),
+        displayPage: true,
+        hasMore: display.hasMore,
+        subagentTask: display.subagentTask
+      }),
+      usage: loadUsageForDisplay(params.sessionId)
+    }
   })
 
   // 按游标加载更早的消息页（只读，不触发会话切换副作用）
@@ -219,23 +247,15 @@ export function registerSessionHandler(): void {
     if (!data) {
       throw new Error('新会话创建后无法读取')
     }
-    return toSessionDetail(data)
+    return toSessionDetail(data, { isDraft: sessionStore.isDraft(data.id) })
   })
 
-  // 接受文件改动：标记为已审查
+  // 接受文件改动：标记为已审查（委托 WorkspaceService → DiffReviewService）
   handle(ACCEPT_FILE, async (
     _event,
     params: { sessionId: string; messageId: string; filePath: string }
   ): Promise<void> => {
-    const checkpointRoot = sessionStore.getSessionsDir()
-    const manifest = readManifest(checkpointRoot, params.sessionId, params.messageId)
-    if (!manifest) {
-      throw new Error('接受文件失败：找不到对应的 checkpoint')
-    }
-
-    if (!manifest.fileReviews) manifest.fileReviews = {}
-    manifest.fileReviews[params.filePath] = 'accepted'
-    writeManifest(checkpointRoot, manifest)
+    getWorkspaceService().acceptFile(params.sessionId, params.messageId, params.filePath)
   })
 
   // 批量接受文件改动（PRD §5.3）：委托给 WorkspaceService
@@ -248,13 +268,17 @@ export function registerSessionHandler(): void {
   })
 
   // 批量拒绝文件改动（PRD §5.3）：委托给 WorkspaceService
-  // 逐个从 checkpoint 恢复，任一失败收集到 failed 数组返回（不中断剩余）
+  // 预检零副作用；任一目标失败整批不执行，失败原因收集到 failed 返回
   handle(REJECT_ALL_FILES, async (
     _event,
-    params: { sessionId: string; messageId: string; filePaths: string[] }
+    params: {
+      sessionId: string
+      messageId: string
+      files: Array<{ filePath: string; expectedDigest: string | null }>
+    }
   ): Promise<{ restored: string[]; failed: Array<{ filePath: string; error: string }> }> => {
     const ws = getWorkspaceService()
-    return ws.rejectAllFiles(params.sessionId, params.messageId, params.filePaths)
+    return ws.rejectAllFiles(params.sessionId, params.messageId, params.files)
   })
 
   // 获取某条消息的所有文件 diff（含审查状态）
@@ -262,7 +286,7 @@ export function registerSessionHandler(): void {
     _event,
     params: { sessionId: string; messageId: string }
   ): Promise<MessageDiffsState> => {
-    const session = sessionStore.load(params.sessionId)
+    const session = sessionStore.loadMetadata(params.sessionId)
     if (!session) {
       throw new Error(`会话 ${params.sessionId} 不存在`)
     }
@@ -279,7 +303,7 @@ export function registerSessionHandler(): void {
     _event,
     params: { sessionId: string }
   ) => {
-    const session = sessionStore.load(params.sessionId)
+    const session = sessionStore.loadMetadata(params.sessionId)
     if (!session) {
       throw new Error(`会话 ${params.sessionId} 不存在`)
     }
@@ -291,37 +315,16 @@ export function registerSessionHandler(): void {
     )
   })
 
-  // 按文件拒绝：从 checkpoint 恢复该文件到原始内容
+  // 按文件拒绝：委托 WorkspaceService（忙碌守卫）→ DiffReviewService（plan/execute 恢复）
   handle(REJECT_FILE, async (
     _event,
-    params: { sessionId: string; messageId: string; filePath: string }
+    params: { sessionId: string; messageId: string; filePath: string; expectedDigest: string | null }
   ) => {
-    // 使用会话绑定的 workspaceRoot 而非全局 currentProjectPath
-    const session = sessionStore.load(params.sessionId)
-    if (!session) {
-      throw new Error(`会话 ${params.sessionId} 不存在`)
-    }
-
-    const checkpointRoot = sessionStore.getSessionsDir()
-    const success = rejectFile(
-      checkpointRoot,
-      session.workspaceRoot,
+    getWorkspaceService().rejectFile(
       params.sessionId,
       params.messageId,
-      params.filePath
+      params.filePath,
+      params.expectedDigest
     )
-
-    if (!success) {
-      throw new Error('文件拒绝失败：该文件不在当前消息的 checkpoint 中')
-    }
-
-    // 标记文件审查状态为 rejected；被拒绝的文件不再参与 diff 计算，
-    // 但状态需要保留，供 renderer 展示“已拒绝”痕迹。
-    const manifest = readManifest(checkpointRoot, params.sessionId, params.messageId)
-    if (manifest) {
-      if (!manifest.fileReviews) manifest.fileReviews = {}
-      manifest.fileReviews[params.filePath] = 'rejected'
-      writeManifest(checkpointRoot, manifest)
-    }
   })
 }

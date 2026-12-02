@@ -1,0 +1,27 @@
+.skill-settings__filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.skill-settings__search {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
+/* 两列网格；面板变窄时退为单列 */
+.skills-panel .skill-grid {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+}
+
+@media (max-width: 760px) {
+  .skills-panel .skill-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

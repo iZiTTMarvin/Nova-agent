@@ -8,10 +8,21 @@
  * URL 协议：nova-image://{sessionId}/{hash}.{ext}
  * 协议 handler（main 层）通过 resolveUrl 把 URL 还原为安全绝对路径后流式读盘。
  */
-import { createHash } from 'crypto'
-import { existsSync } from 'fs'
+import { createHash, randomUUID } from 'crypto'
+import { existsSync, readFileSync, rmSync } from 'fs'
 import * as path from 'path'
 import { atomicWriteFileSync } from './atomicFile'
+import { readFile, realpath } from 'fs/promises'
+import type { EvidenceReference } from '../../shared/evidence'
+
+type SharpFactory = typeof import('sharp')
+
+let sharpPromise: Promise<{ default: SharpFactory }> | null = null
+
+async function loadSharp(): Promise<SharpFactory> {
+  if (!sharpPromise) sharpPromise = import('sharp')
+  return (await sharpPromise).default
+}
 
 /** 协议 scheme（nova-image://） */
 export const NOVA_IMAGE_SCHEME = 'nova-image'
@@ -20,7 +31,13 @@ export const NOVA_IMAGE_SCHEME = 'nova-image'
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]+$/
 
 /** hash 段格式：16 进制 + 扩展名，禁止分隔符与 .. */
-const HASH_FILENAME_PATTERN = /^[a-f0-9]+\.(png|jpe?g|gif|webp)$/i
+const HASH_FILENAME_PATTERN = /^[a-f0-9]+(?:-[a-f0-9]{32})?\.(png|jpe?g|gif|webp)$/i
+const QUEUE_FILENAME_PATTERN = /^[a-f0-9]{32}-[a-f0-9]{32}\./
+
+export function isSessionImageUrl(url: string, sessionId: string): boolean {
+  const prefix = `${NOVA_IMAGE_SCHEME}://${sessionId}/`
+  return url.startsWith(prefix) && HASH_FILENAME_PATTERN.test(url.slice(prefix.length))
+}
 
 /** MIME → 扩展名映射（落盘命名用） */
 const MIME_TO_EXT: Record<string, string> = {
@@ -96,6 +113,24 @@ export interface ResolvedImageUrl {
 export class ImageStore {
   constructor(private readonly sessionsDir: string) {}
 
+  async resolveEvidence(sessionId: string, url: string): Promise<Omit<Extract<EvidenceReference, { kind: 'image' }>, 'sourceTool' | 'description'>> {
+    assertSafeSessionId(sessionId)
+    if (!url.startsWith(`${NOVA_IMAGE_SCHEME}://${sessionId}/`)) throw new Error('图片不属于当前会话')
+    const resolved = this.resolveUrl(url)
+    if (!resolved || url !== this.buildUrl(sessionId, path.basename(resolved.filePath))) throw new Error('图片引用无效')
+    const actual = await realpath(resolved.filePath)
+    const expectedDir = path.join(await realpath(this.sessionsDir), sessionId, 'images')
+    if (actual !== path.join(expectedDir, path.basename(resolved.filePath))) throw new Error('图片引用越界')
+    const buffer = await readFile(actual)
+    if (createHash('sha256').update(buffer).digest('hex').slice(0, 32) !== path.basename(actual).split('.')[0]) {
+      throw new Error('图片内容已损坏')
+    }
+    const sharp = await loadSharp()
+    const decoded = await sharp(buffer).raw().toBuffer({ resolveWithObject: true })
+    return { kind: 'image', url, mimeType: resolved.mimeType, bytes: buffer.length,
+      width: decoded.info.width, height: decoded.info.height }
+  }
+
   /** 返回会话图片目录绝对路径 */
   getImagesDir(sessionId: string): string {
     assertSafeSessionId(sessionId)
@@ -140,6 +175,26 @@ export class ImageStore {
       bytes: buffer.length,
       deduplicated
     }
+  }
+
+  /** 单独持有队列附件，移除时不会删掉原草稿或历史消息共享的图片。 */
+  copyForInputQueue(sessionId: string, source: string, sourceSessionId = sessionId): string {
+    const resolved = this.resolveUrl(source)
+    if (!resolved || !isSessionImageUrl(source, sourceSessionId)) {
+      throw new Error('图片不属于当前会话')
+    }
+    const bytes = readFileSync(resolved.filePath)
+    const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 32)
+    const fileName = `${hash}-${randomUUID().replaceAll('-', '')}${path.extname(resolved.filePath)}`
+    atomicWriteFileSync(path.join(this.getImagesDir(sessionId), fileName), bytes)
+    return this.buildUrl(sessionId, fileName)
+  }
+
+  discardQueuedCopy(sessionId: string, url: string): void {
+    const resolved = this.resolveUrl(url)
+    if (!resolved || !isSessionImageUrl(url, sessionId) ||
+        !QUEUE_FILENAME_PATTERN.test(path.basename(resolved.filePath))) return
+    rmSync(resolved.filePath, { force: true })
   }
 
   /** 测试某个 hash 文件是否已存在（避免重复写）。畸形输入返回 false 而非抛错 */

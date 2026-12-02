@@ -56,39 +56,6 @@ describe('SubagentRuntimeFactory', () => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
   })
 
-  it.each(['inspector', 'critic'])('宿主仅为 inspector 补齐核验协议，冻结旧 %s profile 不被改写', profileId => {
-    const sessionsDir = mkdtempSync(join(tmpdir(), 'nova-inspector-runtime-'))
-    roots.push(sessionsDir)
-    const store = new SessionStore(sessionsDir)
-    const parent = store.create(sessionsDir, 'compose')
-    for (let i = 0; i < 3; i++) store.applyComposeStageTransition(parent.id, { type: 'complete' })
-    const profile = resolveSubagentProfileSnapshot({
-      id: profileId, name: profileId, description: '只读核验',
-      prompt: '最后一行固定为结论：通过或结论：未通过', allowedTools: ['read']
-    }, profileId)
-    const child = store.createChildIfAbsent({
-      childSessionId: deriveChildSessionId(`old-${profileId}`), workspaceRoot: sessionsDir,
-      mode: 'default', permissionMode: 'request_approval', task: '补交结果',
-      subagent: {
-        header: testHeader, profile,
-        lineage: {
-          parentSessionId: parent.id, parentRunId: 'parent-run', rootRunId: 'parent-run', depth: 1,
-          spawnKey: `old-${profileId}`, spawnRunId: 'old-run',
-          origin: { kind: 'task_tool', parentMessageId: 'parent-message', parentToolCallId: 'parent-call' }
-        }
-      }
-    }).session
-    const prepared = prepareSubagentRuntime({
-      profile, task: '补交结果', workingDirectory: sessionsDir, isolation: 'readonly', childSession: child,
-      parentRunId: 'parent-run', rootRunId: 'parent-run', registry: testRegistry,
-      resolveTool: () => undefined, sessionStore: store, sessionsDir, readState: createReadState()
-    })
-    const prompt = prepared.agentLoop.getFrozenSystemPrompt()
-    expect(prompt.includes('inspection_report')).toBe(profileId === 'inspector')
-    expect(store.load(child.id)?.subagent?.profile).toEqual(profile)
-    prepared.agentLoop.dispose()
-  })
-
   it('子代理即使 profile 点名浏览器工具也不会装配', () => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'nova-subagent-no-browser-'))
     roots.push(sessionsDir)
@@ -545,19 +512,19 @@ describe('SubagentRuntimeFactory 权限装配', () => {
     dispose()
   })
 
-  it('compose 阶段门禁 overlay 随子代理继承，只能收窄', async () => {
+  it('工具授权 overlay 随子代理继承，只能收窄', async () => {
     const { prepared, dispose } = await prepareReadonlyChild({
       isolation: 'shared',
       toolAuthorizationPolicy: (toolName) =>
         toolName === 'grep'
-          ? { allowed: false, reason: '当前阶段禁止 grep' }
+          ? { allowed: false, reason: '父会话禁止 grep' }
           : { allowed: true, reason: '' }
     })
     const results = await prepared.agentLoop.checkBatchPermission([
       { toolCallId: 'tc_grep', toolName: 'grep', args: { pattern: 'x' } },
       { toolCallId: 'tc_read', toolName: 'read', args: { path: 'a.ts' } }
     ], 'msg-child')
-    expect(results.get('tc_grep')).toMatchObject({ allowed: false, reason: '当前阶段禁止 grep' })
+    expect(results.get('tc_grep')).toMatchObject({ allowed: false, reason: '父会话禁止 grep' })
     expect(results.get('tc_read')).toMatchObject({ allowed: true })
     dispose()
   })
@@ -569,6 +536,74 @@ describe('SubagentRuntimeFactory 模型请求', () => {
   afterEach(() => {
     resetSessionIndexHostForTests()
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  })
+
+  it.each([
+    { modelId: 'glm-5.2', source: 'glm', replay: true },
+    { modelId: 'glm-5.2', source: undefined, replay: true },
+    { modelId: 'glm-5.2', source: 'kimi', replay: false },
+    { modelId: 'test-model', source: 'glm', replay: false }
+  ])('按冻结的子模型回放历史推理：$modelId / $source', async ({ modelId, source, replay }) => {
+    const sessionsDir = mkdtempSync(join(tmpdir(), 'nova-subagent-reasoning-'))
+    roots.push(sessionsDir)
+    const store = new SessionStore(sessionsDir)
+    const parent = store.create(sessionsDir)
+    const profile = resolveSubagentProfileSnapshot({
+      id: 'inspect', name: 'inspect', description: 'Inspect', prompt: 'Inspect', allowedTools: []
+    }, 'inspect')
+    const registry: LlmRegistry = {
+      ...testRegistry,
+      providers: [...testRegistry.providers, {
+        id: 'child-provider', name: 'Child provider', baseUrl: 'https://child.invalid/v1',
+        apiKey: 'test-child', enabled: true, toolDialect: 'native',
+        models: [{ id: 'child-model', modelId, contextWindow: 32_000 }]
+      }]
+    }
+    const child = store.createChildIfAbsent({
+      childSessionId: deriveChildSessionId('history'), workspaceRoot: sessionsDir,
+      mode: 'default', permissionMode: 'request_approval', task: 'inspect',
+      subagent: {
+        header: { providerId: 'child-provider', modelEntryId: 'child-model', modelId, reasoningEffort: 'auto' },
+        profile,
+        lineage: {
+          parentSessionId: parent.id, parentRunId: 'run-parent', rootRunId: 'run-parent', depth: 1,
+          spawnKey: 'history', spawnRunId: 'run-child',
+          origin: { kind: 'task_tool', parentMessageId: 'parent-message', parentToolCallId: 'parent-call' }
+        }
+      }
+    }).session
+    store.appendMessage(child.id, {
+      id: 'prior-assistant', role: 'assistant', content: '检查完成', timestamp: 1,
+      blocks: [
+        { type: 'thinking', content: 'CHILD_REASONING', ...(source && { providerId: source }) },
+        { type: 'tool', toolCallId: 'prior-read', toolName: 'read', arguments: { path: 'a.txt' }, status: 'success', result: 'a' },
+        { type: 'text', content: '检查完成' }
+      ]
+    })
+    const restored = new SessionStore(sessionsDir).load(child.id)
+    if (restored?.kind !== 'subagent') throw new Error('expected persisted child')
+    const requests: Array<{ messages: Array<{ reasoning_content?: string; tool_calls?: Array<{ id: string }> }> }> = []
+    vi.stubGlobal('fetch', async (_url: string | URL | Request, init?: RequestInit) => {
+      if (typeof init?.body !== 'string') throw new Error('expected serialized model body')
+      requests.push(JSON.parse(init.body))
+      return new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' }
+      })
+    })
+    const prepared = prepareSubagentRuntime({
+      profile, task: '继续', workingDirectory: sessionsDir, isolation: 'readonly', childSession: restored,
+      parentRunId: 'run-parent', rootRunId: 'run-parent', registry,
+      resolveTool: () => undefined, sessionStore: store, sessionsDir, readState: createReadState()
+    })
+    try {
+      expect((await prepared.agentLoop.sendMessage('继续', agentRoute())).status).toBe('completed')
+      expect(requests).toHaveLength(1)
+      const assistant = requests[0].messages.find(message => message.tool_calls?.some(call => call.id === 'prior-read'))
+      expect(assistant?.tool_calls).toBeDefined()
+      expect(assistant?.reasoning_content).toBe(replay ? 'CHILD_REASONING' : undefined)
+    } finally {
+      prepared.agentLoop.dispose()
+    }
   })
 
   it('两个 child 按持久化 header 使用独立模型与 effort，保留各自视觉能力和上下文窗口', async () => {
@@ -586,7 +621,7 @@ describe('SubagentRuntimeFactory 模型请求', () => {
           id: 'child-a', name: 'Child A', baseUrl: 'https://child-a.invalid/v1',
           apiKey: 'test-child-a', enabled: true, toolDialect: 'native',
           models: [{
-            id: 'entry-a', modelId: 'model-a', reasoningEffort: 'low',
+            id: 'entry-a', modelId: 'gpt-5.2', reasoningEffort: 'low',
             contextWindow: 48_000, supportsVision: true
           }]
         },
@@ -612,7 +647,7 @@ describe('SubagentRuntimeFactory 模型请求', () => {
       )
     })
     const headers: SubagentSessionHeader[] = [
-      { providerId: 'child-a', modelEntryId: 'entry-a', modelId: 'model-a', reasoningEffort: 'high' },
+      { providerId: 'child-a', modelEntryId: 'entry-a', modelId: 'gpt-5.2', reasoningEffort: 'high' },
       { providerId: 'child-b', modelEntryId: 'entry-b', modelId: 'model-b', reasoningEffort: 'auto' }
     ]
     const children = headers.map((header, index) => {
@@ -659,7 +694,7 @@ describe('SubagentRuntimeFactory 模型请求', () => {
       const requestB = requests.find((request) => request.url.startsWith('https://child-b.invalid/'))
       expect(requestA).toMatchObject({
         url: 'https://child-a.invalid/v1/chat/completions',
-        body: { model: 'model-a', reasoning_effort: 'high' }
+        body: { model: 'gpt-5.2', reasoning_effort: 'high' }
       })
       expect(requestB).toMatchObject({
         url: 'https://child-b.invalid/v1/chat/completions', body: { model: 'model-b' }

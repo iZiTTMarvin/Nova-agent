@@ -6,7 +6,6 @@ import type { DiffReviewStatus } from '../../shared/diff/types'
 import type { NormalizedUsage } from '../../shared/model/types'
 import type { CacheDiagnosticResult } from '../model/cacheDiagnostics'
 import type { TodoItem, TodoViewInfo } from '../../shared/todo/types'
-import type { ComposePlanApproval, ComposeStageEntry } from '../../shared/composeLifecycle'
 import type { RecoveryState } from './recovery/RecoveryStateMachine'
 import type { ToolTruncationMeta } from '../../shared/tools/types'
 import type { AskQuestionItem } from '../../shared/askQuestion/types'
@@ -16,8 +15,8 @@ import type { RepairKind as NativeArgsRepairKind } from './stream/nativeArgsRepa
 import type { ShapeRepairKind } from './execution/toolShapeValidation'
 import type { ToolProcessHandle } from '../tools/types'
 import type { PermissionManager } from '../permissions/PermissionManager'
-import type { CompactionLedger, TouchedFilesSnapshot } from '../sessions'
-import type { UserDeliveryFacts } from '../../shared/session/types'
+import type { CompactionLedger, LedgerTrigger, TouchedFilesSnapshot } from '../sessions'
+import type { ToolDeliveryTarget, UserDeliveryFacts } from '../../shared/session/types'
 
 /**
  * repair_diagnostic 事件的分型联合，唯一来源。
@@ -33,14 +32,14 @@ export type AgentEvent =
   | { type: 'context_instruction'; messageId: string; afterStep: number; content: string; sessionId?: string }
   | { type: 'user_delivery'; messageId: string; facts: UserDeliveryFacts; sessionId?: string }
   | { type: 'assistant_step'; messageId: string; step: number; content: string; reasoningContent?: string; reasoningProviderId?: string; toolCalls: import('../../shared/session/types').ToolCall[]; sessionId?: string }
-  | { type: 'tool_delivery'; messageId: string; toolCallId: string; delivery: import('../../shared/session/types').ToolDelivery; sessionId?: string }
+  | ({ type: 'tool_delivery'; sessionId?: string } & ToolDeliveryTarget)
   | { type: 'message_start'; messageId: string; sessionId?: string }
   | { type: 'thinking_delta'; messageId: string; delta: string; providerId?: string; sessionId?: string }
   | { type: 'text_delta'; messageId: string; delta: string; sessionId?: string }
   | { type: 'tool_call_start'; messageId: string; toolCallId: string; toolName: string; sessionId?: string }
   | { type: 'tool_call_delta'; messageId: string; toolCallId: string; argumentsDelta: string; sessionId?: string }
   | { type: 'tool_call'; messageId: string; toolCallId: string; toolName: string; args: Record<string, unknown>; sessionId?: string; parentToolCallId?: string }
-  | { type: 'tool_result'; messageId: string; toolCallId: string; toolName: string; result: string; resultImages?: import('../../shared/tools/types').ImageContent[]; failed?: boolean; artifactId?: string; truncationMeta?: ToolTruncationMeta; sessionId?: string; parentToolCallId?: string; processOutcome?: import('../../shared/tools/types').ToolProcessOutcome; processHandle?: ToolProcessHandle; subagentNotificationIds?: string[] }
+  | { type: 'tool_result'; messageId: string; toolCallId: string; toolName: string; result: string; resultImages?: import('../../shared/tools/types').ImageContent[]; evidence?: import('../../shared/evidence').EvidenceReference[]; failed?: boolean; artifactId?: string; truncationMeta?: ToolTruncationMeta; sessionId?: string; parentToolCallId?: string; processOutcome?: import('../../shared/tools/types').ToolProcessOutcome; processHandle?: ToolProcessHandle; subagentNotificationIds?: string[] }
   | { type: 'permission_request'; messageId: string; requestId: string; toolName: string; args: Record<string, unknown>; riskLevel: 'low' | 'high'; reason: string; commands?: string[]; toolCallIds?: string[]; sessionId?: string; parentSessionId?: string; externalPaths?: string[]; pathAccess?: 'read' | 'write' }
   | {
       type: 'diff_update'
@@ -100,26 +99,6 @@ export type AgentEvent =
       view: TodoViewInfo
     }
   | {
-      /**
-       * compose 阶段表更新事件（不参与 AgentLoop 主流程状态机，仅给渲染端订阅）。
-       * 由 stage_transition 工具在写入 store 后同步 emit。
-       */
-      type: 'compose_stages_updated'
-      sessionId: string
-      stages: ComposeStageEntry[]
-      /** 从「验」回退的循环计数随事件透出，renderer 据此预禁用已达上限的回退入口 */
-      reviewLoops: number
-    }
-  | {
-      /**
-       * 计划确认门批准状态更新事件（不参与 AgentLoop 主流程状态机，仅给渲染端订阅）。
-       * 由 stage_transition 工具在 auto 模式自动放行时同步 emit，留下批准来源的推送痕迹。
-       */
-      type: 'compose_plan_approval_updated'
-      sessionId: string
-      approval: ComposePlanApproval
-    }
-  | {
       /** askQuestion 工具请求事件，转发到 renderer 展示提问 UI */
       type: 'ask_question_request'
       requestId: string
@@ -154,6 +133,7 @@ export interface SystemPromptLayers {
   /** 任务策略约束（如 headless economy 硬约束）；空则跳过 */
   taskPolicy?: string
   toolSummary?: string
+  memorySnapshot?: string
 }
 
 /** AgentLoop 配置 */
@@ -163,6 +143,11 @@ export interface AgentLoopConfig {
   /** 6 层 system prompt（优先于 systemPrompt 字符串） */
   systemPromptLayers?: SystemPromptLayers
   toolSummaryRenderer?: (definitions: import('../model/types').ToolDefinition[]) => string
+  /**
+   * 同一 cache epoch 内复用的冻结 system prompt。
+   * 有值时构造期不再按当前工具面重算 messages[0]。
+   */
+  reuseFrozenSystemPrompt?: string
   /** 本轮捕获的会话权限模式；裸构造测试默认请求批准。 */
   permissionMode?: import('../../shared/session/types').PermissionMode
   /** 能力上限（如只读子代理）；缺省表示无上限。 */
@@ -180,8 +165,8 @@ export interface AgentLoopConfig {
    * 单独算一桶，而不是从 frozenSystemPrompt 字符串里反向正则切分（脆弱）。
    */
   skillsTokenEstimate?: number
-  /** 最大连续工具调用轮数，防止无限循环 */
-  maxToolRounds?: number
+  /** 最大连续工具调用轮数，防止无限循环；null 表示不限制，由循环检测兜底 */
+  maxToolRounds?: number | null
   /** 模型最大上下文窗口（tokens），用于计算动态压缩阈值（上限的 80%） */
   contextWindow?: number
   /** 当前模型是否支持图片输入（vision），用于 readTool 决定是否发送图片 */
@@ -202,6 +187,8 @@ export interface AgentLoopConfig {
     compactedContext: import('../model/types').ChatMessage[],
     meta: CompactionMeta
   ) => void
+  /** 空闲计时、摘要与重调度均结束；宿主可据此释放本轮实例。 */
+  onIdleSettled?: () => void
   onToolResultCommitted?: (
     content: import('../model/types').ChatMessage['content']
   ) => void
@@ -244,7 +231,7 @@ export interface CompactionMeta {
   /** 压缩层级，等于账本 entries.length */
   compactionLevel: number
   /** 触发来源，仅诊断用 */
-  trigger: 'threshold' | 'overflow' | 'idle' | 'mid-turn'
+  trigger: LedgerTrigger
   /** 提交后的账本，供持久化；不含消息正文 */
   ledger: CompactionLedger
 }

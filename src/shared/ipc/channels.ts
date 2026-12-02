@@ -9,14 +9,19 @@ export const PING = 'ping' as const
 /** 开发环境：主进程 event-loop lag 快照（仅 dev） */
 export const DEV_MAIN_LOOP_LAG_SNAPSHOT = 'dev:main-loop-lag-snapshot' as const
 export const DEV_MAIN_LOOP_LAG_RESET = 'dev:main-loop-lag-reset' as const
+export const RESUME_TURN = 'resume-turn' as const
+export const SUBAGENT_STOP_ALL = 'subagent:stop-all' as const
+export const SUBAGENT_INTERACT = 'subagent:interact' as const
 export const SEND_MESSAGE = 'send-message' as const
+export const INPUT_QUEUE_SUBMIT = 'input-queue:submit' as const
+export const INPUT_QUEUE_COMMAND = 'input-queue:command' as const
+export const INPUT_QUEUE_CHANGED = 'input-queue:changed' as const
 /** Skill 管理 IPC（renderer → main） */
 export const SKILL_LIST = 'skill:list' as const
 export const SKILL_GET = 'skill:get' as const
 export const SKILL_GET_BODY = 'skill:get-body' as const
 export const SKILL_CREATE = 'skill:create' as const
 export const SKILL_DELETE = 'skill:delete' as const
-export const SKILL_TOGGLE = 'skill:toggle' as const
 export const SKILL_IMPORT = 'skill:import' as const
 export const SKILL_EXPORT = 'skill:export' as const
 export const SKILL_RELOAD = 'skill:reload' as const
@@ -24,6 +29,8 @@ export const SKILL_PICK_IMPORT = 'skill:pick-import' as const
 /** 应用设置 */
 export const SETTINGS_GET = 'settings:get' as const
 export const SETTINGS_SET = 'settings:set' as const
+/** 目录选择对话框（纯取路径，无会话副作用；用于默认工作区设置） */
+export const SETTINGS_PICK_DIRECTORY = 'settings:pick-directory' as const
 /** 诊断包导出（保存对话框由主进程负责） */
 export const DIAGNOSTICS_EXPORT = 'diagnostics:export' as const
 /** 工作区文件搜索（@ 引用候选） */
@@ -34,6 +41,19 @@ export const SESSION_EXPORT_MARKDOWN = 'session:export-markdown' as const
 export const CODEINDEX_GET_STATUS = 'codeindex:get-status' as const
 export const CODEINDEX_REBUILD = 'codeindex:rebuild' as const
 export const CODEINDEX_OPEN_DIR = 'codeindex:open-dir' as const
+/** 学习表面：投影、节点材料与学习命令 */
+export const LEARNING_GET_SURFACE = 'learning:get-surface' as const
+export const LEARNING_LIST_CHANGES = 'learning:list-changes' as const
+export const LEARNING_USAGE_DIAGNOSTICS = 'learning:usage-diagnostics' as const
+export const LEARNING_GET_NODE_MATERIAL = 'learning:get-node-material' as const
+export const LEARNING_COMMAND = 'learning:command' as const
+export const LEARNING_BUILD = 'learning:build' as const
+export const LEARNING_CANCEL_BUILD = 'learning:cancel-build' as const
+export const LEARNING_GET_SOURCE = 'learning:get-source' as const
+export const LEARNING_UPDATE_PROFILE = 'learning:update-profile' as const
+export const LEARNING_CLEAR_PROFILE = 'learning:clear-profile' as const
+export const LEARNING_DISMISS_PROFILE_ONBOARDING = 'learning:dismiss-profile-onboarding' as const
+export const LEARNING_CLEAR_PROJECT = 'learning:clear-project-progress' as const
 /** Rules 管理 */
 export const RULES_LIST = 'rules:list' as const
 export const RULES_READ = 'rules:read' as const
@@ -76,10 +96,18 @@ export const SUBAGENT_GET_PROJECTION = 'subagent:get-projection' as const
 export const GET_MESSAGE_DIFFS = 'get-message-diffs' as const
 /** 会话级 diff 聚合：跨消息合并净变化 + messageIdByFile 路由表 */
 export const GET_SESSION_DIFFS = 'get-session-diffs' as const
+/** 会话总览：后台任务列表（含已退出未清理记录） */
+export const PROCESS_LIST = 'process:list' as const
+/** 会话总览：后台任务日志只读快照（不推进读取游标） */
+export const PROCESS_PEEK = 'process:peek' as const
+/** 会话总览：终止后台任务（保留记录与输出） */
+export const PROCESS_STOP = 'process:stop' as const
 export const WINDOW_MINIMIZE = 'window-minimize' as const
 export const WINDOW_MAXIMIZE = 'window-maximize' as const
 export const WINDOW_CLOSE = 'window-close' as const
 export const WINDOW_IS_MAXIMIZED = 'window-is-maximized' as const
+export const WINDOW_RENDERER_READY = 'window:renderer-ready' as const
+export const WINDOW_BRAND_FRAME_READY = 'window:brand-frame-ready' as const
 // ── Workspace 单一事实源（PRD §5.1） ──────────────────────
 /** 读取当前工作区状态 */
 export const WORKSPACE_GET = 'workspace:get' as const
@@ -109,16 +137,23 @@ export const WORKSPACE_READ_ACTIVE_PLAN = 'workspace:read-active-plan' as const
 export const WORKSPACE_OPEN_ACTIVE_PLAN = 'workspace:open-active-plan' as const
 /** 在系统文件管理器中打开指定目录（项目根目录） */
 export const WORKSPACE_OPEN_DIRECTORY = 'workspace:open-directory' as const
-/** compose 胶囊手动回退到方案（与 stage_transition 工具同一套校验） */
-export const COMPOSE_APPLY_STAGE_TRANSITION = 'compose:apply-stage-transition' as const
 /** 重新生成助手消息（分叉准备：undo 文件 + 倒回 currentLeafId 到父 user） */
-export const WORKSPACE_REGENERATE = 'workspace:regenerate' as const
 /** 切换兄弟分支（LCA 文件 undo + setCurrentLeaf） */
 export const WORKSPACE_SWITCH_BRANCH = 'workspace:switch-branch' as const
 /** 递增 messagesRevision，触发 renderer 同会话重拉（分叉完成补 branch 元信息 / desync 纠正） */
 export const WORKSPACE_BUMP_MESSAGES_REVISION = 'workspace:bump-messages-revision' as const
 /** 编辑用户消息并重发（分叉准备：undo 文件 + 倒回 currentLeafId 到分叉点） */
-export const WORKSPACE_EDIT_RESEND = 'workspace:edit-resend' as const
+/** 使用 Nova 默认工作区（未选项目时的固定目录），自动创建会话 */
+export const WORKSPACE_SELECT_DEFAULT = 'workspace:select-default' as const
+// ── Git 上下文（Composer 分支 chip） ──────────────────────
+/** 当前工作区 Git 摘要（分支 / 未提交数） */
+export const GIT_GET_STATUS = 'git:get-status' as const
+/** 本地分支列表（含同一快照的 Git 摘要） */
+export const GIT_LIST_BRANCHES = 'git:list-branches' as const
+/** 切换分支（结构化 issue 返回） */
+export const GIT_SWITCH_BRANCH = 'git:switch-branch' as const
+/** 创建并检出新分支 */
+export const GIT_CREATE_BRANCH = 'git:create-branch' as const
 // ── 存储治理（WS3 后端） ──────────────────────
 export const STORAGE_USAGE = 'storage:usage' as const
 export const STORAGE_PRUNE_SESSION_CHECKPOINTS = 'storage:prune-session-checkpoints' as const
@@ -141,8 +176,16 @@ export const MEMORY_WRITE_FILE = 'memory:write-file' as const
 export const MEMORY_RECONCILE = 'memory:reconcile' as const
 export const MEMORY_STATS = 'memory:stats' as const
 /** 结构化长期记忆：按 scope 列举记录 / 忘记单条记录 */
-export const MEMORY_LIST_RECORDS = 'memory:list-records' as const
-export const MEMORY_RETRACT_RECORD = 'memory:retract-record' as const
+export const MEMORY_LIST_ENTRIES = 'memory:list-entries' as const
+export const MEMORY_FORGET_ENTRY = 'memory:forget-entry' as const
+export const MEMORY_SET_ENTRY_PINNED = 'memory:set-entry-pinned' as const
+export const MEMORY_DECIDE_INBOX = 'memory:decide-inbox' as const
+export const MEMORY_SNAPSHOT_PREVIEW = 'memory:snapshot-preview' as const
+export const MEMORY_CONSOLIDATE = 'memory:consolidate' as const
+export const MEMORY_CLEAR_EPISODIC = 'memory:clear-episodic' as const
+export const MEMORY_LIST_LEGACY = 'memory:list-legacy' as const
+export const MEMORY_DELETE_LEGACY = 'memory:delete-legacy' as const
+export const SESSION_SET_MEMORY_OPT_OUT = 'session:set-memory-opt-out' as const
 /** 在系统文件管理器中打开当前 scope 记忆目录 */
 export const MEMORY_OPEN_DIR = 'memory:open-dir' as const
 /** 当前项目：单层目录列举（只读） */
@@ -156,6 +199,8 @@ export const DOWNLOAD_APP_UPDATE = 'app:update:download' as const
 export const INSTALL_APP_UPDATE = 'app:update:install' as const
 /** 图片落盘：用户上传的 base64 data URL → 主进程写盘 → 返回 nova-image:// URL */
 export const IMAGE_SAVE = 'image:save' as const
+export const EVIDENCE_READ_ARTIFACT = 'evidence:read-artifact' as const
+export const EVIDENCE_OPEN_BROWSER = 'evidence:open-browser' as const
 /** 内置浏览器：人工浏览命令（AI 工具不走这些通道） */
 export const BROWSER_OPEN = 'browser:open' as const
 export const BROWSER_NAVIGATE = 'browser:navigate' as const
@@ -163,7 +208,7 @@ export const BROWSER_CLOSE = 'browser:close' as const
 export const BROWSER_GET_SNAPSHOT = 'browser:get-snapshot' as const
 export const BROWSER_CLAIM = 'browser:claim' as const
 export const BROWSER_RELEASE = 'browser:release' as const
-/** renderer 在 webview did-attach 后上报 guest webContentsId，供宿主 fail-closed 校验 */
+/** 用户页 guest 配对上报（多个用户页共享同一 partition，需要界面指认归属） */
 export const BROWSER_ATTACH = 'browser:attach' as const
 /** 页面观察、操作与截图。脚本只在主进程的隔离世界执行。 */
 export const BROWSER_OBSERVE = 'browser:observe' as const
@@ -183,15 +228,12 @@ export const AGENT_ASK_QUESTION_REQUEST = 'agent:ask-question-request' as const
 export const AGENT_ASK_QUESTION_RESOLVED = 'agent:ask-question-resolved' as const
 export const AGENT_DIFF_UPDATE = 'agent:diff-update' as const
 export const AGENT_TODOS_UPDATED = 'agent:todos-updated' as const
-export const AGENT_COMPOSE_STAGES_UPDATED = 'agent:compose-stages-updated' as const
-export const AGENT_COMPOSE_PLAN_APPROVAL_UPDATED = 'agent:compose-plan-approval-updated' as const
 export const AGENT_ERROR = 'agent:error' as const
 export const AGENT_MESSAGE_END = 'agent:message-end' as const
 export const AGENT_THINKING_DELTA = 'agent:thinking-delta' as const
 export const AGENT_USAGE = 'agent:usage' as const
 export const AGENT_CONTEXT_BREAKDOWN = 'agent:context-breakdown' as const
 export const AGENT_HOOK_ERROR = 'agent:hook-error' as const
-export const AGENT_RECOVERY_HINT = 'agent:recovery-hint' as const
 export const AGENT_RECOVERY_STATE = 'agent:recovery-state' as const
 export const AGENT_MODEL_SWITCHED = 'agent:model-switched' as const
 /** 某次模型 attempt 失败（将重试/切 fallback）；renderer 应丢弃该 attempt 临时流式块 */
@@ -202,6 +244,10 @@ export const RUN_SNAPSHOT = 'run:snapshot' as const
 export const CODEINDEX_STATUS = 'codeindex:status' as const
 /** Child relation 已持久化；renderer 收到后重拉权威投影。 */
 export const SUBAGENT_LINKED = 'subagent:linked' as const
+/** 后台任务状态变更（登记/退出/移除，100ms 合并）；renderer 收到后重拉 process:list。 */
+export const PROCESS_CHANGED = 'process:changed' as const
+/** 学习投影失效通知；Renderer 收到后按 sessionId 重拉权威投影。 */
+export const LEARNING_SURFACE_CHANGED = 'learning:surface-changed' as const
 export const WINDOW_MAXIMIZE_CHANGE = 'window:maximize-change' as const
 export const SKILL_CHANGED = 'skill:changed' as const
 /** 工作区状态变更广播（PRD §5.1） */

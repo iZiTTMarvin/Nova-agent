@@ -8,6 +8,8 @@ import {
   type SubagentRunDispatch
 } from '../../../shared/run/types'
 import type { ToolInvocationRef } from '../../tools/types'
+import { RunSnapshotWriteError } from '../../run/RunStore'
+import { encodeLocalPersistenceError } from '../../../shared/session/terminalErrorBlocks'
 import type { RunCoordinator } from '../../run/RunCoordinator'
 import type { RunExecutionRegistry } from '../../run/RunExecutionRegistry'
 import type { AgentTurnRoute } from './resolveAgentTurnRoute'
@@ -95,11 +97,20 @@ export interface AgentTurnExecutorInput {
   readonly profile?: SubagentProfileSnapshot
   readonly runId?: string
   readonly resourceOwnerRunId?: string
+  readonly treeRootRunId?: string
+  readonly writeScope?: readonly string[]
   readonly resourceOwnerGeneration?: number
   readonly runRefs?: AgentTurnRunRefs
-  readonly userMessageId: string
+  readonly userMessageId?: string
+  readonly continueFromHistory?: true
+  /** 任务文本不同于落盘用户原文时为 true，由 AgentLoop 记入投递事实。 */
+  readonly recordDeliveredInput?: boolean
   readonly dispatch?: SubagentRunDispatch
   readonly onStarted?: (context: AgentTurnExecutionContext) => void
+  readonly resolveOutcome?: (
+    outcome: AgentTurnOutcome,
+    context: AgentTurnExecutionContext
+  ) => AgentTurnOutcome | Promise<AgentTurnOutcome>
   readonly afterOutcome?: (
     outcome: AgentTurnOutcome,
     context: AgentTurnExecutionContext
@@ -167,7 +178,9 @@ export class AgentTurnExecutor {
 
       input.agentLoop.setExecutionIdentity({
         runId: context.runId,
-        resourceOwnerRunId: context.resourceOwnerRunId
+        resourceOwnerRunId: context.resourceOwnerRunId,
+        ...(input.treeRootRunId ? { treeRootRunId: input.treeRootRunId } : {}),
+        ...(input.writeScope ? { writeScope: input.writeScope } : {})
       })
       input.agentLoop.setExecutionFence(() => {
         if (
@@ -208,9 +221,14 @@ export class AgentTurnExecutor {
         this.runCoordinator.markRunning(context.runId)
       }
 
-      const outcome = await input.agentLoop.sendMessage(input.task, input.route, {
-        userMessageId: input.userMessageId
+      const rawOutcome = await input.agentLoop.sendMessage(input.task, input.route, {
+        userMessageId: input.userMessageId,
+        ...(input.continueFromHistory ? { continueFromHistory: true } : {}),
+        ...(input.recordDeliveredInput ? { recordDeliveredInput: true } : {})
       })
+      const outcome = input.resolveOutcome
+        ? await input.resolveOutcome(rawOutcome, context)
+        : rawOutcome
       await input.afterOutcome?.(outcome, context)
 
       try {
@@ -220,12 +238,16 @@ export class AgentTurnExecutor {
       }
       return { ...context, outcome }
     } catch (error) {
+      const normalizedError =
+        error instanceof RunSnapshotWriteError
+          ? new Error(encodeLocalPersistenceError(error))
+          : error
       try {
-        interruptAgentTurnAfterFailure(this.runCoordinator, startedRunId, error)
+        interruptAgentTurnAfterFailure(this.runCoordinator, startedRunId, normalizedError)
       } catch (terminalError) {
         console.error('[AgentTurnExecutor] 异常收敛提交失败:', terminalError)
       }
-      throw error
+      throw normalizedError
     } finally {
       // 收尾完成前不得 settled/注销：Registry 以句柄存在表达「尚未完整收尾」，
       // live drain 见到空 Registry 即代表终态已提交、资源已释放、结果可安全读取；

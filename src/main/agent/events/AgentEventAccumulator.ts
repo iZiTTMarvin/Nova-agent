@@ -1,21 +1,49 @@
 import type { AgentEvent } from '../../../runtime/agent'
+import { RunSnapshotWriteError } from '../../../runtime/run'
 import { readManifest } from '../../../runtime/checkpoints/manifest'
 import type { SessionMessageAppend, AppendMessageResult } from '../../../runtime/sessions/types'
 import { projectAssistantFieldsFromBlocks, MESSAGE_SCHEMA_VERSION_BLOCKS_SOURCE } from '../../../runtime/sessions/messageProjection'
-import { decodeRuntimeInputBlock, type MessageBlock, type RuntimeInputBlock, type UserDeliveryFacts } from '../../../shared/session/types'
+import { decodeRuntimeInputBlock, runtimeInputId, type MessageBlock, type RuntimeInputBlock, type UserDeliveryFacts } from '../../../shared/session/types'
 import { appendTerminalErrorToBlocks, formatTerminalErrorMessage } from '../../../shared/session/terminalErrorBlocks'
 import { retainCommittedBlocksForRetry } from '../../../shared/session/retainCommittedBlocksForRetry'
 import { getSessionStore } from '../../services/SessionStoreHost'
 import { getRunCoordinator } from '../../services/RunCoordinatorHost'
 import { settleSubagentToolCall } from '../../../runtime/subagents/toolSettlement'
+import { hasSubstantiveContinuationOutput } from '../../../runtime/sessions/turnDraftRecovery'
+import { applyToolDeliveryToBlocks, type ActiveTurnIdentity } from '../../../runtime/sessions'
+import type { ToolDeliveryTarget } from '../../../shared/session/types'
+import { redactSecrets } from '../../../shared/diagnostics/redact'
 import type { MessageContext, StreamAccumulator } from './types'
+import { sanitizeToolInput } from '../../../shared/tool-input-sanitizer'
 
 /** 当前正在累积的流式消息映射：messageId → 累积器（按 turn identity fencing） */
 export const activeStreams = new Map<string, StreamAccumulator>()
 
+export function persistToolDeliveryFact(sessionId: string, turn: ActiveTurnIdentity, target: ToolDeliveryTarget): boolean {
+  const coordinator = getRunCoordinator()
+  const snapshot = coordinator.getSnapshot(turn.runId)
+  if (snapshot?.sessionId !== sessionId || !coordinator.isExecutionCurrent(turn.runId, turn.executionGeneration)) return false
+  const stream = activeStreams.get(target.messageId)
+  if (!stream) return getSessionStore().appendToolDelivery(sessionId, target)
+  const draft = snapshot.turnDraft
+  if (stream.sessionId !== sessionId || stream.runId !== turn.runId || stream.executionGeneration !== turn.executionGeneration ||
+      !draft || draft.messageId !== target.messageId) return false
+
+  const blocks = applyToolDeliveryToBlocks(stream.blocks, target)
+  const durable = applyToolDeliveryToBlocks(draft.blocks, target)
+  if (!blocks || !durable) return false
+  try {
+    if (durable !== draft.blocks && !persistTurnDraft(turn.runId, target.messageId, blocks, false, turn.executionGeneration, stream.userDelivery)) return false
+    stream.blocks = blocks
+    return true
+  } catch {
+    return false
+  }
+}
+
 export interface RuntimeInputCommitReceipt {
   status: 'committed' | 'already_committed'
-  notificationId: string
+  inputId: string
   runId: string
   messageId: string
 }
@@ -30,6 +58,8 @@ function bindRuntimeInputSource(
   runId: string,
   sessionId: string
 ): void {
+  // 用户直连补充通知不占用子 run 的终态投递绑定，避免阻塞子代理后续完成通知
+  if (input.inputKind !== 'subagent_notification' || input.subject === 'user_steer') return
   const coordinator = getRunCoordinator()
   const source = coordinator.getSnapshot(input.sourceRunId)
   if (!source) throw new Error(`runtime_input source run not found: ${input.sourceRunId}`)
@@ -57,37 +87,38 @@ export function persistRuntimeInputFact(
   const stream = resolveStreamForEvent(command.messageId, ctx)
   if (!stream) throw new Error('runtime_input has no matching active stream')
   const input = decodeRuntimeInputBlock(command.input)
+  const inputId = runtimeInputId(input)
   const durableDraft = getRunCoordinator().getSnapshot(ctx.runId)?.turnDraft
   const durableInputs = durableDraft?.messageId === command.messageId
     ? durableDraft.blocks.filter((block): block is RuntimeInputBlock => block.type === 'runtime_input')
     : []
-  const durableExisting = durableInputs.find(block => block.notificationId === input.notificationId)
+  const durableExisting = durableInputs.find(block => runtimeInputId(block) === inputId)
   if (durableExisting) {
     if (JSON.stringify(durableExisting) !== JSON.stringify(input)) {
-      throw new Error('runtime_input conflicts with committed notification')
+      throw new Error('runtime_input conflicts with committed input')
     }
     bindRuntimeInputSource(input, ctx.runId, stream.sessionId)
-    if (!stream.blocks.some(block => block.type === 'runtime_input' && block.notificationId === input.notificationId)) {
+    if (!stream.blocks.some(block => block.type === 'runtime_input' && runtimeInputId(block) === inputId)) {
       stream.blocks = [...stream.blocks, structuredClone(durableExisting)]
     }
     return {
       status: 'already_committed',
-      notificationId: input.notificationId,
+      inputId,
       runId: ctx.runId,
       messageId: command.messageId
     }
   }
   if (durableInputs.some(durable =>
-    !stream.blocks.some(block => block.type === 'runtime_input' && block.notificationId === durable.notificationId))) {
+    !stream.blocks.some(block => block.type === 'runtime_input' && runtimeInputId(block) === runtimeInputId(durable)))) {
     throw new Error('active stream is missing committed runtime input')
   }
   const existing = stream.blocks.find(
     (block): block is RuntimeInputBlock =>
-      block.type === 'runtime_input' && block.notificationId === input.notificationId
+      block.type === 'runtime_input' && runtimeInputId(block) === inputId
   )
   if (existing) {
     if (JSON.stringify(existing) !== JSON.stringify(input)) {
-      throw new Error('runtime_input conflicts with committed notification')
+      throw new Error('runtime_input conflicts with committed input')
     }
   }
 
@@ -118,14 +149,14 @@ export function persistRuntimeInputFact(
     stream.userDelivery
   )
   const persisted = committed?.turnDraft?.blocks.some(
-    block => block.type === 'runtime_input' && block.notificationId === input.notificationId
+    block => block.type === 'runtime_input' && runtimeInputId(block) === inputId
   )
   if (!persisted) throw new Error('runtime_input persistence was not confirmed')
   bindRuntimeInputSource(input, ctx.runId, stream.sessionId)
   stream.blocks = nextBlocks
   return {
     status: 'committed',
-    notificationId: input.notificationId,
+    inputId,
     runId: ctx.runId,
     messageId: command.messageId
   }
@@ -197,15 +228,6 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
       persistTurnDraft(ctx.runId, event.messageId, stream.blocks, false, ctx.executionGeneration, stream.userDelivery)
       break
     }
-    case 'tool_delivery': {
-      const stream = resolveStreamForEvent(event.messageId, ctx)
-      if (!stream) break
-      const block = stream.blocks.find(b => b.type === 'tool' && b.toolCallId === event.toolCallId)
-      if (block?.type !== 'tool' || block.delivery) break
-      block.delivery = { ...event.delivery }
-      persistTurnDraft(ctx.runId, event.messageId, stream.blocks, false, ctx.executionGeneration, stream.userDelivery)
-      break
-    }
     case 'user_delivery': {
       const stream = resolveStreamForEvent(event.messageId, ctx)
       if (!stream) break
@@ -227,7 +249,17 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
       stream.blocks.push({ type: 'text', content: event.content, responseStep: event.step })
       for (const call of event.toolCalls) stream.blocks.push({ type: 'tool', toolCallId: call.id,
         toolName: call.name, arguments: call.arguments, status: 'running', responseStep: event.step })
-      persistTurnDraft(ctx.runId, event.messageId, stream.blocks, false, ctx.executionGeneration, stream.userDelivery)
+      if (event.toolCalls.length === 0) {
+        // 纯文本步紧接着进入 message_end 写入 SessionStore；仅 snapshot.json 被占用时不中止正常回复
+        try {
+          persistTurnDraft(ctx.runId, event.messageId, stream.blocks, false, ctx.executionGeneration, stream.userDelivery)
+        } catch (err) {
+          if (!(err instanceof RunSnapshotWriteError)) throw err
+          console.warn(`[assistant_step] snapshot.json 被占用，暂缓纯文本草稿写回 runId=${ctx.runId}:`, err)
+        }
+      } else {
+        persistTurnDraft(ctx.runId, event.messageId, stream.blocks, false, ctx.executionGeneration, stream.userDelivery)
+      }
       break
     }
     case 'message_start': {
@@ -241,8 +273,12 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
         executionGeneration: ctx.executionGeneration ?? 0,
         sessionId,
         messageId: event.messageId,
-        turnStartedAt: snapStarted ?? Date.now()
+        turnStartedAt: snapStarted ?? Date.now(),
+        ...(ctx.continuationParentId ? { continuationParentId: ctx.continuationParentId } : {})
       })
+      if (ctx.continuationParentId) {
+        persistTurnDraft(ctx.runId, event.messageId, [], false, ctx.executionGeneration, undefined, ctx.continuationParentId)
+      }
       break
     }
     case 'thinking_delta': {
@@ -299,7 +335,8 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
       const stream = resolveStreamForEvent(event.messageId, ctx)
       if (stream) {
         const isError = event.failed ?? (event.result.startsWith('工具执行失败') || event.result.startsWith('权限拒绝:'))
-        const blockIdx = stream.blocks.findIndex(b => b.type === 'tool' && b.toolCallId === event.toolCallId)
+        const blockIdx = stream.blocks.reduce((found, block, index) =>
+          block.type === 'tool' && block.toolCallId === event.toolCallId ? index : found, -1)
         if (blockIdx !== -1 && stream.blocks[blockIdx].type === 'tool') {
           const block = stream.blocks[blockIdx]
           // 重建前明确丢弃旧消费事实，避免 error/无字段时残留。
@@ -312,9 +349,11 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
           stream.blocks[blockIdx] = {
             ...baseBlock,
             status: isError ? 'error' : 'success',
+            ...(!isError ? { arguments: sanitizeToolInput(block.toolName, block.arguments, 'success') } : {}),
             result: event.result,
             ...(event.processOutcome ? { processOutcome: { ...event.processOutcome } } : {}),
             ...(event.resultImages?.length ? { resultImages: event.resultImages.map(image => ({ ...image })) } : {}),
+            ...(event.evidence?.length ? { evidence: structuredClone(event.evidence) } : {}),
             ...(event.artifactId ? { artifactId: event.artifactId } : {}),
             ...(event.truncationMeta ? { truncationMeta: event.truncationMeta } : {}),
             ...(subagentNotificationIds ? { subagentNotificationIds } : {})
@@ -338,6 +377,13 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
         const blocks = stream.cancelled
           ? dropPermissionDeniedResidualBlocks(stream.blocks)
           : stream.blocks
+
+        // 原地续跑在产生任何实质内容前即被中断：不追加新的空壳助手消息，保留原中断锚点。
+        const continuationParentId = stream.continuationParentId ?? ctx.continuationParentId
+        if (event.interrupted && continuationParentId && !hasSubstantiveContinuationOutput(blocks)) {
+          clearTurnDraftAfterFinalize(ctx.runId)
+          break
+        }
 
         // 所有权转移协议：
         // turnDraft(active) → SessionStore 幂等追加成功 → message_finalized → clear turnDraft
@@ -369,6 +415,9 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
       break
     }
     case 'error': {
+      console.error(
+        `[agent:error] session=${sessionId} message=${event.messageId} error=${redactSecrets(event.error).slice(0, 400)}`
+      )
       // 终态错误：必须保留本轮已成功产出（正文/工具），再附加错误说明后落盘。
       // 禁止只存 error 字符串并丢掉 blocks（用户会感觉「保护把回复弄没了」）。
       const stream = resolveStreamForEvent(event.messageId, ctx)
@@ -413,6 +462,10 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
       break
     }
     case 'attempt_failed': {
+      console.warn(
+        `[agent:retry] session=${sessionId} message=${event.messageId} attempt=${event.attemptId} ` +
+          `error=${redactSecrets(event.error).slice(0, 300)}`
+      )
       // 失败 attempt：只丢掉本 attempt 末尾未完成输出，保留已完成的 tool 轮次
       const stream = resolveStreamForEvent(event.messageId, ctx)
       if (stream) {
@@ -586,9 +639,16 @@ function finalizeAssistantTurn(
     turnStartedAt ??
     (runId ? getRunCoordinator().getSnapshot(runId)?.turnStartedAt : undefined)
 
-  // 1) 确保草稿仍为 active（未 finalized）
+  // 1) 确保草稿仍为 active（未 finalized）；若仅 snapshot.json 短暂被占用，继续向 SessionStore 持久化正式回复
+  let draftSnapshotLocked = false
   if (runId) {
-    persistTurnDraft(runId, messageId, settledBlocks, false, executionGeneration, userDelivery)
+    try {
+      persistTurnDraft(runId, messageId, settledBlocks, false, executionGeneration, userDelivery)
+    } catch (err) {
+      if (!(err instanceof RunSnapshotWriteError)) throw err
+      draftSnapshotLocked = true
+      console.warn(`[finalizeAssistantTurn] snapshot.json 被占用，跳过前置草稿替换并继续落盘正式消息 runId=${runId}:`, err)
+    }
   }
   // 草稿提交会同步通知订阅者；重入失效后不得转交正式消息。
   if (runId && executionGeneration != null &&
@@ -608,12 +668,19 @@ function finalizeAssistantTurn(
     throw new Error(`SessionStore 追加失败: ${appendResult.error}`)
   }
 
-  // 3) 写 message_finalized receipt（turnDraft.finalized=true）
+  // 3) 写 message_finalized receipt（turnDraft.finalized=true）并清草稿；正式消息已落盘，不再因 snapshot 占用转成中断
   if (runId) {
-    persistTurnDraft(runId, messageId, settledBlocks, true, executionGeneration, userDelivery)
+    if (!draftSnapshotLocked) {
+      try {
+        persistTurnDraft(runId, messageId, settledBlocks, true, executionGeneration, userDelivery)
+      } catch (err) {
+        if (!(err instanceof RunSnapshotWriteError)) throw err
+        console.warn(`[finalizeAssistantTurn] 正式消息已写入，暂缓 finalized 草稿替换 runId=${runId}:`, err)
+      }
+    }
     // 4) 清除草稿
     if (executionGeneration == null || getRunCoordinator().isExecutionCurrent(runId, executionGeneration)) {
-      getRunCoordinator().clearTurnDraft(runId)
+      clearTurnDraftAfterFinalize(runId)
     }
   }
 }
@@ -629,7 +696,8 @@ function persistTurnDraft(
   blocks: MessageBlock[],
   finalized = false,
   executionGeneration?: number,
-  userDelivery?: UserDeliveryFacts
+  userDelivery?: UserDeliveryFacts,
+  continuationParentId?: string
 ): import('../../../shared/run/types').RunSnapshot | null {
   if (!runId) return null
   const coord = getRunCoordinator()
@@ -646,6 +714,7 @@ function persistTurnDraft(
   return coord.upsertTurnDraft(runId, {
     messageId,
     blocks,
+    continuationParentId: continuationParentId ?? activeStreams.get(messageId)?.continuationParentId,
     userDelivery: userDelivery ?? activeStreams.get(messageId)?.userDelivery,
     finalized
   })
@@ -671,6 +740,51 @@ function dropPermissionDeniedResidualBlocks(blocks: MessageBlock[]): MessageBloc
     const result = b.result ?? ''
     return !(result.startsWith('权限拒绝:') && result.includes('用户拒绝'))
   })
+}
+
+/**
+ * 运行状态落盘失败时直接向 SessionStore 写入中止提示，避免依赖已被锁定的 RunStore。
+ * 保留流中已有内容，并把未完成的 running 工具块收敛为 error。
+ */
+export function persistLocalFailureNotice(
+  sessionId: string,
+  messageId: string,
+  error: string,
+  ctx: Pick<MessageContext, 'runId' | 'executionGeneration'>
+): void {
+  const stream = activeStreams.get(messageId)
+  if (stream) {
+    stampThinkingDuration(stream)
+    activeStreams.delete(messageId)
+    const blocks = stream.cancelled
+      ? dropPermissionDeniedResidualBlocks(stream.blocks)
+      : [...stream.blocks]
+    const finalBlocks = appendTerminalErrorToBlocks(blocks, error)
+    const result = saveAssistantMessage(
+      sessionId,
+      messageId,
+      finalBlocks,
+      true,
+      stream.turnStartedAt,
+      Date.now(),
+      stream.userDelivery
+    )
+    if (!result.ok) {
+      throw new Error(`本地失败提示落盘失败: ${result.error}`)
+    }
+    clearTurnDraftAfterFinalize(ctx.runId)
+    return
+  }
+  const turnStartedAt = ctx.runId
+    ? (() => {
+        try {
+          return getRunCoordinator().getSnapshot(ctx.runId)?.turnStartedAt ?? Date.now()
+        } catch {
+          return Date.now()
+        }
+      })()
+    : Date.now()
+  saveErrorMessage(sessionId, messageId, error, turnStartedAt)
 }
 
 /** 保存错误消息到会话存储 */

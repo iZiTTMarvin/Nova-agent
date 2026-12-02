@@ -26,7 +26,7 @@ const mockOn = vi.fn((channel: string, handler: (snapshot: AppUpdateSnapshot) =>
 })
 
 const settingsDto = {
-  loadThirdPartySkills: true,
+  thirdPartySkillSources: { agents: false, claude: false },
   defaultMode: 'default',
   defaultPermissionMode: 'request_approval',
   defaultShell: '',
@@ -44,7 +44,7 @@ const settingsDto = {
   memoryReconcileOnSearch: false,
   memoryCaptureEnabled: true,
   memoryEpisodicSummaryEnabled: true,
-  memoryExtractEnabled: true
+  memoryAutoExtractEnabled: false
 }
 
 function idleSnapshot(): AppUpdateSnapshot {
@@ -147,6 +147,8 @@ describe('GeneralSettingsPanel 应用更新区块', () => {
     pushSnapshot(availableSnapshot())
 
     expect(renderer.container.textContent).toContain('发现新版本 v0.1.4')
+    expect(renderer.container.textContent).toContain('查看 v0.1.4 更新内容')
+    expect(renderer.container.textContent).toContain('更新内容')
     await click(renderer.container, '下载更新')
     expect(mockInvoke).toHaveBeenCalledWith(DOWNLOAD_APP_UPDATE)
     renderer.unmount()
@@ -175,6 +177,21 @@ describe('GeneralSettingsPanel 应用更新区块', () => {
     })
     expect(renderer.container.textContent).toContain('正在下载 v0.1.4（42%）')
     expect(findButton(renderer.container, '检查更新').disabled).toBe(true)
+    renderer.unmount()
+  })
+
+  it('默认运行模式包含领航模式选项', async () => {
+    const renderer = await renderPanel()
+    expect(renderer.container.textContent).toContain('默认运行模式')
+    const trigger = renderer.container.querySelector('button[role="combobox"]')
+    expect(trigger).not.toBeNull()
+    expect(trigger?.textContent).toContain('默认模式')
+    expect(renderer.container.textContent).toContain('模型自主循环执行')
+
+    const options = Array.from(renderer.container.querySelectorAll('[role="option"]')).map(el => el.textContent?.trim())
+    expect(options).toContain('领航模式')
+    expect(options).toContain('默认模式')
+    expect(options).toContain('计划模式')
     renderer.unmount()
   })
 })

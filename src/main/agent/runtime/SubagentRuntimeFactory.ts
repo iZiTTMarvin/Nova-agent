@@ -23,7 +23,7 @@ import {
   collectTouchedFilesForSession
 } from '../../../runtime/checkpoints'
 import { ArtifactStore } from '../../../runtime/artifacts/ArtifactStore'
-import type { SessionStore } from '../../../runtime/sessions'
+import type { ReadActiveTurnDraft, SessionStore } from '../../../runtime/sessions'
 import {
   restoreOrInjectHistory
 } from '../../../runtime/sessions/contextSnapshot'
@@ -34,10 +34,11 @@ import type {
 import type { ToolAuthorizationPolicy } from '../../../runtime/permissions/PermissionCoordinator'
 import type { LlmRegistry } from '../../../shared/config'
 import { resolveChildModelFromHeader } from '../subagents/childModelRouting'
-import { inspectionReportTool } from '../../../runtime/tools/inspection_report'
 import { isBrowserToolName } from '../../../shared/browser'
-import { INSPECTION_REPORT_INSTRUCTION } from '../../../shared/composeLifecycle'
-import { BUILTIN_SUBAGENT_IDS } from '../../../shared/subagents/presetIdentity'
+import { attachTurnInputReceiver } from '../turn/turnRecoveryInputs'
+import { getSubagentDeliveryCoordinator } from '../../services/SubagentDeliveryCoordinatorHost'
+import { resolveHistoryProjection } from './historyProjection'
+import { persistToolDeliveryFact } from '../events'
 
 const BASE_RULES_MINIMAL = 'Follow tool results and report concisely. You are a subagent; do not ask the parent agent questions.'
 
@@ -49,7 +50,11 @@ export interface PrepareSubagentRuntimeInput extends PrepareSubagentTurnInput {
   readonly readState: ReadState
   readonly promptCacheKey?: string
   readonly resolveImageUrl?: (url: string) => string
-  /** 父会话的阶段工具门禁（compose）；子代理继承，只能收窄。 */
+  readonly readActiveTurnDraft?: ReadActiveTurnDraft
+  readonly runtimeInputs?: Pick<Parameters<typeof attachTurnInputReceiver>[3], 'getMainWindow' | 'getRunRefs'> & {
+    readonly inputs: Parameters<typeof attachTurnInputReceiver>[1]
+  }
+  /** 父会话的工具授权 overlay；子代理继承，只能收窄。 */
   readonly toolAuthorizationPolicy?: ToolAuthorizationPolicy | null
 }
 
@@ -70,12 +75,6 @@ export function prepareSubagentRuntime(
     const tool = input.resolveTool(toolName)
     if (tool) toolRegistry.register(tool)
   }
-  // 宿主协议随运行时提供，冻结的旧 inspector profile 也能补交正式结果。
-  const parent = input.sessionStore.load(input.childSession.subagent.lineage.parentSessionId)
-  const submitsInspection = input.profile.profileId === BUILTIN_SUBAGENT_IDS.inspector &&
-    parent?.mode === 'compose' &&
-    input.sessionStore.getComposeStages(parent.id)?.some(stage => stage.id === 'inspect' && stage.status === 'in_progress')
-  if (submitsInspection) toolRegistry.register(inspectionReportTool)
   const capabilityCeiling = isReadonly ? 'read_only' as const : null
   const visibleToolDefinitions = applyLedgerToolVisibility(
     projectEffectiveToolDefinitions(
@@ -95,9 +94,7 @@ export function prepareSubagentRuntime(
     baseRules: BASE_RULES_MINIMAL,
     projectRules: null,
     skillContext: '',
-    modeInstruction: submitsInspection
-      ? INSPECTION_REPORT_INSTRUCTION
-      : 'You are a sub-agent. Be concise. Return a structured summary.',
+    modeInstruction: 'You are a sub-agent. Be concise. Return a structured summary.',
     taskPolicy: renderMinimalEngineeringPolicy(),
     toolSummary: toolSummaryRenderer(visibleToolDefinitions)
   }
@@ -146,15 +143,29 @@ export function prepareSubagentRuntime(
   agentLoop.setAssistantCompletionPolicy(createAssistantCompletionPolicy())
   agentLoop.setToolRegistry(toolRegistry)
   agentLoop.setMode(input.childSession.mode)
-  // compose 阶段门禁 overlay 随父会话继承：子代理能力只能比父会话更窄。
+  // 工具授权 overlay 随父会话继承：子代理能力只能比父会话更窄。
   if (input.toolAuthorizationPolicy) {
     agentLoop.setToolAuthorizationPolicy(input.toolAuthorizationPolicy)
   }
-  // 子代理不执行主会话的 Plan / Compose 产品流程，避免注入不适用的模式指令。
+  // 子代理不执行主会话的开发模式流程，避免注入不适用的模式指令。
   agentLoop.setModeInstructionProvider(() => '')
-  agentLoop.setSessionContext(input.sessionStore, input.childSession.id, { resolveImageUrl: input.resolveImageUrl })
+  const historyProjection = resolveHistoryProjection(childModel.modelConfig, input.resolveImageUrl)
+  agentLoop.setSessionContext(input.sessionStore, input.childSession.id, historyProjection, input.readActiveTurnDraft)
+  agentLoop.setToolDeliveryPersistence(target => persistToolDeliveryFact(input.childSession.id, input.runRefs, target))
   agentLoop.setReadState(input.readState)
   agentLoop.setArtifactStore(new ArtifactStore(input.sessionsDir))
+  if (input.runtimeInputs) {
+    attachTurnInputReceiver(agentLoop, input.runtimeInputs.inputs, getSubagentDeliveryCoordinator(), {
+      getMainWindow: input.runtimeInputs.getMainWindow,
+      getRunRefs: input.runtimeInputs.getRunRefs,
+      sessionId: input.childSession.id,
+      mode: input.childSession.mode,
+      permissionMode: input.childSession.permissionMode,
+      workspaceRoot: input.childSession.workspaceRoot,
+      sessionsDir: input.sessionsDir,
+      eventBus
+    }, input.resolveImageUrl)
+  }
   for (const skillRoot of input.profile.skillRoots ?? []) {
     agentLoop.addSkillRoot(skillRoot)
   }
@@ -174,12 +185,16 @@ export function prepareSubagentRuntime(
       }
     })
   )
+  const currentInput = input.userMessageId ? input.childSession.messages.find(message =>
+    message.id === input.userMessageId && message.role === 'user') : undefined
+  if (input.userMessageId && !currentInput) throw new Error('子代理执行任务缺少持久化用户消息')
+  const history = currentInput ? { ...input.childSession, currentLeafId: currentInput.parentId ?? null } : input.childSession
   restoreOrInjectHistory(
     agentLoop,
-    input.childSession,
+    history,
     ledger,
     {
-      ...(input.resolveImageUrl ? { resolveImageUrl: input.resolveImageUrl } : {}),
+      ...historyProjection,
       sessionStore: input.sessionStore
     }
   )

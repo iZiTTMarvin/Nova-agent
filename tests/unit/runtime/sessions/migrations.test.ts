@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
+  constants as fsConstants,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,7 +19,14 @@ import {
   migrateV16ToV17,
   CURRENT_SESSION_SCHEMA_VERSION
 } from '../../../../src/runtime/sessions/migrations'
-import { SESSION_DATA_FILE, decodeSessionControlIntent } from '../../../../src/runtime/sessions/types'
+import type { SessionMigrationIo } from '../../../../src/runtime/sessions/migrations'
+import { atomicWriteFileSync } from '../../../../src/runtime/storage/atomicFile'
+import {
+  SESSION_DATA_FILE,
+  SESSION_BACKUP_FILE,
+  SESSION_MESSAGES_FILE,
+  decodeSessionControlIntent
+} from '../../../../src/runtime/sessions/types'
 import { SESSION_MIGRATED_EMPTY_TITLE } from '../../../../src/shared/session/title'
 
 describe('migrateSessionData', () => {
@@ -432,7 +441,7 @@ describe('migrateSessionData', () => {
     expect(migrated.kind).toBe('primary')
   })
 
-  it('v12 会话含阶段表与循环计数：迁移到当前版本后映射为五阶段表', () => {
+  it('v12 会话的阶段表与循环计数在 v23 迁移后移除', () => {
     const v12 = {
       schemaVersion: 12,
       kind: 'primary',
@@ -456,17 +465,12 @@ describe('migrateSessionData', () => {
 
     const migrated = migrateSessionData(v12)
     expect(migrated.schemaVersion).toBe(CURRENT_SESSION_SCHEMA_VERSION)
-    expect(migrated.composeStages).toEqual([
-      { id: 'interview', status: 'completed', completedAt: 1 },
-      { id: 'blueprint', status: 'completed', completedAt: 2 },
-      { id: 'build', status: 'in_progress', note: '复审后返工' },
-      { id: 'inspect', status: 'pending' },
-      { id: 'deliver', status: 'pending' }
-    ])
-    expect(migrated.composeReviewLoops).toBe(1)
+    expect(migrated.mode).toBe('pilot')
+    expect(migrated.composeStages).toBeUndefined()
+    expect(migrated.composeReviewLoops).toBeUndefined()
   })
 
-  it('v13 会话含计划确认门状态：迁移到当前版本后原样保留', () => {
+  it('v13 会话的计划确认门状态在 v23 迁移后移除', () => {
     const v13 = {
       schemaVersion: 13,
       kind: 'primary',
@@ -482,7 +486,8 @@ describe('migrateSessionData', () => {
 
     const migrated = migrateSessionData(v13)
     expect(migrated.schemaVersion).toBe(CURRENT_SESSION_SCHEMA_VERSION)
-    expect(migrated.composePlanApproval).toEqual(v13.composePlanApproval)
+    expect(migrated.mode).toBe('pilot')
+    expect(migrated.composePlanApproval).toBeUndefined()
   })
 
   it('v13 会话未含计划确认门状态：迁移后不凭空造出该字段', () => {
@@ -625,15 +630,15 @@ describe('migrateSessionData', () => {
       subagent
     })
 
-    expect(primary).toMatchObject({ schemaVersion: 21, mode: 'plan' })
+    expect(primary).toMatchObject({ schemaVersion: 23, mode: 'plan' })
     expect(child).toMatchObject({
-      schemaVersion: 21,
+      schemaVersion: 23,
       mode: 'default',
       messages,
       currentLeafId: 'm1',
       subagent
     })
-    expect(historicalComposeChild).toMatchObject({ schemaVersion: 21, mode: 'compose' })
+    expect(historicalComposeChild).toMatchObject({ schemaVersion: 23, mode: 'pilot' })
   })
 
   it('完全访问持久值按当前 schema 原样恢复', () => {
@@ -654,7 +659,7 @@ describe('migrateSessionData', () => {
     expect(migrated.permissionMode).toBe('full_access')
   })
 
-  it('v18 六阶段表标准映射为五阶段，且不回填 enteredAt', () => {
+  it('v18 旧六阶段表在迁移到 v23 后不残留，其他历史字段保留', () => {
     const migrated = migrateSessionData({
       schemaVersion: 18,
       kind: 'primary',
@@ -663,10 +668,14 @@ describe('migrateSessionData', () => {
       mode: 'compose',
       permissionMode: 'auto',
       codeIndexEnabled: false,
-      messages: [],
-      currentLeafId: null,
+      messages: [
+        { id: 'm1', parentId: null, role: 'user', content: '保留我', timestamp: 1 }
+      ],
+      currentLeafId: 'm1',
       createdAt: 1,
       updatedAt: 1,
+      todos: [{ content: '保留待办', status: 'pending' }],
+      activePlan: { path: '.nova/plans/2026-01-01-plan.md', title: '旧计划', updatedAt: 1 },
       composeStages: [
         { id: 'brainstorm', status: 'completed', completedAt: 10 },
         { id: 'plan', status: 'in_progress', note: '正在写方案' },
@@ -677,170 +686,12 @@ describe('migrateSessionData', () => {
       ]
     })
 
-    expect(migrated.schemaVersion).toBe(21)
-    expect(migrated.composeStages).toEqual([
-      { id: 'interview', status: 'completed', completedAt: 10 },
-      { id: 'blueprint', status: 'in_progress', note: '正在写方案' },
-      { id: 'build', status: 'pending' },
-      { id: 'inspect', status: 'pending' },
-      { id: 'deliver', status: 'pending' }
-    ])
-    expect(migrated.composeStages?.every(entry => entry.enteredAt === undefined)).toBe(true)
-  })
-
-  it('v18 verify completed + review in_progress → inspect in_progress', () => {
-    const migrated = migrateSessionData({
-      schemaVersion: 18,
-      kind: 'primary',
-      id: 'sess_v18_inspect_progress',
-      workspaceRoot: '/tmp/ws',
-      mode: 'compose',
-      permissionMode: 'auto',
-      codeIndexEnabled: false,
-      messages: [],
-      currentLeafId: null,
-      createdAt: 1,
-      updatedAt: 1,
-      composeStages: [
-        { id: 'brainstorm', status: 'completed', completedAt: 1 },
-        { id: 'plan', status: 'completed', completedAt: 2 },
-        { id: 'implement', status: 'completed', completedAt: 3 },
-        { id: 'verify', status: 'completed', completedAt: 4 },
-        { id: 'review', status: 'in_progress', note: '正在审查' },
-        { id: 'report', status: 'pending' }
-      ]
-    })
-
-    expect(migrated.composeStages?.find(s => s.id === 'inspect')).toEqual({
-      id: 'inspect',
-      status: 'in_progress',
-      note: '正在审查'
-    })
-    expect(migrated.composeStages?.filter(s => s.status === 'in_progress')).toHaveLength(1)
-  })
-
-  it('v18 verify completed + review completed → inspect completed，completedAt 取较晚者', () => {
-    const migrated = migrateSessionData({
-      schemaVersion: 18,
-      kind: 'primary',
-      id: 'sess_v18_inspect_done',
-      workspaceRoot: '/tmp/ws',
-      mode: 'compose',
-      permissionMode: 'auto',
-      codeIndexEnabled: false,
-      messages: [],
-      currentLeafId: null,
-      createdAt: 1,
-      updatedAt: 1,
-      composeStages: [
-        { id: 'brainstorm', status: 'completed', completedAt: 1 },
-        { id: 'plan', status: 'completed', completedAt: 2 },
-        { id: 'implement', status: 'completed', completedAt: 3 },
-        { id: 'verify', status: 'completed', completedAt: 40 },
-        { id: 'review', status: 'completed', completedAt: 50, note: '审查通过' },
-        { id: 'report', status: 'in_progress' }
-      ]
-    })
-
-    expect(migrated.composeStages?.find(s => s.id === 'inspect')).toEqual({
-      id: 'inspect',
-      status: 'completed',
-      note: '审查通过',
-      completedAt: 50
-    })
-    expect(migrated.composeStages?.find(s => s.id === 'deliver')).toMatchObject({
-      id: 'deliver',
-      status: 'in_progress'
-    })
-  })
-
-  it('v18 verify in_progress + review pending → inspect in_progress', () => {
-    const migrated = migrateSessionData({
-      schemaVersion: 18,
-      kind: 'primary',
-      id: 'sess_v18_verify_progress',
-      workspaceRoot: '/tmp/ws',
-      mode: 'compose',
-      permissionMode: 'auto',
-      codeIndexEnabled: false,
-      messages: [],
-      currentLeafId: null,
-      createdAt: 1,
-      updatedAt: 1,
-      composeStages: [
-        { id: 'brainstorm', status: 'completed', completedAt: 1 },
-        { id: 'plan', status: 'completed', completedAt: 2 },
-        { id: 'implement', status: 'completed', completedAt: 3 },
-        { id: 'verify', status: 'in_progress', note: '正在跑验证' },
-        { id: 'review', status: 'pending' },
-        { id: 'report', status: 'pending' }
-      ]
-    })
-
-    expect(migrated.composeStages?.find(s => s.id === 'inspect')).toEqual({
-      id: 'inspect',
-      status: 'in_progress',
-      note: '正在跑验证'
-    })
-  })
-
-  it('v18 映射后多个 in_progress 时整表重置并写入说明 note', () => {
-    const migrated = migrateSessionData({
-      schemaVersion: 18,
-      kind: 'primary',
-      id: 'sess_v18_unsafe',
-      workspaceRoot: '/tmp/ws',
-      mode: 'compose',
-      permissionMode: 'auto',
-      codeIndexEnabled: false,
-      messages: [],
-      currentLeafId: null,
-      createdAt: 1,
-      updatedAt: 1,
-      composeStages: [
-        { id: 'brainstorm', status: 'completed', completedAt: 1 },
-        { id: 'plan', status: 'completed', completedAt: 2 },
-        { id: 'implement', status: 'in_progress' },
-        { id: 'verify', status: 'in_progress' },
-        { id: 'review', status: 'pending' },
-        { id: 'report', status: 'pending' }
-      ]
-    })
-
-    expect(migrated.schemaVersion).toBe(21)
-    expect(migrated.composeStages?.map(s => s.id)).toEqual([
-      'interview',
-      'blueprint',
-      'build',
-      'inspect',
-      'deliver'
-    ])
-    expect(migrated.composeStages?.filter(s => s.status === 'in_progress')).toHaveLength(1)
-    expect(migrated.composeStages?.[0]).toMatchObject({
-      id: 'interview',
-      status: 'in_progress',
-      note: '旧六阶段表无法安全映射，已重置'
-    })
-    expect(migrated.composeStages?.slice(1).every(s => s.status === 'pending')).toBe(true)
-  })
-
-  it('v18 无 composeStages 只升版本，不造阶段表', () => {
-    const migrated = migrateSessionData({
-      schemaVersion: 18,
-      kind: 'primary',
-      id: 'sess_v18_bare',
-      workspaceRoot: '/tmp/ws',
-      mode: 'default',
-      permissionMode: 'auto',
-      codeIndexEnabled: false,
-      messages: [],
-      currentLeafId: null,
-      createdAt: 1,
-      updatedAt: 1
-    })
-
-    expect(migrated.schemaVersion).toBe(21)
+    expect(migrated.schemaVersion).toBe(CURRENT_SESSION_SCHEMA_VERSION)
+    expect(migrated.mode).toBe('pilot')
     expect(migrated.composeStages).toBeUndefined()
+    expect(migrated.messages).toHaveLength(1)
+    expect(migrated.todos).toEqual([{ content: '保留待办', status: 'pending' }])
+    expect(migrated.activePlan?.path).toBe('.nova/plans/2026-01-01-plan.md')
   })
 
   it('v19 会话升级到当前版本，controlIntent 缺省即无意图', () => {
@@ -859,7 +710,7 @@ describe('migrateSessionData', () => {
     }
 
     const migrated = migrateSessionData(v19)
-    expect(migrated.schemaVersion).toBe(21)
+    expect(migrated.schemaVersion).toBe(CURRENT_SESSION_SCHEMA_VERSION)
     expect(migrated.controlIntent).toBeUndefined()
   })
 
@@ -887,15 +738,317 @@ describe('migrateSessionData', () => {
       controlIntent
     })
 
-    expect(migrated.schemaVersion).toBe(21)
+    expect(migrated.schemaVersion).toBe(CURRENT_SESSION_SCHEMA_VERSION)
     expect(migrated.controlIntent).toEqual(controlIntent)
     expect(() => decodeSessionControlIntent({ ...controlIntent, version: 2 })).toThrow()
     expect(decodeSessionControlIntent(null)).toBeUndefined()
+  })
+
+  it('v22 compose 会话迁移为 pilot：移除阶段状态，保留消息、待办与计划', () => {
+    const messages = [
+      { id: 'm1', parentId: null, role: 'user', content: '做这个功能', timestamp: 1 },
+      {
+        id: 'm2',
+        parentId: 'm1',
+        role: 'assistant',
+        content: '完成',
+        timestamp: 2,
+        blocks: [
+          { type: 'tool', toolCallId: 't1', toolName: 'browser_capture', status: 'success', result: '截图已保存', artifactId: 'artifact-1' }
+        ]
+      }
+    ]
+    const v22 = {
+      schemaVersion: 22,
+      kind: 'primary',
+      id: 'sess_v22',
+      workspaceRoot: '/tmp/ws',
+      mode: 'compose',
+      permissionMode: 'auto',
+      codeIndexEnabled: true,
+      messages,
+      currentLeafId: 'm2',
+      todos: [{ content: '实现功能', status: 'completed' }],
+      activePlan: { path: '.nova/plans/2026-01-01-plan.md', title: '旧计划', updatedAt: 3 },
+      composeStages: [{ id: 'interview', status: 'completed' }],
+      composeReviewLoops: 2,
+      composePlanApproval: { status: 'approved', approvedAt: 5 },
+      createdAt: 1,
+      updatedAt: 2
+    }
+
+    const migrated = migrateSessionData(v22)
+    expect(migrated.schemaVersion).toBe(CURRENT_SESSION_SCHEMA_VERSION)
+    expect(migrated.mode).toBe('pilot')
+    expect(migrated.composeStages).toBeUndefined()
+    expect(migrated.composeReviewLoops).toBeUndefined()
+    expect(migrated.composePlanApproval).toBeUndefined()
+    expect(migrated.messages).toEqual(messages)
+    expect(migrated.todos).toEqual(v22.todos)
+    expect(migrated.activePlan).toEqual(v22.activePlan)
+    expect(migrated.codeIndexEnabled).toBe(true)
+    // 迁移后的会话再次读取仍是同一结果，不会重复改写终态
+    expect(migrateSessionData(migrated)).toEqual(migrated)
+  })
+
+  it('当前 schema 不再接受 compose', () => {
+    expect(() =>
+      migrateSessionData({
+        schemaVersion: CURRENT_SESSION_SCHEMA_VERSION,
+        kind: 'primary',
+        id: 'sess_current_compose',
+        workspaceRoot: '/ws',
+        mode: 'compose',
+        permissionMode: 'auto',
+        messages: [],
+        createdAt: 1,
+        updatedAt: 1
+      })
+    ).toThrow(/会话 mode 非法/)
   })
 
   it('未来 schemaVersion fail closed，绝不被降级为当前版本', () => {
     expect(() => migrateSessionData({ schemaVersion: CURRENT_SESSION_SCHEMA_VERSION + 1 })).toThrow(
       `会话 schemaVersion ${CURRENT_SESSION_SCHEMA_VERSION + 1} 高于当前支持的 ${CURRENT_SESSION_SCHEMA_VERSION}，拒绝降级读取`
     )
+  })
+})
+
+describe('migrateSessionFile 数据完整性', () => {
+  const messages = [
+    { id: 'm1', role: 'user', content: '第一条', timestamp: 1 },
+    { id: 'm2', role: 'assistant', content: '第二条', timestamp: 2 }
+  ]
+  const v22Messages = [
+    { ...messages[0], parentId: null },
+    { ...messages[1], parentId: 'm1' }
+  ]
+
+  function createSession(
+    schemaVersion: number,
+    options: { inlineMessages?: unknown[]; jsonl?: string } = {}
+  ) {
+    const sessionsDir = mkdtempSync(join(tmpdir(), 'nova-session-migration-integrity-'))
+    const sessionId = `sess_v${schemaVersion}`
+    const sessionDir = join(sessionsDir, sessionId)
+    mkdirSync(sessionDir)
+    writeFileSync(
+      join(sessionDir, SESSION_DATA_FILE),
+      JSON.stringify({
+        schemaVersion,
+        kind: 'primary',
+        id: sessionId,
+        workspaceRoot: '/ws',
+        mode: 'default',
+        permissionMode: 'auto',
+        codeIndexEnabled: false,
+        ...(options.inlineMessages ? { messages: options.inlineMessages } : {}),
+        currentLeafId: 'm2',
+        createdAt: 1,
+        updatedAt: 2
+      }),
+      'utf8'
+    )
+    if (options.jsonl !== undefined) {
+      writeFileSync(join(sessionDir, SESSION_MESSAGES_FILE), options.jsonl, 'utf8')
+    }
+    return { sessionsDir, sessionId, sessionDir }
+  }
+
+  it('v2 内联消息拆出后按迁移后的消息树写入叶节点与计数', () => {
+    const { sessionsDir, sessionId, sessionDir } = createSession(2, { inlineMessages: messages })
+    try {
+      const migrated = migrateSessionFile(sessionsDir, sessionId)
+      expect(migrated?.messages.map(message => message.id)).toEqual(['m1', 'm2'])
+      expect(migrated?.messages.map(message => message.parentId)).toEqual([null, 'm1'])
+      expect(migrated?.currentLeafId).toBe('m2')
+      expect(migrated?.messageCount).toBe(2)
+      const metadata = JSON.parse(readFileSync(join(sessionDir, SESSION_DATA_FILE), 'utf8')) as {
+        messageCount?: number
+        currentLeafId?: string
+      }
+      expect(metadata).toMatchObject({ messageCount: 2, currentLeafId: 'm2' })
+      expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8').trim().split('\n'))
+        .toHaveLength(2)
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  it('v3 JSONL 补 parentId 后保留原消息备份并计算激活路径计数', () => {
+    const originalJsonl = messages.map(message => JSON.stringify(message)).join('\n') + '\n'
+    const { sessionsDir, sessionId, sessionDir } = createSession(3, { jsonl: originalJsonl })
+    try {
+      const migrated = migrateSessionFile(sessionsDir, sessionId)
+      expect(migrated?.messages.map(message => message.parentId)).toEqual([null, 'm1'])
+      expect(migrated?.messageCount).toBe(2)
+      const persisted = readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')
+        .trim().split('\n').map(line => JSON.parse(line) as { parentId?: string | null })
+      expect(persisted.map(message => message.parentId)).toEqual([null, 'm1'])
+      expect(readFileSync(join(sessionDir, `${SESSION_MESSAGES_FILE}.backup`), 'utf8')).toBe(originalJsonl)
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  it('v22 纯元数据迁移不改写消息文件字节', () => {
+    const originalJsonl = v22Messages.map(message => `  ${JSON.stringify(message)}  `).join('\n')
+    const { sessionsDir, sessionId, sessionDir } = createSession(22, { jsonl: originalJsonl })
+    try {
+      const migrated = migrateSessionFile(sessionsDir, sessionId)
+      expect(migrated?.messages.map(message => message.id)).toEqual(['m1', 'm2'])
+      expect(migrated?.messageCount).toBe(2)
+      expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')).toBe(originalJsonl)
+      expect(readFileSync(join(sessionDir, `${SESSION_MESSAGES_FILE}.backup`), 'utf8')).toBe(originalJsonl)
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  it('v22 中间坏行使迁移失败且两个事实文件保持原字节', () => {
+    const originalJsonl = `${JSON.stringify(messages[0])}\nnot-json\n${JSON.stringify(messages[1])}\n`
+    const { sessionsDir, sessionId, sessionDir } = createSession(22, { jsonl: originalJsonl })
+    const metadataPath = join(sessionDir, SESSION_DATA_FILE)
+    const originalMetadata = readFileSync(metadataPath, 'utf8')
+    try {
+      expect(() => migrateSessionFile(sessionsDir, sessionId)).toThrow(new RegExp(sessionId))
+      expect(readFileSync(metadataPath, 'utf8')).toBe(originalMetadata)
+      expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')).toBe(originalJsonl)
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  it('v22 末行截断沿用运行时跳过语义但绝不重写原消息文件', () => {
+    const originalJsonl = `${JSON.stringify(v22Messages[0])}\n${JSON.stringify(v22Messages[1])}\n{"id":"cut"`
+    const { sessionsDir, sessionId, sessionDir } = createSession(22, { jsonl: originalJsonl })
+    try {
+      const migrated = migrateSessionFile(sessionsDir, sessionId)
+      expect(migrated?.messages.map(message => message.id)).toEqual(['m1', 'm2'])
+      expect(migrated?.messageCount).toBe(2)
+      expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')).toBe(originalJsonl)
+      migrateSessionFile(sessionsDir, sessionId)
+      expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')).toBe(originalJsonl)
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  it('未来版本不做任何写盘或备份', () => {
+    const originalJsonl = messages.map(message => JSON.stringify(message)).join('\n') + '\n'
+    const { sessionsDir, sessionId, sessionDir } = createSession(
+      CURRENT_SESSION_SCHEMA_VERSION + 1,
+      { jsonl: originalJsonl }
+    )
+    const metadataPath = join(sessionDir, SESSION_DATA_FILE)
+    const originalMetadata = readFileSync(metadataPath, 'utf8')
+    try {
+      expect(() => migrateSessionFile(sessionsDir, sessionId)).toThrow(/高于当前支持/)
+      expect(readFileSync(metadataPath, 'utf8')).toBe(originalMetadata)
+      expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')).toBe(originalJsonl)
+      expect(existsSync(join(sessionDir, `${SESSION_DATA_FILE}.backup`))).toBe(false)
+      expect(existsSync(join(sessionDir, `${SESSION_MESSAGES_FILE}.backup`))).toBe(false)
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  const realIo: SessionMigrationIo = {
+    readFile: filePath => readFileSync(filePath, 'utf8'),
+    atomicWrite: (filePath, content) => atomicWriteFileSync(filePath, content, 'utf8'),
+    copyFile: (source, destination) => copyFileSync(source, destination, fsConstants.COPYFILE_EXCL)
+  }
+
+  it('消息读取失败连续两个周期都保持事实文件不变并报告会话与原因', () => {
+    const originalJsonl = v22Messages.map(message => JSON.stringify(message)).join('\n') + '\n'
+    const { sessionsDir, sessionId, sessionDir } = createSession(22, { jsonl: originalJsonl })
+    const metadataPath = join(sessionDir, SESSION_DATA_FILE)
+    const originalMetadata = readFileSync(metadataPath, 'utf8')
+    const io: SessionMigrationIo = {
+      ...realIo,
+      readFile: filePath => {
+        if (filePath.endsWith(SESSION_MESSAGES_FILE)) {
+          const error = new Error('injected read failure') as Error & { code?: string }
+          error.code = 'EIO'
+          throw error
+        }
+        return realIo.readFile(filePath)
+      }
+    }
+    try {
+      for (let cycle = 0; cycle < 2; cycle++) {
+        expect(() => migrateSessionFile(sessionsDir, sessionId, io))
+          .toThrow(new RegExp(`${sessionId}.*injected read failure`))
+        expect(readFileSync(metadataPath, 'utf8')).toBe(originalMetadata)
+        expect(readFileSync(join(sessionDir, SESSION_MESSAGES_FILE), 'utf8')).toBe(originalJsonl)
+      }
+    } finally {
+      rmSync(sessionsDir, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ['session-backup', SESSION_BACKUP_FILE],
+    ['messages-backup', `${SESSION_MESSAGES_FILE}.backup`],
+    ['messages-write', SESSION_MESSAGES_FILE],
+    ['metadata-write', SESSION_DATA_FILE]
+  ] as const)('写入边界 %s 中断后可恢复且重复迁移不再改写事实', (boundary, targetName) => {
+    const originalJsonl = messages.map(message => JSON.stringify(message)).join('\n') + '\n'
+    const actual = createSession(3, { jsonl: originalJsonl })
+    const expected = createSession(3, { jsonl: originalJsonl })
+    const roots = [actual.sessionsDir, expected.sessionsDir]
+    try {
+      migrateSessionFile(expected.sessionsDir, expected.sessionId, realIo)
+      let faultPending = true
+      const failingIo: SessionMigrationIo = {
+        ...realIo,
+        atomicWrite: (filePath, content) => {
+          if (faultPending && filePath.endsWith(targetName) &&
+            ((boundary === 'messages-write' && targetName === SESSION_MESSAGES_FILE) ||
+              (boundary === 'metadata-write' && targetName === SESSION_DATA_FILE))) {
+            faultPending = false
+            throw new Error(`injected ${boundary}`)
+          }
+          realIo.atomicWrite(filePath, content)
+        },
+        copyFile: (source, destination) => {
+          if (faultPending && destination.endsWith(targetName) &&
+            (boundary === 'session-backup' || boundary === 'messages-backup')) {
+            faultPending = false
+            throw new Error(`injected ${boundary}`)
+          }
+          realIo.copyFile(source, destination)
+        }
+      }
+      expect(() => migrateSessionFile(actual.sessionsDir, actual.sessionId, failingIo)).toThrow(boundary)
+
+      let messageWrites = 0
+      const retryIo: SessionMigrationIo = {
+        ...realIo,
+        atomicWrite: (filePath, content) => {
+          if (filePath.endsWith(SESSION_MESSAGES_FILE)) messageWrites += 1
+          realIo.atomicWrite(filePath, content)
+        }
+      }
+      migrateSessionFile(actual.sessionsDir, actual.sessionId, retryIo)
+      const names = [
+        SESSION_DATA_FILE,
+        SESSION_MESSAGES_FILE,
+        SESSION_BACKUP_FILE,
+        `${SESSION_MESSAGES_FILE}.backup`
+      ]
+      const snapshot = (sessionDir: string) => names.map(name =>
+        readFileSync(join(sessionDir, name), 'utf8'))
+      expect(snapshot(actual.sessionDir)).toEqual(snapshot(expected.sessionDir))
+      expect(readFileSync(join(actual.sessionDir, `${SESSION_MESSAGES_FILE}.backup`), 'utf8'))
+        .toBe(originalJsonl)
+      if (boundary === 'metadata-write') expect(messageWrites).toBe(0)
+
+      const committed = snapshot(actual.sessionDir)
+      migrateSessionFile(actual.sessionsDir, actual.sessionId, retryIo)
+      expect(snapshot(actual.sessionDir)).toEqual(committed)
+    } finally {
+      for (const root of roots) rmSync(root, { recursive: true, force: true })
+    }
   })
 })

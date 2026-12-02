@@ -52,6 +52,9 @@ export const TurnProcessCollapsible: React.FC<TurnProcessCollapsibleProps> = Rea
         setRenderChildren(true)
         return
       }
+      // 从未展开过（每条收起的行挂载时都走这里）就没有内容要卸载：不读计算样式。
+      // 否则上百行同批挂载时，每次都会强制整页同步样式计算，形成长任务。
+      if (!renderChildren) return
       if (reducedMotion) {
         setRenderChildren(false)
         return
@@ -66,7 +69,7 @@ export const TurnProcessCollapsible: React.FC<TurnProcessCollapsibleProps> = Rea
       }
       const timer = window.setTimeout(() => setRenderChildren(false), durationMs)
       return () => window.clearTimeout(timer)
-    }, [open, reducedMotion])
+    }, [open, reducedMotion, renderChildren])
 
     useLayoutEffect(() => {
       const wasOpen = prevOpenRef.current
@@ -82,13 +85,24 @@ export const TurnProcessCollapsible: React.FC<TurnProcessCollapsibleProps> = Rea
       const durationMs = rootRef.current
         ? parseCssDurationMs(getComputedStyle(rootRef.current).transitionDuration)
         : 0
+      const stop = (): void => {
+        cancelAnimationFrame(raf)
+        scroller.removeEventListener('wheel', stop)
+        scroller.removeEventListener('touchstart', stop)
+        scroller.removeEventListener('keydown', stop)
+      }
       const tick = (now: number) => {
         const delta = header.getBoundingClientRect().top - pinnedTop
         if (delta !== 0) scroller.scrollTop += delta
         if (now - started < durationMs) raf = requestAnimationFrame(tick)
+        else stop()
       }
+      // 用户自己滚动时立即交还视口，定位动画不再抢夺
+      scroller.addEventListener('wheel', stop, { passive: true })
+      scroller.addEventListener('touchstart', stop, { passive: true })
+      scroller.addEventListener('keydown', stop)
       raf = requestAnimationFrame(tick)
-      return () => cancelAnimationFrame(raf)
+      return stop
     }, [open, pinHeaderRef])
 
     const handleTransitionEnd: React.TransitionEventHandler<HTMLDivElement> = event => {
@@ -106,6 +120,7 @@ export const TurnProcessCollapsible: React.FC<TurnProcessCollapsibleProps> = Rea
         ref={rootRef}
         className={classes}
         data-expanded={open}
+        data-empty={!renderChildren}
         aria-hidden={!open}
         onTransitionEnd={handleTransitionEnd}
       >

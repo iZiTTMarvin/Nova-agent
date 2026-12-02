@@ -8,8 +8,12 @@ import {
   REMOTE_RESULT_UNKNOWN_NOTICE,
   formatTerminalErrorNotice,
   formatTerminalErrorMessage,
+  formatRetryReason,
   appendTerminalErrorToBlocks,
-  resolveTerminalErrorActions
+  extractTerminalErrorNotice,
+  isTerminalErrorNoticeText,
+  resolveTerminalErrorActions,
+  resolveTerminalErrorActionsForNotice
 } from '../../../src/shared/session/terminalErrorBlocks'
 import {
   encodeModelFailureError,
@@ -93,7 +97,7 @@ describe('ModelFailure 前缀协议', () => {
     expect(parseModelFailureError('ModelFailure:')).toBeNull()
   })
 
-  it('8 类失败各出人话文案，无一是英文原文直出', () => {
+  it('各类失败均有用户文案，无一是英文原文直出', () => {
     for (const kind of MODEL_FAILURE_KINDS) {
       const translated = formatTerminalErrorMessage(encodeModelFailureError(kind, 'raw provider text'))
       expect(translated.length).toBeGreaterThan(4)
@@ -118,6 +122,9 @@ describe('ModelFailure 前缀协议', () => {
     expect(resolveTerminalErrorActions(encodeModelFailureError('timeout', 'x'))).toEqual(['retry'])
     expect(resolveTerminalErrorActions(encodeModelFailureError('context_overflow', 'x'))).toEqual(['new-session'])
     expect(resolveTerminalErrorActions(encodeModelFailureError('provider_unavailable', 'x'))).toEqual(['switch-model'])
+    const protocolError = encodeModelFailureError('provider_protocol', 'index=0 missing name')
+    expect(formatTerminalErrorMessage(protocolError)).toContain('未执行这批工具')
+    expect(resolveTerminalErrorActions(protocolError)).toEqual(['switch-model', 'export-diagnostics'])
     expect(resolveTerminalErrorActions(encodeModelFailureError('unknown', 'x'))).toEqual(['export-diagnostics'])
     expect(resolveTerminalErrorActions(encodeModelFailureError('rate_limit', 'x'))).toEqual(['retry', 'switch-model'])
   })
@@ -130,12 +137,36 @@ describe('ModelFailure 前缀协议', () => {
     expect(resolveTerminalErrorActions('ContextBudgetExceeded: estimatedTokens=1')).toEqual(['new-session'])
   })
 
+  it('落盘文案取回的动作与实时解析一致：重载历史后按钮不消失', () => {
+    for (const kind of MODEL_FAILURE_KINDS) {
+      const error = encodeModelFailureError(kind, 'raw provider text')
+      expect(resolveTerminalErrorActionsForNotice(formatTerminalErrorMessage(error)))
+        .toEqual(resolveTerminalErrorActions(error))
+    }
+    expect(resolveTerminalErrorActionsForNotice(REMOTE_RESULT_UNKNOWN_NOTICE)).toEqual([])
+    expect(resolveTerminalErrorActionsForNotice(
+      formatTerminalErrorMessage('ContextRecoveryFailed: invalid-summary')
+    )).toEqual([])
+    expect(resolveTerminalErrorActionsForNotice('随便一段正文')).toEqual([])
+  })
+
   it('无分类前缀的错误没有动作按钮，文案原样保留（旧会话兼容）', () => {
     expect(resolveTerminalErrorActions('API 超时')).toEqual([])
     expect(formatTerminalErrorMessage('API 超时')).toBe('API 超时')
     // 旧前缀家族仍按原有翻译，不被新协议破坏
     expect(formatTerminalErrorMessage('ContextRecoveryFailed: authority-expired'))
       .toBe('本轮执行已被新的请求接管，历史保持不变。')
+  })
+
+  it('formatRetryReason 提取可读重试原因并脱敏凭据', () => {
+    expect(formatRetryReason('http_retryable: API 错误 429: {"error":{"message":"rate limit exceeded"}}'))
+      .toBe('触发限流（HTTP 429）：rate limit exceeded')
+    expect(formatRetryReason('http_retryable: API 错误 502: {"base_resp":{"status_msg":"upstream overloaded"}}'))
+      .toBe('服务商返回 HTTP 502：upstream overloaded')
+    expect(formatRetryReason('network_reset: net::ERR_CONNECTION_RESET'))
+      .toBe('网络连接失败（net::ERR_CONNECTION_RESET）')
+    expect(formatRetryReason('network_reset: Bearer sk-secret12345678 failed'))
+      .not.toContain('sk-secret12345678')
   })
 
   it('带前缀错误进 blocks 时用户看到的是人话，不是协议前缀', () => {
@@ -149,5 +180,92 @@ describe('ModelFailure 前缀协议', () => {
     expect(textBlock.type).toBe('text')
     expect(textBlock.content).not.toContain('ModelFailure:')
     expect(textBlock.content).toContain('API Key')
+  })
+
+  it('4xx 拒绝、非 SSE 响应、确定性网络失败与本地落盘失败均可往返拆分并保留动作按钮', () => {
+    const cases = [
+      {
+        error: encodeModelFailureError('unknown', 'http_fatal: API 错误 400: {"error":{"message":"max_tokens invalid"}}'),
+        mustContain: 'HTTP 400：max_tokens invalid',
+        expectedActions: ['open-settings', 'export-diagnostics']
+      },
+      {
+        error: encodeModelFailureError('unknown', 'http_fatal: 服务端返回非 SSE 响应（text/html）：Proxy Denied'),
+        mustContain: 'text/html：Proxy Denied',
+        expectedActions: ['open-settings', 'export-diagnostics']
+      },
+      {
+        error: encodeModelFailureError('network', 'network_fatal: net::ERR_CERT_AUTHORITY_INVALID'),
+        mustContain: 'net::ERR_CERT_AUTHORITY_INVALID',
+        expectedActions: ['open-settings', 'retry']
+      },
+      {
+        error: 'LocalPersistenceError: EPERM: operation not permitted',
+        mustContain: '本地运行状态保存失败',
+        expectedActions: ['retry', 'export-diagnostics']
+      }
+    ] as const
+
+    for (const item of cases) {
+      const display = formatTerminalErrorMessage(item.error)
+      expect(display).toContain(item.mustContain)
+      expect(isTerminalErrorNoticeText(display)).toBe(true)
+      expect(resolveTerminalErrorActions(item.error)).toEqual(item.expectedActions)
+      expect(resolveTerminalErrorActionsForNotice(display)).toEqual(item.expectedActions)
+
+      const blocks = appendTerminalErrorToBlocks([{ type: 'text', content: '已有正文' }], item.error)
+      const split = extractTerminalErrorNotice(blocks)
+      expect(split?.notice).toBe(display)
+      expect(split?.blocks).toEqual([{ type: 'text', content: '已有正文' }])
+    }
+
+    const rateLimitDisplay = formatTerminalErrorMessage(encodeModelFailureError('rate_limit', '429'))
+    expect(rateLimitDisplay).toContain('自动重试已停止')
+    expect(rateLimitDisplay).not.toContain('稍等会自动重试')
+  })
+})
+
+describe('extractTerminalErrorNotice：落盘提示的读侧', () => {
+  it('写读往返：正文原样留下，提示单独取出', () => {
+    const error = encodeModelFailureError('rate_limit', '429')
+    const blocks: MessageBlock[] = [
+      { type: 'tool', toolCallId: 'tc1', toolName: 'ls', arguments: {}, status: 'success', result: 'ok' },
+      { type: 'text', content: '已经写出来的回答' }
+    ]
+    const written = appendTerminalErrorToBlocks(blocks, error)
+    const split = extractTerminalErrorNotice(written)
+    expect(split?.notice).toBe(formatTerminalErrorMessage(error))
+    expect(split?.blocks).toEqual([written[0], { type: 'text', content: '已经写出来的回答' }])
+  })
+
+  it('提示独占末尾块时整块移除，不留下空文本块', () => {
+    const blocks: MessageBlock[] = [
+      { type: 'tool', toolCallId: 'tc1', toolName: 'ls', arguments: {}, status: 'running' }
+    ]
+    const split = extractTerminalErrorNotice(
+      appendTerminalErrorToBlocks(blocks, encodeModelFailureError('auth', '401'))
+    )
+    expect(split?.blocks).toHaveLength(1)
+    expect(split?.notice).toContain('API Key')
+  })
+
+  it('每类失败的提示都认得出来，含上下文恢复与接管家族', () => {
+    for (const kind of MODEL_FAILURE_KINDS) {
+      const error = encodeModelFailureError(kind, 'raw provider text')
+      expect(extractTerminalErrorNotice(appendTerminalErrorToBlocks([], error))?.notice)
+        .toBe(formatTerminalErrorMessage(error))
+    }
+    expect(isTerminalErrorNoticeText(
+      formatTerminalErrorMessage('ContextRecoveryFailed: invalid-summary')
+    )).toBe(true)
+    expect(isTerminalErrorNoticeText(
+      formatTerminalErrorMessage('ContextRecoveryFailed: authority-expired')
+    )).toBe(true)
+  })
+
+  it('普通正文不误判为提示，未命中时返回 null 让调用方保持原引用', () => {
+    const blocks: MessageBlock[] = [{ type: 'text', content: '部署完成\n\n⚠️ 注意端口冲突' }]
+    expect(extractTerminalErrorNotice(blocks)).toBeNull()
+    expect(isTerminalErrorNoticeText('部署完成')).toBe(false)
   })
 })

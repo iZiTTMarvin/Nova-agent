@@ -2,6 +2,7 @@
  * bash 让出边界（持久会话）单测：注入伪造执行后端，绝不起真进程。
  * 保护：边界让出登记、边界竞态、开关回退、容量超限、让出后数据流与既有返回结构。
  */
+import { writerLeaseRegistry } from '../../../../../src/runtime/workspace'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChildProcess } from 'child_process'
 import {
@@ -11,6 +12,7 @@ import {
   setPersistentShellEnabled
 } from '@runtime/tools/bash'
 import type { BashOperations } from '@runtime/tools/bash/types'
+import * as consoleCodePage from '@runtime/tools/bash/consoleCodePage'
 import { processRegistry } from '@runtime/process'
 import { MAX_ACTIVE_PROCESSES_PER_SESSION } from '@runtime/process'
 import type { RegisterProcessInput } from '@runtime/process'
@@ -129,7 +131,44 @@ describe('bashTool 持久会话（让出边界）', () => {
     setBashYieldBoundaryForTests(DEFAULT_YIELD_BOUNDARY_MS)
     setPersistentShellEnabled(true)
     processRegistry.resetForTests()
+    writerLeaseRegistry.resetForTests()
     vi.restoreAllMocks()
+  })
+
+  it('停止发生在码页探测期间时，不启动执行后端', async () => {
+    const { ops, sessions } = createFakeBackend()
+    setBashOperations(ops)
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController()
+      vi.spyOn(consoleCodePage, 'resolveOutputEncoding').mockImplementationOnce(async () => {
+        controller.abort()
+        return 'utf-8'
+      })
+      const result = await bashTool.execute(
+        { command: 'echo hi' },
+        createContext({ abortSignal: controller.signal })
+      )
+      expect(result).toMatchObject({ success: false, error: '命令已被用户取消' })
+    }
+    expect(sessions).toEqual([])
+  })
+
+  it.each([0, 1, 'yield'] as const)('写命令 %s 结束调用后归还全仓锁，写集仍可预留', async outcome => {
+    const { ops, sessions } = createFakeBackend()
+    setBashOperations(ops)
+    const context = createContext()
+    if (outcome !== 'yield') setBashYieldBoundaryForTests(2000)
+    const execution = bashTool.execute({ command: 'npm run build' }, context)
+    await vi.waitFor(() => expect(sessions).toHaveLength(1), { interval: 5 })
+    expect(writerLeaseRegistry.holder(context.workingDir)).toBe(context.runId)
+    if (outcome !== 'yield') sessions[0].exit(outcome)
+    const result = await execution
+    if (outcome === 'yield') expect(result.processHandle?.state).toBe('running')
+    else expect(result.exitCode).toBe(outcome)
+    expect(writerLeaseRegistry.holder(context.workingDir)).toBeNull()
+    expect(writerLeaseRegistry.reserve({ workspaceRoot: context.workingDir, ownerRunId: 'writer',
+      treeRootRunId: context.runId!, paths: [context.workingDir] })).toEqual([])
   })
 
   it('进程在边界前退出：返回结构同现状，不发 processHandle', async () => {
@@ -189,7 +228,7 @@ describe('bashTool 持久会话（让出边界）', () => {
   it('边界竞态：child 已退出但 exec 未 resolve → 不注册，内联返回退出码', async () => {    const { ops, sessions } = createFakeBackend()
     setBashOperations(ops)
     const promise = bashTool.execute({ command: 'race' }, createContext())
-    await vi.waitFor(() => expect(sessions.length).toBe(1))
+    await vi.waitFor(() => expect(sessions.length).toBe(1), { interval: 5 })
 
     // 20ms：先置 child.exitCode（不 resolve exec）；50ms 边界触发时进程已退出
     setTimeout(() => { sessions[0].child.exitCode = 0 }, 20)

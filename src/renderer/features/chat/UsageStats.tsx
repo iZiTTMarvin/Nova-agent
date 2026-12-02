@@ -10,7 +10,7 @@ interface UsageStatsProps {
  * UsageStats —— 会话级缓存命中率摘要
  *
  * - 对外只展示会话平均命中率，避免本轮/明细/诊断造成信息过载
- * - 无 usage 时显示「未报告」，绝不把未知当 0 命中
+ * - 无 usage 时显示「暂无数据」，绝不把未知当 0 命中
  */
 export const UsageStats: React.FC<UsageStatsProps> = ({ variant = 'compact' }) => {
   const sessionUsage = useSettingsStore(state => state.sessionUsage)
@@ -25,11 +25,8 @@ export const UsageStats: React.FC<UsageStatsProps> = ({ variant = 'compact' }) =
         <section className="context-usage context-usage--empty">
           <div className="context-usage__header">
             <span className="context-usage__title">平均缓存命中率</span>
-            <span className="context-usage__summary">未报告</span>
+            <span className="context-usage__summary">暂无数据</span>
           </div>
-          <p className="context-usage__hint">
-            provider 尚未返回 usage；不会把未知显示为 0 命中或未命中。
-          </p>
         </section>
       )
     }
@@ -53,7 +50,7 @@ export const UsageStats: React.FC<UsageStatsProps> = ({ variant = 'compact' }) =
           <span className="context-usage__title">平均缓存命中率</span>
           <span className="context-usage__summary">{hitLabel}</span>
         </div>
-        {coverage.unreported > 0 && <p className="context-usage__hint">{coverage.unreported} 次用量未报告缓存计数；以上为已报告命中的下界，包含所有输入。</p>}
+        {coverage.unreported > 0 && <p className="context-usage__hint">{coverage.unreported} 次请求未提供缓存数据</p>}
 
         <div className="context-usage__bar" aria-hidden="true">
           <div

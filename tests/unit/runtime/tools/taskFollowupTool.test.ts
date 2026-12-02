@@ -213,4 +213,38 @@ describe('task_followup tool', () => {
     const call = followup.mock.calls[0]!
     expect(call[0]).not.toHaveProperty('resumeRunId')
   })
+
+  it('带 nickname 的续跑结果写入新表头并保持会话 id 正则可解析，后台接纳 JSON 带 nickname/title', async () => {
+    const syncFollowup = vi.fn(async () => result({ nickname: '柠檬', title: '核对边界' }))
+    const syncTool = createTaskFollowupTool({
+      getSpawnSubagentPort: () => ({ followup: syncFollowup } as SpawnSubagentPort)
+    })
+    const syncOut = await syncTool.execute(
+      { child_session_id: 'sess_sub_5678', task: 'keep digging', background: false },
+      context()
+    )
+    expect(syncOut.success).toBe(true)
+    expect(syncOut.output).toBe('[子代理续跑 柠檬 / 会话 sess_sub_5678 / run run-child-99]\ncontinued evidence')
+    expect(syncOut.output.split('\n')[0]?.match(/会话 ([^/]+)/)?.[1]?.trim()).toBe('sess_sub_5678')
+
+    const acceptedFollowup = vi.fn(async () =>
+      result({ status: 'accepted', execution: 'background_read_only', nickname: '柠檬', title: '核对边界' })
+    )
+    const acceptedTool = createTaskFollowupTool({
+      getSpawnSubagentPort: () => ({ followup: acceptedFollowup } as SpawnSubagentPort)
+    })
+    const acceptedOut = await acceptedTool.execute(
+      { child_session_id: 'sess_sub_5678', task: 'keep digging', background: true },
+      context()
+    )
+    expect(acceptedOut.success).toBe(true)
+    expect(JSON.parse(acceptedOut.output)).toEqual(
+      expect.objectContaining({
+        childSessionId: 'sess_sub_5678',
+        nickname: '柠檬',
+        title: '核对边界',
+        status: 'accepted'
+      })
+    )
+  })
 })

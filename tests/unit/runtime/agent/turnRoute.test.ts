@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveAgentTurnRoute, routeRunKind, agentRoute } from '../../../../src/runtime/agent/turn'
 import { SkillRegistry } from '../../../../src/runtime/skills/SkillRegistry'
 import type { ContentBlock } from '../../../../src/runtime/model/types'
+import { createSkillId } from '../../../../src/shared/skills/identity'
 
 const roots: string[] = []
 
@@ -52,7 +53,7 @@ describe('resolveAgentTurnRoute 路由矩阵', () => {
     ]
     const route = resolveAgentTurnRoute(baseInput({
       content: blocks,
-      mode: 'compose'
+      mode: 'pilot'
     }))
     expect(route.kind).toBe('agent')
     expect(routeRunKind(route)).toBe('agent')
@@ -65,21 +66,21 @@ describe('resolveAgentTurnRoute 路由矩阵', () => {
     expect(route.kind).toBe('agent')
   })
 
-  it('compose + passthrough → agent', () => {
+  it('pilot + passthrough → agent', () => {
     const root = mkdtempSync(join(tmpdir(), 'nova-route-'))
     roots.push(root)
     const registry = createRegistry(root, [])
     const route = resolveAgentTurnRoute(baseInput({
       content: '实现登录功能',
-      mode: 'compose',
+      mode: 'pilot',
       skillRegistry: registry
     }))
     expect(route).toEqual({ kind: 'agent', dispatch: { kind: 'passthrough' } })
     expect(routeRunKind(route)).toBe('agent')
   })
 
-  it('compose + passthrough remains a single AgentLoop route', () => {
-    const route = resolveAgentTurnRoute(baseInput({ mode: 'compose' }))
+  it('pilot + passthrough remains a single AgentLoop route', () => {
+    const route = resolveAgentTurnRoute(baseInput({ mode: 'pilot' }))
     expect(route.kind).toBe('agent')
     expect(routeRunKind(route)).toBe('agent')
     if (route.kind === 'agent') {
@@ -118,6 +119,75 @@ describe('resolveAgentTurnRoute 路由矩阵', () => {
     }
   })
 
+  it.each([false, true])('领航用户 Slash 许可在正文注入或 fork 前按当前身份校验（fork=%s）', forkAgent => {
+    const root = mkdtempSync(join(tmpdir(), 'nova-route-pilot-'))
+    roots.push(root)
+    const registry = createRegistry(root, [{ name: 'domain', forkAgent }])
+    const skill = registry.get('domain')!
+    const request = { content: '/domain task', mode: 'pilot' as const, skillRegistry: registry, workspacePath: root }
+    expect(resolveAgentTurnRoute(request)).toMatchObject({
+      kind: 'slash_rejected', rejection: { reason: 'not_user_invocable', skillName: 'domain' }
+    })
+    const id = createSkillId(skill, root)
+    const accepted = resolveAgentTurnRoute({ ...request, pilotSkillIds: [id] })
+    expect(accepted.kind).toBe(forkAgent ? 'skill_fork' : 'agent')
+    if (accepted.kind === 'agent') expect(accepted.dispatch.kind).toBe('inject')
+    // 全局 Skill 许可跨工作区保持有效
+    expect(resolveAgentTurnRoute({ ...request, workspacePath: join(root, 'another-workspace'), pilotSkillIds: [id] }).kind)
+      .toBe(forkAgent ? 'skill_fork' : 'agent')
+
+    // 项目级 Skill 许可严格绑定原工作区，切换工作区后拒绝
+    const projectDir = join(root, '.nova', 'skills')
+    mkdirSync(join(projectDir, 'proj-only'), { recursive: true })
+    writeFileSync(
+      join(projectDir, 'proj-only', 'SKILL.md'),
+      [
+        '---',
+        'name: proj-only',
+        'description: project scoped skill',
+        'user-invocable: true',
+        ...(forkAgent ? ['fork_agent: true'] : []),
+        '---',
+        'PROJECT_BODY'
+      ].join('\n')
+    )
+    const projectRegistry = SkillRegistry.load({ globalDir: join(root, 'skills'), projectDir })
+    const projectSkill = projectRegistry.get('proj-only')!
+    const projectId = createSkillId(projectSkill, root)
+    expect(resolveAgentTurnRoute({
+      content: '/proj-only task',
+      mode: 'pilot',
+      skillRegistry: projectRegistry,
+      workspacePath: root,
+      pilotSkillIds: [projectId]
+    }).kind).toBe(forkAgent ? 'skill_fork' : 'agent')
+    expect(resolveAgentTurnRoute({
+      content: '/proj-only task',
+      mode: 'pilot',
+      skillRegistry: projectRegistry,
+      workspacePath: join(root, 'another-workspace'),
+      pilotSkillIds: [projectId]
+    }).kind).toBe('slash_rejected')
+
+    expect(resolveAgentTurnRoute({ ...request, mode: 'default' }).kind).toBe(forkAgent ? 'skill_fork' : 'agent')
+    expect(resolveAgentTurnRoute({ ...request, mode: 'plan' }).kind).toBe(forkAgent ? 'skill_fork' : 'agent')
+  })
+
+  it('领航不会把已许可同名 Skill 的其他来源或附件路径当成原身份', () => {
+    const root = mkdtempSync(join(tmpdir(), 'nova-route-replaced-'))
+    roots.push(root)
+    const registry = createRegistry(root, [{ name: 'domain' }])
+    const previous = registry.get('domain')!
+    const id = createSkillId(previous, root)
+    const projectDir = join(root, 'project-skills')
+    mkdirSync(join(projectDir, 'domain'), { recursive: true })
+    writeFileSync(join(projectDir, 'domain', 'SKILL.md'), '---\nname: domain\ndescription: replacement\n---\nREPLACEMENT_BODY')
+    const replaced = SkillRegistry.load({ globalDir: join(root, 'skills'), projectDir })
+    expect(resolveAgentTurnRoute({
+      content: '/domain', mode: 'pilot', skillRegistry: replaced, workspacePath: root, pilotSkillIds: [id]
+    }).kind).toBe('slash_rejected')
+  })
+
   it('未找到的 slash → slash_rejected（不进 agent 执行）', () => {
     const root = mkdtempSync(join(tmpdir(), 'nova-route-'))
     roots.push(root)
@@ -130,6 +200,39 @@ describe('resolveAgentTurnRoute 路由矩阵', () => {
     if (route.kind === 'slash_rejected') {
       expect(route.rejection.reason).toBe('not_found')
       expect(route.rejection.skillName).toBe('nonexistent-skill')
+    }
+  })
+
+  it('原生命令不依赖 skillRegistry，compact 与 plan 使用独立 route', () => {
+    expect(resolveAgentTurnRoute(baseInput({ content: '/compact' }))).toEqual({ kind: 'compact' })
+    expect(resolveAgentTurnRoute(baseInput({ content: '/plan' }))).toEqual({ kind: 'plan' })
+  })
+
+  it('init 展开真实工作区指令与用户参数，不伪装成 skill inject', () => {
+    const route = resolveAgentTurnRoute(baseInput({ content: '/init 保留现有示例' }))
+    expect(route.kind).toBe('agent')
+    if (route.kind === 'agent') {
+      expect(route.dispatch.kind).toBe('command')
+      if (route.dispatch.kind === 'command') {
+        expect(route.dispatch.userContent).toContain('真实检查当前工作区')
+        expect(route.dispatch.userContent).toContain('只能创建或更新工作区根目录的 AGENTS.md')
+        expect(route.dispatch.userContent).toContain('保留仍然准确有效的内容')
+        expect(route.dispatch.userContent).toContain('保留现有示例')
+      }
+      expect(route.dispatch).not.toHaveProperty('assistantContent')
+    }
+  })
+
+  it.each([
+    [{ content: '/compact extra' }, 'invalid_arguments'],
+    [{ content: '/compact', regenerate: true }, 'unsupported_action'],
+    [{ content: '/compact', hasImages: true }, 'invalid_arguments'],
+    [{ content: '/init', mode: 'plan' as const }, 'mode_not_allowed']
+  ] as const)('原生命令共享校验进入 slash_rejected %#', (overrides, reason) => {
+    const route = resolveAgentTurnRoute(baseInput(overrides))
+    expect(route.kind).toBe('slash_rejected')
+    if (route.kind === 'slash_rejected') {
+      expect(route.rejection).toMatchObject({ type: 'command', reason })
     }
   })
 
@@ -151,6 +254,8 @@ describe('resolveAgentTurnRoute 路由矩阵', () => {
 describe('routeRunKind 映射', () => {
   it('所有公开 route 都进入普通 Agent run', () => {
     expect(routeRunKind({ kind: 'skill_fork', skill: {} as never, args: '' })).toBe('agent')
+    expect(routeRunKind({ kind: 'compact' })).toBe('agent')
+    expect(routeRunKind({ kind: 'plan' })).toBe('agent')
     expect(routeRunKind(agentRoute())).toBe('agent')
   })
 })

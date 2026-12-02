@@ -1,3 +1,4 @@
+import { isBackgroundSubagentExecution } from '../../../shared/run/types'
 import {
   deriveSubagentNotificationId,
   isTerminalRunStatus,
@@ -19,11 +20,15 @@ export interface TaskWaitToolDeps {
 export interface TaskWaitTarget {
   readonly runId: string
   readonly childSessionId: string
+  readonly nickname?: string
   readonly status: RunStatus
   readonly waitingUser: boolean
   readonly notificationId?: string
   readonly summary?: string
   readonly incompleteReason?: string
+  readonly latestActivity?: string
+  readonly lastActiveAt?: number
+  readonly idleSeconds?: number
 }
 
 export interface TaskWaitResult {
@@ -105,7 +110,8 @@ function isDescendantSession(
 function projectTarget(
   coordinator: Pick<RunCoordinator, 'getSnapshot'>,
   store: SessionStore,
-  runId: string
+  runId: string,
+  now: number
 ): TaskWaitTarget | null {
   const snap = coordinator.getSnapshot(runId)
   if (!snap?.dispatch) return null
@@ -115,16 +121,31 @@ function projectTarget(
   const waitingUser = snap.status === 'waiting_user' || hasPendingInteraction
   // 等待用户时对外统一报 waiting_user，使 isReady 与用户可见状态一致。
   const status: RunStatus = waitingUser ? 'waiting_user' : snap.status
+  const terminal = isTerminalRunStatus(snap.status)
+  const inspectionFields = !terminal
+    ? (() => {
+        const latestActivity = snap.progress?.label?.trim() || undefined
+        const lastActiveAt = typeof snap.lastHeartbeatAt === 'number' ? snap.lastHeartbeatAt : undefined
+        const idleSeconds =
+          lastActiveAt !== undefined ? Math.max(0, Math.floor((now - lastActiveAt) / 1000)) : undefined
+        return {
+          ...(latestActivity ? { latestActivity } : {}),
+          ...(lastActiveAt !== undefined ? { lastActiveAt } : {}),
+          ...(idleSeconds !== undefined ? { idleSeconds } : {})
+        }
+      })()
+    : {}
   const childSession = store.load(snap.sessionId)
   if (!childSession || childSession.kind !== 'subagent') {
     return {
       runId,
       childSessionId: snap.sessionId,
       status,
-      waitingUser
+      waitingUser,
+      ...inspectionFields
     }
   }
-  const terminal = isTerminalRunStatus(snap.status)
+  const nickname = childSession.subagent.presentation?.nickname
   let summary: string | undefined
   let incompleteReason: string | undefined
   let notificationId: string | undefined
@@ -142,11 +163,13 @@ function projectTarget(
   return {
     runId,
     childSessionId: snap.sessionId,
+    ...(nickname ? { nickname } : {}),
     status,
     waitingUser,
     ...(notificationId ? { notificationId } : {}),
     ...(summary ? { summary } : {}),
-    ...(incompleteReason ? { incompleteReason } : {})
+    ...(incompleteReason ? { incompleteReason } : {}),
+    ...inspectionFields
   }
 }
 
@@ -163,7 +186,7 @@ function isReady(target: TaskWaitTarget | null): target is TaskWaitTarget {
 export function createTaskWaitTool(deps: TaskWaitToolDeps): ToolExecutor {
   return {
     name: 'task_wait',
-    description: 'Wait for background subagents to reach a terminal state or for user input. Provide exactly one of run_ids or all_unfinished.',
+    description: 'Wait for background subagents only when their result blocks the next step. Advance unrelated work first. Keep writers’ scopes disjoint, ask for changed files, and review the diff before integrating. Timeout is a normal result. When the result is timeout, check each target\'s latestActivity and idleSeconds before waiting again. A child that is calling a tool is working. A child idle for a long time without tool activity may be stuck: use task_steer to ask for a status update, or subagent_read (vary operation or call task_steer first to stay within repeated-success limits) to inspect, instead of waiting silently. Provide exactly one of run_ids or all_unfinished. When speaking to the user, refer to subagents by their nickname (e.g. 柠檬已完成梳理); keep using session IDs and run IDs in tool calls.',
     parameters: {
       type: 'object',
       properties: {
@@ -186,6 +209,8 @@ export function createTaskWaitTool(deps: TaskWaitToolDeps): ToolExecutor {
       additionalProperties: false
     },
     executionMode: 'sequential',
+    // 等待本身不产生新信息：等子代理时不应被判成无进展
+    isProgressNeutral: () => true,
 
     async execute(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
       const store = context.sessionStore
@@ -261,7 +286,7 @@ export function createTaskWaitTool(deps: TaskWaitToolDeps): ToolExecutor {
         const seen = new Set<string>()
         const collected: string[] = []
         for (const snap of coordinator.listDispatchSnapshots()) {
-          if (snap.dispatch?.execution !== 'background_read_only') continue
+          if (!isBackgroundSubagentExecution(snap.dispatch?.execution)) continue
           if (isTerminalRunStatus(snap.status)) continue
           if (snap.runId === runId || ancestorRunIds.has(snap.runId)) continue
           const childSession = store.load(snap.sessionId)
@@ -280,10 +305,12 @@ export function createTaskWaitTool(deps: TaskWaitToolDeps): ToolExecutor {
 
       const coordinator = deps.getRunCoordinator()
       const frozenSet = new Set(frozenRunIds)
-      const projectAll = (): readonly TaskWaitTarget[] =>
-        frozenRunIds
-          .map(id => projectTarget(coordinator, store, id))
+      const projectAll = (): readonly TaskWaitTarget[] => {
+        const now = Date.now()
+        return frozenRunIds
+          .map(id => projectTarget(coordinator, store, id, now))
           .filter((t): t is TaskWaitTarget => t !== null)
+      }
 
       // 已有就绪立即返回。
       const initial = projectAll()

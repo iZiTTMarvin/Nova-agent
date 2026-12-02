@@ -6,11 +6,6 @@ import { SessionStore } from '../../../src/runtime/sessions/SessionStore'
 import { WorkspaceService } from '../../../src/main/services/WorkspaceService'
 import { isAgentTurnInProgress, isSessionTurnInProgress } from '../../../src/main/agent/state'
 import { createCustomProvider, type LlmRegistry } from '../../../src/shared/config/llmRegistry'
-import {
-  writeManifest,
-  getFilesDir,
-  getForwardDir
-} from '../../../src/runtime/checkpoints/manifest'
 
 vi.mock('electron', () => ({
   app: { getPath: vi.fn(() => '/tmp/nova-test-userdata') },
@@ -53,9 +48,9 @@ vi.mock('../../../src/runtime/model/config', () => ({
 }))
 
 /**
- * WorkspaceService 分叉/Tier 2 单测。
+ * WorkspaceService 会话状态。
  */
-describe('WorkspaceService switchBranch / Tier 2', () => {
+describe('WorkspaceService 分支与会话', () => {
   let tmpDir: string
   let store: SessionStore
   let service: WorkspaceService
@@ -83,7 +78,7 @@ describe('WorkspaceService switchBranch / Tier 2', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   })
 
-  it('switchBranch 应设置 tier1BranchContext 并递增 messagesRevision', () => {
+  it('切分支保留旧消息并递增消息版本', () => {
     const session = store.create('/ws', 'default')
 
     store.appendMessage(session.id, {
@@ -127,143 +122,13 @@ describe('WorkspaceService switchBranch / Tier 2', () => {
     })
 
     expect(result.messagesRevision).toBe(1)
-    // 无 checkpoint 时 Tier 2 全额重放成功，不展示 Tier 1 横幅
-    expect(result.tier1BranchContext).toBeNull()
     expect(broadcasted.length).toBeGreaterThan(0)
-    expect(broadcasted[broadcasted.length - 1]?.tier1BranchContext).toBeNull()
 
     const reloaded = store.load(session.id)
     expect(reloaded?.currentLeafId).toBe('a1')
   })
 
-  it('switchBranch Tier 2 应重放目标分支 forward 快照到工作区', () => {
-    const wsRoot = path.join(tmpDir, 'project')
-    fs.mkdirSync(wsRoot, { recursive: true })
-    fs.writeFileSync(path.join(wsRoot, 'f.txt'), 'branch-b', 'utf8')
-
-    const session = store.create(wsRoot, 'default')
-    const checkpointRoot = store.getSessionsDir()
-
-    store.appendMessage(session.id, { id: 'u1', role: 'user', content: 'q1', timestamp: 1 })
-    store.appendMessage(session.id, { id: 'a1', role: 'assistant', content: 'a1', timestamp: 2 })
-
-    writeManifest(checkpointRoot, {
-      sessionId: session.id,
-      messageId: 'a1',
-      workspaceRoot: wsRoot,
-      createdFiles: [],
-      modifiedFiles: ['f.txt'],
-      deletedFiles: [],
-      status: 'active',
-      createdAt: 10,
-      forwardCaptured: true
-    })
-    const a1Files = getFilesDir(checkpointRoot, session.id, 'a1')
-    const a1Forward = getForwardDir(checkpointRoot, session.id, 'a1')
-    fs.mkdirSync(a1Files, { recursive: true })
-    fs.mkdirSync(a1Forward, { recursive: true })
-    fs.writeFileSync(path.join(a1Files, 'f.txt'), 'base', 'utf8')
-    fs.writeFileSync(path.join(a1Forward, 'f.txt'), 'branch-a', 'utf8')
-
-    store.setCurrentLeaf(session.id, null)
-    store.appendMessage(session.id, { id: 'u2', role: 'user', content: 'q2', timestamp: 3 })
-    store.appendMessage(session.id, { id: 'a2', role: 'assistant', content: 'a2', timestamp: 4 })
-
-    writeManifest(checkpointRoot, {
-      sessionId: session.id,
-      messageId: 'a2',
-      workspaceRoot: wsRoot,
-      createdFiles: [],
-      modifiedFiles: ['f.txt'],
-      deletedFiles: [],
-      status: 'active',
-      createdAt: 20,
-      forwardCaptured: true
-    })
-    const a2Files = getFilesDir(checkpointRoot, session.id, 'a2')
-    const a2Forward = getForwardDir(checkpointRoot, session.id, 'a2')
-    fs.mkdirSync(a2Files, { recursive: true })
-    fs.mkdirSync(a2Forward, { recursive: true })
-    fs.writeFileSync(path.join(a2Files, 'f.txt'), 'base', 'utf8')
-    fs.writeFileSync(path.join(a2Forward, 'f.txt'), 'branch-b', 'utf8')
-
-    service['state'] = {
-      currentSessionId: session.id,
-      currentProjectPath: wsRoot,
-      currentMode: 'default',
-      availableSessions: store.list()
-    }
-
-    const result = service.switchBranch({
-      sessionId: session.id,
-      targetMessageId: 'u1'
-    })
-
-    expect(result.tier1BranchContext).toBeNull()
-    expect(fs.readFileSync(path.join(wsRoot, 'f.txt'), 'utf8')).toBe('branch-a')
-  })
-
-  it('缺少 forward 快照时 switchBranch 应降级 Tier 1 灰显', () => {
-    const wsRoot = path.join(tmpDir, 'project2')
-    fs.mkdirSync(wsRoot, { recursive: true })
-    fs.writeFileSync(path.join(wsRoot, 'f.txt'), 'branch-b', 'utf8')
-
-    const session = store.create(wsRoot, 'default')
-    const checkpointRoot = store.getSessionsDir()
-
-    store.appendMessage(session.id, { id: 'u1', role: 'user', content: 'q1', timestamp: 1 })
-    store.appendMessage(session.id, { id: 'a1', role: 'assistant', content: 'a1', timestamp: 2 })
-
-    writeManifest(checkpointRoot, {
-      sessionId: session.id,
-      messageId: 'a1',
-      workspaceRoot: wsRoot,
-      createdFiles: [],
-      modifiedFiles: ['f.txt'],
-      deletedFiles: [],
-      status: 'active',
-      createdAt: 10
-    })
-    const a1Files = getFilesDir(checkpointRoot, session.id, 'a1')
-    fs.mkdirSync(a1Files, { recursive: true })
-    fs.writeFileSync(path.join(a1Files, 'f.txt'), 'base', 'utf8')
-
-    store.setCurrentLeaf(session.id, null)
-    store.appendMessage(session.id, { id: 'u2', role: 'user', content: 'q2', timestamp: 3 })
-    store.appendMessage(session.id, { id: 'a2', role: 'assistant', content: 'a2', timestamp: 4 })
-
-    writeManifest(checkpointRoot, {
-      sessionId: session.id,
-      messageId: 'a2',
-      workspaceRoot: wsRoot,
-      createdFiles: [],
-      modifiedFiles: ['f.txt'],
-      deletedFiles: [],
-      status: 'active',
-      createdAt: 20
-    })
-    const a2Files = getFilesDir(checkpointRoot, session.id, 'a2')
-    fs.mkdirSync(a2Files, { recursive: true })
-    fs.writeFileSync(path.join(a2Files, 'f.txt'), 'base', 'utf8')
-
-    service['state'] = {
-      currentSessionId: session.id,
-      currentProjectPath: wsRoot,
-      currentMode: 'default',
-      availableSessions: store.list()
-    }
-
-    const result = service.switchBranch({
-      sessionId: session.id,
-      targetMessageId: 'u1'
-    })
-
-    expect(result.tier1BranchContext?.staleDiffMessageIds).toContain('a1')
-    expect(result.tier1BranchContext?.partialReplay).toBe(false)
-    expect(fs.readFileSync(path.join(wsRoot, 'f.txt'), 'utf8')).toBe('base')
-  })
-
-  it('生成中应拒绝分叉准备操作', () => {
+  it('生成中拒绝切换分支', () => {
     vi.mocked(isAgentTurnInProgress).mockReturnValue(true)
 
     const session = store.create('/ws', 'default')
@@ -282,7 +147,7 @@ describe('WorkspaceService switchBranch / Tier 2', () => {
     }
 
     expect(() =>
-      service.prepareEditResend({ sessionId: session.id, messageId: 'u1' })
+      service.switchBranch({ sessionId: session.id, targetMessageId: 'u1' })
     ).toThrow('生成中，请先停止当前回复')
   })
 
@@ -361,6 +226,30 @@ describe('WorkspaceService switchBranch / Tier 2', () => {
     expect(registry.activeModel).toEqual({ providerId: 'provider', modelEntryId: 'gpt' })
   })
 
+  it.each([
+    ['glm-5.2', 'medium', 'high'],
+    ['MiniMax-M3', 'max', 'enabled'],
+    ['MiniMax-M2.7', 'high', 'auto']
+  ] as const)('%s 启动和切会话归一旧覆盖并持久化，新会话继承规范值', (modelId, legacy, normalized) => {
+    const registry = modelRegistry()
+    registry.providers[0].models[1].modelId = modelId
+    modelConfigMocks.loadLlmRegistry.mockReturnValue(registry)
+    const session = store.create('/ws', 'default', {
+      modelOverride: { providerId: 'provider', modelEntryId: 'minimax' },
+      reasoningEffortOverride: legacy
+    })
+    const load = vi.spyOn(store, 'load')
+    service.initOnStartup()
+    expect(service.getState().reasoningEffortOverride).toBe(normalized)
+    expect(store.loadMetadata(session.id)?.reasoningEffortOverride).toBe(normalized)
+    store.updateReasoningEffortOverride(session.id, legacy)
+    expect(service.selectSession(session.id).reasoningEffortOverride).toBe(normalized)
+    expect(store.loadMetadata(session.id)?.reasoningEffortOverride).toBe(normalized)
+    expect(load).not.toHaveBeenCalled()
+    const created = service.createSession({ workspaceRoot: '/ws' })
+    expect(created.reasoningEffortOverride).toBe(normalized)
+  })
+
   it('生成中仍可切换模型与思考强度，不重扫会话列表也不读对话记录', () => {
     const registry = modelRegistry()
     modelConfigMocks.loadLlmRegistry.mockReturnValue(registry)
@@ -383,9 +272,9 @@ describe('WorkspaceService switchBranch / Tier 2', () => {
     expect(store.loadMetadata(session.id)?.modelOverride)
       .toEqual({ providerId: 'provider', modelEntryId: 'minimax' })
 
-    const effort = service.setReasoningEffortOverride({ effort: 'max' })
-    expect(effort.reasoningEffortOverride).toBe('max')
-    expect(store.loadMetadata(session.id)?.reasoningEffortOverride).toBe('max')
+    const effort = service.setReasoningEffortOverride({ effort: 'enabled' })
+    expect(effort.reasoningEffortOverride).toBe('enabled')
+    expect(store.loadMetadata(session.id)?.reasoningEffortOverride).toBe('enabled')
 
     expect(listSpy).not.toHaveBeenCalled()
     expect(loadSpy).not.toHaveBeenCalled()
@@ -402,7 +291,7 @@ describe('WorkspaceService switchBranch / Tier 2', () => {
 
     expect(() => service.setReasoningEffortOverride({ effort: 'xhigh' }))
       .toThrow('当前模型不支持思考强度 xhigh')
-    expect(store.loadMetadata(session.id)?.reasoningEffortOverride).toBe('high')
+    expect(store.loadMetadata(session.id)?.reasoningEffortOverride).toBe('enabled')
   })
 
   it('切走后不再为过期会话全量计算上下文', async () => {
@@ -485,20 +374,4 @@ describe('WorkspaceService switchBranch / Tier 2', () => {
     expect(store.load(session.id)?.currentLeafId).toBe('a2')
   })
 
-  it('prepareEditResend 失效化覆盖目标消息及其之后', () => {
-    const session = createTwoBranchSession()
-    const calls: string[][] = []
-    const svc = new WorkspaceService({
-      disposeIdleLoopForSession: vi.fn(),
-      getSessionStore: () => store,
-      getMainWindow: () => null,
-      invalidateBranchDelivery: (_sessionId, discarded) => {
-        calls.push([...discarded])
-      }
-    })
-
-    svc.prepareEditResend({ sessionId: session.id, messageId: 'u2' })
-
-    expect(calls).toEqual([['u2', 'a2']])
-  })
 })

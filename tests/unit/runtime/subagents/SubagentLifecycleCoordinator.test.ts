@@ -181,7 +181,7 @@ describe('SubagentLifecycleCoordinator', () => {
 
   it('单独取消后台 child 不释放父 writer lease', async () => {
     createChild(parentSessionId, 'run-parent', 'run-background-child', 1, 'background_read_only')
-    await writerLeaseRegistry.acquire(workspace, 'run-parent')
+    await writerLeaseRegistry.acquire({ scope: { kind: 'path', workspaceRoot: workspace, targetPath: workspace }, ownerRunId: 'run-parent', treeRootRunId: 'run-parent' })
     const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
 
     const result = await lifecycle.cancelRunTree('run-background-child', 'child_cancel')
@@ -193,7 +193,7 @@ describe('SubagentLifecycleCoordinator', () => {
 
   it('单独取消同步 child 仍释放共享 root writer lease', async () => {
     createChild(parentSessionId, 'run-parent', 'run-sync-child', 1)
-    await writerLeaseRegistry.acquire(workspace, 'run-parent')
+    await writerLeaseRegistry.acquire({ scope: { kind: 'path', workspaceRoot: workspace, targetPath: workspace }, ownerRunId: 'run-parent', treeRootRunId: 'run-parent' })
     const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
 
     await lifecycle.cancelRunTree('run-sync-child', 'sync_child_cancel')
@@ -257,7 +257,7 @@ describe('SubagentLifecycleCoordinator', () => {
 
   it('退出时只把 active child 标记 interrupted，并释放 writer lease', async () => {
     createChild(parentSessionId, 'run-parent', 'run-child', 1)
-    await writerLeaseRegistry.acquire(workspace, 'run-child')
+    await writerLeaseRegistry.acquire({ scope: { kind: 'path', workspaceRoot: workspace, targetPath: workspace }, ownerRunId: 'run-child', treeRootRunId: 'run-child' })
     const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
 
     const interrupted = await lifecycle.interruptActiveChildrenOnShutdown()
@@ -569,6 +569,10 @@ describe('SubagentLifecycleCoordinator', () => {
     createRun('run-parent-old', parentSessionId)
     coordinator.commitTerminal({ runId: 'run-parent-old', status: 'completed' })
     createChild(parentSessionId, 'run-parent-old', 'run-bg-old', 1, 'background_read_only')
+    createChild(parentSessionId, 'run-parent', 'run-bg-current', 1, 'background_read_only')
+    registerSettlingHandle('run-bg-current')
+    const crashed = createChild(parentSessionId, 'run-parent-old', 'run-crashed', 1, 'background_read_only')
+    coordinator.commitTerminal({ runId: 'run-crashed', status: 'interrupted' })
     // 当前父轮派出的已完成可投递 child
     createChild(parentSessionId, 'run-parent', 'run-bg-done', 1, 'background_read_only')
     coordinator.commitTerminal({
@@ -586,7 +590,7 @@ describe('SubagentLifecycleCoordinator', () => {
 
     // 冻结集合覆盖全部目标；requestedRunIds 只含需要取消的非终态项
     expect(new Set(result.requestedRunIds)).toEqual(new Set([
-      'run-parent', 'run-bg-old', 'run-relay'
+      'run-parent', 'run-bg-old', 'run-bg-current', 'run-relay'
     ]))
     expect(coordinator.getSnapshot('run-parent')?.status).toBe('cancelled')
     expect(coordinator.getSnapshot('run-bg-old')?.status).toBe('cancelled')
@@ -601,6 +605,18 @@ describe('SubagentLifecycleCoordinator', () => {
     // 已终态的上一父轮不进冻结集合
     expect(coordinator.getSnapshot('run-parent-old')?.status).toBe('completed')
     expect(store.getControlIntent(parentSessionId)).toBeNull()
+
+    const reborn = new SubagentLifecycleCoordinator(store, createRunCoordinator(root), registry, scheduler)
+    const recoverable = reborn.listRecoverableChildrenForParent(parentSessionId, 'run-parent')
+    expect(recoverable.resumeSuggested.map(child => child.resumeRunId).sort()).toEqual(['run-bg-current', 'run-crashed'])
+    expect(recoverable.informOnly.map(child => child.resumeRunId)).toEqual(['run-bg-old'])
+
+    createRun('run-crashed-successor', crashed.id, {
+      ...coordinator.getSnapshot('run-crashed')!.dispatch!,
+      sourceChildRunId: 'run-crashed'
+    })
+    expect(lifecycle.listRecoverableChildrenForParent(parentSessionId, 'run-parent')
+      .resumeSuggested.map(child => child.resumeRunId)).toEqual(['run-bg-current'])
   })
 
   it('单独停止 child 只覆盖该 child 会话子树，不影响父会话其他分支', async () => {
@@ -809,5 +825,117 @@ describe('SubagentLifecycleCoordinator', () => {
 
     expect(coordinator.getSnapshot('run-parent')?.status).toBe('cancelled')
     expect(store.getControlIntent(parentSessionId)).toBeNull()
+  })
+
+  it('中断恢复清单包含子代理冻结的 nickname 与 title', () => {
+    const child = store.createChildIfAbsent({
+      childSessionId: deriveChildSessionId('key-run-crashed-named'),
+      workspaceRoot: workspace,
+      mode: 'default',
+      permissionMode: 'request_approval',
+      task: 'inspect recovery',
+      subagent: {
+        lineage: {
+          parentSessionId,
+          parentRunId: 'run-parent',
+          rootRunId: 'run-parent',
+          depth: 1,
+          spawnKey: 'key-run-crashed-named',
+          spawnRunId: 'run-crashed-named',
+          origin: {
+            kind: 'task_tool',
+            parentMessageId: 'msg-run-parent',
+            parentToolCallId: 'call-crashed-named'
+          }
+        },
+        profile: resolveSubagentProfileSnapshot({
+          id: 'explore',
+          name: 'explore',
+          description: 'read only',
+          allowedTools: ['read'],
+          prompt: 'inspect'
+        }, 'explore', {}),
+        presentation: {
+          nickname: '西瓜',
+          title: '排查恢复链路'
+        }
+      }
+    }).session
+    createRun('run-crashed-named', child.id, {
+      version: 1,
+      callKind: 'task',
+      parentSessionId,
+      parentRunId: 'run-parent',
+      parentMessageId: 'msg-run-parent',
+      topParentSessionId: parentSessionId,
+      execution: 'background_read_only'
+    })
+    coordinator.commitTerminal({ runId: 'run-crashed-named', status: 'interrupted', reason: 'process_exit' })
+
+    const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
+    const recoverable = lifecycle.listRecoverableChildrenForParent(parentSessionId, 'run-parent')
+    expect(recoverable.resumeSuggested).toEqual([
+      expect.objectContaining({
+        childSessionId: child.id,
+        resumeRunId: 'run-crashed-named',
+        nickname: '西瓜',
+        title: '排查恢复链路'
+      })
+    ])
+  })
+
+  it('最近父轮已正常完成后，早先轮次的中断子任务不再重放（已接替不注入）', () => {
+    createRun('run-parent-old', parentSessionId)
+    const stale = createChild(parentSessionId, 'run-parent-old', 'run-stale', 1, 'background_read_only')
+    coordinator.commitTerminal({ runId: 'run-stale', status: 'interrupted', reason: 'process_exit' })
+    coordinator.commitTerminal({ runId: 'run-parent-old', status: 'completed' })
+    // 最近一次父轮正常完成：早先轮次遗留的中断子任务视为已接替，不再注入
+    createRun('run-parent-new', parentSessionId)
+    coordinator.commitTerminal({ runId: 'run-parent-new', status: 'completed' })
+    const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
+    const recoverable = lifecycle.listRecoverableChildrenForParent(parentSessionId, 'run-parent-new')
+    expect(recoverable.resumeSuggested.map(c => c.resumeRunId)).not.toContain('run-stale')
+    expect(recoverable.informOnly.map(c => c.resumeRunId)).not.toContain('run-stale')
+    expect(stale.id).toBeTruthy()
+  })
+
+  it('父轮仍中断时，早先轮次的中断子任务保留供崩溃恢复', () => {
+    createRun('run-parent-old', parentSessionId)
+    createChild(parentSessionId, 'run-parent-old', 'run-stale', 1, 'background_read_only')
+    coordinator.commitTerminal({ runId: 'run-stale', status: 'interrupted', reason: 'process_exit' })
+    coordinator.commitTerminal({ runId: 'run-parent-old', status: 'interrupted', reason: 'process_exit' })
+    const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
+    const recoverable = lifecycle.listRecoverableChildrenForParent(parentSessionId, 'run-parent-old')
+    expect(recoverable.resumeSuggested.map(c => c.resumeRunId)).toContain('run-stale')
+  })
+
+  it('超过时间窗口的陈旧中断子任务不再重放，当前轮不受窗口限制', () => {
+    createRun('run-parent-old', parentSessionId)
+    createChild(parentSessionId, 'run-parent-old', 'run-stale', 1, 'background_read_only')
+    coordinator.commitTerminal({ runId: 'run-stale', status: 'interrupted', reason: 'process_exit' })
+    coordinator.commitTerminal({ runId: 'run-parent-old', status: 'interrupted', reason: 'process_exit' })
+    // 当前轮的中断子任务
+    createChild(parentSessionId, 'run-parent', 'run-current', 1, 'background_read_only')
+    coordinator.commitTerminal({ runId: 'run-current', status: 'interrupted', reason: 'process_exit' })
+    const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
+    const now = Date.now()
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(now + 25 * 60 * 60 * 1000)
+    const recoverable = lifecycle.listRecoverableChildrenForParent(parentSessionId, 'run-parent')
+    spy.mockRestore()
+    // 陈旧（早先轮次且超窗）被丢弃；当前轮保留
+    expect(recoverable.resumeSuggested.map(c => c.resumeRunId)).not.toContain('run-stale')
+    expect(recoverable.resumeSuggested.map(c => c.resumeRunId)).toContain('run-current')
+  })
+
+  it('每组中断子任务有数量上限，保留最近的而非无上限堆进父上下文', () => {
+    coordinator.commitTerminal({ runId: 'run-parent', status: 'interrupted', reason: 'process_exit' })
+    for (let i = 0; i < 12; i++) {
+      createChild(parentSessionId, 'run-parent', `run-batch-${i}`, 1, 'background_read_only')
+      coordinator.commitTerminal({ runId: `run-batch-${i}`, status: 'interrupted', reason: 'process_exit' })
+    }
+    const lifecycle = new SubagentLifecycleCoordinator(store, coordinator, registry, scheduler)
+    const recoverable = lifecycle.listRecoverableChildrenForParent(parentSessionId, 'run-parent')
+    expect(recoverable.resumeSuggested.length).toBeLessThanOrEqual(8)
+    expect(recoverable.resumeSuggested.length).toBe(8)
   })
 })

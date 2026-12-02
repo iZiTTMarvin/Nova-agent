@@ -69,6 +69,29 @@ describe('中断草稿归档', () => {
     expect(readFileSync(file, 'utf8')).toBe(bytes)
   })
 
+  it('无用户消息的续跑再中断，按固定叶子恢复且保留兄弟分支', () => {
+    const { store, sessionId, coordinator, runId, reboot } = setup()
+    coordinator.commitTerminal({ runId, status: 'interrupted' })
+    recoverSessionTurnDrafts(sessionId, store, coordinator)
+    const continued = coordinator.startRun({ kind: 'agent', sessionId, workspaceId: root })
+    coordinator.markRunning(continued.runId, 'continued')
+    coordinator.upsertTurnDraft(continued.runId, {
+      messageId: 'continued', continuationParentId: 'assistant', blocks: []
+    })
+    coordinator.upsertTurnDraft(continued.runId, {
+      messageId: 'continued',
+      blocks: [{ type: 'text', content: '续跑时保存的正文', responseStep: 0 }]
+    })
+    store.appendMessageFast(sessionId, { id: 'sibling', role: 'user', content: '另一分支', timestamp: 3 })
+
+    const reloaded = reboot()
+    recoverSessionTurnDrafts(sessionId, store, reloaded)
+    expect(store.loadActivePath(sessionId)?.messages.map(message => message.id)).toEqual(['user', 'assistant', 'sibling'])
+    const message = store.load(sessionId)?.messages.find(message => message.id === 'continued')
+    expect(message).toMatchObject({ parentId: 'assistant', content: '续跑时保存的正文', interrupted: true })
+    expect(reloaded.getSnapshot(continued.runId)?.turnDraft).toBeNull()
+  })
+
   it('已有继续消息时补回原位置，保留后来消息并更新分页索引', () => {
     const { store, sessionId, reboot } = setup()
     store.appendMessageFast(sessionId, { id: 'followup', role: 'user', content: '从中断处继续', timestamp: 2 })
@@ -201,6 +224,111 @@ describe('中断草稿归档', () => {
     expect(store.loadActivePath(session.id)?.messages.map(m => m.id)).toEqual(['user', 'answer'])
     expect(next.getSnapshot(run.runId)?.turnDraft).toBeNull()
     expect(warnings.length).toBeGreaterThan(0)
+  })
+
+  it('身份不一致的残留草稿被隔离放行，连续多次恢复不再抛错锁死会话', () => {
+    const store = new SessionStore(root)
+    const session = store.create(root)
+    store.appendMessageFast(session.id, { id: 'user', role: 'user', content: '提问', timestamp: 1 })
+    const runStore = new RunStore({ runsRoot: join(root, 'runs') })
+    const coordinator = new RunCoordinator({ store: runStore })
+    const run = coordinator.startRun({ kind: 'agent', sessionId: session.id, workspaceId: root })
+    // 复现崩溃窗口：首轮草稿落盘后中断，原地续跑改绑新 messageId，首个新草稿落盘前再次终止
+    coordinator.markRunning(run.runId, 'msg-first')
+    coordinator.bindExecutionGeneration(run.runId, 1)
+    coordinator.upsertTurnDraft(run.runId, { messageId: 'msg-first', blocks: [{ type: 'text', content: 'half done' }] })
+    coordinator.commitTerminal({ runId: run.runId, status: 'interrupted', reason: 'process_exit' })
+    coordinator.transition(run.runId, 'resuming')
+    coordinator.markRunning(run.runId, 'msg-second')
+    coordinator.commitTerminal({ runId: run.runId, status: 'failed', reason: 'provider down' })
+    expect(coordinator.getSnapshot(run.runId)?.turnDraft?.messageId).toBe('msg-first')
+    expect(coordinator.getSnapshot(run.runId)?.messageId).toBe('msg-second')
+
+    const warnings: unknown[] = []
+    const spy = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => { warnings.push(args) })
+    // 连续三次恢复（等价于连续三次发送开头）都不抛错
+    for (let i = 0; i < 3; i++) {
+      expect(() => recoverSessionTurnDrafts(session.id, store, coordinator)).not.toThrow()
+    }
+    spy.mockRestore()
+    expect(warnings.length).toBeGreaterThan(0)
+    // 草稿已清除，会话不被锁死
+    expect(coordinator.getSnapshot(run.runId)?.turnDraft).toBeNull()
+    // 隔离留证落盘在 run 目录，含两侧身份供诊断
+    const quarantine = JSON.parse(readFileSync(join(root, 'runs', run.runId, 'quarantined-draft.json'), 'utf8'))
+    expect(quarantine).toMatchObject({
+      reason: 'draft_identity_mismatch',
+      draftMessageId: 'msg-first',
+      runMessageId: 'msg-second'
+    })
+    expect(quarantine.draft.blocks).toEqual([{ type: 'text', content: 'half done' }])
+    // 身份不一致的草稿不被强行归档进会话树
+    expect(store.loadActivePath(session.id)?.messages.map(m => m.id)).toEqual(['user'])
+  })
+
+  it('身份不一致隔离后，同会话正常草稿仍可完整恢复', () => {
+    const store = new SessionStore(root)
+    const session = store.create(root)
+    store.appendMessageFast(session.id, { id: 'user', role: 'user', content: '提问', timestamp: 1 })
+    const runStore = new RunStore({ runsRoot: join(root, 'runs') })
+    const coordinator = new RunCoordinator({ store: runStore })
+    // 坏 run：身份不一致
+    const bad = coordinator.startRun({ kind: 'agent', sessionId: session.id, workspaceId: root })
+    coordinator.markRunning(bad.runId, 'bad-first')
+    coordinator.upsertTurnDraft(bad.runId, { messageId: 'bad-first', blocks: [{ type: 'text', content: '坏草稿' }] })
+    coordinator.commitTerminal({ runId: bad.runId, status: 'interrupted' })
+    coordinator.transition(bad.runId, 'resuming')
+    coordinator.markRunning(bad.runId, 'bad-second')
+    coordinator.commitTerminal({ runId: bad.runId, status: 'failed' })
+    // 好 run：身份一致，正常草稿
+    const good = coordinator.startRun({ kind: 'agent', sessionId: session.id, workspaceId: root })
+    coordinator.markRunning(good.runId, 'good-assistant')
+    coordinator.upsertTurnDraft(good.runId, {
+      messageId: 'good-assistant',
+      userDelivery: { userMessageId: 'user', modeInstruction: '执行', sessionPrefix: null },
+      blocks: [{ type: 'text', content: '正常产出' }]
+    })
+    coordinator.commitTerminal({ runId: good.runId, status: 'interrupted' })
+
+    const spy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(() => recoverSessionTurnDrafts(session.id, store, coordinator)).not.toThrow()
+    spy.mockRestore()
+    expect(coordinator.getSnapshot(bad.runId)?.turnDraft).toBeNull()
+    expect(coordinator.getSnapshot(good.runId)?.turnDraft).toBeNull()
+    const restored = store.loadActivePath(session.id)!
+    expect(restored.messages.some(m => m.id === 'good-assistant')).toBe(true)
+    expect(JSON.stringify(restored.messages.find(m => m.id === 'good-assistant'))).toContain('正常产出')
+  })
+
+  it('原地续跑草稿仅含恢复标记而无实质输出时只清草稿，不堆叠空壳中断助手消息', () => {
+    const store = new SessionStore(root)
+    const session = store.create(root)
+    store.appendMessageFast(session.id, { id: 'user', role: 'user', content: '提问', timestamp: 1 })
+    store.appendMessageFast(session.id, { id: 'stopped-1', role: 'assistant', content: '', interrupted: true, timestamp: 2 })
+    const runStore = new RunStore({ runsRoot: join(root, 'runs') })
+    const coordinator = new RunCoordinator({ store: runStore })
+    const run = coordinator.startRun({ kind: 'agent', sessionId: session.id, workspaceId: root })
+    coordinator.markRunning(run.runId, 'resume-empty')
+    coordinator.upsertTurnDraft(run.runId, {
+      messageId: 'resume-empty',
+      continuationParentId: 'stopped-1',
+      blocks: [
+        {
+          type: 'runtime_input',
+          version: 2,
+          inputKind: 'turn_aborted',
+          entryId: 'turn_aborted:r1',
+          content: '<turn_aborted>stopped</turn_aborted>',
+          afterStep: -1,
+          order: 0
+        }
+      ]
+    })
+    const next = new RunCoordinator({ store: runStore })
+    next.reconcileOnStartup()
+    recoverSessionTurnDrafts(session.id, store, next)
+    expect(store.loadActivePath(session.id)?.messages.map(m => m.id)).toEqual(['user', 'stopped-1'])
+    expect(next.getSnapshot(run.runId)?.turnDraft).toBeNull()
   })
 })
 

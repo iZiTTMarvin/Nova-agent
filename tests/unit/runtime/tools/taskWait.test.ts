@@ -81,6 +81,7 @@ function setupChild(
       parentRunId,
       parentMessageId: `msg-parent-${spawnKey}`,
       execution,
+      ...(execution === 'background_write' ? { writeScope: ['test.ts'] } : {}),
       topParentSessionId: parentSessionId,
       originUserMessageId: `user-${spawnKey}`
     }
@@ -428,7 +429,7 @@ describe('task_wait all_unfinished 与空集合', () => {
     expect(payload.targets).toEqual([])
   })
 
-  it('all_unfinished 只选择 background_read_only 且未终态的 run；sync 与终态被排除', async () => {
+  it('all_unfinished 接纳后台读写任务并排除同步和终态任务', async () => {
     const store = new SessionStore(root)
     const coordinator = new RunCoordinator({ store: new RunStore({ runsRoot: join(root, 'runs') }) })
     const parent = store.create(resolve(root, 'workspace'))
@@ -438,6 +439,9 @@ describe('task_wait all_unfinished 与空集合', () => {
     coordinator.markRunning(parentRun.runId, 'msg-parent')
 
     const bg = setupChild(store, coordinator, parent.id, parentRun.runId, 'bg')
+    const writer = setupChild(store, coordinator, parent.id, parentRun.runId, 'writer', {
+      execution: 'background_write'
+    })
     const bgDone = setupChild(store, coordinator, parent.id, parentRun.runId, 'bg-done')
     coordinator.commitTerminal({ runId: bgDone.runId, status: 'completed' })
     const sync = setupChild(store, coordinator, parent.id, parentRun.runId, 'sync', { execution: 'sync' })
@@ -452,6 +456,7 @@ describe('task_wait all_unfinished 与空集合', () => {
     expect(payload.reason).toBe('timeout')
     const runIds = payload.targets.map(t => t.runId)
     expect(runIds).toContain(bg.runId)
+    expect(runIds).toContain(writer.runId)
     expect(runIds).not.toContain(bgDone.runId)
     expect(runIds).not.toContain(sync.runId)
   })
@@ -1045,5 +1050,137 @@ describe('task_wait subagentNotificationIds 元数据', () => {
     )
     expect(result.success).toBe(true)
     expect(result.subagentNotificationIds).toBeUndefined()
+  })
+
+  it('未终态目标返回 nickname 与巡检字段，终态目标仅含 nickname 不含巡检字段', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-11-26T00:00:00.000Z'))
+      const store = new SessionStore(root)
+      const coordinator = new RunCoordinator({ store: new RunStore({ runsRoot: join(root, 'runs') }) })
+      const parent = store.create(resolve(root, 'workspace'))
+      const parentRun = coordinator.startRun({
+        kind: 'agent', runId: 'parent', workspaceId: root, sessionId: parent.id
+      })
+      coordinator.markRunning(parentRun.runId, 'msg-parent')
+
+      const createPresentedChild = (spawnKey: string, nickname: string, title: string) => {
+        const childSessionId = deriveChildSessionId(spawnKey)
+        const runId = `run-${spawnKey}`
+        store.createChildIfAbsent({
+          childSessionId,
+          workspaceRoot: resolve(root, 'workspace'),
+          mode: 'default',
+          permissionMode: 'request_approval',
+          task: `task ${spawnKey}`,
+          subagent: {
+            lineage: {
+              parentSessionId: parent.id,
+              parentRunId: parentRun.runId,
+              rootRunId: parentRun.runId,
+              depth: 1,
+              spawnKey,
+              spawnRunId: '11111111-2222-3333-4444-555555555555',
+              origin: {
+                kind: 'task_tool',
+                parentMessageId: `msg-parent-${spawnKey}`,
+                parentToolCallId: `call-task-${spawnKey}`
+              }
+            },
+            profile: {
+              profileId: 'explore',
+              name: 'explore',
+              description: 'read only',
+              systemPrompt: 'inspect',
+              toolNames: ['read'],
+              permissionCeiling: 'read_only',
+              maxToolRounds: 20,
+              configHash: 'a'.repeat(64)
+            },
+            presentation: { nickname, title }
+          }
+        })
+        coordinator.startRun({
+          kind: 'agent',
+          runId,
+          workspaceId: root,
+          sessionId: childSessionId,
+          dispatch: {
+            version: 1,
+            callKind: 'task',
+            parentSessionId: parent.id,
+            parentRunId: parentRun.runId,
+            parentMessageId: `msg-parent-${spawnKey}`,
+            execution: 'background_read_only',
+            topParentSessionId: parent.id,
+            originUserMessageId: `user-${spawnKey}`
+          }
+        })
+        coordinator.markRunning(runId, `msg-child-${spawnKey}`)
+        return { childSessionId, runId }
+      }
+
+      const active = createPresentedChild('child-inspect-active', '柠檬', '梳理后端')
+      coordinator.heartbeat(active.runId, { label: '调用 read' })
+      const heartbeatAt = coordinator.getSnapshot(active.runId)!.lastHeartbeatAt!
+
+      const finished = createPresentedChild('child-inspect-done', '草莓', '核对配置')
+      coordinator.heartbeat(finished.runId, { label: '正在思考…' })
+      store.appendMessageFast(finished.childSessionId, {
+        id: 'msg-child-child-inspect-done',
+        role: 'assistant',
+        content: 'completed findings',
+        timestamp: Date.now()
+      })
+      coordinator.commitTerminal({
+        runId: finished.runId,
+        status: 'completed',
+        terminalTransitionId: 'terminal-inspect-done'
+      })
+
+      vi.advanceTimersByTime(12_500)
+
+      const tool = createTaskWaitTool(makeDeps(coordinator))
+      expect(tool.isProgressNeutral?.()).toBe(true)
+      expect(tool.description).toContain('latestActivity')
+      expect(tool.description).toContain('idleSeconds')
+      expect(tool.description).toContain('task_steer')
+      expect(tool.description).toContain('nickname')
+
+      const timeoutResult = await tool.execute(
+        { run_ids: [active.runId], timeout_ms: 0 },
+        makeContext(store, parent.id, parentRun.runId)
+      )
+      expect(timeoutResult.success).toBe(true)
+      const timeoutPayload = parseResult(timeoutResult.output)
+      expect(timeoutPayload.reason).toBe('timeout')
+      expect(timeoutPayload.targets).toEqual([
+        expect.objectContaining({
+          runId: active.runId,
+          childSessionId: active.childSessionId,
+          nickname: '柠檬',
+          status: 'running',
+          latestActivity: '调用 read',
+          lastActiveAt: heartbeatAt,
+          idleSeconds: 12
+        })
+      ])
+
+      const readyResult = await tool.execute(
+        { run_ids: [finished.runId, active.runId], timeout_ms: 0 },
+        makeContext(store, parent.id, parentRun.runId)
+      )
+      expect(readyResult.success).toBe(true)
+      const readyPayload = parseResult(readyResult.output)
+      expect(readyPayload.reason).toBe('ready')
+      const doneTarget = readyPayload.targets.find((t) => t.runId === finished.runId)!
+      expect(doneTarget.nickname).toBe('草莓')
+      expect(doneTarget.summary).toBe('completed findings')
+      expect(doneTarget).not.toHaveProperty('latestActivity')
+      expect(doneTarget).not.toHaveProperty('lastActiveAt')
+      expect(doneTarget).not.toHaveProperty('idleSeconds')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

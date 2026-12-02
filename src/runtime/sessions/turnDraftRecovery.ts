@@ -2,6 +2,24 @@ import type { RunCoordinator } from '../run/RunCoordinator'
 import type { SessionStore } from './SessionStore'
 import { MESSAGE_SCHEMA_VERSION_BLOCKS_SOURCE } from './messageProjection'
 import { isTerminalRunStatus, type RunSnapshot } from '../../shared/run/types'
+import type { MessageBlock } from '../../shared/session/types'
+
+/**
+ * 续跑轮次是否已产生除恢复标记之外的实质内容。
+ * 仅有 turn_aborted / interrupted_subagents 时说明续跑尚未拿到任何模型输出或新事实，
+ * 再次中断不应追加空壳助手消息，避免堆叠重复中断行与污染对话历史。
+ */
+export function hasSubstantiveContinuationOutput(blocks: readonly MessageBlock[]): boolean {
+  return blocks.some(block => {
+    if (block.type === 'text' || block.type === 'thinking') {
+      return block.content.trim().length > 0
+    }
+    if (block.type === 'runtime_input') {
+      return block.inputKind !== 'turn_aborted' && block.inputKind !== 'interrupted_subagents'
+    }
+    return true
+  })
+}
 
 /** 结算接口的输入类型（由 sessions 端口层定义，不依赖 subagents）。 */
 export interface InterruptedToolSettlementInput {
@@ -38,9 +56,29 @@ export function recoverSessionTurnDrafts(
   for (const snapshot of coordinator.listSnapshotsForSession(sessionId)) {
     const draft = snapshot.turnDraft
     if (!isTerminalRunStatus(snapshot.status) || !draft) continue
-    if (draft.messageId !== snapshot.messageId) throw new Error('中断记录身份不一致，原始草稿已保留')
-    const userMessageId = draft.userDelivery?.userMessageId ?? resolveFallbackUserMessageId(sessionId, store)
-    if (!userMessageId) {
+    if (draft.messageId !== snapshot.messageId) {
+      // 崩溃窗口（原地续跑改绑消息后、首个草稿落盘前再次终止）会留下身份不一致的残留草稿。
+      // 它无法安全归档进会话树，但绝不能让每次发送都抛错把整个会话锁死：
+      // 留证隔离后清草稿放行新发送。正常身份一致的草稿仍走下方完整恢复。
+      console.warn(
+        `[turnDraftRecovery] 草稿身份不一致，隔离留证后放行 session=${sessionId} run=${snapshot.runId}` +
+        ` draftMessage=${draft.messageId} runMessage=${snapshot.messageId}`
+      )
+      coordinator.quarantineTurnDraft(snapshot.runId, {
+        reason: 'draft_identity_mismatch',
+        sessionId,
+        runId: snapshot.runId,
+        runMessageId: snapshot.messageId,
+        draftMessageId: draft.messageId,
+        status: snapshot.status,
+        quarantinedAt: Date.now(),
+        draft
+      })
+      coordinator.clearTurnDraft(snapshot.runId)
+      continue
+    }
+    const anchorId = draft.continuationParentId ?? draft.userDelivery?.userMessageId ?? resolveFallbackUserMessageId(sessionId, store)
+    if (!anchorId) {
       // 坐标永久缺失时重试无意义：丢弃孤儿草稿解除会话阻断，避免每次打开/发送都报错
       console.warn(
         `[turnDraftRecovery] 草稿缺少用户消息坐标且无法定位锚点，丢弃孤儿草稿 session=${sessionId} run=${snapshot.runId}`
@@ -67,6 +105,10 @@ export function recoverSessionTurnDrafts(
         return { ...block, status: 'error' as const, result: '工具执行被中断' }
       }
     })
+    if (draft.continuationParentId !== undefined && !hasSubstantiveContinuationOutput(settledBlocks)) {
+      coordinator.clearTurnDraft(snapshot.runId)
+      continue
+    }
     store.recoverAssistantMessage(sessionId, {
       id: draft.messageId,
       role: 'assistant',
@@ -78,7 +120,7 @@ export function recoverSessionTurnDrafts(
       turnStartedAt: snapshot.turnStartedAt ?? snapshot.createdAt,
       turnEndedAt: draft.updatedAt,
       interrupted: true
-    }, userMessageId)
+    }, anchorId, draft.continuationParentId !== undefined)
     coordinator.clearTurnDraft(snapshot.runId)
   }
 }

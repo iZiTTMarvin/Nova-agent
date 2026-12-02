@@ -7,22 +7,28 @@
  * 压到每个最终行一条文本；代价是行内文本必须缓冲到 `\n` 或流结束才可交付。
  * 一个实例对应一个流。
  */
+import { createStreamDecoder, type StreamDecoder } from './streamDecoder'
+
 export class StreamOutputSanitizer {
-  private readonly decoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true })
+  private readonly decoder: StreamDecoder
   private escapeState: 'ground' | 'esc' | 'csi' | 'osc' = 'ground'
   /** 悬垂 `\r`：等下一字符判定是 `\r\n` 还是行覆盖（可能跨 chunk） */
   private pendingCR = false
   /** 自上一个 `\n` 以来未交付的行内文本（可能被后续 `\r` 整行丢弃） */
   private lineBuffer = ''
 
+  constructor(encoding = 'utf-8') {
+    this.decoder = createStreamDecoder(encoding)
+  }
+
   /** 喂入原始字节，返回本次可交付的净化文本 */
   push(chunk: Buffer): string {
-    return this.consume(this.decoder.decode(chunk, { stream: true }))
+    return this.consume(this.decoder.push(chunk))
   }
 
   /** 流结束：flush 解码器与状态机残留，交还未换行的尾部行 */
   flush(): string {
-    const out = this.consume(this.decoder.decode()) + this.lineBuffer
+    const out = this.consume(this.decoder.flush()) + this.lineBuffer
     this.lineBuffer = ''
     this.pendingCR = false
     this.escapeState = 'ground'

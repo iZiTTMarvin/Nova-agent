@@ -5,11 +5,21 @@
  * 数据经 get-session-diffs 会话级聚合；逐文件 accept/reject 用 messageIdByFile
  * 路由到既有消息级 IPC，组件自管状态，不依赖绑定当前会话的 chat diffSlice。
  */
-import React, { useCallback, useState } from 'react'
+import React, { lazy, Suspense, useCallback, useState } from 'react'
 import type { SessionMessageDiffsState } from '../../../shared/diff/types'
 import type { SubagentActivityProjection, SubagentFileChange } from '../../../shared/subagents'
-import { DiffViewer } from '../diff/DiffViewer'
-import './SubagentActivityRow.css'
+import './SubagentDiffCard.css'
+
+/**
+ * DiffViewer 走 lazy：SubagentDiffCard 在首屏静态链路上，静态 import
+ * 会把 pierre + shiki 整条高亮链路拖进首屏包。
+ */
+const DiffViewer = lazy(() =>
+  import('../diff/DiffViewer').then((m) => ({ default: m.DiffViewer }))
+)
+const DiffPoolContextBridge = lazy(() =>
+  import('../diff/DiffPoolContextBridge').then((m) => ({ default: m.DiffPoolContextBridge }))
+)
 
 /** 默认展示的文件行数，超出折叠到 Show N more */
 const PREVIEW_FILE_COUNT = 5
@@ -55,12 +65,33 @@ export const SubagentDiffCard: React.FC<{ projection: SubagentActivityProjection
     channel: 'accept-file' | 'reject-file'
   ): Promise<void> => {
     const messageId = diffState?.messageIdByFile[filePath]
-    if (!messageId) return
-    await window.api.invoke(channel, {
-      sessionId: projection.childSessionId,
-      messageId,
-      filePath
-    })
+    const entry = diffState?.diffs.find(d => d.filePath === filePath)
+    // 拒绝需要当前展示版本的摘要；路由或条目缺失说明缓存已过期，重拉后让用户重审
+    if (!messageId || (channel === 'reject-file' && (!entry || entry.currentDigest === undefined))) {
+      await refresh()
+      throw new Error('改动已过期，请重新查看')
+    }
+    try {
+      await window.api.invoke(
+        channel,
+        channel === 'reject-file'
+          ? {
+              sessionId: projection.childSessionId,
+              messageId,
+              filePath,
+              expectedDigest: entry!.currentDigest
+            }
+          : {
+              sessionId: projection.childSessionId,
+              messageId,
+              filePath
+            }
+      )
+    } catch (err) {
+      // 失败后缓存可能已过期（如摘要冲突）：重拉权威聚合再向上抛错
+      await refresh()
+      throw err
+    }
     // 审查状态落盘后重拉，保证徽章与路由表一致
     await refresh()
   }
@@ -123,15 +154,19 @@ export const SubagentDiffCard: React.FC<{ projection: SubagentActivityProjection
       {reviewing &&
         (diffState ? (
           <div className="subagent-diff-card__viewer">
-            <DiffViewer
-              diffs={diffState.diffs}
-              reviews={diffState.reviews}
-              sessionId={projection.childSessionId}
-              skippedFiles={diffState.skippedFiles}
-              isLoading={loadingDiff}
-              onAcceptFile={(filePath) => applyReview(filePath, 'accept-file')}
-              onRejectFile={(filePath) => applyReview(filePath, 'reject-file')}
-            />
+            <Suspense fallback={null}>
+              <DiffPoolContextBridge>
+                <DiffViewer
+                  diffs={diffState.diffs}
+                  reviews={diffState.reviews}
+                  sessionId={projection.childSessionId}
+                  skippedFiles={diffState.skippedFiles}
+                  isLoading={loadingDiff}
+                  onAcceptFile={(filePath) => applyReview(filePath, 'accept-file')}
+                  onRejectFile={(filePath) => applyReview(filePath, 'reject-file')}
+                />
+              </DiffPoolContextBridge>
+            </Suspense>
           </div>
         ) : (
           <div className="subagent-diff-card__error">差异加载失败</div>

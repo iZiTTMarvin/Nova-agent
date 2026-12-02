@@ -3,10 +3,11 @@ import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 import { ArtifactStore } from '../../../../src/runtime/artifacts/ArtifactStore'
+import { RunCoordinator, RunStore } from '../../../../src/runtime/run'
 import { SessionStore, deriveChildSessionId } from '../../../../src/runtime/sessions/SessionStore'
 import { resetSessionIndexHostForTests } from '../../../../src/runtime/sessions/SessionIndexHost'
 import { createReadState } from '../../../../src/runtime/tools/editTool'
-import { subagentReadTool } from '../../../../src/runtime/tools/subagentRead'
+import { createSubagentReadTool, subagentReadTool } from '../../../../src/runtime/tools/subagentRead'
 
 let root: string
 
@@ -307,5 +308,411 @@ describe('subagent_read', () => {
     // 本工具输出是单行 JSON，被切即不可解析。单测直连 execute 覆盖不到该路径，
     // 在此钉住契约
     expect(subagentReadTool.maxResultSizeChars).toBeUndefined()
+  })
+
+  it('子会话带 presentation 时所有回读操作的结果头均携带 nickname 与 title', async () => {
+    const store = new SessionStore(root)
+    const parent = store.create(resolve(root, 'workspace'))
+    const spawnKey = 'task_tool:named-read'
+    const child = store.createChildIfAbsent({
+      childSessionId: deriveChildSessionId(spawnKey),
+      workspaceRoot: resolve(root, 'workspace'),
+      mode: 'default',
+      permissionMode: 'request_approval',
+      task: 'inspect named evidence',
+      subagent: {
+        lineage: {
+          parentSessionId: parent.id,
+          parentRunId: 'run-parent',
+          rootRunId: 'run-parent',
+          depth: 1,
+          spawnKey,
+          spawnRunId: '11111111-2222-3333-4444-555555555555',
+          origin: {
+            kind: 'task_tool',
+            parentMessageId: 'msg-parent',
+            parentToolCallId: 'call-named'
+          }
+        },
+        profile: {
+          profileId: 'explore',
+          name: 'explore',
+          description: 'read only',
+          systemPrompt: 'inspect',
+          toolNames: ['read'],
+          permissionCeiling: 'read_only',
+          maxToolRounds: 20,
+          configHash: 'a'.repeat(64)
+        },
+        presentation: {
+          nickname: '橘子',
+          title: '核对证据回读'
+        }
+      }
+    }).session
+    const artifactStore = new ArtifactStore(join(root, 'sessions'))
+    const artifact = await artifactStore.write(child.id, 'artifact body', {
+      toolName: 'read',
+      truncated: false
+    })
+    store.appendMessageFast(child.id, {
+      id: 'msg-child-named',
+      role: 'assistant',
+      content: 'NAMED_EVIDENCE_LINE',
+      toolCalls: [{ id: 'tc-1', name: 'read', arguments: '{}', result: 'ok', artifactId: artifact.id }],
+      timestamp: 2
+    })
+
+    const inspectOut = JSON.parse(
+      (await subagentReadTool.execute({ child_session_id: child.id, operation: 'inspect' }, context(store, parent.id))).output
+    )
+    const readOut = JSON.parse(
+      (await subagentReadTool.execute({ child_session_id: child.id, operation: 'read' }, context(store, parent.id))).output
+    )
+    const searchOut = JSON.parse(
+      (await subagentReadTool.execute({ child_session_id: child.id, operation: 'search', query: 'NAMED_EVIDENCE' }, context(store, parent.id))).output
+    )
+    const artifactOut = JSON.parse(
+      (await subagentReadTool.execute(
+        { child_session_id: child.id, operation: 'artifact_read', artifact_id: artifact.id },
+        context(store, parent.id, artifactStore)
+      )).output
+    )
+
+    for (const payload of [inspectOut, readOut, searchOut, artifactOut]) {
+      expect(payload.nickname).toBe('橘子')
+      expect(payload.title).toBe('核对证据回读')
+    }
+  })
+
+  it('operation=list 列出当前活动分支派生子代理及结论优先摘要，跨重启可用并过滤旧分支、他会话与兄弟会话', async () => {
+    const store = new SessionStore(root)
+    const runsRoot = join(root, 'runs')
+    const coordinator = new RunCoordinator({ store: new RunStore({ runsRoot }) })
+    const workspace = resolve(root, 'workspace')
+    const parent = store.create(workspace)
+    const otherParent = store.create(workspace)
+
+    // 旧分支消息与当前活动分支消息
+    store.appendMessageFast(parent.id, {
+      id: 'parent-user-old',
+      role: 'user',
+      content: '旧分支任务',
+      timestamp: 1
+    })
+    store.appendMessageFast(parent.id, {
+      id: 'parent-msg-old',
+      role: 'assistant',
+      content: '已派旧分支子代理',
+      timestamp: 2
+    })
+    store.appendMessageFast(
+      parent.id,
+      {
+        id: 'parent-user-active',
+        role: 'user',
+        content: '当前分支任务',
+        timestamp: 10
+      },
+      { parentId: null, activeCount: 0 }
+    )
+    store.appendMessageFast(parent.id, {
+      id: 'parent-msg-active',
+      role: 'assistant',
+      content: '已派当前分支子代理',
+      timestamp: 11
+    })
+
+    const createNamedChild = (
+      ownerParentId: string,
+      spawnKey: string,
+      parentMessageId: string,
+      presentation: { nickname: string; title: string },
+      profileId = 'review'
+    ) =>
+      store.createChildIfAbsent({
+        childSessionId: deriveChildSessionId(spawnKey),
+        workspaceRoot: workspace,
+        mode: 'default',
+        permissionMode: 'request_approval',
+        task: `task ${spawnKey}`,
+        subagent: {
+          lineage: {
+            parentSessionId: ownerParentId,
+            parentRunId: `run-${parentMessageId}`,
+            rootRunId: `run-${parentMessageId}`,
+            depth: 1,
+            spawnKey,
+            spawnRunId: '11111111-2222-3333-4444-555555555555',
+            origin: {
+              kind: 'task_tool',
+              parentMessageId,
+              parentToolCallId: `call-${spawnKey}`
+            }
+          },
+          profile: {
+            profileId,
+            name: profileId,
+            description: 'subagent',
+            systemPrompt: 'work',
+            toolNames: ['read'],
+            permissionCeiling: 'read_only',
+            maxToolRounds: 20,
+            configHash: 'a'.repeat(64)
+          },
+          presentation
+        }
+      }).session
+
+    // 1. 当前分支已完成（经历首轮 + followup 两轮，长早期进展 + 最终结论 + 内部思考）
+    const reviewer = createNamedChild(parent.id, 'task_tool:reviewer', 'parent-msg-active', {
+      nickname: '柠檬',
+      title: '审查构建'
+    })
+    coordinator.startRun({
+      kind: 'agent',
+      runId: 'run-reviewer-1',
+      workspaceId: workspace,
+      sessionId: reviewer.id,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: parent.id,
+        parentRunId: 'run-parent-msg-active',
+        parentMessageId: 'parent-msg-active',
+        execution: 'background_read_only',
+        topParentSessionId: parent.id,
+        originUserMessageId: 'parent-user-active'
+      }
+    })
+    coordinator.markRunning('run-reviewer-1', 'msg-reviewer-1')
+    store.appendMessageFast(reviewer.id, {
+      id: 'msg-reviewer-1',
+      role: 'assistant',
+      content: '第一轮结论',
+      timestamp: 12
+    })
+    coordinator.commitTerminal({ runId: 'run-reviewer-1', status: 'completed', terminalTransitionId: 'term-r1' })
+
+    coordinator.startRun({
+      kind: 'agent',
+      runId: 'run-reviewer-2',
+      workspaceId: workspace,
+      sessionId: reviewer.id,
+      dispatch: {
+        version: 1,
+        callKind: 'task_followup',
+        parentSessionId: parent.id,
+        parentRunId: 'run-parent-msg-active',
+        parentMessageId: 'parent-msg-active',
+        execution: 'background_read_only',
+        topParentSessionId: parent.id,
+        originUserMessageId: 'parent-user-active'
+      }
+    })
+    coordinator.markRunning('run-reviewer-2', 'msg-reviewer-2')
+    store.appendMessageFast(reviewer.id, {
+      id: 'msg-reviewer-2',
+      role: 'assistant',
+      content: '早期进展 + 最终结论',
+      blocks: [
+        { type: 'thinking', content: 'SECRET_REASONING_SHOULD_NOT_LEAK', responseStep: 0 },
+        { type: 'text', content: 'EARLY_PROGRESS '.repeat(80), responseStep: 0 },
+        { type: 'text', content: 'FINAL_REVIEW_VERDICT_BUILD_FAILED', responseStep: 1 }
+      ],
+      timestamp: 20
+    })
+    coordinator.commitTerminal({ runId: 'run-reviewer-2', status: 'completed', terminalTransitionId: 'term-r2' })
+
+    // 2. 当前分支运行中（只有草稿可见文本与思考块）
+    const activeWorker = createNamedChild(parent.id, 'task_tool:running', 'parent-msg-active', {
+      nickname: '草莓',
+      title: '运行中检查'
+    }, 'explore')
+    coordinator.startRun({
+      kind: 'agent',
+      runId: 'run-running-1',
+      workspaceId: workspace,
+      sessionId: activeWorker.id,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: parent.id,
+        parentRunId: 'run-parent-msg-active',
+        parentMessageId: 'parent-msg-active',
+        execution: 'background_read_only',
+        topParentSessionId: parent.id,
+        originUserMessageId: 'parent-user-active'
+      }
+    })
+    coordinator.markRunning('run-running-1', 'msg-running-1')
+    coordinator.upsertTurnDraft('run-running-1', {
+      messageId: 'msg-running-1',
+      attemptId: 'attempt-1',
+      blocks: [
+        { type: 'thinking', content: 'HIDDEN_DRAFT_REASONING' },
+        { type: 'text', content: '正在核对路由表' }
+      ],
+      finalized: false
+    })
+
+    // 3. 当前分支失败（带失败原因，无文本输出）
+    const failedChild = createNamedChild(parent.id, 'task_tool:failed', 'parent-msg-active', {
+      nickname: '橘子',
+      title: '失败任务'
+    })
+    coordinator.startRun({
+      kind: 'agent',
+      runId: 'run-failed-1',
+      workspaceId: workspace,
+      sessionId: failedChild.id,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: parent.id,
+        parentRunId: 'run-parent-msg-active',
+        parentMessageId: 'parent-msg-active',
+        execution: 'background_read_only',
+        topParentSessionId: parent.id,
+        originUserMessageId: 'parent-user-active'
+      }
+    })
+    coordinator.markRunning('run-failed-1', 'msg-failed-1')
+    coordinator.commitTerminal({
+      runId: 'run-failed-1',
+      status: 'failed',
+      reason: 'model timeout on step 2',
+      terminalTransitionId: 'term-f1'
+    })
+
+    // 4. 旧分支子代理（应被过滤）
+    const oldBranchChild = createNamedChild(parent.id, 'task_tool:old-branch', 'parent-msg-old', {
+      nickname: '旧桃',
+      title: '旧分支任务'
+    })
+    coordinator.startRun({
+      kind: 'agent',
+      runId: 'run-old-branch',
+      workspaceId: workspace,
+      sessionId: oldBranchChild.id,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: parent.id,
+        parentRunId: 'run-parent-msg-old',
+        parentMessageId: 'parent-msg-old',
+        execution: 'background_read_only',
+        topParentSessionId: parent.id,
+        originUserMessageId: 'parent-user-old'
+      }
+    })
+    coordinator.commitTerminal({ runId: 'run-old-branch', status: 'completed', terminalTransitionId: 'term-old' })
+
+    // 5. 标记为 branch_invalidate 的子代理（即使挂载在当前分支消息也应被过滤）
+    const invalidatedChild = createNamedChild(parent.id, 'task_tool:branch-invalidated', 'parent-msg-active', {
+      nickname: '失效果',
+      title: '失效任务'
+    })
+    coordinator.startRun({
+      kind: 'agent',
+      runId: 'run-invalidated',
+      workspaceId: workspace,
+      sessionId: invalidatedChild.id,
+      dispatch: {
+        version: 1,
+        callKind: 'task',
+        parentSessionId: parent.id,
+        parentRunId: 'run-parent-msg-active',
+        parentMessageId: 'parent-msg-active',
+        execution: 'background_read_only',
+        topParentSessionId: parent.id,
+        originUserMessageId: 'parent-user-active'
+      }
+    })
+    coordinator.updateDeliveryBinding('run-invalidated', { invalidatedReason: 'branch_invalidate:op-1' })
+
+    // 6. 其他主会话的子代理（应被过滤）
+    createNamedChild(otherParent.id, 'task_tool:other-parent', 'other-msg', {
+      nickname: '外人',
+      title: '他会话任务'
+    })
+
+    // 运行中检查：先验证非终态运行草稿文本可见且不泄漏思考
+    const liveTool = createSubagentReadTool({ getRunCoordinator: () => coordinator })
+    const liveRes = await liveTool.execute({ operation: 'list' }, context(store, parent.id))
+    expect(liveRes.success).toBe(true)
+    const livePayload = JSON.parse(liveRes.output)
+    expect(livePayload.total).toBe(3)
+    const liveRunning = livePayload.subagents.find((item: { childSessionId: string }) => item.childSessionId === activeWorker.id)
+    expect(liveRunning).toMatchObject({
+      childSessionId: activeWorker.id,
+      latestRunId: 'run-running-1',
+      status: 'running',
+      summary: '正在核对路由表'
+    })
+    expect(liveRes.output).not.toContain('HIDDEN_DRAFT_REASONING')
+
+    // 模拟重启：重建 SessionStore 与 RunCoordinator
+    const rebootedStore = new SessionStore(root)
+    const rebootedCoordinator = new RunCoordinator({ store: new RunStore({ runsRoot }) })
+    rebootedCoordinator.reconcileOnStartup()
+    const rebootedTool = createSubagentReadTool({ getRunCoordinator: () => rebootedCoordinator })
+
+    const listed = await rebootedTool.execute({ operation: 'list' }, context(rebootedStore, parent.id))
+    expect(listed.success).toBe(true)
+    const payload = JSON.parse(listed.output)
+    expect(payload.operation).toBe('list')
+    expect(payload.total).toBe(3)
+    expect(payload.hasMore).toBe(false)
+    const ids = payload.subagents.map((item: { childSessionId: string }) => item.childSessionId)
+    expect(ids).toEqual(expect.arrayContaining([reviewer.id, activeWorker.id, failedChild.id]))
+    expect(ids).not.toContain(oldBranchChild.id)
+    expect(ids).not.toContain(invalidatedChild.id)
+
+    const reviewerItem = payload.subagents.find((item: { childSessionId: string }) => item.childSessionId === reviewer.id)
+    expect(reviewerItem).toMatchObject({
+      childSessionId: reviewer.id,
+      latestRunId: 'run-reviewer-2',
+      runCount: 2,
+      nickname: '柠檬',
+      title: '审查构建',
+      profileId: 'review',
+      status: 'completed'
+    })
+    expect(reviewerItem.summary).toContain('FINAL_REVIEW_VERDICT_BUILD_FAILED')
+    expect(reviewerItem.summary).not.toContain('SECRET_REASONING_SHOULD_NOT_LEAK')
+    expect(reviewerItem.summary.length).toBeLessThanOrEqual(400)
+
+    const failedItem = payload.subagents.find((item: { childSessionId: string }) => item.childSessionId === failedChild.id)
+    expect(failedItem).toMatchObject({
+      childSessionId: failedChild.id,
+      latestRunId: 'run-failed-1',
+      status: 'failed',
+      failureReason: 'model timeout on step 2'
+    })
+
+    // 分页校验
+    const page1 = JSON.parse((await rebootedTool.execute({ operation: 'list', offset: 0, limit: 2 }, context(rebootedStore, parent.id))).output)
+    const page2 = JSON.parse((await rebootedTool.execute({ operation: 'list', offset: 2, limit: 2 }, context(rebootedStore, parent.id))).output)
+    expect(page1.subagents).toHaveLength(2)
+    expect(page1.hasMore).toBe(true)
+    expect(page1.nextOffset).toBe(2)
+    expect(page2.subagents).toHaveLength(1)
+    expect(page2.hasMore).toBe(false)
+    expect(page2.nextOffset).toBeNull()
+
+    // 兄弟子会话隔离：由子代理调用 list 不返回同级兄弟子代理
+    const siblingList = await rebootedTool.execute({ operation: 'list' }, context(rebootedStore, activeWorker.id))
+    expect(siblingList.success).toBe(true)
+    expect(JSON.parse(siblingList.output)).toMatchObject({ total: 0, subagents: [] })
+
+    // 参数边界：list 不接受 child_session_id；inspect 仍要求 child_session_id
+    const invalidList = await rebootedTool.execute(
+      { operation: 'list', child_session_id: reviewer.id },
+      context(rebootedStore, parent.id)
+    )
+    expect(invalidList.success).toBe(false)
+    const missingId = await rebootedTool.execute({ operation: 'inspect' }, context(rebootedStore, parent.id))
+    expect(missingId.success).toBe(false)
   })
 })

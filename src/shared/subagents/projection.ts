@@ -1,3 +1,4 @@
+import type { UndeliveredSubagentResult } from './recovery'
 /**
  * Read-only UI DTOs derived from durable sessions and run snapshots.
  * They never contain a profile system prompt and are not a state source.
@@ -70,7 +71,8 @@ export interface SubagentActivityProjection {
     readonly occurrence: number
   }
   readonly profile: SubagentProfileProjection
-  readonly taskLabel: string
+  readonly nickname: string
+  readonly title: string
   readonly status: SubagentActivityStatus
   /** 对应 RunSnapshot 的单调序号；record_missing 时省略。 */
   readonly sequence?: number
@@ -95,10 +97,18 @@ export interface SubagentActivityProjection {
    * 派遣执行形态，从 run 派遣关联派生；旧记录缺省视为同步。
    * UI 据此区分后台任务与父空闲时的停止入口，不自行判定执行形态。
    */
-  readonly execution?: 'sync' | 'background_read_only'
+  readonly parentRunId?: string
+  readonly resultMessageId?: string
+  readonly instructionMessageId?: string
+  readonly instructionActor?: 'user' | 'parent_agent'
+  readonly execution?: import('../run/types').SubagentRunDispatch['execution']
+  /** 用户直连时沿用原执行形态，生命周期由子 run 独立持有。 */
+  readonly detached?: true
   /**
    * 该 child run 的完成通知已被空闲接力预约（queued relay run id）；
    * 接力开始执行或结算后消失。
    */
   readonly pendingRelayRunId?: string
+  readonly undeliveredResult?: UndeliveredSubagentResult
+  readonly canResume?: boolean
 }

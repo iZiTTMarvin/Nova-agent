@@ -1,8 +1,10 @@
+import type { SubagentInteractCommand, SubagentInteractResult } from '../subagents/interaction'
+import type { InputQueueImage } from '../session/inputQueue'
 /**
  * IPC 命令和事件的类型定义
  * 保证 renderer → main 命令和 main → renderer 事件的端到端类型安全
  */
-import type { Mode, Message, Session, SessionDetail } from '../session'
+import type { Mode, Message, Session, SessionDetail, SessionLoadFailure } from '../session'
 import type { PermissionDecision, PathAccessKind } from '../permissions/types'
 import type { ModelConfig, LlmRegistry } from '../config'
 import type {
@@ -11,13 +13,14 @@ import type {
   MessageDiffsState,
   SessionMessageDiffsState
 } from '../diff'
-import type { ChatRequestPurpose, NormalizedUsage } from '../model/types'
+import type { ProcessLogView, ProcessSessionState, ProcessSummary } from '../process'
+import type { ChatRequestPurpose } from '../model/types'
 import type { HookEvent } from '../agent/types'
 import type { ToolTruncationMeta } from '../tools/types'
 import type { TodoItem, TodoViewInfo } from '../todo/types'
-import type { ComposePlanApproval, ComposeStageAction, ComposeStageEntry } from '../composeLifecycle'
 import type {
   SkillCatalogSnapshot,
+  SkillCatalogQuery,
   SkillSlashRejection,
   SkillSummary,
   SkillCreateInput,
@@ -65,17 +68,28 @@ import type {
 } from '../permissions/types'
 import type { AskQuestionItem, AskQuestionAnswer } from '../askQuestion/types'
 import type {
+  GitStatusSummary,
+  GitBranchListResult,
+  GitBranchMutationResult
+} from '../git/types'
+import type {
   RunSnapshot,
   InteractionAnswerResult
 } from '../run/types'
 import type {
-  MemoryScopeFileEntry,
+  MemoryFileDto,
   MemoryScopeStats,
   MemoryReadFileParams,
   MemoryWriteFileParams,
-  MemoryListRecordsParams,
-  MemoryRetractRecordParams,
-  MemoryRecordDto,
+  MemoryScopeParams,
+  MemoryListEntriesParams,
+  MemoryEntryParams,
+  MemorySetEntryPinnedParams,
+  MemoryDecideInboxParams,
+  MemoryEntryDto,
+  MemorySnapshotPreview,
+  MemoryOrganizationResult,
+  MemoryLegacyDto,
   ReconcileStats
 } from '../memory/types'
 import type {
@@ -87,14 +101,22 @@ import type {
 import type { MainLoopLagSnapshot } from '../diagnostics/mainLoopLagTypes'
 import type { AppUpdateSnapshot } from '../update'
 import type {
+  LearningSurfaceProjection,
+  LearningNodeMaterialResult
+} from '../learning/surface'
+import type { LearningCommandReceipt } from '../learning/command'
+import type { LearningChangeSummary } from '../learning/changes'
+import type { LearningUsageDiagnostics } from '../learning/usage'
+import type { LearningProfile, LearningProfileUpdate } from '../learning/profile'
+import type {
   ActionOutcome,
   BrowserActIpcParams,
-  BrowserAttachIpcParams,
-  BrowserAttachResult,
   BrowserCaptureIpcParams,
   BrowserCaptureResult,
   BrowserObserveIpcParams,
   BrowserObserveResult,
+  BrowserAttachIpcParams,
+  BrowserAttachResult,
   BrowserClaimIpcParams,
   BrowserClaimResult,
   BrowserCloseIpcParams,
@@ -110,7 +132,9 @@ import type {
 } from '../browser'
 import {
   APP_UPDATE_STATE_CHANGED,
+  BROWSER_ACT,
   BROWSER_ATTACH,
+  BROWSER_CAPTURE,
   BROWSER_CLAIM,
   BROWSER_CLOSE,
   BROWSER_GET_SNAPSHOT,
@@ -119,8 +143,6 @@ import {
   BROWSER_OBSERVE,
   BROWSER_OPEN,
   BROWSER_RELEASE,
-  BROWSER_ACT,
-  BROWSER_CAPTURE,
   BROWSER_SNAPSHOT,
   CHECK_APP_UPDATE,
   DOWNLOAD_APP_UPDATE,
@@ -128,6 +150,9 @@ import {
   INSTALL_APP_UPDATE
 } from './channels'
 import type { SubagentActivityProjection } from '../subagents'
+import type { NativeCommandCompletion, NativeCommandRejection } from '../commands'
+import type { InputQueueItemView, InputQueueMode, SessionInputQueueView } from '../session/inputQueue'
+import type { INPUT_QUEUE_SUBMIT, INPUT_QUEUE_COMMAND, INPUT_QUEUE_CHANGED } from './channels'
 
 /**
  * 渲染端恢复状态（runtime RecoveryState 的 UI 子集）。
@@ -140,6 +165,39 @@ export type RendererRecoveryState =
   | { kind: 'failed'; error: string }
 
 // ── renderer → main 命令的参数和返回值 ──────────────────────
+
+export type UserMessageSubmission = {
+  sessionId: string
+  content: string
+  userMessageId?: string
+  mode?: InputQueueMode
+  images?: InputQueueImage[]
+  branch?: { kind: 'edit' | 'regenerate'; messageId: string }
+}
+
+export type InputQueueSubmission = Pick<UserMessageSubmission, 'sessionId' | 'content' | 'images'> & {
+  submissionId: string
+  mode: InputQueueMode
+  expectedRunId?: string
+  expectedGeneration?: number
+}
+
+export type InputQueueCommand = { sessionId: string } & (
+  | { action: 'list' | 'resume_paused' | 'clear' }
+  | { action: 'set_mode'; id: string; mode: InputQueueMode }
+  | { action: 'take_for_edit' | 'remove'; id: string }
+  | { action: 'reorder'; id: string; beforeId: string | null }
+)
+
+export type InputQueueSubmitResult =
+  | { kind: 'started' | 'consumed' }
+  | { kind: 'queued'; item: InputQueueItemView }
+  | { kind: 'rejected'; message: string }
+
+export type InputQueueCommandResult =
+  | { kind: 'view'; view: SessionInputQueueView }
+  | { kind: 'edit'; item: InputQueueItemView }
+  | { kind: 'rejected'; code: 'already_consumed' }
 
 export interface IpcCommands {
   ping: {
@@ -166,45 +224,67 @@ export interface IpcCommands {
     params: void
     result: void
   }
-  'dialog:confirm': {
-    params: {
-      type?: 'none' | 'info' | 'error' | 'question' | 'warning'
-      buttons?: string[]
-      defaultId?: number
-      cancelId?: number
-      title?: string
-      message: string
-      detail?: string
-    }
-    result: number
+  'learning:get-surface': {
+    params: { sessionId: string }
+    result: LearningSurfaceProjection
   }
-  'send-message': {
+  'learning:list-changes': {
+    params: { sessionId: string }
+    result: LearningChangeSummary[]
+  }
+  'learning:usage-diagnostics': {
+    params: void
+    result: LearningUsageDiagnostics
+  }
+  'learning:get-node-material': {
+    params: { sessionId: string; nodeId: string }
+    result: LearningNodeMaterialResult
+  }
+  'learning:build': { params: { sessionId: string; nodeId?: string }; result: void }
+  'learning:cancel-build': { params: { sessionId: string }; result: void }
+  'learning:update-profile': {
+    params: { sessionId: string; update: LearningProfileUpdate }
+    result: LearningProfile
+  }
+  'learning:clear-profile': { params: { sessionId: string }; result: LearningProfile }
+  'learning:dismiss-profile-onboarding': { params: { sessionId: string }; result: void }
+  'learning:clear-project-progress': { params: { sessionId: string }; result: void }
+  'learning:get-source': {
+    params: { sessionId: string; nodeId: string; receiptId: string }
+    result: import('../learning/surface').LearningSourceResult
+  }
+  'learning:command': {
     params: {
       sessionId: string
-      content: string
-      /**
-       * 渲染进程乐观追加的用户消息 id，主进程 appendMessage 必须复用，
-       * 否则 UI 与磁盘 id 不一致会导致 edit-resend / diff 等按 id 查找失败。
-       */
-      userMessageId?: string
-      images?: Array<{
-        fileName: string
-        /**
-         * 图片引用。渲染层上传时已落盘，通常为 nova-image:// URL；
-         * 主进程发给模型 API 时会临时读回 base64 data URL（模型不认识自定义协议）。
-         */
-        data: string
-        mimeType: string
-      }>
-      /** true 时跳过用户消息 append，从当前 leaf（user）取内容重新生成 assistant */
-      regenerate?: boolean
+      command: unknown
     }
+    result: LearningCommandReceipt
+  }
+  'resume-turn': {
+    params: { sessionId: string; expectedLastRunId: string | null }
+    result:
+      | { kind: 'accepted' }
+      | {
+          kind: 'rejected'
+          code: 'invalid_request' | 'not_found' | 'busy' | 'stale_run' | 'not_resumable' | 'pending_interaction' | 'model_unavailable' | 'start_failed'
+          message: string
+        }
+  }
+  'subagent:interact': { params: SubagentInteractCommand; result: SubagentInteractResult }
+  'subagent:stop-all': { params: { parentSessionId: string; confirmedWrites: boolean }; result: { stopped: number; requiresConfirmation: boolean } }
+  'send-message': {
+    params: UserMessageSubmission
     /**
      * accepted 为 false 时输入未落盘、未建 run、未调模型；
      * renderer 回滚乐观消息、恢复草稿并展示 rejection。
      */
-    result: { accepted: true } | { accepted: false; rejection: SkillSlashRejection }
+    result:
+      | { accepted: true; completion?: NativeCommandCompletion; queued?: true }
+      | { accepted: false; rejection: SkillSlashRejection | NativeCommandRejection }
+      | { accepted: false; queueError: string }
   }
+  [INPUT_QUEUE_SUBMIT]: { params: InputQueueSubmission; result: InputQueueSubmitResult }
+  [INPUT_QUEUE_COMMAND]: { params: InputQueueCommand; result: InputQueueCommandResult }
   'cancel-execution': {
     /** 精确取消指定 run tree；缺少身份时拒绝，不推断当前执行。 */
     params: { runId: string }
@@ -216,6 +296,7 @@ export interface IpcCommands {
     params: { sessionId: string; runId?: string }
     result: {
       snapshot: RunSnapshot | null
+      latestEffectiveRun?: RunSnapshot | null
       /** 同会话其他仍在等待的交互数（侧边栏徽标用全局 list-waiting） */
       waitingSessions: Array<{ sessionId: string; runId: string; pendingCount: number }>
     }
@@ -249,7 +330,7 @@ export interface IpcCommands {
     result: void
   }
   'fetch-provider-models': {
-    params: { baseUrl: string; apiKey: string }
+    params: { baseUrl: string; apiKey: string; providerId?: string }
     result: { ok: true; modelIds: string[] } | { ok: false; message: string }
   }
   'set-mode': {
@@ -268,8 +349,24 @@ export interface IpcCommands {
     params: { sessionId: string }
     result: SessionMessageDiffsState
   }
+  'process:list': {
+    params: { sessionId: string }
+    result: readonly ProcessSummary[]
+  }
+  'process:peek': {
+    params: { sessionId: string; ref: string }
+    result: ProcessLogView
+  }
+  'process:stop': {
+    params: { sessionId: string; ref: string }
+    result: { state: ProcessSessionState; exitCode: number | null }
+  }
   'reject-file': {
-    params: { sessionId: string; messageId: string; filePath: string }
+    /**
+     * expectedDigest：调用方审阅时看到的文件版本摘要（工作区字节 sha256，
+     * null 表示当时不存在）。主进程据此在恢复前比对，防止覆盖用户之后的新改动。
+     */
+    params: { sessionId: string; messageId: string; filePath: string; expectedDigest: string | null }
     result: void
   }
   'respond-permission': {
@@ -320,7 +417,8 @@ export interface IpcCommands {
   }
   'load-session': {
     params: { sessionId: string }
-    result: SessionDetail
+    /** 会话文件读不出来时返回 SessionLoadFailure（带原因类别），成功时是 SessionDetail */
+    result: SessionDetail | SessionLoadFailure
   }
   'load-session-messages': {
     params: { sessionId: string; beforeId?: string; limit: number }
@@ -362,8 +460,16 @@ export interface IpcCommands {
     params: void
     result: boolean
   }
-  'skill:list': {
+  'window:renderer-ready': {
     params: void
+    result: void
+  }
+  'window:brand-frame-ready': {
+    params: void
+    result: void
+  }
+  'skill:list': {
+    params: SkillCatalogQuery | undefined
     result: SkillCatalogSnapshot
   }
   'skill:get': {
@@ -381,10 +487,6 @@ export interface IpcCommands {
   'skill:delete': {
     params: string
     result: void
-  }
-  'skill:toggle': {
-    params: { name: string; enabled: boolean }
-    result: SkillSummary
   }
   'skill:import': {
     params: SkillImportInput
@@ -409,6 +511,10 @@ export interface IpcCommands {
   'settings:set': {
     params: Partial<NovaSettingsDto>
     result: NovaSettingsDto
+  }
+  'settings:pick-directory': {
+    params: void
+    result: string | null
   }
   'rules:list': {
     params: RulesListParams
@@ -508,14 +614,6 @@ export interface IpcCommands {
     params: { path: string }
     result: void
   }
-  'compose:apply-stage-transition': {
-    params: { sessionId: string; action: ComposeStageAction }
-    result: { ok: true; stages: ComposeStageEntry[] } | { ok: false; error: string }
-  }
-  'workspace:regenerate': {
-    params: { sessionId: string; messageId: string }
-    result: WorkspaceState
-  }
   'workspace:switch-branch': {
     params: { sessionId: string; targetMessageId: string }
     result: WorkspaceState
@@ -524,9 +622,26 @@ export interface IpcCommands {
     params: void
     result: WorkspaceState
   }
-  'workspace:edit-resend': {
-    params: { sessionId: string; messageId: string }
+  'workspace:select-default': {
+    params: void
     result: WorkspaceState
+  }
+  // ── Git 上下文（Composer 分支 chip） ──
+  'git:get-status': {
+    params: { workspaceRoot: string }
+    result: GitStatusSummary
+  }
+  'git:list-branches': {
+    params: { workspaceRoot: string }
+    result: GitBranchListResult
+  }
+  'git:switch-branch': {
+    params: { workspaceRoot: string; branchName: string }
+    result: GitBranchMutationResult
+  }
+  'git:create-branch': {
+    params: { workspaceRoot: string; branchName: string }
+    result: GitBranchMutationResult
   }
   // ── 权限持久化规则（PRD §5.2） ──
   'permission:list': {
@@ -555,7 +670,12 @@ export interface IpcCommands {
     result: void
   }
   'reject-all-files': {
-    params: { sessionId: string; messageId: string; filePaths: string[] }
+    /** files 携带每个文件审阅时看到的摘要，语义同 reject-file.expectedDigest */
+    params: {
+      sessionId: string
+      messageId: string
+      files: Array<{ filePath: string; expectedDigest: string | null }>
+    }
     result: { restored: string[]; failed: Array<{ filePath: string; error: string }> }
   }
   // ── 存储治理（WS3 后端） ──
@@ -581,8 +701,8 @@ export interface IpcCommands {
   }
   // ── 跨会话记忆（可观测/可编辑）──
   'memory:list-files': {
-    params: void
-    result: MemoryScopeFileEntry[]
+    params: MemoryScopeParams
+    result: MemoryFileDto[]
   }
   'memory:read-file': {
     params: MemoryReadFileParams
@@ -590,26 +710,28 @@ export interface IpcCommands {
   }
   'memory:write-file': {
     params: MemoryWriteFileParams
-    result: void
+    result: { parseIssues: number }
   }
   'memory:reconcile': {
-    params: void
+    params: MemoryScopeParams | void
     result: ReconcileStats
   }
   'memory:stats': {
-    params: void
+    params: MemoryScopeParams | void
     result: MemoryScopeStats
   }
-  'memory:list-records': {
-    params: MemoryListRecordsParams
-    result: MemoryRecordDto[]
-  }
-  'memory:retract-record': {
-    params: MemoryRetractRecordParams
-    result: void
-  }
+  'memory:list-entries': { params: MemoryListEntriesParams; result: MemoryEntryDto[] }
+  'memory:forget-entry': { params: MemoryEntryParams; result: void }
+  'memory:set-entry-pinned': { params: MemorySetEntryPinnedParams; result: void }
+  'memory:decide-inbox': { params: MemoryDecideInboxParams; result: void }
+  'memory:snapshot-preview': { params: void; result: MemorySnapshotPreview }
+  'memory:consolidate': { params: MemoryReadFileParams; result: MemoryOrganizationResult }
+  'memory:clear-episodic': { params: void; result: void }
+  'memory:list-legacy': { params: void; result: MemoryLegacyDto[] }
+  'memory:delete-legacy': { params: { oldHash: string }; result: void }
+  'session:set-memory-opt-out': { params: { sessionId: string; optOut: boolean }; result: void }
   'memory:open-dir': {
-    params: void
+    params: MemoryScopeParams | void
     result: void
   }
   'fs:list-directory': {
@@ -635,6 +757,14 @@ export interface IpcCommands {
   [INSTALL_APP_UPDATE]: {
     params: void
     result: void
+  }
+  'evidence:read-artifact': {
+    params: { sessionId: string; id: string }
+    result: import('../evidence').EvidenceReadResult
+  }
+  'evidence:open-browser': {
+    params: { sessionId: string; id: string }
+    result: import('../browser').BrowserNavigateResult
   }
   'image:save': {
     params: {
@@ -694,6 +824,13 @@ export interface IpcCommands {
 /** 所有命令 channel 名称 */
 export type IpcCommandChannel = keyof IpcCommands
 
+/** 缺省参数的目录查询可省略入参，其余命令保持既有必填约束。 */
+export type IpcInvokeArgs<C extends IpcCommandChannel> = IpcCommands[C]['params'] extends void
+  ? []
+  : undefined extends IpcCommands[C]['params']
+    ? [params?: IpcCommands[C]['params']]
+    : [params: IpcCommands[C]['params']]
+
 // ── main → renderer 事件的数据类型 ──────────────────────
 
 /**
@@ -706,8 +843,14 @@ export interface AgentToolProcessHandle {
 }
 
 export interface IpcEvents {
+  [INPUT_QUEUE_CHANGED]: SessionInputQueueView
   'agent:message-start': {
     messageId: string
+  }
+  'agent:user-steering': {
+    messageId: string
+    sessionId: string
+    block: Extract<import('../session/types').RuntimeInputBlock, { inputKind: 'user_steering' }>
   }
   'agent:text-delta': {
     messageId: string
@@ -732,6 +875,7 @@ export interface IpcEvents {
     parentToolCallId?: string
   }
   'agent:tool-result': {
+    evidence?: import('../evidence').EvidenceReference[]
     messageId: string
     toolCallId: string
     toolName: string
@@ -805,20 +949,19 @@ export interface IpcEvents {
     parentSessionId: string
     childSessionId: string
   }
+  /** 仅表示该会话的后台任务集合已变化；列表仍需从 process:list 读取。 */
+  'process:changed': {
+    sessionId: string
+  }
+  'learning:surface-changed': {
+    /** null 表示整个项目的学习状态变化（例如大纲生成），同项目的学习会话都应刷新 */
+    sessionId: string | null
+    workspaceRoot: string
+  }
   'agent:todos-updated': {
     sessionId: string
     todos: TodoItem[]
     view: TodoViewInfo
-  }
-  'agent:compose-stages-updated': {
-    sessionId: string
-    stages: ComposeStageEntry[]
-    /** 修复-复审循环计数；renderer 据此预禁用已达上限的回退入口 */
-    reviewLoops: number
-  }
-  'agent:compose-plan-approval-updated': {
-    sessionId: string
-    approval: ComposePlanApproval
   }
   'agent:error': {
     messageId: string
@@ -842,9 +985,7 @@ export interface IpcEvents {
   }
   'agent:usage': {
     messageId: string
-    usage: NormalizedUsage
-    /** 实际产出 usage 的 provider 档案 id（fallback 后归属新 provider） */
-    cacheProfileId: string
+    snapshot: import('../session/usage').SessionUsageSnapshot
   }
   'agent:cache-diagnostic': {
     messageId: string
@@ -898,11 +1039,6 @@ export interface IpcEvents {
     messageId: string
     hookEvent: HookEvent
     error: string
-  }
-  'agent:recovery-hint': {
-    messageId: string
-    hint: string
-    attempt: number
   }
   'agent:recovery-state': {
     messageId: string

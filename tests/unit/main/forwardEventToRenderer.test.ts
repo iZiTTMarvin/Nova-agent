@@ -33,6 +33,21 @@ function makeMainWindow() {
 }
 
 describe('forwardEventToRenderer（recovery / hook IPC）', () => {
+  it('实时与历史 DTO 使用同一证据引用，均剥离图片 Base64', async () => {
+    const { toSharedMessage } = await import('../../../src/main/ipc/sessionMessageMapper')
+    const evidence = [{ kind: 'image' as const, url: 'nova-image://sess_1/' + 'a'.repeat(32) + '.png',
+      mimeType: 'image/png', width: 1, height: 1, bytes: 10, sourceTool: 'browser_capture', description: '操作后的画面' }]
+    const win = makeMainWindow()
+    const images = [{ mimeType: 'image/png', data: 'DO_NOT_SEND_BASE64' }]
+    forwardEventToRenderer(win as never, { type: 'tool_result', messageId: 'm', toolCallId: 't', toolName: 'browser_capture', result: 'saved', evidence, resultImages: images })
+    const live: unknown = win._send.mock.calls.at(-1)?.[1]
+    const restored = toSharedMessage({ id: 'm', role: 'assistant', content: '', timestamp: 1,
+      blocks: [{ type: 'tool', toolCallId: 't', toolName: 'browser_capture', arguments: {}, status: 'success', evidence, resultImages: images }] })
+    expect(live).toMatchObject({ evidence })
+    expect(restored.blocks?.[0]).toMatchObject({ evidence })
+    expect(JSON.stringify([live, restored])).not.toContain('DO_NOT_SEND_BASE64')
+  })
+
   it('hook_error → agent:hook-error', () => {
     const win = makeMainWindow()
     const event: AgentEvent = {
@@ -48,24 +63,6 @@ describe('forwardEventToRenderer（recovery / hook IPC）', () => {
       messageId: 'msg_1',
       hookEvent: 'preToolUse',
       error: 'handler threw'
-    })
-  })
-
-  it('recovery_hint → agent:recovery-hint', () => {
-    const win = makeMainWindow()
-    const event: AgentEvent = {
-      type: 'recovery_hint',
-      messageId: 'msg_2',
-      hint: '[系统恢复提示] 正在重试',
-      attempt: 2
-    }
-
-    forwardEventToRenderer(win as never, event)
-
-    expect(win._send).toHaveBeenCalledWith('agent:recovery-hint', {
-      messageId: 'msg_2',
-      hint: '[系统恢复提示] 正在重试',
-      attempt: 2
     })
   })
 
@@ -126,30 +123,5 @@ describe('forwardEventToRenderer（recovery / hook IPC）', () => {
     })
 
     expect(win.webContents.send).not.toHaveBeenCalled()
-  })
-
-  it('compose_stages_updated → agent:compose-stages-updated', () => {
-    const win = makeMainWindow()
-    const stages = [
-      { id: 'interview' as const, status: 'completed' as const, completedAt: 1 },
-      { id: 'blueprint' as const, status: 'in_progress' as const },
-      { id: 'build' as const, status: 'pending' as const },
-      { id: 'inspect' as const, status: 'pending' as const },
-      { id: 'deliver' as const, status: 'pending' as const }
-    ]
-    const event: AgentEvent = {
-      type: 'compose_stages_updated',
-      sessionId: 'sess_1',
-      stages,
-      reviewLoops: 2
-    }
-
-    forwardEventToRenderer(win as never, event)
-
-    expect(win._send).toHaveBeenCalledWith('agent:compose-stages-updated', {
-      sessionId: 'sess_1',
-      stages,
-      reviewLoops: 2
-    })
   })
 })

@@ -11,6 +11,10 @@ import {
 import { writerLeaseRegistry } from '../../../../src/runtime/workspace/WriterLease'
 
 describe('workspace conflict helpers', () => {
+  const context = { workingDir: '/ws', readState: new Map() }
+  const target = '/ws/file'
+  const acquireAs = (ownerRunId: string) => acquireWriterLeaseOrConflict({ ...context, runId: ownerRunId }, target)
+
   beforeEach(() => {
     writerLeaseRegistry.resetForTests()
   })
@@ -30,54 +34,31 @@ describe('workspace conflict helpers', () => {
   })
 
   it('acquireWriterLeaseOrConflict 缺 runId/workspaceRoot 时放行', async () => {
-    const r = await acquireWriterLeaseOrConflict({})
+    const r = await acquireWriterLeaseOrConflict(context, target)
     expect(r).toBeNull()
   })
 
   it('拿到租约返回 null', async () => {
-    const r = await acquireWriterLeaseOrConflict({ runId: 'runA', workspaceRoot: '/ws' })
+    const r = await acquireAs('runA')
     expect(r).toBeNull()
   })
 
-  it('租约被持有时返回冲突结果（超时）', async () => {
-    await writerLeaseRegistry.acquire('/ws', 'runA')
-    const r = await acquireWriterLeaseOrConflict({
-      runId: 'runB',
-      workspaceRoot: '/ws',
-      timeoutMs: 30
-    })
-    expect(r).not.toBeNull()
-    if (r) expect(isWorkspaceConflictResult(r)).toBe(true)
-  })
-
-  it('子代理注入 runId 后进入 lease 路径，不再走放行分支', async () => {
-    // 验证问题6修复：子代理 ctx 带 runId 时，lease 生效而非无条件放行。
-    // 父 run 已持租时，子代理（同 runId）幂等拿到；另一 run 才会冲突。
-    await writerLeaseRegistry.acquire('/ws', 'parentRun')
-    // 同 runId（子代理继承父）幂等
+  it('父子路径同树互斥，共享 owner 的同步子代理可继续写入', async () => {
+    await acquireAs('parentRun')
     const same = await acquireWriterLeaseOrConflict({
-      runId: 'parentRun',
-      workspaceRoot: '/ws'
-    })
+      ...context, runId: 'syncChild', resourceOwnerRunId: 'parentRun'
+    }, target)
     expect(same).toBeNull()
-    // 不同 runId 冲突
     const other = await acquireWriterLeaseOrConflict({
-      runId: 'otherRun',
-      workspaceRoot: '/ws',
-      timeoutMs: 30
-    })
-    expect(other).not.toBeNull()
-    if (other) expect(isWorkspaceConflictResult(other)).toBe(true)
+      ...context, runId: 'backgroundChild', treeRootRunId: 'parentRun'
+    }, target)
+    expect(other?.output).toContain('same_tree_busy')
   })
 
   it('abortSignal 触发时返回 null（让 agent 自然退出，不喂冲突）', async () => {
-    await writerLeaseRegistry.acquire('/ws', 'runA')
+    await acquireAs('runA')
     const ac = new AbortController()
-    const p = acquireWriterLeaseOrConflict({
-      runId: 'runB',
-      workspaceRoot: '/ws',
-      abortSignal: ac.signal
-    })
+    const p = acquireWriterLeaseOrConflict({ ...context, runId: 'runB', abortSignal: ac.signal }, target)
     ac.abort()
     const r = await p
     expect(r).toBeNull()

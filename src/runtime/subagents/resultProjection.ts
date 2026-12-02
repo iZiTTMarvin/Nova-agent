@@ -20,7 +20,9 @@ export function projectSubagentAcceptanceResult(input: {
   return {
     childSessionId: input.childSession.id,
     childRunId: input.runSnapshot.runId,
+    ...extractPresentation(input.childSession),
     status: 'accepted',
+    execution: input.runSnapshot.dispatch?.execution,
     summary: '后台子任务已持久接纳，等待执行名额；结果将以后台通知交付',
     artifactIds: [],
     startedAt: input.runSnapshot.turnStartedAt ?? input.runSnapshot.createdAt,
@@ -36,11 +38,7 @@ export function projectSubagentExecutionResult(input: {
 }): SubagentExecutionResult {
   const status = toExecutionStatus(input.runSnapshot)
   const finalMessage = findFinalMessage(input.childSession, input.runSnapshot.messageId)
-  const rawSummary = finalMessage ? extractSummary(finalMessage) : ''
-  const summary = boundText(
-    rawSummary || fallbackSummary(status),
-    MAX_SUBAGENT_SUMMARY_CHARS
-  )
+  const summary = summarizeResult(finalMessage, input.childSession.id, input.runSnapshot.runId, status, MAX_SUBAGENT_SUMMARY_CHARS)
   const artifactIds = finalMessage
     ? [...new Set(
         (finalMessage.toolCalls ?? [])
@@ -54,6 +52,7 @@ export function projectSubagentExecutionResult(input: {
   return {
     childSessionId: input.childSession.id,
     childRunId: input.runSnapshot.runId,
+    ...extractPresentation(input.childSession),
     status,
     summary,
     artifactIds,
@@ -77,6 +76,17 @@ export function projectSubagentExecutionResult(input: {
   }
 }
 
+function extractPresentation(session: SessionData): {
+  readonly nickname?: string
+  readonly title?: string
+} {
+  if (session.kind !== 'subagent' || !session.subagent.presentation) return {}
+  return {
+    nickname: session.subagent.presentation.nickname,
+    title: session.subagent.presentation.title
+  }
+}
+
 function findFinalMessage(session: SessionData, messageId: string): SessionMessage | undefined {
   if (!messageId) return undefined
   return session.messages.find(
@@ -84,16 +94,48 @@ function findFinalMessage(session: SessionData, messageId: string): SessionMessa
   )
 }
 
-function extractSummary(message: SessionMessage): string {
-  if (message.blocks) {
-    const text = message.blocks
-      .filter((block) => block.type === 'text')
-      .map((block) => block.content)
-      .join('\n')
-      .trim()
-    if (text) return text
+export function projectSubagentRunSummary(childSession: SessionData, run: RunSnapshot, limit: number): string {
+  return summarizeResult(findFinalMessage(childSession, run.messageId), childSession.id, run.runId, toExecutionStatus(run), limit)
+}
+
+export function subagentSummaryTruncationNotice(childSessionId: string, runId: string): string {
+  return `[摘要已截断，使用 subagent_read 的 child_session_id=${childSessionId} 读取运行 ${runId} 的完整结果]`
+}
+
+function summarySteps(message: SessionMessage): string[] {
+  const text = (message.blocks ?? []).filter(block => block.type === 'text').filter(block => block.content.trim())
+  if (!text.length) return [extractTextFromSerializableContent(message.content).trim()].filter(Boolean)
+  if (!text.some(block => block.responseStep !== undefined)) return [text.map(block => block.content).join('\n').trim()]
+  const byStep = new Map<number, string[]>()
+  for (const block of text) {
+    const step = block.responseStep ?? -1
+    const strings = byStep.get(step) ?? []
+    strings.push(block.content)
+    byStep.set(step, strings)
   }
-  return extractTextFromSerializableContent(message.content).trim()
+  return [...byStep].sort(([a], [b]) => b - a).map(([, strings]) => strings.join('\n').trim())
+}
+
+function summarizeResult(message: SessionMessage | undefined, childSessionId: string, runId: string, status: SubagentExecutionStatus, limit: number): string {
+  if (limit <= 0) return ''
+  const steps = message ? summarySteps(message) : []
+  if (steps.length === 0) return boundText(fallbackSummary(status), limit)
+  const summary = steps.join('\n\n')
+  if (summary.length <= limit) return summary
+
+  const marker = subagentSummaryTruncationNotice(childSessionId, runId)
+  if (marker.length + 2 >= limit) return `…${steps[0].slice(Math.max(0, steps[0].length - limit + 1))}`
+  const budget = limit - marker.length - 2
+  const [last, ...earlier] = steps
+  if (last.length >= budget) return `${marker}\n\n${last.slice(-budget)}`
+  let preview = last
+  for (const step of earlier) {
+    const available = budget - preview.length - 2
+    if (available <= 0) break
+    preview += `\n\n${step.slice(-available)}`
+    if (available < step.length) break
+  }
+  return `${preview}\n\n${marker}`
 }
 
 function toExecutionStatus(run: RunSnapshot): SubagentExecutionStatus {

@@ -57,14 +57,10 @@ describe('chat workspace sync reset ownership', () => {
       lastMessagesRevision: 1,
       messages: [{ id: 'message-a', sessionId: 'session-a', role: 'assistant', content: 'a', timestamp: 1, _revision: 0 }],
       messageIndexById: { 'message-a': 0 },
-      pendingBranchMetaReload: true,
       branchForkInProgress: true,
-      tier1BranchContext: { branchMessageId: 'message-a', branchType: 'tier1', siblingCount: 2, selectedSiblingIndex: 1 },
-      tier1StaleDiffMessageIds: ['message-a'],
       currentGeneratingMessageId: 'message-a',
       activeAgentSessionId: 'session-a',
       sendInFlight: true,
-      pendingUserMessages: [{ text: 'queued', images: [] }],
       streamingToolArgs: { tool: '{"path":' },
       liveTurn: { 'message-a': { type: 'text', content: 'streaming tail' } },
       messageDiffs: { 'message-a': { diffs: [], reviews: {} } },
@@ -76,7 +72,6 @@ describe('chat workspace sync reset ownership', () => {
       oldestLoadedMessageId: 'message-a',
       suspendHeadTrim: true,
       recoveryState: { 'message-a': 'recovering' },
-      recoveryHints: { 'message-a': [{ hint: 'retry', attempt: 1 }] },
       hookErrors: { 'message-a': [{ hookEvent: 'tool_before', error: 'hook failed' }] }
     })
     let notifications = 0
@@ -88,8 +83,6 @@ describe('chat workspace sync reset ownership', () => {
       currentSessionId: 'session-b',
       availableSessions: [{ id: 'session-b', workspaceRoot: 'w', mode: 'default', createdAt: 2, updatedAt: 2, messageCount: 0 }],
       messagesRevision: 2,
-      tier1BranchContext: null,
-      tier1StaleDiffMessageIds: ['message-b']
     })
     unsubscribe()
 
@@ -101,14 +94,10 @@ describe('chat workspace sync reset ownership', () => {
     expect(state.messageIndexById).toEqual({})
     expect(state.branchForkInProgress).toBe(false)
     // 分叉刷新标记与灰显标记同属旧会话语境：切会话即清零，不能跨会话残留
-    expect(state.pendingBranchMetaReload).toBe(false)
-    expect(state.tier1BranchContext).toBeNull()
-    expect(state.tier1StaleDiffMessageIds).toEqual([])
     expect(selectSessionIsRunning(useRunStore.getState(), state.currentSessionId)).toBe(false)
     expect(state.currentGeneratingMessageId).toBeNull()
     expect(state.activeAgentSessionId).toBeNull()
     expect(state.sendInFlight).toBe(false)
-    expect(state.pendingUserMessages).toEqual([])
     expect(state.streamingToolArgs).toEqual({})
     expect(state.liveTurn).toEqual({})
     expect(state.messageDiffs).toEqual({})
@@ -121,7 +110,6 @@ describe('chat workspace sync reset ownership', () => {
     expect(state.oldestLoadedMessageId).toBeNull()
     expect(state.suspendHeadTrim).toBe(false)
     expect(state.recoveryState['message-a']).toBe('recovering')
-    expect(state.recoveryHints['message-a']).toEqual([{ hint: 'retry', attempt: 1 }])
     expect(state.hookErrors['message-a']).toEqual([{ hookEvent: 'tool_before', error: 'hook failed' }])
   })
 
@@ -135,7 +123,6 @@ describe('chat workspace sync reset ownership', () => {
       currentGeneratingMessageId: 'message-a',
       activeAgentSessionId: 'session-a',
       sendInFlight: true,
-      pendingUserMessages: [{ text: 'queued', images: [] }],
       branchForkInProgress: true,
       streamingToolArgs: { tool: '{}' },
       messageDiffs: { 'message-a': { diffs: [], reviews: {} } },
@@ -146,7 +133,6 @@ describe('chat workspace sync reset ownership', () => {
       isLoadingOlderMessages: true,
       oldestLoadedMessageId: 'message-a',
       suspendHeadTrim: true,
-      tier1StaleDiffMessageIds: ['message-a']
     })
 
     const running = snap({ runId: 'run-a', sessionId: 'session-a', sequence: 1, status: 'running', messageId: 'message-a' })
@@ -155,8 +141,6 @@ describe('chat workspace sync reset ownership', () => {
       currentSessionId: 'session-a',
       availableSessions: [],
       messagesRevision: 2,
-      tier1BranchContext: null,
-      tier1StaleDiffMessageIds: ['message-b-stale']
     })
 
     const state = useChatStore.getState()
@@ -166,10 +150,8 @@ describe('chat workspace sync reset ownership', () => {
     expect(state.currentGeneratingMessageId).toBe('message-a')
     expect(state.activeAgentSessionId).toBe('session-a')
     expect(state.sendInFlight).toBe(true)
-    expect(state.pendingUserMessages).toEqual([{ text: 'queued', images: [] }])
     expect(state.branchForkInProgress).toBe(true)
     // 同会话灰显标记跟随主进程广播（切分支重放结果），不被清理
-    expect(state.tier1StaleDiffMessageIds).toEqual(['message-b-stale'])
     expect(state.streamingToolArgs).toEqual({ tool: '{}' })
     expect(state.messageDiffs).toEqual({})
     expect(state.loadingDiffs.size).toBe(0)
@@ -201,8 +183,6 @@ describe('chat workspace sync reset ownership', () => {
       currentSessionId: null,
       availableSessions: [],
       messagesRevision: 2,
-      tier1BranchContext: null,
-      tier1StaleDiffMessageIds: []
     })
     unsubscribe()
 
@@ -283,8 +263,6 @@ describe('chat workspace sync reset ownership', () => {
         { id: 'session-b', workspaceRoot: 'w', mode: 'default', createdAt: 2, updatedAt: 2, messageCount: 0 }
       ],
       messagesRevision: 2,
-      tier1BranchContext: null,
-      tier1StaleDiffMessageIds: []
     })
 
     // pull 尚未返回：目标轮次先结束，renderer 已回到非生成态
@@ -324,7 +302,6 @@ describe('chat workspace sync reset ownership', () => {
         currentSessionId: 'session-b',
         availableSessions: [],
         messagesRevision: 2,
-        tier1BranchContext: null
       })
       await vi.waitFor(() => {
         expect(consoleError).toHaveBeenCalled()
@@ -361,8 +338,6 @@ describe('chat workspace sync reset ownership', () => {
         currentSessionId: 'session-b',
         availableSessions: [],
         messagesRevision: 2,
-        tier1BranchContext: null,
-        tier1StaleDiffMessageIds: []
       })
       await vi.waitFor(() => {
         expect(consoleError).toHaveBeenCalled()
@@ -377,5 +352,90 @@ describe('chat workspace sync reset ownership', () => {
     expect(useChatStore.getState().lastMessagesRevision).toBe(2)
     // 加载态由 workspace store 收敛，不允许卡在「正在加载会话」旋标
     expect(useWorkspaceStore.getState().isSessionLoading).toBe(false)
+  })
+
+  describe('会话历史读取状态', () => {
+    const sessionSummary = (id: string) => ({ id, workspaceRoot: 'w', mode: 'default', createdAt: 1, updatedAt: 1, messageCount: 0 })
+    const sessionDetail = (id: string) => ({ ...sessionSummary(id), permissionMode: 'request_approval', kind: 'primary', messages: [] })
+    const loadFailure = { loadError: { category: 'corrupt-messages', message: 'raw reason' } }
+
+    function mockLoadSession(load: (sessionId: string) => unknown): void {
+      vi.mocked(window.api.invoke).mockImplementation((channel: string, params: unknown) => {
+        const p = params as { sessionId?: string } | undefined
+        if (channel === 'load-session') return load(p?.sessionId ?? '')
+        if (channel === 'run:get-snapshot') return Promise.resolve({ snapshot: null, waitingSessions: [] })
+        return Promise.resolve(undefined)
+      })
+    }
+
+    it('读不出会话时记为当前会话的 error；重试只读取当前会话并恢复 ready', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      let broken = true
+      mockLoadSession(
+        sessionId => Promise.resolve(broken
+          ? loadFailure
+          : { ...sessionDetail(sessionId), messages: [{ id: 'm1', sessionId, role: 'user', content: 'hello', timestamp: 1 }] })
+      )
+      useChatStore.setState({ currentSessionId: 'session-a', lastMessagesRevision: 0 })
+      useChatStore.getState().syncFromWorkspace({ currentSessionId: 'session-a', availableSessions: [], messagesRevision: 1 })
+      await vi.waitFor(() => {
+        expect(useChatStore.getState().sessionHydration).toEqual({
+          sessionId: 'session-a', status: 'error', error: '会话记录的消息文件已损坏'
+        })
+      })
+      // 读取失败不伪装成空会话
+      expect(useChatStore.getState().messages).toEqual([])
+
+      await useChatStore.getState().retrySessionHydration()
+      expect(useChatStore.getState().sessionHydration.status).toBe('error')
+      broken = false
+      await useChatStore.getState().retrySessionHydration()
+      await vi.waitFor(() => {
+        expect(useChatStore.getState().sessionHydration).toEqual({ sessionId: 'session-a', status: 'ready', error: null })
+      })
+      expect(useChatStore.getState().messages.map(message => message.id)).toEqual(['m1'])
+    })
+
+    it('失败后切到其他会话再切回：状态跟随当前会话，切回时重新读取', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      let broken = true
+      mockLoadSession(sessionId => Promise.resolve(broken ? loadFailure : sessionDetail(sessionId)))
+      useChatStore.setState({ currentSessionId: 'session-a', lastMessagesRevision: 0 })
+
+      useChatStore.getState().syncFromWorkspace({ currentSessionId: 'session-a', availableSessions: [], messagesRevision: 1 })
+      await vi.waitFor(() => {
+        expect(useChatStore.getState().sessionHydration.status).toBe('error')
+      })
+
+      broken = false
+      useChatStore.getState().syncFromWorkspace({ currentSessionId: 'session-b', availableSessions: [], messagesRevision: 2 })
+      await vi.waitFor(() => {
+        expect(useChatStore.getState().sessionHydration).toEqual({ sessionId: 'session-b', status: 'ready', error: null })
+      })
+
+      useChatStore.getState().syncFromWorkspace({ currentSessionId: 'session-a', availableSessions: [], messagesRevision: 3 })
+      await vi.waitFor(() => {
+        expect(useChatStore.getState().sessionHydration).toEqual({ sessionId: 'session-a', status: 'ready', error: null })
+      })
+      expect(useChatStore.getState().messages).toEqual([])
+    })
+
+    it('两个会话交错失败：旧会话迟到的失败不改写新会话的状态', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      let rejectA!: (reason: Error) => void
+      const pendingA = new Promise((_resolve, reject) => { rejectA = reject })
+      mockLoadSession(sessionId => sessionId === 'session-a' ? pendingA : Promise.resolve(sessionDetail(sessionId)))
+      useChatStore.setState({ currentSessionId: 'session-a', lastMessagesRevision: 0 })
+
+      useChatStore.getState().syncFromWorkspace({ currentSessionId: 'session-a', availableSessions: [], messagesRevision: 1 })
+      useChatStore.getState().syncFromWorkspace({ currentSessionId: 'session-b', availableSessions: [], messagesRevision: 2 })
+      await vi.waitFor(() => {
+        expect(useChatStore.getState().sessionHydration).toEqual({ sessionId: 'session-b', status: 'ready', error: null })
+      })
+
+      rejectA(new Error('session-a read failed'))
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(useChatStore.getState().sessionHydration).toEqual({ sessionId: 'session-b', status: 'ready', error: null })
+    })
   })
 })

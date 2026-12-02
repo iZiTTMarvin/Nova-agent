@@ -16,6 +16,15 @@ import {
 // ── sanitizeToolInput ──────────────────────────────────
 
 describe('sanitizeToolInput', () => {
+  it('成功终态摘要短草稿且幂等，生成中与错误修复保留原文', () => {
+    const input = { title: '调用方向', draft: '## 请求链路\n\n```flow\n入口 -> 校验\n```' }
+    expect(sanitizeToolInput('present_visualization', input)).toBe(input)
+    const summarized = sanitizeToolInput('present_visualization', input, 'success')
+    expect(summarized).toMatchObject({ title: input.title, draft: { content_omitted: true, content_chars: input.draft.length } })
+    expect(sanitizeToolInput('present_visualization', summarized, 'success')).toBe(summarized)
+    const write = { content: 'x'.repeat(5000) }
+    expect(sanitizeToolInput('write', write, 'success')).toBe(write)
+  })
   it('小 content（<4KB）的 write 不截断', () => {
     const input = { path: '/foo.ts', content: 'short' }
     const result = sanitizeToolInput('write', input)
@@ -47,6 +56,18 @@ describe('sanitizeToolInput', () => {
     })
     expect(result.title).toBe('大计划')
     expect(isContentSummary(result.content)).toBe(true)
+  })
+
+  it('present_visualization 的大 draft 被摘要化，标题保留；小 draft 原样返回', () => {
+    const big = sanitizeToolInput('present_visualization', {
+      title: '架构图',
+      draft: 'd'.repeat(WRITE_TOOL_INLINE_LIMIT + 1)
+    })
+    expect(big.title).toBe('架构图')
+    expect(isContentSummary(big.draft)).toBe(true)
+
+    const small = { title: '小图', draft: '## 核心结论\n\n正文。' }
+    expect(sanitizeToolInput('present_visualization', small)).toBe(small)
   })
 
   it('刚好等于阈值不截断', () => {

@@ -1,30 +1,40 @@
 import { app, BrowserWindow, Menu, shell, dialog } from 'electron'
 // registerSchemesAsPrivileged 必须在 app.whenReady 之前调用，放模块顶层最早执行
-import { registerNovaImageScheme, registerNovaImageHandler } from './protocol/novaImageProtocol'
+import { registerPrivilegedSchemes } from './protocol/privilegedSchemes'
+import { registerNovaImageHandler } from './protocol/novaImageProtocol'
 import { registerWindowHandler, watchWindowMaximizeState } from './ipc/windowHandler'
-import { resolveAppIconPath } from './appIcon'
+import { resolveAppIconPath, resolveAppUserModelId } from './appIcon'
 import { join } from 'path'
 import { spawn } from 'child_process'
 import { registerIpcHandlers } from './ipc/registerHandlers'
 import { runStartupStorageGc } from './ipc/storageHandler'
 import { cleanupStaleAtomicTmpFiles } from '../runtime/storage/atomicFile'
 import { registerAgentHandler } from './ipc/agentHandler'
+import { registerLearningHandler } from './ipc/learningHandler'
+import { shutdownLearningDatabase } from './learning/LearningDbHost'
+import { shutdownLearningKnowledge } from './learning/LearningKnowledgeHost'
 import { syncTavilyApiKeyFromSettings } from '../runtime/settings/syncTavilyApiKey'
 import { createModelClient } from './services/createModelClient'
 import { loadModelConfig, loadLlmRegistry } from '../runtime/model/config'
 import { resolveActiveModelConfig } from '../shared/config/llmRegistry'
 import { resolveCacheProfile } from '../runtime/model/cacheProfile'
 import { findRipgrep, setRgAvailable } from '../runtime/tools/find-rg'
-import { bindSkillServiceWindow, getSkillService } from './services/SkillServiceHost'
+import { bindSkillServiceWindow, warmSkillCatalog } from './services/SkillServiceHost'
 import { getModelClient, setModelClient } from './services/ModelClientHost'
 import { closeMemoryService } from './services/MemoryServiceHost'
 import { closeAllCodeGraphs } from './services/CodeGraphHost'
 import { flushCurrentSessionOnQuit } from './services/MemoryConsolidationHost'
+import { shutdownMemoryExtractHost } from './services/MemoryExtractHost'
+import { shutdownMemoryMaintenanceHost } from './services/MemoryMaintenanceHost'
 import { getWorkspaceService } from './services/WorkspaceService'
 import { closeAllSessionIndexes } from '../runtime/sessions/SessionIndexHost'
+import { getSessionStore } from './services/SessionStoreHost'
 import { processRegistry } from '../runtime/process'
+import { ProcessChangeNotifier } from './services/ProcessChangeNotifier'
+import { PROCESS_CHANGED } from '../shared/ipc/channels'
 import { installMainLoopLagMonitor } from './diagnostics/mainLoopLagMonitor'
 import { getMainWindow, setMainWindow } from './mainWindowRef'
+import { bindWindowStartup } from './windowStartup'
 import { bindWebviewPolicy, getBrowserSessionHost } from './browser'
 import { initMainLogger, mainLog } from './logger'
 import { initAutoUpdater } from './updater'
@@ -48,8 +58,13 @@ let renderReloadAttempts = 0
 export { getMainWindow } from './mainWindowRef'
 
 // 注册 nova-image:// scheme 属性。必须在 app.whenReady 之前执行，
-// 否则 registerSchemesAsPrivileged 静默失败，<img src="nova-image://..."> 无法加载。
-registerNovaImageScheme()
+// 否则 registerSchemesAsPrivileged 静默失败，图片无法加载。
+registerPrivilegedSchemes()
+
+// Windows 的冷启动 GPU 栅格化会等待着色器编译；CPU 栅格化仍保留 GPU 合成与 WebGL。
+if (process.platform === 'win32') {
+  app.commandLine.appendSwitch('disable-gpu-rasterization')
+}
 
 /**
  * 启动时自动载入持久化的模型配置以提供免配直接运行体验
@@ -106,6 +121,28 @@ async function probeRipgrep(): Promise<void> {
   }
 }
 
+let deferredStartupTasksDone = false
+
+/**
+ * 首屏就绪后的后台维护，只跑一次。放在页面加载期间会与渲染进程的启动 IPC 争抢主线程。
+ * - probeRipgrep：rgAvailable 默认 false，grep 工具自动降级 Node 搜索；
+ * - syncTavilyApiKeyFromSettings：仅设置 web_search 环境变量；
+ * - 临时文件清理与存储 GC：对账已在窗口诞生前完成；
+ * - warmSkillCatalog：扫描启动工作区的技能目录，此前 skill:list 只返回 loading 快照。
+ */
+function runDeferredStartupTasks(): void {
+  if (deferredStartupTasksDone) return
+  deferredStartupTasksDone = true
+  // 让出一轮事件循环：揭开时排队的 IPC 回复（品牌帧）先发出，再跑同步重活
+  setImmediate(() => {
+    void probeRipgrep()
+    syncTavilyApiKeyFromSettings()
+    cleanupStaleAtomicTmpFiles(app.getPath('userData'))
+    runStartupStorageGc()
+    warmSkillCatalog()
+  })
+}
+
 /**
  * 创建应用主窗口
  * 加载 renderer 页面，开发环境使用 dev server，生产环境加载构建产物
@@ -118,10 +155,13 @@ function createMainWindow(): void {
     minWidth: 900,
     minHeight: 650,
     frame: false,
+    ...(process.platform === 'win32' ? { opacity: 0 } : {}),
+    ...(process.platform === 'win32' ? { skipTaskbar: true } : {}),
     ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
+      backgroundThrottling: false,
       contextIsolation: true,
       nodeIntegration: false,
       webSecurity: true,
@@ -137,13 +177,9 @@ function createMainWindow(): void {
     bindWebviewPolicy(win, browserHost)
   }
 
-  win.on('ready-to-show', () => {
-    if (getMainWindow()) {
-      watchWindowMaximizeState(win)
-      bindSkillServiceWindow(win)
-    }
-    win.show()
-  })
+  watchWindowMaximizeState(win)
+  bindSkillServiceWindow(win)
+  bindWindowStartup(win)
 
   win.on('closed', () => {
     setMainWindow(null)
@@ -197,10 +233,16 @@ function createMainWindow(): void {
     renderReloadAttempts = 0
   })
 
+  const startupTheme = process.argv.find(a => a.startsWith('--theme='))?.split('=')[1]
   if (process.env.ELECTRON_RENDERER_URL) {
-    win.loadURL(process.env.ELECTRON_RENDERER_URL)
+    const url = new URL(process.env.ELECTRON_RENDERER_URL)
+    if (startupTheme) url.searchParams.set('theme', startupTheme)
+    win.loadURL(url.toString())
   } else {
-    win.loadFile(join(__dirname, '../renderer/index.html'))
+    win.loadFile(
+      join(__dirname, '../renderer/index.html'),
+      startupTheme ? { query: { theme: startupTheme } } : undefined
+    )
   }
 
   // 开发模式下自动打开开发者工具（修复 F12 打不开的问题）
@@ -220,7 +262,7 @@ async function bootstrap(): Promise<void> {
 
   // Windows 任务栏分组与固定快捷方式需要稳定的 AppUserModelId
   if (process.platform === 'win32') {
-    app.setAppUserModelId('com.nova-agent.app')
+    app.setAppUserModelId(resolveAppUserModelId())
   }
 
   // 0. 主进程 event-loop lag 采样（只读观测，dev 下暴露 window.__novaMainLoopLag）
@@ -240,35 +282,31 @@ async function bootstrap(): Promise<void> {
   //    await：控制意图重放与 run 对账须在窗口诞生前收敛。
   const imageStore = await registerIpcHandlers()
 
+  // 后台任务状态通知：按会话合并后广播"集合已变化"，renderer 重拉 process:list
+  const processChangeNotifier = new ProcessChangeNotifier(sessionId => {
+    const win = getMainWindow()
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return
+    win.webContents.send(PROCESS_CHANGED, { sessionId })
+  })
+  const unsubscribeProcessChanges = processRegistry.subscribe(sessionId => processChangeNotifier.notify(sessionId))
+
   // 4. 注册 Agent 运行时专属事件与通道（复用 imageStore，用于历史图片 URL→base64 转换）
   registerAgentHandler(getMainWindow, getModelClient, () => imageStore)
 
-  // 4.5. 注册窗口控制的 IPC 处理器
-  registerWindowHandler(getMainWindow)
+  // 4.4. 学习表面 IPC（投影、节点材料与学习命令）；学习数据库按需懒启动
+  registerLearningHandler(getMainWindow, getModelClient, () => imageStore)
+
+  // 4.5. 注册窗口控制的 IPC 处理器；首屏就绪后再跑后台维护
+  registerWindowHandler(getMainWindow, runDeferredStartupTasks)
 
   // 4.6. 注册 nova-image:// 协议 handler（必须在 createMainWindow 之前；
   //      scheme 属性已在模块顶层通过 registerSchemesAsPrivileged 注册）
   registerNovaImageHandler(imageStore)
 
-  // 5. 创建渲染视窗（窗口尽早诞生，loadURL → ready-to-show → show 异步进行）
+  // 5. 创建渲染视窗，内容帧完成后显示窗口。
   createMainWindow()
 
   initAutoUpdater(getMainWindow)
-
-  // ── 6. 窗口已开始加载，把不阻塞首屏的重活推迟到下一个事件循环 tick ──
-  //    这些步骤均有降级或非首屏路径依赖：
-  //    - probeRipgrep：rgAvailable 默认 false，grep 工具自动降级 Node 搜索（不崩）；
-  //      原 await spawn(timeout:5000) 是首屏 LCP 5.57s 的主因，改后台执行后不再阻塞窗口诞生。
-  //    - getSkillService().load(null)：builtin 技能预热，send-message/selectSession 有 load(projectPath) 兜底。
-  //    - syncTavilyApiKeyFromSettings：仅设置环境变量供 web_search，非首屏路径。
-  //    - 临时文件清理与存储 GC：不阻塞首屏，对账已在窗口诞生前完成。
-  setImmediate(() => {
-    void probeRipgrep()
-    getSkillService().load(null)
-    syncTavilyApiKeyFromSettings()
-    cleanupStaleAtomicTmpFiles(app.getPath('userData'))
-    runStartupStorageGc()
-  })
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -289,6 +327,10 @@ async function bootstrap(): Promise<void> {
     quitInProgress = true
 
     void (async () => {
+      unsubscribeProcessChanges()
+      processChangeNotifier.dispose()
+      shutdownMemoryExtractHost()
+      shutdownMemoryMaintenanceHost()
       try {
         markSubagentsShuttingDown()
         const interrupted = await interruptActiveSubagentsOnShutdown()
@@ -312,8 +354,9 @@ async function bootstrap(): Promise<void> {
       // 与 Memory 一致：退出前释放全部会话索引 SQLite 句柄，避免残留锁
       closeAllSessionIndexes()
       // Worker 关闭可能需要等待取消边界；will-quit 已被拦截，结束后再真正退出。
-      await Promise.allSettled([closeAllCodeGraphs(), processRegistry.terminateAll()])
-        .then(([graphs, processes]) => {
+      await Promise.allSettled([closeAllCodeGraphs(), processRegistry.terminateAll(), shutdownLearningKnowledge().then(shutdownLearningDatabase)])
+        .then(([graphs, processes, learning]) => {
+          if (learning.status === 'rejected') console.error('[LearningDbHost] 退出前释放失败:', learning.reason)
           if (graphs.status === 'rejected') {
             console.error('[CodeGraphHost] 退出前释放失败:', graphs.reason)
           }
@@ -321,6 +364,11 @@ async function bootstrap(): Promise<void> {
             console.error('[ProcessRegistry] 退出前终止持久进程失败:', processes.reason)
           }
         })
+      try {
+        getSessionStore().discardDrafts()
+      } catch (error) {
+        console.error('[SessionStore] 退出时回收未提交草稿失败:', error)
+      }
       // 干净退出标记：让下次启动跳过 Chromium 缓存重建，复用代码缓存加速启动。
       // 仅打包态写入；dev 恒重建，不留标记。
       if (app.isPackaged) {

@@ -27,8 +27,10 @@ export function getToolDisplayName(toolName: string): string {
       return '调度子代理 (task)'
     case 'task_followup':
       return '继续既有子代理 (task_followup)'
+    case 'task_steer':
+      return '引导子代理 (task_steer)'
     case 'task_wait':
-      return '等待子任务 (task_wait)'
+      return '等待子代理 (task_wait)'
     case 'subagent_read':
       return '回读子代理证据 (subagent_read)'
     case 'batch_task':
@@ -63,22 +65,30 @@ export function getToolDisplayName(toolName: string): string {
       return '运行探索代码 (run_code)'
     case 'memory_search':
       return '检索记忆 (memory_search)'
+    case 'memory_read':
+      return '读取记忆 (memory_read)'
     case 'memory_manage':
       return '更新长期记忆 (memory_manage)'
     case 'code_context':
       return '查询代码上下文 (code_context)'
     case 'askQuestion':
       return '询问用户 (askQuestion)'
+    case 'present_evidence':
+      return '展示证据 (present_evidence)'
+    case 'present_visualization':
+      return '展示可视化 (present_visualization)'
     case 'save_plan':
       return '保存实施计划 (save_plan)'
     case 'switch_mode':
       return '切换运行模式 (switch_mode)'
-    case 'stage_transition':
-      return '推进生命周期阶段 (stage_transition)'
-    case 'inspection_report':
-      return '提交核验结果 (inspection_report)'
     case 'load_tools':
       return '加载工具组 (load_tools)'
+    case 'learning_context':
+      return '读取学习上下文 (learning_context)'
+    case 'learning_checkpoint':
+      return '保存学习停点 (learning_checkpoint)'
+    case 'learning_assess':
+      return '提交学习评估 (learning_assess)'
     default:
       return `运行自动化工具 (${toolName})`
   }
@@ -199,22 +209,21 @@ export function getToolSummary(toolName: string, args: Record<string, unknown>):
     }
     case 'task_wait': {
       const runIds = Array.isArray(args.run_ids) ? args.run_ids.filter((id): id is string => typeof id === 'string') : []
-      if (args.all_unfinished === true) return '等待全部未完成子任务'
-      return runIds.length > 0 ? `等待 ${runIds.length} 个子任务` : '等待子任务'
+      if (args.all_unfinished === true) return '等待全部未完成子代理'
+      return runIds.length > 0 ? `等待 ${runIds.length} 个子代理` : '等待子代理'
     }
     case 'subagent_read': {
+      const operation = (args.operation as string) || 'inspect'
+      if (operation === 'list') return '列出当前会话子代理'
       const child = (args.child_session_id as string) || ''
       const childDisplay = child.length > 12 ? `${child.slice(0, 12)}...` : child
-      const operation = (args.operation as string) || 'inspect'
       return childDisplay
         ? `回读子代理 ${childDisplay}（${operation}）`
         : `回读子代理证据（${operation}）`
     }
     case 'batch_task': {
       const items = Array.isArray(args.items) ? args.items : []
-      const first = items[0] && typeof items[0] === 'object' ? (items[0] as Record<string, unknown>).task : ''
-      const preview = typeof first === 'string' && first ? first.slice(0, 40) : ''
-      return items.length > 0 ? `并行批次 ${items.length} 项${preview ? `：${preview}…` : ''}` : '并行批次'
+      return items.length > 0 ? `并行 ${items.length} 个子代理` : '并行子代理'
     }
     case 'invoke_skill': {
       // 技能调用：展示技能名 + 任务摘要
@@ -280,17 +289,20 @@ export function getToolSummary(toolName: string, args: Record<string, unknown>):
       const lines = countLines(args.content)
       return title ? `正在保存计划「${title}」（${lines} 行）` : '正在保存实施计划'
     }
+    case 'present_visualization': {
+      const title = typeof args.title === 'string' ? args.title.trim() : ''
+      return title ? `可视化「${title}」` : '展示可视化'
+    }
     case 'switch_mode': {
       const mode = typeof args.mode === 'string' ? args.mode : ''
       return mode ? `请求切换到 ${mode} 模式` : '请求切换运行模式'
     }
-    case 'stage_transition': {
-      const action = typeof args.action === 'string' ? args.action : ''
-      if (action === 'complete') return '正在完成当前生命周期阶段'
-      if (action === 'skip') return '正在跳过当前生命周期阶段'
-      if (action === 'return') return '正在回退生命周期阶段'
-      return '正在推进生命周期阶段'
-    }
+    case 'learning_checkpoint':
+      return '正在保存学习停点'
+    case 'learning_context':
+      return '正在读取学习材料'
+    case 'learning_assess':
+      return '正在提交学习评估'
     default:
       return ''
   }

@@ -1,3 +1,6 @@
+import { runtimeInputId } from '../../shared/session/types'
+import { sanitizeToolInput } from '../../shared/tool-input-sanitizer'
+import { redactSecrets } from '../../shared/diagnostics/redact'
 /**
  * contextBuilder — 从 session 历史恢复模型可用的对话上下文
  *
@@ -76,7 +79,7 @@ export interface BuildConversationContextOptions {
   /**
    * 来自 CacheProfile.reasoningReplay。
    * - 'none' / 缺省：走扁平恢复（与改造前一致）
-   * - 'tool-call-history' | 'all-history'：按 blocks 拆子轮并恢复 reasoningContent
+   * - 其他档位按 blocks 拆子轮并恢复可回放的 reasoningContent
    */
   reasoningReplay?: CacheProfile['reasoningReplay']
   /**
@@ -108,6 +111,25 @@ function archiveOrigin(messageId: string, step: number, runtimeInputId?: string)
   return { messageId, step, ...(runtimeInputId ? { runtimeInputId } : {}) }
 }
 
+export function projectRuntimeInput(
+  block: RuntimeInputBlock, messageId: string, resolveImageUrl?: (url: string) => string
+): ChatMessage {
+  const origin = archiveOrigin(messageId, Math.max(0, block.afterStep), runtimeInputId(block))
+  if (block.inputKind !== 'user_steering') {
+    return { role: 'user', content: block.content, origin, contextInstruction: true }
+  }
+  const content: ChatMessage['content'] = block.imageRefs?.length
+    ? [
+        { type: 'text', text: block.content },
+        ...block.imageRefs.map(ref => ({
+          type: 'image_url' as const,
+          image_url: { url: resolveImageUrl ? resolveImageUrl(ref.dataUrl) : ref.dataUrl }
+        }))
+      ]
+    : block.content
+  return { role: 'user', content, origin }
+}
+
 /** 从指定档案坐标起保留消息；坐标不存在时返回空数组。 */
 export function sliceMessagesFromOrigin(
   messages: ChatMessage[],
@@ -128,10 +150,17 @@ export function sliceMessagesFromOrigin(
 
 function projectAssistantFlattened(msg: SessionMessage): ChatMessage[] {
   const origin = archiveOrigin(msg.id, 0)
+  const sanitized = sanitizeAssistantContent(msg.content as string | ContentBlock[])
+  const hasToolCalls = Boolean(msg.toolCalls && msg.toolCalls.length > 0)
+  const hasImage = Array.isArray(sanitized) && sanitized.some(block => block.type === 'image_url')
+  if (!hasToolCalls && !hasImage && extractTextFromContent(sanitized).trim().length === 0) {
+    return []
+  }
+
   const out: ChatMessage[] = []
   const assistantMsg: ChatMessage = {
     role: 'assistant',
-    content: sanitizeAssistantContent(msg.content as string | ContentBlock[]),
+    content: sanitized,
     origin
   }
 
@@ -181,8 +210,9 @@ function projectAssistantFlattened(msg: SessionMessage): ChatMessage[] {
  */
 export function projectAssistantWithReasoningReplay(
   msg: SessionMessage,
-  reasoningReplay: 'none' | 'tool-call-history' | 'all-history',
-  currentProviderId?: string
+  reasoningReplay: CacheProfile['reasoningReplay'],
+  currentProviderId?: string,
+  resolveImageUrl?: (url: string) => string
 ): ChatMessage[] {
   const blocks = msg.blocks
   if (!blocks || blocks.length === 0) {
@@ -203,19 +233,10 @@ export function projectAssistantWithReasoningReplay(
     tc: SessionToolCall | undefined
   }> = []
 
-  const pushRuntimeInput = (block: RuntimeInputBlock): void => {
-    out.push({
-      role: 'user',
-      content: block.content,
-      origin: archiveOrigin(msg.id, Math.max(0, block.afterStep), block.notificationId),
-      contextInstruction: true
-    })
-  }
-
   const attachReasoning = (assistant: ChatMessage, hasToolCalls: boolean): void => {
     // reasoningReplay === 'none'：仍拆子轮，但不附着 reasoning
     if (!reasoning || reasoningReplay === 'none') return
-    if (reasoningReplay === 'all-history' || hasToolCalls) {
+    if (reasoningReplay !== 'tool-call-history' || hasToolCalls) {
       assistant.reasoningContent = reasoning
       if (reasoningProviderId) assistant.reasoningProviderId = reasoningProviderId
     }
@@ -239,7 +260,7 @@ export function projectAssistantWithReasoningReplay(
     assistant.toolCalls = pendingTools.map(({ block, tc }) => ({
       id: block.toolCallId,
       name: block.toolName,
-      arguments: serializeToolArguments(block.arguments ?? {})
+      arguments: serializeToolArguments(block.arguments ?? {}, block.toolName)
     }))
     out.push(assistant)
 
@@ -321,7 +342,7 @@ export function projectAssistantWithReasoningReplay(
     } else if (block.type === 'runtime_input') {
       if (pendingTools.length > 0) flushToolSubTurn()
       else flushFinalAssistant()
-      pushRuntimeInput(block)
+      out.push(projectRuntimeInput(block, msg.id, resolveImageUrl))
     }
     // image 块不进入模型侧 assistant 投影
   }
@@ -349,10 +370,7 @@ export function buildConversationContext(
 ): ChatMessage[] {
   const opts = normalizeBuildOptions(resolveImageUrlOrOpts)
   const { resolveImageUrl, reasoningReplay, currentProviderId } = opts
-  const replayMode: 'none' | 'tool-call-history' | 'all-history' =
-    reasoningReplay === 'tool-call-history' || reasoningReplay === 'all-history'
-      ? reasoningReplay
-      : 'none'
+  const replayMode = reasoningReplay ?? 'none'
 
   const context: ChatMessage[] = []
   const activeMessages = getSessionActiveMessages(session)
@@ -366,7 +384,7 @@ export function buildConversationContext(
       // 有 blocks 时一律按子轮拆分（与运行时路径对齐）；reasoning 附着仍受 replay + 来源门控
       if (msg.blocks && msg.blocks.length > 0) {
         context.push(
-          ...projectAssistantWithReasoningReplay(msg, replayMode, currentProviderId)
+          ...projectAssistantWithReasoningReplay(msg, replayMode, currentProviderId, resolveImageUrl)
         )
       } else {
         context.push(...projectAssistantFlattened(msg))
@@ -388,12 +406,7 @@ export function buildConversationContext(
     if (msg.internalSource === 'runtime_input') {
       for (const block of msg.blocks ?? []) {
         if (block.type !== 'runtime_input') continue
-        context.push({
-          role: 'user',
-          content: block.content,
-          origin: archiveOrigin(msg.id, Math.max(0, block.afterStep), block.notificationId),
-          contextInstruction: true
-        })
+        context.push(projectRuntimeInput(block, msg.id, resolveImageUrl))
       }
       continue
     }
@@ -405,12 +418,32 @@ export function buildConversationContext(
   return opts.from ? sliceMessagesFromOrigin(context, opts.from) : context
 }
 
-/** 将被折叠区间的运行时消息渲染为回读 transcript，不暴露原始事件结构。 */
+const MAX_TRANSCRIPT_TOOL_ARGUMENT_CHARS = 1_200
+const SENSITIVE_TOOL_ARGUMENT_KEY = /^(?:authorization|proxy[_-]?authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|token|password|passwd|secret|client[_-]?secret|private[_-]?key|cookie|set[_-]?cookie|credential[s]?)$/i
+
+function renderTranscriptToolArguments(toolName: string, raw: string): string {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '[invalid arguments]'
+    const sanitized = sanitizeToolInput(toolName, parsed as Record<string, unknown>)
+    const rendered = redactSecrets(JSON.stringify(sanitized, (key, value: unknown) =>
+      SENSITIVE_TOOL_ARGUMENT_KEY.test(key) ? '[redacted]' : value))
+    return rendered.length <= MAX_TRANSCRIPT_TOOL_ARGUMENT_CHARS ? rendered
+      : `${rendered.slice(0, MAX_TRANSCRIPT_TOOL_ARGUMENT_CHARS)}… [${rendered.length} chars]`
+  } catch {
+    return '[invalid arguments]'
+  }
+}
+
 export function renderMessagesAsTranscript(messages: readonly ChatMessage[]): string {
   return messages.map(message => {
     const text = extractTextFromContent(message.content)
     if (message.role === 'user') return `User: ${text}`
-    if (message.role === 'assistant') return `Assistant: ${text}`
+    if (message.role === 'assistant') {
+      const calls = (message.toolCalls ?? []).map(call =>
+        `Tool call: ${call.name} (${call.id}) ${renderTranscriptToolArguments(call.name, call.arguments)}`)
+      return [`Assistant: ${text}`, ...calls].join('\n')
+    }
     if (message.role === 'tool') return `Tool result: ${text}`
     return `${message.role}: ${text}`
   }).join('\n\n')

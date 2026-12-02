@@ -3,6 +3,7 @@ export {
   SUBAGENT_WALL_CLOCK_TIMEOUT_MS,
   type PreparedSubagentTurn,
   type PrepareSubagentTurnInput,
+  type SubagentFollowupImage,
   type SubagentEventContext,
   type SubagentExecutionLifecycleContext,
   type SubagentExecutionServiceDeps
@@ -10,6 +11,7 @@ export {
 export {
   createSpawnIdentity,
   createFollowupSpawnIdentity,
+  deriveFollowupUserMessageId,
   computeBatchItemDigest,
   deriveBatchItemToolCallId
 } from './identity'
@@ -26,10 +28,12 @@ export {
 export {
   MAX_SUBAGENT_SUMMARY_CHARS,
   projectSubagentAcceptanceResult,
-  projectSubagentExecutionResult
+  projectSubagentExecutionResult,
+  projectSubagentRunSummary
 } from './resultProjection'
 export {
   buildSubagentToolResult,
+  formatSubagentResultHeader,
   statusLabel,
   describeIncompleteReason
 } from './resultText'
@@ -58,11 +62,13 @@ export {
 export {
   SubagentDeliveryCoordinator,
   MAX_RELAY_TURNS_PER_CHAIN,
+  deriveUserSteerNotificationId,
   isSubagentNotificationEligible,
   type ActiveSubagentDeliveryReceiver,
   type RuntimeInputPersistencePort,
   type SubagentDeliveryCoordinatorDeps,
-  type SubagentRelayAdmission
+  type SubagentRelayAdmission,
+  type UserSteerNoticeInput
 } from './SubagentDeliveryCoordinator'
 export {
   createPreset,
@@ -77,3 +83,13 @@ export {
   type SubagentPresetCommandErrorCode,
   type SubagentPresetViewEntry
 } from './presetStore'
+
+export {
+  SubagentNicknameAllocator,
+  type SubagentNicknameAllocatorDeps
+} from './SubagentNicknameAllocator'
+export {
+  isDetachedSubagentDispatch,
+  isRecoverableChildRun,
+  isSubagentOnActiveBranch
+} from './subagentRecovery'

@@ -129,12 +129,22 @@ export interface SubagentProfileSnapshot {
 
 export type SessionKind = 'primary' | 'subagent'
 
+/** 子代理创建时冻结的展示身份；只读事实，不随 profile 重命名漂移。 */
+export interface SubagentPresentation {
+  /** 词表分配的名字；词表用尽后带正整数后缀。 */
+  readonly nickname: string
+  /** 派发时写入的短标题；缺省时创建时取任务首行截断。 */
+  readonly title: string
+}
+
 /** Durable metadata required by every session whose kind is `subagent`. */
 export interface SubagentSessionMetadata {
   readonly lineage: SubagentLineage
   readonly profile: SubagentProfileSnapshot
   /** 新建 child 必须存在；历史会话可缺省且不能据此猜测实际模型。 */
   readonly header?: SubagentSessionHeader
+  /** 新建 child 必须存在；历史会话可缺省，投影层按角色名与序号兜底。 */
+  readonly presentation?: SubagentPresentation
 }
 
 /** Intent submitted to the future subagent execution owner. */
@@ -145,10 +155,13 @@ export interface SpawnSubagentCommand {
   /** 稳定 profile/preset ID（内置 ID 为保留字），不是可改的显示名。 */
   readonly profileId: string
   readonly task: string
+  /** 可选短标题（由派发工具透传）；创建子会话时归一化冻结。 */
+  readonly title?: string
   readonly workingDirectory: string
   readonly isolation: 'shared' | 'readonly'
-  /** 后台派遣：立即返回接纳句柄，结果经通知投递；执行强制只读，默认同步。 */
+  /** 后台派遣立即返回接纳句柄，结果经通知投递。 */
   readonly background?: boolean
+  readonly writeScope?: readonly string[]
   readonly timeoutMs?: number
   /** 可选 canonical 模型覆盖；只影响模型路由，不改变 profile prompt/工具/权限/isolation。 */
   readonly modelOverride?: {
@@ -166,6 +179,8 @@ export interface FollowupSubagentCommand {
   readonly parentMessageId: string
   readonly parentToolCallId: string
   readonly task: string
+  readonly background?: boolean
+  readonly writeScope?: readonly string[]
   /** 显式恢复来源；resume_run_id 透传。 */
   readonly resumeRunId?: string
 }
@@ -196,7 +211,10 @@ export interface SubagentExecutionFailure {
 export interface SubagentExecutionResult {
   readonly childSessionId: string
   readonly childRunId: string
+  readonly nickname?: string
+  readonly title?: string
   readonly status: SubagentExecutionStatus
+  readonly execution?: import('../run/types').SubagentRunDispatch['execution']
   readonly summary: string
   readonly artifactIds: readonly string[]
   readonly startedAt: number

@@ -28,6 +28,10 @@ export interface WireSnapshot {
   model: string
   toolsHash: string
   toolsBytes: number
+  /**
+   * 有序逐工具哈希。旧持久化快照缺省，诊断层按“无法确认 append-only”处理。
+   */
+  toolHashes?: string[]
   messages: MessageSegmentFingerprint[]
   /**
    * 规范化后请求体的哈希（16 hex；Anthropic 档案会剥离滚动 cache_control）。
@@ -87,7 +91,7 @@ export function resetRequestSerializationMemo(memo: RequestSerializationMemo): v
  * 在最终请求体上计算 WireSnapshot。
  *
  * semantic 侧经 canonicalizeForCacheComparison 规范化：
- * - Anthropic 档案剥离滚动 cache_control marker（避免假前缀 diff），
+ * - Anthropic 档案剥离滚动 cache_control marker 并还原单文本块形状（避免假前缀 diff），
  *   走深拷贝路径，不使用 memo（拷贝消息与原消息非同一引用）
  * - 其余档案 canonical 即原 body，可用 memo 复用 wire 字符串与逐消息 JSON
  *
@@ -104,7 +108,8 @@ export function computeWireSnapshot(
   const shareable = canonical === body && memo !== undefined
   const messages = (canonical.messages as Array<Record<string, unknown>> | undefined) ?? []
   const tools = (canonical.tools as Array<Record<string, unknown>> | undefined) ?? []
-  const toolsJson = JSON.stringify(tools)
+  const toolJsons = tools.map(tool => JSON.stringify(tool))
+  const toolsJson = `[${toolJsons.join(',')}]`
   const bodyJson =
     shareable && memo.bodyJson !== undefined
       ? memo.bodyJson
@@ -149,6 +154,7 @@ export function computeWireSnapshot(
     model: typeof canonical.model === 'string' ? canonical.model : '',
     toolsHash: hashString(toolsJson),
     toolsBytes: utf8Bytes(toolsJson),
+    toolHashes: toolJsons.map(json => hashString(json)),
     messages: fingerprints,
     exactBodyHash: exactShared ? memo.exactBodyHash! : hashString(bodyJson),
     bodyBytes: exactShared && memo.bodyBytes !== undefined ? memo.bodyBytes : utf8Bytes(bodyJson),

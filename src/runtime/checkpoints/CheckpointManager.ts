@@ -9,6 +9,7 @@
  */
 import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, statSync } from 'fs'
 import { join, relative, dirname } from 'path'
+import { toWorkspaceRelativePath } from '../permissions/pathAccess'
 import type { CheckpointConfig, CheckpointManifest } from './types'
 import type { SkippedFileInfo } from '../../shared/diff/types'
 import { writeManifest, readManifest, getFilesDir, getForwardDir } from './manifest'
@@ -44,6 +45,16 @@ export class CheckpointManager {
   /** 获取生效的滚动保留消息数 */
   private getKeepRecentCheckpointMessages(): number {
     return this.config.keepRecentCheckpointMessages ?? DEFAULT_KEEP_RECENT_CHECKPOINT_MESSAGES
+  }
+
+  /**
+   * 工作区相对路径：两侧都规范化到 canonical 形式再求相对，
+   * 避免 junction/symlink/短路径别名让 relative() 算出 ../../.. 逃逸路径。
+   * realpath 失败（如目标链路全不存在）退回词法相对路径。
+   */
+  private workspaceRelPath(absoluteFilePath: string): string {
+    return toWorkspaceRelativePath(this.config.workspaceRoot, absoluteFilePath)
+      ?? relative(this.config.workspaceRoot, absoluteFilePath).replace(/\\/g, '/')
   }
 
   /** 获取 checkpoint 根目录 */
@@ -95,7 +106,7 @@ export class CheckpointManager {
       throw new Error('必须先调用 beginMessage() 设置消息事务边界')
     }
 
-    const relPath = relative(this.config.workspaceRoot, absoluteFilePath).replace(/\\/g, '/')
+    const relPath = this.workspaceRelPath(absoluteFilePath)
     const manifest = this.getOrCreateManifest()
 
     // 同一消息内，同一文件只备份一次
@@ -245,8 +256,7 @@ export class CheckpointManager {
   }
 
   /**
-   * Tier 2：在消息结束时把改动后工作区内容写入 forward/，供切分支正向重放。
-   * 跳过 excluded/oversized 条目（与 reverse 备份策略一致，无法无损重放）。
+   * 保留回退审阅所需的改动后版本，跳过无法完整备份的文件。
    */
   private captureForwardSnapshot(messageId: string): void {
     const manifest = readManifest(
@@ -272,7 +282,13 @@ export class CheckpointManager {
     for (const relPath of [...manifest.modifiedFiles, ...manifest.createdFiles]) {
       if (skippedPaths.has(relPath)) continue
       const absPath = join(this.config.workspaceRoot, relPath)
-      if (!existsSync(absPath)) continue
+      let isFile = false
+      try {
+        isFile = statSync(absPath).isFile()
+      } catch {
+        isFile = false
+      }
+      if (!isFile) continue
       mkdirSync(dirname(join(forwardDir, relPath)), { recursive: true })
       copyFileSync(absPath, join(forwardDir, relPath))
     }
@@ -288,7 +304,7 @@ export class CheckpointManager {
   recordBashSkippedFile(absoluteFilePath: string, bytes: number): void {
     if (!this.currentMessageId) return
 
-    const relPath = relative(this.config.workspaceRoot, absoluteFilePath).replace(/\\/g, '/')
+    const relPath = this.workspaceRelPath(absoluteFilePath)
 
     if (this.backedUpFiles.has(relPath)) return
     this.backedUpFiles.add(relPath)
@@ -311,13 +327,20 @@ export class CheckpointManager {
   ): void {
     if (!this.currentMessageId) return
 
-    const relPath = relative(this.config.workspaceRoot, absoluteFilePath).replace(/\\/g, '/')
+    const relPath = this.workspaceRelPath(absoluteFilePath)
+    const manifest = this.getOrCreateManifest()
+
+    // 同轮内先新建又删除的临时文件净变化为零，移出 createdFiles 避免残留幽灵改动
+    if (isDeleted && this.backedUpFiles.has(relPath) && manifest.createdFiles.includes(relPath)) {
+      manifest.createdFiles = manifest.createdFiles.filter(item => item !== relPath)
+      this.backedUpFiles.delete(relPath)
+      writeManifest(this.config.checkpointDir, manifest)
+      return
+    }
 
     // 如果 write/edit 已经处理过该文件，跳过
     if (this.backedUpFiles.has(relPath)) return
     this.backedUpFiles.add(relPath)
-
-    const manifest = this.getOrCreateManifest()
 
     if (isDeleted) {
       // 被删除的文件：需要备份原始内容才能恢复

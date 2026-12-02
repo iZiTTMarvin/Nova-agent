@@ -89,7 +89,7 @@ describe('buildTurnRenderModel', () => {
     }
   })
 
-  it('thinking 一律属于过程，即使位于工具之后也保留原始 index', () => {
+  it('thinking 一律属于过程，与工具一起收进活动组并保留原始 index', () => {
     const blocks: RendererMessageBlock[] = [
       { type: 'thinking', content: '第一段' },
       toolBlock('1', 'ls', { path: '.' }),
@@ -97,9 +97,12 @@ describe('buildTurnRenderModel', () => {
     ]
     const model = buildTurnRenderModel({ blocks, toolCalls: [], mode: 'default', phase: 'live' })
     expect(model.hasProcess).toBe(true)
-    expect(model.timeline.every(segment => segment.display === 'process')).toBe(true)
-    const tail = model.timeline.at(-1)
-    expect(tail).toMatchObject({ kind: 'block', index: 2 })
+    expect(model.timeline).toHaveLength(1)
+    const group = model.timeline[0]
+    expect(group).toMatchObject({ kind: 'activity', display: 'process', isLast: true })
+    if (group.kind === 'activity') {
+      expect(group.items.at(-1)).toMatchObject({ kind: 'block', index: 2 })
+    }
   })
 
   it('工具后无 text 的 completed 轮次标记 missingAnswer；live 不标记', () => {
@@ -122,11 +125,7 @@ describe('buildTurnRenderModel', () => {
     ]
     const model = buildTurnRenderModel({ blocks, toolCalls: [], mode: 'default', phase: 'completed' })
     expect(
-      model.timeline.some(
-        s =>
-          (s.kind === 'tool' && s.block.toolName === 'todo_write') ||
-          (s.kind === 'toolGroup' && s.toolName === 'todo_write')
-      )
+      model.timeline.some(s => s.kind === 'tool' && s.block.toolName === 'todo_write')
     ).toBe(false)
     expect(displays(model)).toEqual(['process', 'persistent'])
   })
@@ -153,15 +152,59 @@ describe('buildTurnRenderModel', () => {
     expect(displays(model)).toEqual(['process', 'process', 'process', 'persistent'])
   })
 
-  it('连续 read×3 → 过程时间线含 toolGroup', () => {
+  it('产物工具是回合产物：成功带证据时外露，运行中或失败的调用退回过程轨迹', () => {
+    const sampleEvidence = [{ kind: 'artifact' as const, artifactId: 'a1', description: '证据', bytes: 4 }]
+    const blocks: RendererMessageBlock[] = [
+      { type: 'text', content: '先看结构' },
+      { ...toolBlock('v1', 'present_evidence'), evidence: sampleEvidence },
+      { ...toolBlock('v2', 'present_evidence'), status: 'error' },
+      { ...toolBlock('v3', 'present_evidence'), status: 'running' }
+    ]
+    const model = buildTurnRenderModel({ blocks, toolCalls: [], mode: 'default', phase: 'completed' })
+    expect(model.timeline.map(s => [s.kind === 'tool' ? s.block.toolCallId : s.kind, s.display])).toEqual([
+      ['block', 'process'],
+      ['v1', 'persistent'],
+      ['activity', 'process']
+    ])
+    // 产物展示本身就是结论，不再补“无结论”占位
+    expect(model.missingAnswer).toBe(false)
+  })
+
+  it('产物后的文字仍是答案，产物卡片不进入折叠区', () => {
+    const sampleEvidence = [{ kind: 'artifact' as const, artifactId: 'a1', description: '证据', bytes: 4 }]
     const blocks: RendererMessageBlock[] = [
       toolBlock('1', 'read', { path: 'a.ts' }),
-      toolBlock('2', 'read', { path: 'b.ts' }),
-      toolBlock('3', 'read', { path: 'c.ts' }),
+      { ...toolBlock('v1', 'present_evidence'), evidence: sampleEvidence },
+      { type: 'text', content: '图中红色是热点' }
+    ]
+    const model = buildTurnRenderModel({ blocks, toolCalls: [], mode: 'default', phase: 'completed' })
+    expect(displays(model)).toEqual(['process', 'persistent', 'persistent'])
+  })
+
+  it('两段说话之间的思考与各类工具合成一个活动组；说话与交互卡片打断连续段', () => {
+    const blocks: RendererMessageBlock[] = [
+      { type: 'thinking', content: '先看看' },
+      toolBlock('1', 'read', { path: 'a.ts' }),
+      toolBlock('2', 'bash', { command: 'npm test' }),
+      { type: 'text', content: '测试通过，再看计划' },
+      toolBlock('3', 'read', { path: 'b.ts' }),
+      toolBlock('q1', 'askQuestion', { questions: [] }),
+      toolBlock('4', 'grep', { pattern: 'x' }),
+      toolBlock('5', 'edit', { path: 'b.ts' }),
       { type: 'text', content: 'done' }
     ]
     const model = buildTurnRenderModel({ blocks, toolCalls: [], mode: 'default', phase: 'completed' })
-    expect(model.timeline.some(s => s.kind === 'toolGroup')).toBe(true)
+    expect(
+      model.timeline.map(s =>
+        s.kind === 'activity'
+          ? `activity:${s.items.length}`
+          : s.kind === 'tool'
+            ? s.block.toolCallId
+            : s.block.type
+      )
+    ).toEqual(['activity:3', 'text', '3', 'q1', 'activity:2', 'text'])
+    expect(model.timeline.filter(s => s.kind === 'activity').map(s => s.kind === 'activity' && s.isLast))
+      .toEqual([false, false])
   })
 
   it('plan 模式隐藏 write：write 不参与答案边界，也不产生渲染单元', () => {
@@ -229,7 +272,7 @@ describe('buildTurnRenderModel', () => {
     if (plans[0]?.kind === 'tool') expect(plans[0].block.toolCallId).toBe('p1')
   })
 
-  it('无 blocks，有 toolCalls → 降级路径：thinking 与工具属过程，content 是答案', () => {
+  it('无 blocks，有 toolCalls → 降级路径：thinking 与工具属过程并合成活动组，content 是答案', () => {
     const toolCalls: ExtendedToolCall[] = [
       { id: '1', name: 'read', arguments: { path: 'a.ts' }, status: 'success' }
     ]
@@ -243,7 +286,10 @@ describe('buildTurnRenderModel', () => {
     })
     expect(model.hasProcess).toBe(true)
     expect(model.missingAnswer).toBe(false)
-    expect(displays(model)).toEqual(['process', 'process', 'persistent'])
+    expect(model.timeline.map(s => [s.kind, s.display])).toEqual([
+      ['activity', 'process'],
+      ['block', 'persistent']
+    ])
   })
 
   it('降级路径无 content 时同样标记 missingAnswer', () => {
@@ -310,12 +356,12 @@ describe('buildTurnRenderModel 增量缓存', () => {
     const full = build(blocks2)
 
     expect(incremental.timeline).toEqual(full.timeline)
-    // thinking 段与工具组段为同一对象：下游 React.memo 不失效
+    // 活动组为同一对象：下游 React.memo 不失效
+    expect(incremental.timeline[0]).toMatchObject({ kind: 'activity', isLast: false })
     expect(incremental.timeline[0]).toBe(first.timeline[0])
-    expect(incremental.timeline[1]).toBe(first.timeline[1])
   })
 
-  it('同族工具追加（尾部 toolRun 生长）：增量结果与全量一致', () => {
+  it('活动组尾部追加新项：增量结果与全量一致，组身份不变', () => {
     const blocks1: RendererMessageBlock[] = [
       { type: 'thinking', content: '思考' },
       toolBlock('r1', 'read'),
@@ -324,17 +370,16 @@ describe('buildTurnRenderModel 增量缓存', () => {
     const cache = freshCache()
     const first = build(blocks1, cache)
 
-    const blocks2 = [...blocks1, toolBlock('r3', 'read')]
+    const blocks2 = [...blocks1, toolBlock('r3', 'bash')]
     const incremental = build(blocks2, cache)
     const full = build(blocks2)
 
     expect(incremental.timeline).toEqual(full.timeline)
-    if (incremental.timeline[1].kind === 'toolGroup' && full.timeline[1].kind === 'toolGroup') {
-      expect(incremental.timeline[1].blocks).toHaveLength(3)
-    } else {
-      throw new Error('toolGroup 段缺失')
-    }
-    expect(incremental.timeline[0]).toBe(first.timeline[0])
+    const [before, after] = [first.timeline[0], incremental.timeline[0]]
+    if (before.kind !== 'activity' || after.kind !== 'activity') throw new Error('活动组缺失')
+    expect(after.id).toBe(before.id)
+    expect(after.items).toHaveLength(4)
+    expect(after.items[1].block).toBe(before.items[1].block)
   })
 
   it('尾部工具状态更新：增量结果与全量一致', () => {
@@ -349,6 +394,27 @@ describe('buildTurnRenderModel 增量缓存', () => {
     const incremental = build(blocks2, cache)
     const full = build(blocks2)
     expect(incremental.timeline).toEqual(full.timeline)
+  })
+
+  it('产物工具由运行中变为成功带证据后外露：增量结果与全量一致', () => {
+    const sampleEvidence = [{ kind: 'artifact' as const, artifactId: 'a1', description: '证据', bytes: 4 }]
+    const blocks1: RendererMessageBlock[] = [
+      { type: 'thinking', content: '思考' },
+      { ...toolBlock('v1', 'present_evidence'), status: 'running' }
+    ]
+    const cache = freshCache()
+    expect(displays(build(blocks1, cache))).toEqual(['process'])
+
+    const blocks2: RendererMessageBlock[] = [
+      blocks1[0],
+      { ...toolBlock('v1', 'present_evidence'), status: 'success', evidence: sampleEvidence }
+    ]
+    const incremental = build(blocks2, cache)
+    expect(incremental.timeline).toEqual(build(blocks2).timeline)
+    expect(incremental.timeline.map(s => [s.kind, s.display])).toEqual([
+      ['block', 'process'],
+      ['tool', 'persistent']
+    ])
   })
 
   it('新增 save_plan 使前缀计划卡隐藏：增量必须与全量一致（不残留旧段）', () => {
@@ -413,6 +479,95 @@ describe('buildTurnRenderModel 增量缓存', () => {
     const incremental = buildTurnRenderModel({ blocks: blocks1, toolCalls: [], mode: 'plan', phase: 'live', cache })
     const full = buildTurnRenderModel({ blocks: blocks1, toolCalls: [], mode: 'plan', phase: 'live' })
     expect(incremental.timeline).toEqual(full.timeline)
+  })
+
+  it('相邻 task 与 batch_task 合并为单一子代理组，被思考/文字或 task_followup 打断后分组且支持引用复用', () => {
+    const t1 = toolBlock('t1', 'task')
+    const b1 = toolBlock('b1', 'batch_task')
+    const followup = toolBlock('f1', 'task_followup')
+    const steer = toolBlock('s1', 'task_steer')
+    const t2 = toolBlock('t2', 'task')
+    const thinking: RendererMessageBlock = { type: 'thinking', content: '核对结果' }
+    const t3 = toolBlock('t3', 'task')
+
+    const blocks1: RendererMessageBlock[] = [t1, b1, followup, steer, t2, thinking, t3]
+    const cache = freshCache()
+    const first = build(blocks1, cache)
+
+    expect(first.timeline.map((seg) => seg.kind)).toEqual([
+      'subagents',
+      'tool',
+      'tool',
+      'subagents',
+      'block',
+      'subagents'
+    ])
+    const firstGroup = first.timeline[0]
+    expect(firstGroup).toEqual({
+      kind: 'subagents',
+      id: 't1',
+      blocks: [t1, b1],
+      display: 'process'
+    })
+    expect(first.timeline[3]).toEqual({
+      kind: 'subagents',
+      id: 't2',
+      blocks: [t2],
+      display: 'process'
+    })
+    expect(first.timeline[5]).toEqual({
+      kind: 'subagents',
+      id: 't3',
+      blocks: [t3],
+      display: 'process'
+    })
+
+    // 仅追加尾部正文：前缀未变化的子代理组必须复用原对象引用
+    const blocks2: RendererMessageBlock[] = [...blocks1, { type: 'text', content: '结论汇总' }]
+    const second = build(blocks2, cache)
+    expect(second.timeline[0]).toBe(firstGroup)
+    expect(second.timeline[3]).toBe(first.timeline[3])
+    expect(second.timeline[5]).toBe(first.timeline[5])
+  })
+
+  it('user_steer 类型的子代理通知以 persistent 透传结构化字段，非展示类 runtime_input 保持过滤', () => {
+    const steerBlock: RendererMessageBlock = {
+      type: 'runtime_input',
+      version: 2,
+      inputKind: 'subagent_notification',
+      notificationId: 'steer_ntf_run1_sub1',
+      sourceRunId: 'run-1',
+      subject: 'user_steer',
+      childSessionId: 'sess-child-1',
+      nickname: '柠檬',
+      userMessage: '先查配置',
+      afterStep: 0,
+      order: 0,
+      content: '[用户直接补充] ...'
+    }
+    const ignoredBlock: RendererMessageBlock = {
+      type: 'runtime_input',
+      version: 2,
+      inputKind: 'interrupted_subagents',
+      entryId: 'entry-1',
+      afterStep: 0,
+      order: 1,
+      content: '<interrupted_subagents/>'
+    }
+    const model = build([steerBlock, ignoredBlock, { type: 'text', content: '收到，继续执行' }])
+    expect(model.timeline).toHaveLength(2)
+    expect(model.timeline[0]).toEqual({
+      kind: 'block',
+      block: steerBlock,
+      index: 0,
+      display: 'persistent'
+    })
+    expect(model.timeline[1]).toEqual({
+      kind: 'block',
+      block: { type: 'text', content: '收到，继续执行' },
+      index: 2,
+      display: 'persistent'
+    })
   })
 })
 

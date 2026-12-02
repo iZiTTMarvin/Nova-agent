@@ -25,8 +25,10 @@ export type TransportErrorClass =
   | 'timeout_idle'
   | 'timeout_total'
   | 'network_reset'
+  | 'network_fatal'
   | 'http_retryable'
   | 'http_fatal'
+  | 'unknown'
 
 /** Transport 超时配置（毫秒） */
 export interface ModelTransportTimeouts {
@@ -181,7 +183,7 @@ interface FlattenedThrownError {
 }
 
 /** 展开 undici/Node 的 cause 链：顶层往往只有 `fetch failed`。 */
-function flattenThrownError(err: unknown): FlattenedThrownError {
+export function flattenThrownError(err: unknown): FlattenedThrownError {
   const messages: string[] = []
   const codes: string[] = []
   let current: unknown = err
@@ -214,7 +216,15 @@ function flattenThrownError(err: unknown): FlattenedThrownError {
   return { combined: `${uniqueMessages.join(' ')} ${codes.join(' ')}`, codes: codes.join(' '), detail }
 }
 
-/** 从未知错误推断类别 */
+/** 确定性网络/TLS/地址错误：重试无意义，必须立即终止并展示原因。 */
+const DETERMINISTIC_NETWORK_PATTERN =
+  /ENOTFOUND|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EPROTO|SSL routines|net::ERR_NAME_NOT_RESOLVED|net::ERR_CONNECTION_REFUSED|net::ERR_ADDRESS_UNREACHABLE|net::ERR_CERT_[A-Z0-9_]+|net::ERR_SSL_[A-Z0-9_]+|net::ERR_TOO_MANY_REDIRECTS|net::ERR_DISALLOWED_URL_SCHEME|ERR_TLS_[A-Z0-9_]+|ERR_SSL_[A-Z0-9_]+|UNABLE_TO_VERIFY_LEAF_SIGNATURE|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|HOSTNAME_MISMATCH|unable to verify the first certificate|self[- ]signed certificate|certificate has expired/i
+
+/** 显式瞬态网络错误白名单：只有命中白名单才允许归为 network_reset 并进入重试。 */
+const TRANSIENT_NETWORK_PATTERN =
+  /ECONNRESET|ECONNABORTED|EPIPE|EAI_AGAIN|ETIMEDOUT|UND_ERR_SOCKET|UND_ERR_DESTROYED|UND_ERR_BODY_TIMEOUT|network_reset|connection reset|socket hang up|other side closed|net::ERR_CONNECTION_RESET|net::ERR_CONNECTION_CLOSED|net::ERR_CONNECTION_ABORTED|net::ERR_NETWORK_CHANGED|net::ERR_INTERNET_DISCONNECTED|net::ERR_SOCKET_NOT_CONNECTED|net::ERR_HTTP2_PROTOCOL_ERROR|net::ERR_SPDY_PROTOCOL_ERROR|net::ERR_EMPTY_RESPONSE|net::ERR_INCOMPLETE_CHUNKED_ENCODING/i
+
+/** 从未知错误推断类别（未知错误归 unknown，不再猜测为瞬态网络重置） */
 export function classifyThrownError(err: unknown): TransportErrorClass {
   const { combined, codes } = flattenThrownError(err)
   const haystack = `${combined} ${codes}`
@@ -223,23 +233,20 @@ export function classifyThrownError(err: unknown): TransportErrorClass {
   if ((err as Error)?.name === 'AbortError') {
     return 'cancelled'
   }
-  if (/UND_ERR_CONNECT_TIMEOUT|CONNECT_TIMEOUT/i.test(haystack)) return 'timeout_connect'
-  if (/UND_ERR_HEADERS_TIMEOUT/i.test(haystack)) return 'timeout_first_byte'
-  // Chromium 网络栈（Electron net.fetch）以 net::ERR_* 报错
-  if (/net::ERR_(CONNECTION_)?TIMED_OUT/i.test(haystack)) return 'timeout_connect'
-  if (/net::ERR_/i.test(haystack)) return 'network_reset'
-  if (
-    /ECONNRESET|UND_ERR_SOCKET|UND_ERR_DESTROYED|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EPIPE|ETIMEDOUT|network_reset/i.test(
-      haystack
-    )
-  ) {
-    return 'network_reset'
+  if (/ERR_INVALID_URL|Invalid URL|Failed to parse URL|Invalid character in header|ERR_INVALID_CHAR|ByteString|net::ERR_INVALID_URL/i.test(haystack)) {
+    return 'http_fatal'
   }
+  if (/UND_ERR_CONNECT_TIMEOUT|CONNECT_TIMEOUT|net::ERR_(?:CONNECTION_)?TIMED_OUT/i.test(haystack)) {
+    return 'timeout_connect'
+  }
+  if (/UND_ERR_HEADERS_TIMEOUT/i.test(haystack)) return 'timeout_first_byte'
   if (/timeout_connect/i.test(haystack)) return 'timeout_connect'
   if (/timeout_first_byte|first.?byte/i.test(haystack)) return 'timeout_first_byte'
   if (/timeout_idle|idle/i.test(haystack)) return 'timeout_idle'
+  if (DETERMINISTIC_NETWORK_PATTERN.test(haystack)) return 'network_fatal'
+  if (TRANSIENT_NETWORK_PATTERN.test(haystack)) return 'network_reset'
   if (/timeout/i.test(haystack)) return 'timeout_idle'
-  return 'network_reset'
+  return 'unknown'
 }
 
 /**
@@ -586,7 +593,9 @@ export function transportErrorToChatEvent(
   }
   const headersReceived = opts?.headersReceived ?? cls !== 'timeout_connect'
   const raw = String((err as Error)?.message ?? err)
-  const msg = /^(timeout_|network_reset:|http_)/.test(raw) ? raw : formatTransportError(cls, flattenThrownError(err).detail)
+  const msg = /^(timeout_|network_reset:|network_fatal:|http_|unknown:)/.test(raw)
+    ? raw
+    : formatTransportError(cls, flattenThrownError(err).detail)
   const failure = thrownToFailure(cls, msg, { headersReceived })
   return { type: 'error', error: failure.message, failure }
 }
@@ -601,6 +610,7 @@ function thrownFailureKind(cls: TransportErrorClass): ModelFailureKind {
     case 'timeout_total':
       return 'timeout'
     case 'network_reset':
+    case 'network_fatal':
       return 'network'
     default:
       return 'unknown'
@@ -613,15 +623,22 @@ export function thrownToFailure(
   message: string,
   opts?: { headersReceived?: boolean }
 ): ModelFailure {
+  if (cls === 'http_fatal' || cls === 'unknown') {
+    return { kind: 'unknown', retryable: false, message }
+  }
+  if (cls === 'network_fatal') {
+    return { kind: 'network', retryable: false, message }
+  }
   // cancelled 不应进入失败路径（调用方已先行返回 cancelled 事件）
   const kind = thrownFailureKind(cls)
   const headersReceived = opts?.headersReceived ?? true
-  // 未拿到响应头：请求未确认送达，允许重试。已拿到响应头后断流：远端可能已计费，禁止自动重放。
+  // 未拿到响应头：请求未确认送达，允许重试。已拿到响应头后断流：远端可能已计费，
+  // 由 AttemptController 用独立的小额预算有限重放（模型请求无本地副作用）。
   if (!headersReceived) {
     return { kind, retryable: true, message }
   }
   return { kind, retryable: false, dispatchOutcome: 'unknown',
-    message: `${message}；请求可能已送达，远端结果与费用未知，已停止自动重试。` }
+    message: `${message}；请求可能已送达` }
 }
 
 /**

@@ -1,8 +1,8 @@
 /**
- * 人工浏览 chrome：标签条、地址栏、导航与加载失败态。
+ * 浏览器页签内容：标签条、地址栏、导航与加载失败态；由右侧面板承载宽度与开合。
  * 接管按钮把控制交还用户并撤销当前世代。
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { IconButton } from '@astryxdesign/core/IconButton'
 import {
   ArrowLeftIcon,
@@ -12,15 +12,13 @@ import {
   RefreshIcon,
   StopIcon
 } from '../../components/Icons'
-import {
-  BROWSER_WIDTH_MAX,
-  BROWSER_WIDTH_MIN,
-  useLayoutStore
-} from '../../stores/useLayoutStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
-import { useAgentStore } from '../../stores/useAgentStore'
-import { selectSessionIsRunning, useRunStore } from '../../stores/useRunStore'
-import { BROWSER_MAX_LIVE_PAGES } from '../../../shared/browser'
+import {
+  BROWSER_ERR_CONNECTION_REFUSED,
+  BROWSER_ERR_UNSAFE_PORT,
+  BROWSER_MAX_USER_PAGES,
+  BROWSER_USER_PAGE_CAP_MESSAGE
+} from '../../../shared/browser'
 import type { BrowserPageProjection } from '../../../shared/browser'
 import { shouldCommitAddressKey } from './addressInput'
 import { pagesForSession, pickFocusedPage } from './sessionFilter'
@@ -28,45 +26,43 @@ import { BrowserTabFavicon } from './BrowserTabFavicon'
 import { useBrowserStore } from './useBrowserStore'
 import './BrowserPanel.css'
 
-export function BrowserPanel(props: {
-  mode: 'split' | 'expanded'
-}): ReactNode {
-  const { mode } = props
+export function BrowserPanel(): ReactNode {
   const sessionId = useWorkspaceStore((state) => state.currentSessionId)
   const snapshot = useBrowserStore((state) => state.snapshot)
   const focusedBrowserId = useBrowserStore((state) => state.focusedBrowserId)
   const lastError = useBrowserStore((state) => state.lastError)
   const composeNewPage = useBrowserStore((state) => state.composeNewPage)
-  const browserWidth = useLayoutStore((state) => state.browserWidth)
   const pages = pagesForSession(snapshot, sessionId)
   const page = pickFocusedPage(pages, focusedBrowserId, snapshot?.activeBrowserId ?? null)
-  const running = useRunStore((state) => selectSessionIsRunning(state, sessionId))
 
   const [draft, setDraft] = useState(page?.url ?? '')
-  const [focused, setFocused] = useState(false)
+  const focusedRef = useRef(false)
+  const [submitting, setSubmitting] = useState(false)
+  const submittingRef = useRef(false)
   const composingRef = useRef(false)
-  const justEndedRef = useRef(false)
   const addressRef = useRef<HTMLInputElement>(null)
-  const asideRef = useRef<HTMLElement>(null)
-  const [dragging, setDragging] = useState(false)
-  const dragStartX = useRef(0)
-  const dragStartWidth = useRef(0)
-  const latestClientX = useRef(0)
-  const rafId = useRef<number | null>(null)
 
   useEffect(() => {
-    if (!focused) setDraft(page?.url ?? '')
-  }, [page?.url, page?.browserId, focused])
+    if (!focusedRef.current && !composeNewPage) setDraft(page?.url ?? '')
+  }, [page?.url, page?.browserId, composeNewPage])
 
   useEffect(() => {
     if (!composeNewPage) return
     setDraft('')
-    setFocused(true)
     addressRef.current?.focus()
   }, [composeNewPage])
 
-  const commitAddress = useCallback(() => {
-    void useBrowserStore.getState().openUrl(draft)
+  const commitAddress = useCallback(async () => {
+    if (submittingRef.current || !draft.trim()) return
+    submittingRef.current = true
+    setSubmitting(true)
+    addressRef.current?.blur()
+    try {
+      await useBrowserStore.getState().openUrl(draft)
+    } finally {
+      submittingRef.current = false
+      setSubmitting(false)
+    }
   }, [draft])
 
   const failed = page?.lifecycle === 'failed' || page?.lifecycle === 'crashed'
@@ -74,86 +70,55 @@ export function BrowserPanel(props: {
   const loading = Boolean(page?.loading && !failed && !loadError)
   const canNavigate = Boolean(page && !failed && page.lifecycle !== 'closing')
 
-  const widthFromClientX = useCallback((clientX: number) => {
-    const delta = dragStartX.current - clientX
-    return Math.min(BROWSER_WIDTH_MAX, Math.max(BROWSER_WIDTH_MIN, dragStartWidth.current + delta))
-  }, [])
+  // 新页签是用户页面，上限按用户作用域计
+  const userPageCount = pages.filter((item) => item.sessionId === null).length
+  const atPageCap = userPageCount >= BROWSER_MAX_USER_PAGES
+  // 用户页生而为用户持有，不存在接管/交还
+  const showControlButtons = page !== null && page.sessionId !== null
 
-  const onResizeMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault()
-    dragStartX.current = e.clientX
-    latestClientX.current = e.clientX
-    dragStartWidth.current = useLayoutStore.getState().browserWidth
-    setDragging(true)
-    document.body.style.userSelect = 'none'
-    document.body.style.cursor = 'col-resize'
-  }, [])
-
-  useEffect(() => {
-    if (!dragging) return
-    const onMove = (e: MouseEvent): void => {
-      latestClientX.current = e.clientX
-      if (rafId.current === null) {
-        rafId.current = requestAnimationFrame(() => {
-          rafId.current = null
-          const el = asideRef.current
-          if (el) el.style.width = `${widthFromClientX(latestClientX.current)}px`
-        })
-      }
+  const tabRefs = useRef(new Map<string, HTMLElement>())
+  // 方向键 / Home / End 切换并聚焦标签；Delete 关闭当前标签，焦点先交给相邻标签
+  const onTabNavigateKey = (event: KeyboardEvent<HTMLElement>, index: number) => {
+    const last = pages.length - 1
+    if (event.key === 'Delete') {
+      event.preventDefault()
+      const neighbor = pages[index + 1] ?? pages[index - 1]
+      if (neighbor) tabRefs.current.get(neighbor.browserId)?.focus()
+      void useBrowserStore.getState().closePage(pages[index].browserId)
+      return
     }
-    const onUp = (): void => {
-      if (rafId.current !== null) {
-        cancelAnimationFrame(rafId.current)
-        rafId.current = null
-      }
-      useLayoutStore.getState().setBrowserWidth(widthFromClientX(latestClientX.current))
-      setDragging(false)
-      document.body.style.userSelect = ''
-      document.body.style.cursor = ''
-    }
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
-    return () => {
-      window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup', onUp)
-      if (rafId.current !== null) cancelAnimationFrame(rafId.current)
-      document.body.style.userSelect = ''
-      document.body.style.cursor = ''
-    }
-  }, [dragging, widthFromClientX])
-
-  const displayUrl = focused ? draft : (page?.url || draft)
-  const width = mode === 'split' ? browserWidth : undefined
-  const atPageCap = pages.length >= BROWSER_MAX_LIVE_PAGES
+    const nextIndex =
+      event.key === 'ArrowRight' ? (index === last ? 0 : index + 1)
+        : event.key === 'ArrowLeft' ? (index === 0 ? last : index - 1)
+          : event.key === 'Home' ? 0
+            : event.key === 'End' ? last
+              : null
+    if (nextIndex === null) return
+    event.preventDefault()
+    const next = pages[nextIndex]
+    useBrowserStore.getState().focusPage(next.browserId)
+    tabRefs.current.get(next.browserId)?.focus()
+  }
 
   return (
-    <aside
-      ref={asideRef}
-      className={`browser-panel${mode === 'expanded' ? ' browser-panel--expanded' : ''}${dragging ? ' browser-panel--dragging' : ''}`}
-      style={width !== undefined ? { width } : undefined}
-      data-testid="browser-panel"
-      aria-label="内置浏览器"
-    >
-      {mode === 'split' && (
-        <div
-          className="browser-panel__resize"
-          onMouseDown={onResizeMouseDown}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="调整浏览器宽度"
-        />
-      )}
+    <div className="browser-panel" data-testid="browser-panel" aria-label="内置浏览器">
       <div className="browser-panel__tabs" role="tablist" aria-label="打开的页面">
-        {pages.map((item) => (
+        {pages.map((item, index) => (
           <BrowserPageTab
             key={item.browserId}
             page={item}
             selected={item.browserId === page?.browserId}
+            focusable={item.browserId === (page?.browserId ?? pages[0]?.browserId)}
+            tabRef={(el) => {
+              if (el) tabRefs.current.set(item.browserId, el)
+              else tabRefs.current.delete(item.browserId)
+            }}
+            onNavigateKey={(event) => onTabNavigateKey(event, index)}
           />
         ))}
         <span data-testid="browser-new-tab">
           <IconButton
-            label={atPageCap ? '最多同时两个页面' : '新建页面'}
+            label={atPageCap ? BROWSER_USER_PAGE_CAP_MESSAGE : '新建页面'}
             icon={<PlusIcon size={14} />}
             variant="ghost"
             size="sm"
@@ -161,7 +126,6 @@ export function BrowserPanel(props: {
               const started = useBrowserStore.getState().beginNewPage()
               if (started) {
                 setDraft('')
-                setFocused(true)
                 addressRef.current?.focus()
               }
             }}
@@ -169,26 +133,6 @@ export function BrowserPanel(props: {
         </span>
       </div>
       <header className="browser-panel__chrome">
-        {mode === 'expanded' && (
-          <>
-            <IconButton
-              label="返回对话"
-              icon={<ArrowLeftIcon size={14} />}
-              variant="ghost"
-              size="sm"
-              onClick={() => useLayoutStore.getState().closeBrowserSurface()}
-            />
-            {running && (
-              <IconButton
-                label="停止当前任务"
-                icon={<StopIcon size={14} />}
-                variant="ghost"
-                size="sm"
-                onClick={() => void useAgentStore.getState().cancelExecution()}
-              />
-            )}
-          </>
-        )}
         <IconButton
           label="后退"
           icon={<ArrowLeftIcon size={14} />}
@@ -228,69 +172,68 @@ export function BrowserPanel(props: {
           ref={addressRef}
           className="browser-panel__address"
           data-testid="browser-address"
-          value={displayUrl}
+          value={draft}
           spellCheck={false}
           autoCapitalize="off"
           autoCorrect="off"
           placeholder="输入网址，在 Nova 中打开"
           aria-label="地址栏"
           onFocus={() => {
-            setFocused(true)
-            setDraft(composeNewPage ? draft : (page?.url || draft))
+            focusedRef.current = true
           }}
-          onBlur={() => setFocused(false)}
+          onBlur={() => { focusedRef.current = false }}
           onChange={(event) => setDraft(event.target.value)}
           onCompositionStart={() => {
             composingRef.current = true
           }}
           onCompositionEnd={() => {
             composingRef.current = false
-            justEndedRef.current = true
           }}
           onKeyDown={(event) => {
             if (!shouldCommitAddressKey(event)) return
-            if (composingRef.current || justEndedRef.current) {
-              justEndedRef.current = false
-              return
-            }
+            if (composingRef.current) return
             event.preventDefault()
-            commitAddress()
+            void commitAddress()
           }}
         />
-        <span data-testid="browser-takeover">
-          {page?.control.holder === 'user' ? (
-            <IconButton
-              label="交还 AI 控制"
-              icon={<HandIcon size={14} />}
-              variant="ghost"
-              size="sm"
-              isDisabled={!page || page.lifecycle === 'closing'}
-              tooltip="交还后 AI 需重新观察页面才能继续操作"
-              onClick={() => void useBrowserStore.getState().releaseFocused()}
-            />
-          ) : (
-            <IconButton
-              label="接管页面"
-              icon={<HandIcon size={14} />}
-              variant="ghost"
-              size="sm"
-              isDisabled={!page || page.lifecycle === 'closing'}
-              tooltip={
-                page?.control.holder === 'agent'
-                  ? '停止 AI 操作并接管页面'
-                  : '接管页面'
-              }
-              onClick={() => void useBrowserStore.getState().claimFocused()}
-            />
-          )}
-        </span>
-        <IconButton
-          label="关闭页面"
-          icon={<CloseIcon size={14} />}
-          variant="ghost"
-          size="sm"
-          onClick={() => void useBrowserStore.getState().closeFocused()}
-        />
+        <button
+          type="button"
+          className="browser-panel__go"
+          aria-label="访问网址"
+          disabled={submitting || !draft.trim()}
+          onClick={() => void commitAddress()}
+        >
+          {submitting ? '打开中' : '访问'}
+        </button>
+        {showControlButtons && (
+          <span data-testid="browser-takeover">
+            {page?.control.holder === 'user' ? (
+              <IconButton
+                label="交还 AI 控制"
+                icon={<HandIcon size={14} />}
+                variant="ghost"
+                size="sm"
+                isDisabled={!page || page.lifecycle === 'closing'}
+                tooltip="交还 AI 控制"
+                onClick={() => void useBrowserStore.getState().releaseFocused()}
+              />
+            ) : (
+              <IconButton
+                label="接管页面"
+                icon={<HandIcon size={14} />}
+                variant="ghost"
+                size="sm"
+                isDisabled={!page || page.lifecycle === 'closing'}
+                tooltip={
+                  page?.control.holder === 'agent'
+                    ? '停止 AI 操作并接管页面'
+                    : '接管页面'
+                }
+                onClick={() => void useBrowserStore.getState().claimFocused()}
+              />
+            )}
+          </span>
+        )}
       </header>
       {loading && <div className="browser-panel__loading" aria-hidden />}
       {lastError && <div className="browser-panel__error" data-testid="browser-surface-error" role="status">{lastError}</div>}
@@ -318,10 +261,19 @@ export function BrowserPanel(props: {
         </div>
       )}
       <div className="browser-panel__stage" data-browser-guest-slot data-testid="browser-guest-slot">
+        {!page && !lastError && (
+          <div className="browser-panel__empty" data-testid="browser-empty" role="status">
+            <p>在地址栏输入网址</p>
+          </div>
+        )}
         {loadError && page && !failed && (
           <BrowserLoadError
             page={page}
             onRetry={() => void useBrowserStore.getState().retryFocused()}
+            onEdit={() => {
+              addressRef.current?.focus()
+              addressRef.current?.select()
+            }}
           />
         )}
         {failed && page && (
@@ -331,52 +283,65 @@ export function BrowserPanel(props: {
             onClose={() => void useBrowserStore.getState().closePage(page.browserId)}
           />
         )}
-        {!page && (
-          <div className="browser-panel__empty">在地址栏输入网址开始浏览</div>
-        )}
       </div>
-    </aside>
+    </div>
   )
 }
 
 function BrowserPageTab(props: {
   page: BrowserPageProjection
   selected: boolean
+  /** roving tabindex：只有当前可聚焦的标签进入 Tab 序列 */
+  focusable: boolean
+  tabRef: (el: HTMLElement | null) => void
+  onNavigateKey: (event: KeyboardEvent<HTMLElement>) => void
 }): ReactNode {
-  const { page, selected } = props
+  const { page, selected, focusable, tabRef, onNavigateKey } = props
   const label = page.title.trim() || hostnameOf(page.url) || '未命名页面'
+  const close = () => void useBrowserStore.getState().closePage(page.browserId)
+  // tab 与关闭按钮是同级元素：tab 内不能嵌套可交互控件；外层只承担视觉与鼠标操作
   return (
     <div
-      role="tab"
-      tabIndex={0}
-      aria-selected={selected}
+      role="presentation"
       data-testid="browser-tab"
       data-browser-id={page.browserId}
       className={`browser-panel__tab${selected ? ' is-active' : ''}`}
       onClick={() => useBrowserStore.getState().focusPage(page.browserId)}
-      onKeyDown={(event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return
-        event.preventDefault()
-        useBrowserStore.getState().focusPage(page.browserId)
-      }}
       onAuxClick={(event) => {
         if (event.button !== 1) return
         event.preventDefault()
         event.stopPropagation()
-        void useBrowserStore.getState().closePage(page.browserId)
+        close()
       }}
     >
-      <BrowserTabFavicon faviconUrl={page.faviconUrl} />
-      <span className="browser-panel__tab-title">{label}</span>
+      <div
+        ref={tabRef}
+        role="tab"
+        tabIndex={focusable ? 0 : -1}
+        aria-selected={selected}
+        className="browser-panel__tab-main"
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            useBrowserStore.getState().focusPage(page.browserId)
+            return
+          }
+          onNavigateKey(event)
+        }}
+      >
+        <BrowserTabFavicon faviconUrl={page.faviconUrl} />
+        <span className="browser-panel__tab-title">{label}</span>
+      </div>
       <button
         type="button"
         className="browser-panel__tab-close"
         data-testid="browser-tab-close"
         aria-label={`关闭 ${label}`}
+        tabIndex={-1}
         onClick={(event) => {
           event.preventDefault()
           event.stopPropagation()
-          void useBrowserStore.getState().closePage(page.browserId)
+          close()
         }}
       >
         <CloseIcon size={12} />
@@ -388,22 +353,37 @@ function BrowserPageTab(props: {
 function BrowserLoadError(props: {
   page: BrowserPageProjection
   onRetry: () => void
+  onEdit: () => void
 }): ReactNode {
-  const { page, onRetry } = props
+  const { page, onRetry, onEdit } = props
   const error = page.loadError
   if (!error) return null
   const cert = error.isCertificateError
+  const unsafePort = error.errorCode === BROWSER_ERR_UNSAFE_PORT
+  const connectionRefused = error.errorCode === BROWSER_ERR_CONNECTION_REFUSED
   const openUrl = error.url || page.url
+  const title = cert
+    ? '该站点的 HTTPS 证书不受信任'
+    : unsafePort
+      ? '此端口不能在内置浏览器中打开'
+      : connectionRefused
+        ? '服务器未响应'
+        : '无法打开该页面'
+  const hint = cert
+    ? '可在系统浏览器中打开'
+    : unsafePort
+      ? '修改地址中的端口后再打开。'
+      : connectionRefused
+        ? '检查服务是否已启动，以及地址和端口是否正确。'
+        : null
   return (
-    <div className="browser-panel__failed" data-testid="browser-load-error">
+    <div className="browser-panel__failed" data-testid="browser-load-error" role="alert">
       <LoadErrorIcon />
-      <h3 className="browser-panel__failed-title">
-        {cert ? '该站点的 HTTPS 证书不受信任' : '无法打开该页面'}
-      </h3>
-      <p className="browser-panel__failed-url">{error.message}</p>
-      {cert && (
-        <p className="browser-panel__failed-hint" data-testid="browser-load-error-cert-hint">
-          可在系统浏览器中打开此地址继续访问。
+      <h3 className="browser-panel__failed-title">{title}</h3>
+      {openUrl && <p className="browser-panel__failed-url">{openUrl}</p>}
+      {hint && (
+        <p className="browser-panel__failed-hint" data-testid={cert ? 'browser-load-error-cert-hint' : undefined}>
+          {hint}
         </p>
       )}
       {cert && openUrl && (
@@ -419,11 +399,15 @@ function BrowserLoadError(props: {
       <button
         type="button"
         className="browser-panel__failed-close"
-        data-testid="browser-load-error-retry"
-        onClick={onRetry}
+        data-testid={unsafePort ? 'browser-load-error-edit' : 'browser-load-error-retry'}
+        onClick={unsafePort ? onEdit : onRetry}
       >
-        重新加载
+        {unsafePort ? '编辑网址' : '重新加载'}
       </button>
+      <details className="browser-panel__failed-details">
+        <summary>错误详情</summary>
+        <p>{error.message}（{error.errorCode}）</p>
+      </details>
     </div>
   )
 }
@@ -436,7 +420,7 @@ function BrowserProcessError(props: {
   const { page, onRetry, onClose } = props
   const crashed = page.lifecycle === 'crashed'
   return (
-    <div className="browser-panel__failed" data-testid="browser-page-error">
+    <div className="browser-panel__failed" data-testid="browser-page-error" role="alert">
       <LoadErrorIcon />
       <h3 className="browser-panel__failed-title">
         {crashed ? '页面进程已停止' : '这个页面没能打开'}

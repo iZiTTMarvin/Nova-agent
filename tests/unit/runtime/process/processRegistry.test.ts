@@ -255,7 +255,7 @@ describe('ProcessRegistry', () => {
     const h = slow.register(makeInput({
       child,
       seedOutput: 'large output',
-      checkpointBaseline: new Map(),
+      checkpointBaseline: { files: new Map(), unreadable: new Set() },
       killTree: () => kind === 'pending' && !confirmTree ? new Promise<void>(() => {}) : Promise.resolve()
     }))
     await expect(slow.terminateForSession('sess-A')).rejects.toMatchObject({ errors: [{ code: 'termination-timeout' }] })
@@ -433,7 +433,7 @@ describe('ProcessRegistry', () => {
   it('checkpoint 基线可读取与更新，且受会话围栏保护', () => {
     const h = registry.register(makeInput())
     expect(registry.getCheckpointBaseline(h.ref, 'sess-A')).toBeNull()
-    const baseline = new Map()
+    const baseline = { files: new Map(), unreadable: new Set<string>() }
     registry.updateCheckpointBaseline(h.ref, 'sess-A', baseline)
     expect(registry.getCheckpointBaseline(h.ref, 'sess-A')).toBe(baseline)
     registry.updateCheckpointBaseline(h.ref, 'sess-A', null)
@@ -531,6 +531,145 @@ describe('ProcessRegistry', () => {
         () => registry.waitForOutput('psn_aaaaaaaaaaaa', 'sess-A', { silenceMs: 10, maxMs: 20 }),
         'unknown-ref'
       )
+    })
+  })
+
+  describe('会话总览增量（listForSession / subscribe / peek / terminate）', () => {
+    it('listForSession 只含本会话，running 按登记倒序在前，exited 按结束倒序在后，命令截断 2000', () => {
+      const now = vi.spyOn(Date, 'now')
+      now.mockReturnValue(1000)
+      const r1 = registry.register(makeInput({ command: 'first' }))
+      now.mockReturnValue(2000)
+      const r2 = registry.register(makeInput({ command: 'x'.repeat(3000) }))
+      now.mockReturnValue(2500)
+      registry.register(makeInput({ owner: { sessionId: 'sess-B', runId: 'run-9' }, command: 'other-session' }))
+      now.mockReturnValue(3000)
+      const r3 = registry.register(makeInput({ command: 'third' }))
+      now.mockReturnValue(4000)
+      r1.settle(0)
+      expect(registry.listForSession('sess-A').map(row => row.ref)).toEqual([r3.ref, r2.ref, r1.ref])
+      now.mockReturnValue(5000)
+      r2.settle(1)
+      const rows = registry.listForSession('sess-A')
+      expect(rows.map(row => row.ref)).toEqual([r3.ref, r2.ref, r1.ref])
+      expect(rows.map(row => row.state)).toEqual(['running', 'exited', 'exited'])
+      expect(rows[1]).toMatchObject({ exitCode: 1, startedAt: 2000, endedAt: 5000 })
+      expect(rows[2]).toMatchObject({ exitCode: 0, startedAt: 1000, endedAt: 4000 })
+      expect(rows[1]!.command).toHaveLength(2000)
+      expect(registry.listForSession('sess-B').map(row => row.command)).toEqual(['other-session'])
+      expect(registry.listForSession('sess-C')).toEqual([])
+      now.mockRestore()
+    })
+
+    it('subscribe 在登记、退出各通知一次；退订后不再收到；回调抛错不影响其它订阅与登记表', async () => {
+      const seen: string[] = []
+      registry.subscribe(() => { throw new Error('listener boom') })
+      const off = registry.subscribe(sessionId => seen.push(sessionId))
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const child = fakeChild()
+      registry.register(makeInput({ child, killTree: async () => { child.emitClose(0) } }))
+      expect(seen).toEqual(['sess-A'])
+      child.emitClose(0)
+      expect(seen).toEqual(['sess-A', 'sess-A'])
+      off()
+      await registry.terminateForSession('sess-A')
+      expect(seen).toEqual(['sess-A', 'sess-A'])
+      expect(consoleError).toHaveBeenCalled()
+      consoleError.mockRestore()
+    })
+
+    it('记录移除通知：terminateForSession 清理后订阅收到第三次通知', async () => {
+      const seen: string[] = []
+      registry.subscribe(sessionId => seen.push(sessionId))
+      const child = fakeChild()
+      registry.register(makeInput({ child, killTree: async () => { child.emitClose(0) } }))
+      await registry.terminateForSession('sess-A')
+      expect(seen).toEqual(['sess-A', 'sess-A', 'sess-A'])
+    })
+
+    it('peek 只读：不推进游标、不清未读；退出后读尽才释放，released 为真', () => {
+      const child = fakeChild()
+      const h = registry.register(makeInput({ child }))
+      h.append('log line\n')
+      expect(registry.peek(h.ref, 'sess-A')).toEqual({
+        state: 'running', exitCode: null, stoppedByUser: false, text: 'log line\n', endOffset: 9, droppedEarly: false, released: false
+      })
+      expect(registry.peek(h.ref, 'sess-A').text).toBe('log line\n')
+      // peek 不消费未读：正常读取仍拿到全部输出
+      expect(registry.readPage(h.ref, 'sess-A').page.text).toBe('log line\n')
+
+      const child2 = fakeChild()
+      const h2 = registry.register(makeInput({ child: child2 }))
+      h2.append('drain after exit\n')
+      child2.emitClose(0)
+      expect(registry.peek(h2.ref, 'sess-A').released).toBe(false)
+      for (;;) {
+        const r = registry.readPage(h2.ref, 'sess-A')
+        if (!r.page.hasMore) break
+      }
+      expect(registry.peek(h2.ref, 'sess-A')).toMatchObject({ state: 'exited', exitCode: 0, released: true, text: '' })
+    })
+
+    it('terminate 只终止：保留记录、输出与 checkpoint 基线，重复调用幂等', async () => {
+      const child = fakeChild()
+      const baseline = { files: new Map(), unreadable: new Set<string>() }
+      let kills = 0
+      const h = registry.register(makeInput({
+        child,
+        checkpointBaseline: baseline,
+        killTree: async () => { kills += 1; child.emitClose(0) }
+      }))
+      h.append('output kept\n')
+      const result = await registry.terminate(h.ref, 'sess-A')
+      expect(result).toEqual({ state: 'exited', exitCode: 0 })
+      expect(kills).toBe(1)
+      expect(registry.describe(h.ref, 'sess-A').state).toBe('exited')
+      expect(registry.readPage(h.ref, 'sess-A').page.text).toBe('output kept\n')
+      expect(registry.getCheckpointBaseline(h.ref, 'sess-A')).toBe(baseline)
+      const again = await registry.terminate(h.ref, 'sess-A')
+      expect(again).toEqual({ state: 'exited', exitCode: 0 })
+      expect(kills).toBe(1)
+      // 用户终止标记进入展示契约；真实退出码不被改写
+      expect(registry.listForSession('sess-A')[0]).toMatchObject({ stoppedByUser: true, exitCode: 0 })
+      expect(registry.peek(h.ref, 'sess-A')).toMatchObject({ stoppedByUser: true, exitCode: 0 })
+    })
+
+    it('terminate 失败抛 ProcessSessionError 并保留身份，失败回退 stoppedByUser，后续重试可收敛', async () => {
+      const child = fakeChild()
+      let attempts = 0
+      const h = registry.register(makeInput({
+        child,
+        killTree: async () => {
+          if (++attempts === 1) throw new Error('kill denied')
+          child.emitClose(0)
+        }
+      }))
+      await expect(registry.terminate(h.ref, 'sess-A')).rejects.toBeInstanceOf(ProcessSessionError)
+      expect(registry.describe(h.ref, 'sess-A').state).toBe('running')
+      expect(registry.listForSession('sess-A')[0]?.stoppedByUser).toBe(false)
+      await expect(registry.terminate(h.ref, 'sess-A')).resolves.toEqual({ state: 'exited', exitCode: 0 })
+      expect(registry.listForSession('sess-A')[0]?.stoppedByUser).toBe(true)
+    })
+
+    it('已自然退出的记录收到 terminate 时不误标 stoppedByUser', async () => {
+      const child = fakeChild()
+      let kills = 0
+      const h = registry.register(makeInput({ child, killTree: async () => { kills += 1 } }))
+      child.emitClose(2)
+      const result = await registry.terminate(h.ref, 'sess-A')
+      expect(result).toEqual({ state: 'exited', exitCode: 2 })
+      expect(kills).toBe(0)
+      expect(registry.listForSession('sess-A')[0]).toMatchObject({ state: 'exited', exitCode: 2, stoppedByUser: false })
+      expect(registry.peek(h.ref, 'sess-A')).toMatchObject({ state: 'exited', exitCode: 2, stoppedByUser: false })
+    })
+
+    it('peek/terminate 受会话围栏保护；listForSession 不泄露其它会话', () => {
+      const h = registry.register(makeInput())
+      expectCode(() => registry.peek(h.ref, 'sess-B'), 'not-authorized')
+      expectCode(() => registry.peek('psn_aaaaaaaaaaaa', 'sess-A'), 'unknown-ref')
+      expectCode(() => registry.peek('not-a-ref', 'sess-A'), 'unknown-ref')
+      void expect(registry.terminate(h.ref, 'sess-B')).rejects.toBeInstanceOf(ProcessSessionError)
+      void expect(registry.terminate('psn_aaaaaaaaaaaa', 'sess-A')).rejects.toBeInstanceOf(ProcessSessionError)
     })
   })
 })

@@ -15,6 +15,11 @@ const chatPanelCss = readFileSync(
   new URL('../../../src/renderer/features/chat/ChatPanel.css', import.meta.url),
   'utf8'
 )
+// 输入区外壳与输入框规则住在 composerShell.css，由开发与学习两个表面共用
+const composerShellCss = readFileSync(
+  new URL('../../../src/renderer/features/chat/composerShell.css', import.meta.url),
+  'utf8'
+)
 
 describe('Composer：ChatComposerInput 权威', () => {
   it('ChatPanel 使用 ChatComposerInput，不再 import TextArea', () => {
@@ -43,16 +48,20 @@ describe('Composer：ChatComposerInput 权威', () => {
 
   it('删除 textarea 尺寸 fork', () => {
     expect(chatPanelCss).not.toContain('chat-composer__textarea')
-    expect(chatPanelCss).toContain('chat-composer__input')
+    expect(composerShellCss).not.toContain('chat-composer__textarea')
+    expect(composerShellCss).toContain('chat-composer__input')
   })
 })
 
-describe('Composer：/ trigger 菜单宽度封顶', () => {
-  it('astryx-trigger-menu 有 max-width，避免长描述撑破边界', () => {
-    const triggerCss = readFileSync(
-      new URL('../../../src/renderer/features/skills/composerSkillTrigger.css', import.meta.url),
-      'utf8'
+describe('Composer：trigger 菜单钉在 composer 盒上沿', () => {
+  it('菜单层接管官方锚点定位，宽度跟随盒上几何变量', () => {
+    expect(composerShellCss).toMatch(
+      /\[popover\]:has\(\.astryx-trigger-menu\)[\s\S]*?position-area:\s*none/
     )
-    expect(triggerCss).toMatch(/\.astryx-trigger-menu\s*\{[^}]*max-width:/)
+    expect(composerShellCss).toMatch(/width:\s*var\(--trigger-menu-width/)
+  })
+
+  it('astryx-trigger-menu 有 max-width，避免长描述撑破边界', () => {
+    expect(composerShellCss).toMatch(/\.astryx-trigger-menu\s*\{[^}]*max-width:/)
   })
 })

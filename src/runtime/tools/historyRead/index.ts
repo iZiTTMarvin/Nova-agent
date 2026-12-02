@@ -4,6 +4,7 @@
 import type { ToolExecutor, ToolContext, ToolResult } from '../types'
 import { isSameMessageOrigin, type ChatMessage, type MessageOrigin } from '../../model/types'
 import {
+  buildActiveHistory,
   buildConversationContext,
   renderMessagesAsTranscript,
   type CompactionLedger,
@@ -107,7 +108,8 @@ async function loadFoldedTranscript(
   if (!session) {
     return { ok: false, error: '会话不存在' }
   }
-  const archive = buildConversationContext(session, session.mode)
+  const history = buildActiveHistory(session, context.readActiveTurnDraft?.())
+  const archive = buildConversationContext(history, history.mode)
   const folded = entries.flatMap(entry =>
     sliceByShadows(archive, entry.shadows.from, entry.shadows.to)
   )

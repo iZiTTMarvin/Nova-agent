@@ -1,0 +1,130 @@
+.subagent-diff-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 2px 2px 0;
+  padding: 6px 8px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.subagent-diff-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.subagent-diff-card__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.subagent-diff-card__review-btn {
+  border: none;
+  background: transparent;
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  color: var(--color-brand);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+
+.subagent-diff-card__review-btn:hover {
+  background: var(--color-brand-dim);
+}
+
+.subagent-diff-card__files {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.subagent-diff-card__file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.subagent-diff-card__badge {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 14px;
+}
+
+.subagent-diff-card__badge--added {
+  background: var(--color-success-muted);
+  color: var(--color-success);
+}
+
+.subagent-diff-card__badge--modified {
+  background: var(--color-brand-dim);
+  color: var(--color-brand);
+}
+
+.subagent-diff-card__badge--deleted {
+  background: var(--color-error-muted);
+  color: var(--color-error);
+}
+
+.subagent-diff-card__path {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-diff-card__stats {
+  flex-shrink: 0;
+  display: inline-flex;
+  gap: 5px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.subagent-diff-card__add {
+  color: var(--color-success);
+}
+
+.subagent-diff-card__del {
+  color: var(--color-error);
+}
+
+.subagent-diff-card__more {
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  padding: 1px 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 160ms ease;
+}
+
+.subagent-diff-card__more:hover {
+  color: var(--color-brand);
+}
+
+.subagent-diff-card__viewer {
+  margin-top: 2px;
+  border-top: 1px dashed var(--border-subtle);
+  padding-top: 6px;
+}
+
+.subagent-diff-card__error {
+  color: var(--color-error);
+  font-size: 12px;
+}

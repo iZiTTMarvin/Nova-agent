@@ -5,10 +5,11 @@
 
 import type { ToolDefinition } from '../model/types'
 import type { SessionStore } from '../sessions/SessionStore'
+import type { ReadActiveTurnDraft } from '../sessions'
 import type { EventBus } from '../agent/EventBus'
 import type { ReadState } from './editTool'
 import type { AskQuestionItem, AskQuestionAnswer } from '../../shared/askQuestion/types'
-import type { ToolTruncationMeta } from '../../shared/tools/types'
+import type { JsonValue, ToolTruncationMeta } from '../../shared/tools/types'
 import type { ImageContent } from '../../shared/tools/types'
 import type { Mode } from '../../shared/session/types'
 import type { ModelClient } from '../model/ModelClient'
@@ -36,6 +37,8 @@ export interface ToolInvocationRef {
 export interface ExecutionIdentity {
   readonly runId: string
   readonly resourceOwnerRunId: string
+  readonly treeRootRunId?: string
+  readonly writeScope?: readonly string[]
 }
 
 /**
@@ -54,6 +57,8 @@ export interface NestedToolCallResult {
   readonly success: boolean
   /** 成功时的工具输出文本（已过流水线截断与 sanitize） */
   readonly output: string
+  /** 仅供代码沙箱使用的结构化结果；不写入主对话历史。 */
+  readonly structuredContent?: JsonValue
   /** 失败原因（权限拒绝 / 组未激活 / 工具错误等，已含可读文案） */
   readonly error?: string
 }
@@ -80,6 +85,8 @@ export interface ToolContext {
   runId?: string
   /** root run 的 workspace ownership group；writer lease 只使用此身份。 */
   resourceOwnerRunId?: string
+  readonly treeRootRunId?: string
+  readonly writeScope?: readonly string[]
   /**
    * 文件读取状态（read state）：记录"模型已 read 过哪些文件以及当时的内容/mtime"。
    * edit / write 工具的"先读后改"校验依赖此状态。
@@ -101,6 +108,7 @@ export interface ToolContext {
    * 不存在时工具走降级路径，不影响主循环。
    */
   sessionStore?: SessionStore
+  readActiveTurnDraft?: ReadActiveTurnDraft
   /** 当前会话 ID，与 sessionStore 配套使用 */
   sessionId?: string
   /** 当前单次模型工具调用的完整 durable 身份；由批执行器按调用注入。 */
@@ -199,6 +207,8 @@ export interface ToolResult {
   success: boolean
   /** 工具输出（文本格式，供模型理解） */
   output: string
+  /** 运行期结构化结果；仅嵌套调用消费，不复制进会话或模型消息。 */
+  structuredContent?: JsonValue
   /** 错误信息（仅在 success=false 时有值） */
   error?: string
   /**
@@ -207,6 +217,7 @@ export interface ToolResult {
    * AgentLoop 会将 output + images 组合为多模态 content 数组发送给模型。
    */
   images?: ImageContent[]
+  evidence?: import('../../shared/evidence').EvidenceReference[]
   /**
    * 大输出落盘后的会话内 artifact ID。
    * 模型上下文只保留截断文本 + artifact:// 指针；全文可通过 read artifact:// 续读。
@@ -241,6 +252,8 @@ export interface ToolExecutor {
   description: string
   /** JSON Schema 格式的入参定义，供模型生成调用 */
   parameters: ToolDefinition['parameters']
+  /** Code Mode 返回值 schema；不进入模型原生 tool schema。 */
+  codeModeResultSchema?: Record<string, unknown>
   /** 输出最大字符数，超出后由 AgentLoop 通过 TruncationPipeline 截断。未设置则不限制 */
   maxResultSizeChars?: number
   /** 工具默认执行模式。未声明时视为 sequential。 */
@@ -252,4 +265,9 @@ export interface ToolExecutor {
   isConcurrencySafe?: (args: Record<string, unknown>, context: ToolContext) => boolean
   /** 执行工具 */
   execute(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult>
+  /**
+   * 等待类调用（等子代理、读后台进程输出等）不产生新信息：既不推进循环检测的
+   * 无进展窗口，也不算作进展。由工具自己按入参声明，kernel 不认识具体工具名。
+   */
+  isProgressNeutral?: (args: Record<string, unknown>) => boolean
 }

@@ -7,13 +7,11 @@
  * - 配合外层 scroll 容器的 prepend 锚点修正（由 ChatPanel 负责 scrollTop 补偿）
  * - 分页仍由 useChatStore.loadOlderMessages 负责；本组件只管 DOM 上限
  *
- * 测试环境（无真实 layout / clientHeight=0）退化为全量渲染，保证接线单测可用。
+ * 测试环境（无真实 layout / clientHeight=0）退化为尾部窗口渲染，保证接线单测可用。
  */
-import React, { useEffect, useState, useCallback } from 'react'
+import React, { useEffect, useLayoutEffect, useState, useCallback } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { ExtendedMessage } from '../../stores/types'
-import type { MessageDiffCache } from '../../stores/types'
-import type { DiffEntry } from '../../../shared/diff/types'
 import type { Mode } from '../../../shared/session/types'
 import type { PendingPlanReview } from '../../../shared/planReview'
 import { MessageItem } from './MessageItem'
@@ -33,26 +31,17 @@ export interface VirtualMessageListProps {
   currentGeneratingMessageId: string | null
   currentMode: Mode
   currentSessionId: string | null
+  resumableErrorMessageId?: string
+  onResume?: () => void
   onRegenerate: (messageId: string) => void | Promise<void>
   onSwitchBranch: (targetMessageId: string) => void | Promise<void>
-  onEditResend: (messageId: string, newContent: string) => void | Promise<void>
-  tier1StaleDiffSet: Set<string>
+  onEditResend: (messageId: string, newContent: string) => Promise<boolean>
   rollbackErrors: Record<string, string | undefined>
-  onAcceptFile: (sessionId: string, messageId: string, filePath: string) => Promise<void>
-  onRejectFile: (sessionId: string, messageId: string, filePath: string) => Promise<void>
-  onAcceptAllFiles: (sessionId: string, messageId: string, filePaths: string[]) => Promise<void>
-  onRejectAllFiles: (
-    sessionId: string,
-    messageId: string,
-    filePaths: string[]
-  ) => Promise<{ restored: string[]; failed: Array<{ filePath: string; error: string }> }>
   onRenderPoolTick: () => void
+  /** 该行刚被用户点开/收起：它的高度变化不应反向推动 scrollTop */
+  shouldHoldScrollAnchor?: (rowIndex: number) => boolean
   isPausedForUserInput: boolean
   pausedMessageId: string | null
-  messageDiffs: Record<string, MessageDiffCache>
-  loadingDiffs: Set<string>
-  loadingDiffPlaceholders: Record<string, Array<{ filePath: string; status: DiffEntry['status'] }>>
-  onLoadDiffs: (sessionId: string, messageId: string) => void | Promise<void>
   pendingPlanReview: PendingPlanReview | null
 }
 
@@ -72,25 +61,13 @@ function renderMessageRow(
     onRegenerate,
     onSwitchBranch,
     onEditResend,
-    tier1StaleDiffSet,
     rollbackErrors,
-    onAcceptFile,
-    onRejectFile,
-    onAcceptAllFiles,
-    onRejectAllFiles,
     onRenderPoolTick,
     isPausedForUserInput,
     pausedMessageId,
-    messageDiffs,
-    loadingDiffs,
-    loadingDiffPlaceholders,
-    onLoadDiffs,
     messages
   } = props
 
-  const diffCache = messageDiffs[msg.id]
-  const isDiffLoading = loadingDiffs.has(msg.id)
-  const diffPlaceholders = loadingDiffPlaceholders[msg.id]
   const renderMode = resolveMessageRenderMode(rowIndex, total, isGenerating)
   const prevMsg = rowIndex > 0 ? messages[rowIndex - 1] : undefined
   const regenerateBlocked =
@@ -114,31 +91,27 @@ function renderMessageRow(
       currentMode={currentMode}
       currentSessionId={currentSessionId}
       onRegenerate={onRegenerate}
+      onResume={props.resumableErrorMessageId === msg.id && !isGenerating ? props.onResume : undefined}
       regenerateBlocked={regenerateBlocked}
       onSwitchBranch={onSwitchBranch}
-      tier1DiffStale={tier1StaleDiffSet.has(msg.id)}
       onEditResend={onEditResend}
       rollbackError={rollbackErrors[msg.id]}
-      onAcceptFile={onAcceptFile}
-      onRejectFile={onRejectFile}
-      onAcceptAllFiles={onAcceptAllFiles}
-      onRejectAllFiles={onRejectAllFiles}
       onRenderPoolTick={onRenderPoolTick}
       turnProcessOpen={turnProcessOpen}
       onTurnProcessOpenChange={onTurnProcessOpenChange}
       isPausedForInput={isPausedForUserInput && msg.id === pausedMessageId}
-      diffCache={diffCache}
-      isDiffLoading={isDiffLoading}
-      diffPlaceholders={diffPlaceholders}
-      onLoadDiffs={onLoadDiffs}
       pendingPlanReview={pendingPlanReviewForRow}
     />
   )
 }
 
+/** 滚动容器是否有真实布局：pending = 尚未测量（挂载首个提交内），none = 无布局环境 */
+type ViewportState = 'pending' | 'ready' | 'none'
+
 export const VirtualMessageList: React.FC<VirtualMessageListProps> = (props) => {
   const { messages, scrollElement, isGenerating } = props
-  const [viewportReady, setViewportReady] = useState(false)
+  const [viewport, setViewport] = useState<ViewportState>('pending')
+  const viewportReady = viewport === 'ready'
   const [turnProcessOpenByMessageId, setTurnProcessOpenByMessageId] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
@@ -153,14 +126,14 @@ export const VirtualMessageList: React.FC<VirtualMessageListProps> = (props) => 
     ))
   }, [])
 
-  // 检测滚动容器是否有真实布局尺寸（jsdom / TestRenderer 通常为 0）
-  useEffect(() => {
-    if (!scrollElement) {
-      setViewportReady(false)
-      return
-    }
+  // 检测滚动容器是否有真实布局尺寸（jsdom / TestRenderer 通常为 0）。
+  // 在布局阶段、消息行挂载前测量：此时只需排版空容器，测得结果后同一提交内直接进入
+  // 虚拟或回退模式，消息行只渲染、排版一次。滚动容器是父级节点，挂载首个提交内
+  // 尚未经 ref 回传，保持 pending 等它到达。
+  useLayoutEffect(() => {
+    if (!scrollElement) return
     const check = (): void => {
-      setViewportReady(scrollElement.clientHeight > 0)
+      setViewport(scrollElement.clientHeight > 0 ? 'ready' : 'none')
     }
     check()
     if (typeof ResizeObserver === 'undefined') return
@@ -194,6 +167,35 @@ export const VirtualMessageList: React.FC<VirtualMessageListProps> = (props) => 
     getItemKey: useCallback((index: number) => messages[index]?.id ?? index, [messages]),
     enabled: viewportReady && messages.length > 0
   })
+
+  const holdAnchorRef = React.useRef(props.shouldHoldScrollAnchor)
+  holdAnchorRef.current = props.shouldHoldScrollAnchor
+
+  // 默认策略会在“起点在视口上方的行变高/变矮”时补偿 scrollTop。展开的行是一整条很高的助手消息时，
+  // 用户点的标题在视口内、增长发生在标题下方，补偿反而把标题推走；点击窗口内改为不补偿。
+  useEffect(() => {
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+      if (holdAnchorRef.current?.(item.index) && instance.itemSizeCache.has(item.key)) return false
+      return (
+        item.start < (instance.scrollOffset ?? 0) &&
+        (!instance.itemSizeCache.has(item.key) || instance.scrollDirection !== 'backward')
+      )
+    }
+    return () => {
+      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = undefined
+    }
+  }, [virtualizer])
+
+  if (viewport === 'pending') {
+    return (
+      <div
+        className="chat-messages__virtual"
+        data-virtual="pending"
+        data-mounted-count={0}
+        data-total-count={messages.length}
+      />
+    )
+  }
 
   // 无真实视口：只挂载尾部窗口，禁止全量 messages.map（2000 条时首帧必须常数级）
   if (!viewportReady) {
@@ -251,7 +253,7 @@ export const VirtualMessageList: React.FC<VirtualMessageListProps> = (props) => 
             top: 0,
             left: 0,
             width: '100%',
-            transform: `translateY(${item.start}px)`,
+            transform: `translateY(${Math.round(item.start)}px)`,
             paddingBottom: MESSAGE_GAP_PX
           }}
         >

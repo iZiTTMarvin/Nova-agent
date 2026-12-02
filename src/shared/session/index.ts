@@ -11,6 +11,8 @@ export {
   type ThinkingBlock,
   type TextBlock,
   type ToolBlock,
+  type SubagentNotificationSubject,
+  type SubagentNotificationInput,
   type RuntimeInputBlock,
   type MessageBlock
 } from './types'
@@ -43,3 +45,12 @@ export {
   retainCommittedBlocksForRetry,
   type RetryRetainableBlock
 } from './retainCommittedBlocksForRetry'
+
+export {
+  SESSION_LOAD_ERROR_LABELS,
+  assertSessionDetail,
+  isSessionLoadFailure,
+  type SessionLoadError,
+  type SessionLoadErrorCategory,
+  type SessionLoadFailure
+} from './loadError'

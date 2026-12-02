@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { isVisualizationThemeTokenValue } from '../../../src/shared/visualization/contracts'
 
 const mainEntry = readFileSync(
   new URL('../../../src/renderer/main.tsx', import.meta.url),
@@ -69,8 +70,9 @@ describe('主题 token 层契约', () => {
     expect(globalCss.match(/:root\s*\{/g)).toHaveLength(1)
   })
 
-  it('深色表面阶梯逐级变亮，且地板离开准纯黑', () => {
-    // 越靠近观察者越亮；地板过暗会让黑色投影与叠加层全部失效（黑上叠黑）
+  it('深色内容底准纯黑沉底，侧栏与卡片逐级抬起', () => {
+    // 内容底是最暗的一层，但不落纯黑，否则投影和悬停都会消失。
+    // 侧栏、卡片必须逐级亮出一档，表面才靠明度分开。
     const tier = (name: string) => {
       const m = globalCss.match(new RegExp(`--surface-${name}:\\s*light-dark\\([^,]+,\\s*(#[0-9a-f]{6})\\)`))
       if (!m) throw new Error(`missing --surface-${name}`)
@@ -83,10 +85,30 @@ describe('主题 token 层契约', () => {
     }
     const canvas = tier('canvas')
     const sidebar = tier('sidebar')
+    const glass = tier('glass')
     const card = tier('card')
-    expect(canvas).toBeGreaterThan(6)   // 不再是 #09090b 那样的准纯黑
-    expect(sidebar - canvas).toBeGreaterThan(3.5)
-    expect(card - sidebar).toBeGreaterThan(3.5)
+    expect(canvas).toBeGreaterThan(-2)
+    expect(canvas).toBeLessThan(6)
+    expect(sidebar - canvas).toBeGreaterThan(1.5)
+    expect(card - sidebar).toBeGreaterThan(1)
+    // 深色下外壳须明显亮于主内容画布，避免侧栏与聊天区糊成一片
+    expect(sidebar - glass).toBeGreaterThan(4)
+  })
+
+  it('浅色下外壳与主内容画布保持清晰明度差', () => {
+    const lightTier = (name: string) => {
+      const m = globalCss.match(new RegExp(`--surface-${name}:\\s*light-dark\\((#[0-9a-f]{6})\\s*,`))
+      if (!m) throw new Error(`missing light --surface-${name}`)
+      const n = parseInt(m[1].slice(1), 16)
+      const chan = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+        const v = c / 255
+        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+      })
+      return 116 * (0.2126 * chan[0] + 0.7152 * chan[1] + 0.0722 * chan[2]) ** (1 / 3) - 16
+    }
+    const sidebar = lightTier('sidebar')
+    const glass = lightTier('glass')
+    expect(glass - sidebar).toBeGreaterThan(4)
   })
 
   it('阴影阶梯在深色下保留可见的抬升信号', () => {
@@ -99,5 +121,17 @@ describe('主题 token 层契约', () => {
     for (const dead of ['--bg-hover', '--bg-cream', '--border-light', '--border-chrome', '--surface-sidebar-hover']) {
       expect(globalCss).not.toContain(dead)
     }
+  })
+
+  it('字体栈显式包含中西文字体且符合可视化主题 token 长度契约', () => {
+    const fontSans = globalCss.match(/--font-sans:\s*([^;]+);/)?.[1]?.trim() ?? ''
+    const fontMono = globalCss.match(/--font-mono:\s*([^;]+);/)?.[1]?.trim() ?? ''
+    expect(fontSans).toContain('"Segoe UI Variable Text"')
+    expect(fontSans).toContain('"PingFang SC"')
+    expect(fontSans).toContain('"Microsoft YaHei"')
+    expect(fontMono).toContain('"PingFang SC"')
+    expect(fontMono).toContain('"Microsoft YaHei"')
+    expect(isVisualizationThemeTokenValue(fontSans)).toBe(true)
+    expect(isVisualizationThemeTokenValue(fontMono)).toBe(true)
   })
 })

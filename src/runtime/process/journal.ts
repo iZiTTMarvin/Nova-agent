@@ -37,6 +37,7 @@ export class SessionOutputJournal {
   private settled = false
   private disposed = false
   private droppedEarly = false
+  private released = false
   private spillPath: string | null = null
   private spillStream: ReturnType<typeof createWriteStream> | null = null
   private readonly spillDir: string | undefined
@@ -123,6 +124,16 @@ export class SessionOutputJournal {
     }
   }
 
+  /** 只读返回整个滚动尾窗，不推进游标、不清未读、不释放缓冲（UI 详情面用）。 */
+  peekWindow(): { text: string; endOffset: number; droppedEarly: boolean; released: boolean } {
+    return {
+      text: this.windowText,
+      endOffset: this.totalChars,
+      droppedEarly: this.droppedEarly,
+      released: this.released
+    }
+  }
+
   /** 放弃输出保留，但不把释放缓冲伪装成进程退出。 */
   releaseOutput(): void {
     this.disposed = true
@@ -163,6 +174,7 @@ export class SessionOutputJournal {
     this.windowStartChars = this.totalChars
     this.windowLineCount = 0
     this.windowBytes = 0
+    this.released = true
   }
 
   private trimWindow(): void {

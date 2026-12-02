@@ -60,13 +60,10 @@ describe('agentEventGate', () => {
       currentSessionId: 's2',
       activeAgentSessionId: 's1',
       isGenerating: true,
-      pendingUserMessages: [{ text: 'queued', images: [] }]
     })
     expect(shouldHandleAgentEvent('message-end')).toBe(false)
     expect(useChatStore.getState().activeAgentSessionId).toBe('s1')
     expect(useChatStore.getState().isGenerating).toBe(true)
-    // 排队消息不被 drain
-    expect(useChatStore.getState().pendingUserMessages).toHaveLength(1)
   })
 
   it('事件自带 sessionId 等于当前会话 → 处理', () => {

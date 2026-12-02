@@ -26,11 +26,40 @@ export function isPermissionDeniedResult(result?: string): boolean {
   return Boolean(result?.startsWith('权限拒绝:'))
 }
 
-/** 不在消息流里渲染的工具：plan 模式隐藏写入类、会话级面板统一展示的 todo_write，以及 harness 内部控制动作 */
+/** 不在消息流里渲染的工具：plan 模式隐藏写入类、会话级面板统一展示的 todo_write 与 learning 卡片，以及 harness 内部控制动作 */
 export function shouldRenderToolBlock(mode: Mode, toolName: string): boolean {
   if (toolName === 'todo_write') return false
   // load_tools 是 Harness 内部控制动作：不生成工具卡片、不展示参数与结果；
   // 激活痕迹仅通过开发诊断日志观测
   if (toolName === 'load_tools') return false
+  // 学习模式下的核对点与评估由会话级交互卡片独占展示，上下文读取属只读准备，不在流式轨迹重复暴露底层 RPC
+  if (mode === 'learn' && (toolName === 'learning_checkpoint' || toolName === 'learning_assess' || toolName === 'learning_context')) {
+    return false
+  }
   return !isModeHiddenWriteTool(mode, toolName)
+}
+
+/**
+ * 持久性回合产物留在折叠区外；失败或无有效负载的调用退回普通轨迹行。
+ */
+export function isPersistentToolBlock(
+  block: { toolName: string; status: string; evidence?: readonly unknown[] }
+): boolean {
+  return block.toolName === 'present_evidence' && block.status === 'success' && Boolean(block.evidence?.length)
+}
+
+/** 需要用户关注或带独立交互的卡片工具：单独占一行，不收进活动组。 */
+const STANDALONE_PROCESS_TOOL_NAMES = new Set([
+  'save_plan',
+  'switch_mode',
+  'askQuestion',
+  'task',
+  'task_followup',
+  'task_steer',
+  'batch_task'
+])
+
+/** 可收进活动组的工具：普通轨迹行（读写、命令、搜索、技能等）；回合产物与交互卡片除外。 */
+export function isActivityToolBlock(block: { toolName: string; status: string }): boolean {
+  return !STANDALONE_PROCESS_TOOL_NAMES.has(block.toolName) && !isPersistentToolBlock(block)
 }

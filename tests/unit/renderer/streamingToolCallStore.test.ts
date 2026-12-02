@@ -111,8 +111,24 @@ describe('流式工具调用 store 行为', () => {
     }
   })
 
-  it('start 时 toolName 为空字符串，delta 后 tool_call 覆盖完整 toolName', () => {
-    const msgId = 'msg_empty_name'
+  it('tool_call 完整参数事件到来后清空 argumentsRaw，迟到片段不再追加', () => {
+    const msgId = 'msg_viz_handoff'
+    const raw = '{"path":"src/app.ts"}'
+    useChatStore.getState().handleMessageStart(msgId)
+    useChatStore.getState().handleToolCallStart(msgId, 'tc_handoff', 'read')
+    useChatStore.getState().applyStreamDeltas([{ kind: 'toolCall', messageId: msgId, toolCallId: 'tc_handoff', delta: raw }])
+    useChatStore.getState().handleToolCall(msgId, 'tc_handoff', 'read', { path: 'src/app.ts' })
+
+    const block = () => useChatStore.getState().messages[0].blocks![0]
+    expect(block()).toMatchObject({ type: 'tool', status: 'running', arguments: { path: 'src/app.ts' } })
+    expect(block().argumentsRaw).toBeUndefined()
+    expect(useChatStore.getState().streamingToolArgs['tc_handoff']).toBeUndefined()
+
+    useChatStore.getState().applyStreamDeltas([{ kind: 'toolCall', messageId: msgId, toolCallId: 'tc_handoff', delta: '迟到' }])
+    expect(block().argumentsRaw).toBeUndefined()
+  })
+
+  it('start 时 toolName 为空字符串，delta 后 tool_call 覆盖完整 toolName', () => {    const msgId = 'msg_empty_name'
 
     // 有些模型第一个 chunk 只给 id，name 为空
     useChatStore.getState().handleMessageStart(msgId)

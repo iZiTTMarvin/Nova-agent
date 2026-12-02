@@ -17,7 +17,7 @@ import {
   CodeIndexCoordinator,
   type CodeGraphStateReaderProvider
 } from './indexing/CodeIndexCoordinator'
-import { TREE_SITTER_PARSER_SIGNATURE } from './parsing/TreeSitterParser'
+import { TREE_SITTER_PARSER_SIGNATURE } from './parsing/parserSignature'
 import { STRUCTURAL_RESOLVER_SIGNATURE } from './resolving/Resolver'
 import { CodeIndexWorkerClient } from './worker/CodeIndexWorkerClient'
 import type { CodeIndexWorkerWorkspace } from './worker/protocol'

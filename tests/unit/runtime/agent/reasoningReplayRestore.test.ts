@@ -379,7 +379,7 @@ describe('deepseek/kimi：按 blocks 恢复多子轮 + reasoning', () => {
     expect(JSON.stringify(ctx)).not.toContain('先读 a.ts 确认问题根因')
   })
 
-  it('tailFrom 尚未落盘：空尾部保留摘要，不回退全量', () => {
+  it('tailFrom 尚未落盘时保留摘要与覆盖区间后的同源推理', () => {
     const session = makeSession(thinkingToolTurnMessages())
     const snapshot = makeCompactionLedger({
       summary: '旧摘要',
@@ -398,7 +398,7 @@ describe('deepseek/kimi：按 blocks 恢复多子轮 + reasoning', () => {
       reasoningReplay: 'tool-call-history'
     })
     expect(extractTextFromContent(loop.getContext()[0].content)).toContain('旧摘要')
-    expect(loop.getContext().filter(m => m.role !== 'system')).toEqual([])
+    expect(loop.getContext().filter(m => m.role !== 'system')).toEqual(DEEPSEEK_RECOVERY.slice(3))
   })
 
   it('压缩：rebuild 的 recent 保留 reasoning（摘要请求侧不再剥离，由前缀回放协议测试保护）', () => {

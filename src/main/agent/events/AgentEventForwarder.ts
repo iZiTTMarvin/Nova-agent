@@ -1,3 +1,4 @@
+import type { SessionUsageSnapshot } from '../../../shared/session/usage'
 import type { BrowserWindow } from 'electron'
 import type { AgentEvent, RecoveryState } from '../../../runtime/agent'
 import type { RendererRecoveryState } from '../../../shared/ipc/types'
@@ -30,7 +31,8 @@ function toRendererRecoveryState(state: RecoveryState): RendererRecoveryState {
 /** 将 AgentEvent 映射到 IPC 事件 channel 并推送到 renderer */
 export function forwardEventToRenderer(
   mainWindow: BrowserWindow | null,
-  event: AgentEvent
+  event: AgentEvent,
+  sessionUsage?: SessionUsageSnapshot
 ): void {
   if (!mainWindow || mainWindow.isDestroyed()) return
 
@@ -84,6 +86,7 @@ export function forwardEventToRenderer(
         result: sanitizeToolOutput(event.toolName, event.result, event.failed),
         sessionId: event.sessionId,
         ...(event.failed !== undefined ? { failed: event.failed } : {}),
+        ...(event.evidence?.length ? { evidence: event.evidence } : {}),
         ...(event.artifactId ? { artifactId: event.artifactId } : {}),
         ...(event.truncationMeta ? { truncationMeta: event.truncationMeta } : {}),
         ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {}),
@@ -122,19 +125,6 @@ export function forwardEventToRenderer(
         view: event.view
       })
       break
-    case 'compose_stages_updated':
-      webContents.send('agent:compose-stages-updated', {
-        sessionId: event.sessionId,
-        stages: event.stages,
-        reviewLoops: event.reviewLoops
-      })
-      break
-    case 'compose_plan_approval_updated':
-      webContents.send('agent:compose-plan-approval-updated', {
-        sessionId: event.sessionId,
-        approval: event.approval
-      })
-      break
     case 'ask_question_request':
       webContents.send('agent:ask-question-request', {
         requestId: event.requestId,
@@ -152,10 +142,10 @@ export function forwardEventToRenderer(
       })
       break
     case 'usage':
+      if (!sessionUsage) throw new Error('Usage must be persisted before publication')
       webContents.send('agent:usage', {
         messageId: event.messageId,
-        usage: event.usage,
-        cacheProfileId: event.cacheProfileId,
+        snapshot: sessionUsage,
         sessionId: event.sessionId
       })
       break
@@ -187,14 +177,6 @@ export function forwardEventToRenderer(
         messageId: event.messageId,
         hookEvent: event.hookEvent,
         error: event.error,
-        sessionId: event.sessionId
-      })
-      break
-    case 'recovery_hint':
-      webContents.send('agent:recovery-hint', {
-        messageId: event.messageId,
-        hint: event.hint,
-        attempt: event.attempt,
         sessionId: event.sessionId
       })
       break

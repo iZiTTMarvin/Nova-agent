@@ -150,6 +150,7 @@ class ScriptedGuest implements BrowserGuestContents {
   loadError: unknown = null
   loadHang = false
   png: Buffer | null = PNG
+  captureHang = false
   readonly loadCalls: string[] = []
 
   constructor(dbg?: ScriptedDebugger) {
@@ -199,6 +200,7 @@ class ScriptedGuest implements BrowserGuestContents {
   setWindowOpenHandler(): void {}
 
   async capturePage(): Promise<{ toPNG(): Buffer; getSize(): { width: number; height: number } }> {
+    if (this.captureHang) return new Promise(() => {})
     const bytes = this.png ?? Buffer.from('not-a-png')
     return {
       toPNG: () => bytes,
@@ -347,6 +349,17 @@ describe('ElectronBrowserDriver', () => {
     expect(result).toMatchObject({ status: 'not_applied', code: 'capture_not_ready' })
     driver.release(guest)
   })
+
+  it('capturePage 永不返回时按预算收敛为未就绪，不把命令挂死', async () => {
+    const guest = new ScriptedGuest()
+    guest.captureHang = true
+    const driver = createElectronBrowserDriver({ idleMs: 60_000, commandDeadlineMs: 8_000 })
+    const started = Date.now()
+    const result = await driver.capture(guest, openFence())
+    expect(Date.now() - started).toBeLessThan(7_000)
+    expect(result).toMatchObject({ status: 'not_applied', code: 'capture_not_ready' })
+    driver.release(guest)
+  }, 10_000)
 
   it('导航发出前租约已失效时不调用 loadURL', async () => {
     const guest = new ScriptedGuest()

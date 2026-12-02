@@ -28,7 +28,6 @@ export {
   isDiffGenerationCurrent,
   liveDiffPatch,
   markDiffLoadingPatch,
-  resetDiffProjectionForBranchChange,
   setRollbackErrorPatch,
   updateDiffReviewPatch
 } from './diffState'
@@ -41,5 +40,4 @@ export {
 } from './hydrationEpoch'
 export type { ChatStoreApi } from './storeApi'
 export { reconcileFocusedSession } from './focusedSessionReconcile'
-export { dispatchNextPendingMessage } from './dispatchNextPending'
 export { emptyStreamTransientState } from './streamTransients'

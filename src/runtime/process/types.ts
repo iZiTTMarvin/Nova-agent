@@ -2,7 +2,8 @@
  * 持久进程会话契约：registry、进程调用方（bash 工具）与读取方共用的唯一类型来源。
  */
 
-export type ProcessSessionState = 'running' | 'exited'
+/** 会话状态与展示/日志契约共用 shared 的同一份类型，禁止平行定义。 */
+export type { ProcessSessionState } from '../../shared/process'
 
 export type ProcessSessionSource = 'main-run' | 'subagent-run'
 

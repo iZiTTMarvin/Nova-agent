@@ -3,6 +3,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+  advanceIncrementalMarkdownBoundary,
   estimateParseCostChars,
   findOpenFenceStart,
   splitIncrementalMarkdown
@@ -87,5 +88,77 @@ describe('incrementalMarkdown', () => {
     // 有 prevOpenFenceStart 时每帧只扫增量后缀；累计应接近总输入而非 O(n²)
     expect(totalScanned).toBeLessThan(content.length * 2.5)
     expect(totalScanned).toBeGreaterThan(content.length * 0.5)
+  })
+
+  it('闭合 fence 内部的空行不构成封口边界（多段代码不被切断）', () => {
+    const content = [
+      '前文。',
+      '',
+      '```typescript',
+      'const a = 1',
+      '',
+      'const b = 2',
+      '```',
+      '',
+      '后文。'
+    ].join('\n')
+    const split = splitIncrementalMarkdown(content, false, 0)
+    // fence 整体封口：sealed 前缀包含完整 fence，且切分点不落在 fence 内部
+    expect(split.sealedEndOffset).toBe(content.indexOf('后文。'))
+    expect(split.sealedParts.length).toBe(2)
+    expect(split.sealedParts[1]).toContain('const a = 1')
+    expect(split.sealedParts[1]).toContain('const b = 2')
+  })
+
+  it('流式推进时含空行的闭合 fence 不会中途封口出残段', () => {
+    const frames = [
+      '前文。\n\n```typescript\nconst a = 1\n',
+      '前文。\n\n```typescript\nconst a = 1\n\nconst b = 2\n',
+      '前文。\n\n```typescript\nconst a = 1\n\nconst b = 2\n```\n',
+      '前文。\n\n```typescript\nconst a = 1\n\nconst b = 2\n```\n\n后文。'
+    ]
+    const parts: string[] = []
+    let sealedEnd = 0
+    for (const frame of frames) {
+      const split = splitIncrementalMarkdown(frame, false, sealedEnd)
+      if (split.sealedEndOffset > sealedEnd) {
+        parts.push(frame.slice(sealedEnd, split.sealedEndOffset))
+        sealedEnd = split.sealedEndOffset
+      }
+      // fence 未闭合期间不越过 fence 起点封口
+      if (frame.includes('```') && !frame.includes('```typescript\nconst a = 1\n\nconst b = 2\n```')) {
+        expect(split.sealedEndOffset).toBeLessThanOrEqual(frame.indexOf('```typescript'))
+      }
+    }
+    // fence 闭合后、后文空行到来前，也不在 fence 内部空行处封口
+    expect(parts.some(p => p.includes('const a = 1') && !p.includes('```'))).toBe(false)
+    expect(parts[parts.length - 1]).toContain('const b = 2')
+  })
+
+  it('advanceIncrementalMarkdownBoundary 与 splitIncrementalMarkdown 边界完全一致且不重扫已封口前缀', () => {
+    const paragraph = '一段已封口的 Markdown 内容。\n\n'
+    let content = ''
+    let sealedEnd = 0
+    let prevLen = 0
+    let openFence = -1
+    let boundaryScanned = 0
+
+    for (let i = 0; i < 120; i++) {
+      content += i === 60 ? '```ts\nconst x = 1\n\nconst y = 2\n```\n\n' : paragraph
+      const isFinal = i === 119
+      const boundary = advanceIncrementalMarkdownBoundary(content, isFinal, sealedEnd, prevLen, openFence)
+      const fullSplit = splitIncrementalMarkdown(content, isFinal, sealedEnd, prevLen, openFence)
+
+      expect(boundary.sealedEndOffset).toBe(fullSplit.sealedEndOffset)
+      expect(boundary.openFenceStart).toBe(fullSplit.openFenceStart)
+
+      sealedEnd = boundary.sealedEndOffset
+      prevLen = content.length
+      openFence = boundary.openFenceStart
+      boundaryScanned += boundary.scannedBytes
+    }
+
+    expect(sealedEnd).toBe(content.length)
+    expect(boundaryScanned).toBeLessThan(content.length * 2.5)
   })
 })

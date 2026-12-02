@@ -2,18 +2,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   selectLatestSubagentByChildSessionId,
   selectSubagentByParentToolCallId,
+  selectSubagentsByBatchToolCallId,
   useSubagentProjectionStore
 } from '../../../src/renderer/features/subagents/projection'
 import type { RunSnapshot } from '../../../src/shared/run/types'
 import type { Session } from '../../../src/shared/session/types'
-import type { SubagentActivityProjection } from '../../../src/shared/subagents'
+import { batchItemToolCallIdPrefix, type SubagentActivityProjection } from '../../../src/shared/subagents'
 
 const projection: SubagentActivityProjection = {
   childSessionId: 'sess-child',
   childRunId: 'run-child',
   parentSessionId: 'sess-parent',
   parentToolCallId: 'call-task',
-  taskLabel: 'Inspect runtime',
+  nickname: '柠檬',
+  title: 'Inspect runtime',
   profile: {
     profileId: 'explore',
     name: 'Explore',
@@ -151,16 +153,18 @@ describe('subagent projection store', () => {
       ...projection,
       childRunId: 'run-followup',
       parentToolCallId: 'call-followup',
-      taskLabel: 'Continue runtime',
+      nickname: '柠檬',
+      title: 'Inspect runtime',
       sequence: 3,
       startedAt: 200
     }
     useSubagentProjectionStore.getState().hydrateParent('sess-parent', [projection, followup])
 
     const state = useSubagentProjectionStore.getState()
-    // 出生 run 与 followup run 各占一条，互不覆盖
-    expect(state.byChildRunId['run-child'].taskLabel).toBe('Inspect runtime')
-    expect(state.byChildRunId['run-followup'].taskLabel).toBe('Continue runtime')
+    // 出生 run 与 followup run 各占一条，互不覆盖且沿用子代理展示身份
+    expect(state.byChildRunId['run-child'].title).toBe('Inspect runtime')
+    expect(state.byChildRunId['run-followup'].title).toBe('Inspect runtime')
+    expect(state.byChildRunId['run-followup'].nickname).toBe('柠檬')
     expect(state.childRunIdsByParentSessionId['sess-parent']).toEqual(['run-child', 'run-followup'])
     // 两个不同 parentToolCallId 各自指向正确的 run
     expect(selectSubagentByParentToolCallId(state, 'call-task')?.childRunId).toBe('run-child')
@@ -183,5 +187,55 @@ describe('subagent projection store', () => {
 
     // 会话级视图（如子会话头部的停止按钮）取最新 run
     expect(selectLatestSubagentByChildSessionId(after, 'sess-child')?.childRunId).toBe('run-followup')
+  })
+
+  it('按批次工具调用前缀精确选出同批子代理，不串选单次派发或相近前缀批次', () => {
+    const itemA: SubagentActivityProjection = {
+      ...projection,
+      childSessionId: 'sess-a',
+      childRunId: 'run-a',
+      parentToolCallId: `${batchItemToolCallIdPrefix('call-batch-1')}digest1:itemA`,
+      nickname: '柠檬',
+      title: '梳理接口'
+    }
+    const itemB: SubagentActivityProjection = {
+      ...projection,
+      childSessionId: 'sess-b',
+      childRunId: 'run-b',
+      parentToolCallId: `${batchItemToolCallIdPrefix('call-batch-1')}digest2:itemB`,
+      nickname: '草莓',
+      title: '检查测试'
+    }
+    const otherBatch: SubagentActivityProjection = {
+      ...projection,
+      childSessionId: 'sess-c',
+      childRunId: 'run-c',
+      parentToolCallId: `${batchItemToolCallIdPrefix('call-batch-10')}digest3:itemC`,
+      nickname: '橘子',
+      title: '另一批次'
+    }
+    const singleTask: SubagentActivityProjection = {
+      ...projection,
+      childSessionId: 'sess-d',
+      childRunId: 'run-d',
+      parentToolCallId: 'call-batch-1',
+      nickname: '葡萄',
+      title: '单次派发'
+    }
+
+    useSubagentProjectionStore
+      .getState()
+      .hydrateParent('sess-parent', [itemA, itemB, otherBatch, singleTask])
+
+    const state = useSubagentProjectionStore.getState()
+    expect(selectSubagentsByBatchToolCallId(state, 'call-batch-1').map((p) => p.childRunId)).toEqual([
+      'run-a',
+      'run-b'
+    ])
+    expect(selectSubagentsByBatchToolCallId(state, 'call-batch-10').map((p) => p.childRunId)).toEqual([
+      'run-c'
+    ])
+    expect(selectSubagentsByBatchToolCallId(state, 'unknown')).toEqual([])
+    expect(selectSubagentsByBatchToolCallId(state, '')).toEqual([])
   })
 })

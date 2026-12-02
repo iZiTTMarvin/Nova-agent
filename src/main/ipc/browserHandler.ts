@@ -38,7 +38,7 @@ export interface BrowserHandlerDeps {
 
 const HOST_UNAVAILABLE = browserNotApplied('unavailable', '浏览器宿主尚未装配')
 
-function contextOf(sessionId: string): BrowserCommandContext {
+function contextOf(sessionId: string | null): BrowserCommandContext {
   return { sessionId }
 }
 
@@ -106,6 +106,14 @@ export function registerBrowserHandler(deps: BrowserHandlerDeps): void {
     )
   })
 
+  handle(BROWSER_ATTACH, async (_event, raw: unknown) => {
+    const parsed = parseBrowserAttachIpcParams(raw)
+    if (!parsed.ok) return invalidBrowserRequest(parsed.detail)
+    const host = deps.getHost?.() ?? null
+    if (!host) return HOST_UNAVAILABLE
+    return host.attach(parsed.value)
+  })
+
   handle(BROWSER_OBSERVE, async (_event, raw: unknown) => {
     const parsed = parseBrowserObserveIpcParams(raw)
     if (!parsed.ok) return invalidBrowserRequest(parsed.detail)
@@ -134,13 +142,5 @@ export function registerBrowserHandler(deps: BrowserHandlerDeps): void {
       { observation: parsed.value.observation },
       contextOf(parsed.value.sessionId)
     )
-  })
-
-  handle(BROWSER_ATTACH, async (_event, raw: unknown) => {
-    const parsed = parseBrowserAttachIpcParams(raw)
-    if (!parsed.ok) return invalidBrowserRequest(parsed.detail)
-    const sessionHost = deps.getHost?.() ?? null
-    if (!sessionHost) return HOST_UNAVAILABLE
-    return sessionHost.attach(parsed.value)
   })
 }

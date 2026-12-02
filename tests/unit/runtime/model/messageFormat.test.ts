@@ -141,6 +141,22 @@ describe('messageFormat 缓存标记适配器', () => {
     it('空工具数组返回空数组', () => {
       expect(applyToolCacheMarker([], 'cache_control')).toEqual([])
     })
+
+    it('显式锚点保持在指定下标，不随数组尾部追加移动', () => {
+      const baseline = [
+        { type: 'function', function: { name: 'ls' } },
+        { type: 'function', function: { name: 'read' } }
+      ]
+      const appended = [
+        ...baseline,
+        { type: 'function', function: { name: 'task' } }
+      ]
+      const markedBaseline = applyToolCacheMarker(baseline, 'cache_control', 1)
+      const markedAppended = applyToolCacheMarker(appended, 'cache_control', 1)
+      expect(markedBaseline[1].cache_control).toEqual({ type: 'ephemeral' })
+      expect(JSON.stringify(markedAppended.slice(0, 2))).toBe(JSON.stringify(markedBaseline))
+      expect(markedAppended[2]).not.toHaveProperty('cache_control')
+    })
   })
 
   describe('sanitizeToolMessages 工具调用配对规整', () => {
@@ -214,6 +230,22 @@ describe('messageFormat 缓存标记适配器', () => {
       const result = sanitizeToolMessages(messages)
       // 前置 tool 被丢弃；assistant 的 c1 因此变成缺响应、正文为空 → 整条丢弃
       expect(result).toEqual([])
+    })
+
+    it('丢弃无工具调用且无正文和思考内容的空 assistant 消息，保留含思考或工具调用的项', () => {
+      const messages: ChatMessage[] = [
+        { role: 'user', content: 'q' },
+        { role: 'assistant', content: '' },
+        { role: 'assistant', content: '   ' },
+        { role: 'assistant', content: '', reasoningContent: '思考片段' },
+        { role: 'user', content: '<turn_aborted>continue</turn_aborted>' }
+      ]
+      const result = sanitizeToolMessages(messages)
+      expect(result).toEqual([
+        { role: 'user', content: 'q' },
+        { role: 'assistant', content: '', reasoningContent: '思考片段' },
+        { role: 'user', content: '<turn_aborted>continue</turn_aborted>' }
+      ])
     })
 
     it('不修改原数组', () => {

@@ -7,8 +7,8 @@
  * 3. 累计总字节数 / 总行数 / 是否被截断的元信息，供上层 ToolResult 决策。
  * 4. 当总输出超过 maxBytes 时，把已收集的内容落到临时文件
  *    （路径 `os.tmpdir()/nova-bash-{random}.log`），后续 chunk 直接 append。
- * 5. UTF-8 跨 chunk 安全：用 `TextDecoder({ stream: true })`，未完成的
- *    多字节序列会自动保留在 decoder 内部，下一个 chunk 到来时拼接。
+ * 5. 跨 chunk 解码安全：按子进程实际编码（Windows 控制台可能是 cp936）流式解码，
+ *    未完成的多字节序列保留在 decoder 内部，下一个 chunk 到来时拼接。
  * 6. 行边界安全：尾部预览的起点必须落在行边界，避免出现"半行"乱码。
  *
  * 为什么不直接用字符串拼接？
@@ -21,6 +21,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomBytes } from 'crypto'
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateTail } from './truncate'
+import { createStreamDecoder, type StreamDecoder } from './streamDecoder'
 import type { OutputSnapshot, TruncationResult } from './types'
 
 export interface OutputAccumulatorOptions {
@@ -34,6 +35,8 @@ export interface OutputAccumulatorOptions {
    * 未设置时回退到 os.tmpdir()。
    */
   targetDir?: string
+  /** 子进程输出的编码；Windows 控制台常见 cp936，默认 utf-8。 */
+  encoding?: string
 }
 
 const DEFAULT_TEMP_PREFIX = 'nova-bash-'
@@ -75,8 +78,11 @@ export class OutputAccumulator {
   /** 累计 '\n' 数量 + 1（最后一行没有 '\n' 也算一行）。 */
   private totalLines = 0
 
-  /** 跨 chunk 流式 UTF-8 解码器。 */
-  private readonly decoder: TextDecoder
+  /** 跨 chunk 流式解码器。 */
+  private readonly decoder: StreamDecoder
+
+  /** 溢出文件是否必须转成 UTF-8 再写（原始字节非 UTF-8 时）。 */
+  private readonly spillAsUtf8: boolean
 
   /** 是否已经触发临时文件溢出。 */
   private useTempFile = false
@@ -92,7 +98,9 @@ export class OutputAccumulator {
     this.tailWindowBytes = this.maxBytes * 2
     this.tempFilePrefix = options.tempFilePrefix ?? DEFAULT_TEMP_PREFIX
     this.targetDir = options.targetDir
-    this.decoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true })
+    const encoding = options.encoding ?? 'utf-8'
+    this.decoder = createStreamDecoder(encoding)
+    this.spillAsUtf8 = encoding !== 'utf-8'
   }
 
   /**
@@ -107,16 +115,16 @@ export class OutputAccumulator {
     if (this.finished) return
     const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
     this.totalBytes += buf.byteLength
+    const text = this.decoder.push(buf)
 
     if (this.useTempFile) {
       // 已经溢出：tail 窗口不再追加完整文本，避免 O(n²)
       // 但仍要更新 totalLines / 触发行数截断判断
-      this.tempStream?.write(buf)
+      this.tempStream?.write(this.spillAsUtf8 ? Buffer.from(text, 'utf8') : buf)
       this.updateLineCount(buf)
       return
     }
 
-    const text = this.decoder.decode(buf, { stream: true })
     if (text.length === 0) return
 
     this.tailText += text
@@ -142,8 +150,10 @@ export class OutputAccumulator {
   finish(): void {
     if (this.finished) return
     this.finished = true
-    const tail = this.decoder.decode()
+    const tail = this.decoder.flush()
     if (tail.length > 0) {
+      // 溢出文件统一 UTF-8：非 UTF-8 码页的原始字节直接追加会与已解码的开头混编
+      if (this.useTempFile && this.spillAsUtf8) this.tempStream?.write(Buffer.from(tail, 'utf8'))
       this.tailText += tail
       if (this.tailText.length > this.tailWindowBytes) {
         this.rotateTail()

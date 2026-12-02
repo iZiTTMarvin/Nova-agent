@@ -1,8 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
 import { CacheDiagnostics } from '../../../../src/runtime/model/cacheDiagnostics'
 import type { ChatEvent, ChatMessage } from '../../../../src/runtime/model/types'
 import { extractTextFromContent } from '../../../../src/runtime/model/types'
-import { defaultContextBudgetManager } from '../../../../src/runtime/agent/ContextBudgetManager'
+import { createProductionContextBudgetManager, defaultContextBudgetManager } from '../../../../src/runtime/agent/ContextBudgetManager'
 import { CompactionService } from '../../../../src/runtime/agent/compaction/CompactionService'
 import {
   createAgentContext,
@@ -16,6 +19,18 @@ import { makeCompactionLedger, handoffJson } from '../../../../src/test-support/
 import { OpenAICompatibleModelClient } from '../../../../src/runtime/model/OpenAICompatibleModelClient'
 import { measureRequestBudget } from '../../../../src/runtime/model/requestBudget'
 import { getMetricBuffer, registerMetricSink, resetMetricsForTests } from '../../../../src/shared/diagnostics/metrics'
+import { SessionStore } from '../../../../src/runtime/sessions/SessionStore'
+import { resetSessionIndexHostForTests } from '../../../../src/runtime/sessions/SessionIndexHost'
+import { buildConversationContext, projectAssistantWithReasoningReplay, selectActiveTurnDraft } from '../../../../src/runtime/sessions'
+import { createRunCoordinator } from '../../../../src/runtime/run'
+import type { MessageBlock } from '../../../../src/shared/session'
+
+const persistenceRoots: string[] = []
+
+afterEach(() => {
+  resetSessionIndexHostForTests()
+  for (const root of persistenceRoots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
 
 /** 恒等投影：单测里摘要输入与权威消息逐条一致，便于断言服务侧行为 */
 
@@ -44,6 +59,7 @@ function createService(options?: {
   contextWindow?: number
   onCompaction?: (context: ChatMessage[], meta: CompactionMeta) => void
   promptCacheKey?: string
+  measureRequest?: ConstructorParameters<typeof CompactionService>[0]['measureRequest']
 }): {
   service: CompactionService
   context: AgentContext
@@ -59,6 +75,7 @@ function createService(options?: {
     contextBudgetManager: defaultContextBudgetManager,
     cacheDiagnostics,
     contextWindow: options?.contextWindow ?? 100,
+    measureRequest: options?.measureRequest,
     onCompaction: options?.onCompaction,
     getIdleCacheProfile: () => ({ idlePolicy: 'anthropic-short-ttl' }),
     idleProjection: identitySummaryProjection,
@@ -68,6 +85,103 @@ function createService(options?: {
 }
 
 describe('CompactionService', () => {
+  it.each(['commit', 'partial', 'cancel', 'retry', 'branch'] as const)('主请求按持久化工具边界提交或放弃候选（%s）', async outcome => {
+    const root = mkdtempSync(join(tmpdir(), 'nova-active-compaction-'))
+    persistenceRoots.push(root)
+    const store = new SessionStore(root)
+    const { id } = store.create(root)
+    store.appendMessage(id, { id: 'user', role: 'user', content: '读取并比较文件', timestamp: 1 })
+    const coordinator = createRunCoordinator(root)
+    const { runId } = coordinator.startRun({ kind: 'agent', sessionId: id, workspaceId: root })
+    coordinator.markRunning(runId, 'assistant')
+    coordinator.bindExecutionGeneration(runId, 1)
+    const blocks = [0, 1, 2].flatMap((step): MessageBlock[] => [
+      { type: 'text', responseStep: step, content: `已读取第 ${step} 项` },
+      { type: 'tool', responseStep: step, toolCallId: `read-${step}`, toolName: 'read', arguments: { path: `${step}.txt` },
+        status: 'success', result: step < 2 ? 'large output '.repeat(700) : 'latest result' }
+    ])
+    if (outcome === 'partial') blocks.push({ type: 'tool', responseStep: 2, toolCallId: 'read-pending',
+      toolName: 'read', arguments: { path: 'pending.txt' }, status: 'running' })
+    coordinator.upsertTurnDraft(runId, { messageId: 'assistant', blocks,
+      userDelivery: { userMessageId: 'user', sessionPrefix: null, modeInstruction: '' } })
+    const archived = store.load(id)!
+    const projected = projectAssistantWithReasoningReplay({ id: 'assistant', parentId: 'user', role: 'assistant',
+      content: '', timestamp: 2, blocks }, 'none')
+    const context = createContext([{ role: 'system', content: 'system' }, ...buildConversationContext(archived, 'default'), ...projected])
+    context.sessionId = id
+    context.sessionStore = store
+    const client = new MockModelClient().addHandoffPair({ events: [{ type: 'text_delta', delta: '已有两个结果。' }] })
+    const abort = new AbortController()
+    const chat = client.chat.bind(client)
+    vi.spyOn(client, 'chat').mockImplementation((messages, tools, options) => {
+      if (options?.purpose === 'compaction-state') {
+        if (outcome === 'cancel') abort.abort()
+        if (outcome === 'retry') coordinator.bindExecutionGeneration(runId, 2)
+        if (outcome === 'branch') {
+          store.setCurrentLeaf(id, null)
+          store.appendMessage(id, { id: 'other', role: 'user', content: '新分支', timestamp: 3 })
+        }
+      }
+      return chat(messages, tools, options)
+    })
+    const contextWindow = outcome === 'partial' ? 4_000 : 3_000
+    const service = new CompactionService({ context, modelClient: client, contextWindow,
+      contextBudgetManager: createProductionContextBudgetManager({ contextWindow }),
+      cacheDiagnostics: new CacheDiagnostics(), getIdleCacheProfile: () => null,
+      idleProjection: identitySummaryProjection })
+    service.setHistoryProjection({}, () => selectActiveTurnDraft(coordinator.getSnapshot(runId), id, { runId, executionGeneration: 1 }))
+    try {
+      const original = context.messages
+      const request = service.prepareMainRequest(original, undefined, identitySummaryProjection, abort.signal)
+      if (outcome === 'commit' || outcome === 'partial') {
+        await expect(request).resolves.toMatchObject({ status: 'compacted' })
+        expect(client.getCalls().map(call => call.options?.purpose).sort()).toEqual(['compaction-state', 'compaction-stub'])
+        const expectedCut = outcome === 'partial' ? 0 : 1
+        expect(store.loadContextSnapshot(id)?.entries[0].shadows.to).toEqual({ messageId: 'assistant', step: expectedCut })
+        expect(context.messages.slice(1)).toEqual(projected.filter(message => (message.origin?.step ?? -1) > expectedCut))
+        expect(store.load(id)?.messages.map(message => message.id)).toEqual(['user'])
+      } else {
+        await expect(request).rejects.toMatchObject(outcome === 'cancel' ? { reason: 'authority-expired' } : { name: 'ContextBudgetExceededError' })
+        expect(context.messages).toBe(original)
+        expect(store.loadContextSnapshot(id)).toBeNull()
+      }
+    } finally {
+      service.dispose()
+    }
+  })
+
+  it.each([true, false])('必需原句超出常规状态预算时，按主请求容量决定是否发送摘要（%s）', async fits => {
+    const constraints = Array.from({ length: 30 }, (_, index) => `must retain ${index}: ${'x'.repeat(240)}`)
+    const contextWindow = fits ? 40_000 : 2_000
+    const context = createContext([
+      { role: 'system', content: 'system prompt' },
+      { role: 'user', content: constraints.join('\n'), origin: { messageId: 'constraints', step: 0 } },
+      { role: 'assistant', content: 'history '.repeat(fits ? 7_000 : 1_800), origin: { messageId: 'progress', step: 0 } },
+      { role: 'user', content: '继续工作', origin: { messageId: 'current', step: 0 } }
+    ])
+    const client = new MockModelClient().addHandoffPair({ events: [{ type: 'text_delta', delta: '已检查历史进展' }] })
+      .addResponse({ events: [{ type: 'text_delta', delta: handoffJson('继续') }] })
+    const { service } = createService({ context, contextWindow, client,
+      measureRequest: (messages, tools) => measureRequestBudget({ messages, tools }, 'unknown', contextWindow) })
+    const request = measureRequestBudget({ messages: context.messages }, 'unknown', contextWindow)
+    expect(service.observeMainRequest(contextWindow, request, {
+      logicalRequestId: 'main-constraints', physicalAttemptId: 'first', routeId: 'unknown', purpose: 'main'
+    }, 0)).toBe(true)
+    try {
+      const plan = service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)
+      if (fits) {
+        await expect(plan).resolves.toMatchObject({ status: 'compacted' })
+        expect(context.compactionState?.state?.handoff?.facts.map(fact => fact.quote)).toEqual(constraints)
+        expect(client.getCalls().map(call => call.options?.purpose).sort()).toEqual(['compaction-state', 'compaction-stub'])
+      } else {
+        await expect(plan).rejects.toMatchObject({ reason: 'required-facts-budget' })
+        expect(client.getCalls()).toEqual([])
+      }
+    } finally {
+      service.dispose()
+    }
+  })
+
   it.each([false, true])('摘要不缩小时保留原文，取消=%s 时不得签发请求许可', async cancel => {
     const context = createContext()
     const original = context.messages
@@ -211,12 +325,12 @@ describe('CompactionService', () => {
         releases.push(() => resolve(new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: handoffJson('summary') }, finish_reason: 'stop' }] })}\n\ndata: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":2}}\n\ndata: [DONE]\n\n`)))
       })
     })
-    const { service } = createService({ client: { chat: client.chat.bind(client), getCalls: () => [] } })
+    const { service, context } = createService({ client: { chat: client.chat.bind(client), getCalls: () => [] } })
     try {
-      const pending = service.runThresholdCompaction(identitySummaryProjection)
+      const pending = service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)
       await vi.waitFor(() => expect(releases).toHaveLength(2))
       releases.forEach(release => release())
-      expect(await pending).toBe(true)
+      expect(await pending).toMatchObject({ status: 'compacted' })
       const reported = getMetricBuffer().filter(e => e.category === 'usage.report')
       const adopted = getMetricBuffer().filter(e => e.category === 'usage.adoption')
       expect(reported.map(e => e.tags?.purpose).sort()).toEqual(['compaction-state', 'compaction-stub'])
@@ -241,7 +355,7 @@ describe('CompactionService', () => {
     const context = createContext(messages)
     const { service, client } = createService({ context, contextWindow: 200_000 })
 
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(false)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'within' })
 
     expect(client.getCalls()).toHaveLength(0)
     expect(context.messages).toBe(messages)
@@ -265,7 +379,7 @@ describe('CompactionService', () => {
       promptCacheKey: 'routing-key-1'
     })
 
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
 
     expect(extractTextFromContent(context.messages[0].content)).toContain('compacted summary')
     const tail = context.messages.slice(1)
@@ -295,6 +409,111 @@ describe('CompactionService', () => {
       expect(summaryCall.options?.promptCacheKey).toBe('routing-key-1')
       expect(summaryCall.messages.some(message => message.reasoningContent !== undefined)).toBe(true)
     }
+  })
+
+  it('manual 未达阈值也执行压缩，并将 manual trigger 持久化到真实账本', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'nova-manual-compaction-'))
+    persistenceRoots.push(root)
+    const store = new SessionStore(root)
+    const session = store.create(root, 'default')
+    const messages: ChatMessage[] = [{ role: 'system', content: 'system prompt' }]
+    for (let index = 0; index < 24; index++) {
+      const user = { id: `u-${index}`, role: 'user' as const, content: `继续工作 ${index}`, timestamp: index * 2 }
+      const assistant = { id: `a-${index}`, role: 'assistant' as const, content: 'x'.repeat(1000), timestamp: index * 2 + 1 }
+      store.appendMessage(session.id, user)
+      store.appendMessage(session.id, assistant)
+      messages.push(
+        { role: 'user', content: user.content, origin: { messageId: user.id, step: 0 } },
+        { role: 'assistant', content: assistant.content, origin: { messageId: assistant.id, step: 0 } }
+      )
+    }
+    const context = createAgentContext({
+      readState: createReadState(),
+      messages,
+      systemPrompt: 'system prompt',
+      sessionStore: store,
+      sessionId: session.id
+    })
+    const current = { id: 'u-compact', role: 'user' as const, content: '/compact', timestamp: 100 }
+    store.appendMessage(session.id, current)
+    context.messages.push({ role: 'user', content: current.content, origin: { messageId: current.id, step: 0 } })
+    const client = new MockModelClient().addHandoffPair({ events: [
+      { type: 'text_delta', delta: '手动压缩摘要' },
+      { type: 'message_end', finishReason: 'stop' }
+    ] })
+    const onCompaction = vi.fn()
+    const { service } = createService({ context, client, contextWindow: 20_000, onCompaction })
+
+    await expect(service.runManualCompaction(identitySummaryProjection)).resolves.toMatchObject({
+      status: 'compacted',
+      summary: expect.stringContaining('已压缩')
+    })
+
+    const persisted = store.loadContextSnapshot(session.id)
+    expect(persisted?.entries[0]?.trigger).toBe('manual')
+    expect(persisted).toEqual(context.compactionState)
+    expect(store.load(session.id)?.currentLeafId).toBe(current.id)
+    expect(context.messages.at(-1)?.origin).toEqual({ messageId: current.id, step: 0 })
+    expect(onCompaction).toHaveBeenCalledWith(context.messages, expect.objectContaining({ trigger: 'manual' }))
+    service.dispose()
+  })
+
+  it('manual 没有可折叠前缀时返回 nothing_to_compact，不调用摘要模型', async () => {
+    const context = createContext([
+      { role: 'system', content: 'system prompt' },
+      { role: 'user', content: 'short message' }
+    ])
+    const original = context.messages
+    const { service, client } = createService({ context, contextWindow: 200_000 })
+
+    await expect(service.runManualCompaction(identitySummaryProjection)).resolves.toEqual({
+      status: 'nothing_to_compact',
+      summary: '当前没有可压缩的上下文。'
+    })
+    expect(client.getCalls()).toHaveLength(0)
+    expect(context.messages).toBe(original)
+    service.dispose()
+  })
+
+  it('manual 摘要没有缩减上下文时返回 no_reduction 并保留原文', async () => {
+    const context = createContext()
+    const original = context.messages
+    const client = new MockModelClient().addHandoffPair({ events: [
+      { type: 'text_delta', delta: '继续任务' },
+      { type: 'message_end', finishReason: 'stop' }
+    ] })
+    const { service } = createService({ context, client })
+    let projectionCalls = 0
+    const projection = {
+      project: async (messages: ChatMessage[]): Promise<ChatMessage[]> => {
+        projectionCalls++
+        return projectionCalls === 3 ? original : messages
+      }
+    }
+
+    await expect(service.runManualCompaction(projection)).resolves.toEqual({
+      status: 'no_reduction',
+      summary: '压缩结果未能减少上下文，已保留原始内容。'
+    })
+    expect(context.messages).toBe(original)
+    expect(context.compactionState).toBeNull()
+    service.dispose()
+  })
+
+  it('manual 摘要失败不像阈值优化那样 fail-open', async () => {
+    const context = createContext()
+    const original = context.messages
+    const client = new MockModelClient()
+      .addResponse({ events: [{ type: 'text_delta', delta: 'stub' }] })
+      .addResponse({ events: [{ type: 'error', error: 'provider unavailable' }] })
+    const { service } = createService({ context, client })
+
+    await expect(service.runManualCompaction(identitySummaryProjection)).rejects.toMatchObject({
+      reason: 'request-failed'
+    })
+    expect(context.messages).toBe(original)
+    expect(context.compactionState).toBeNull()
+    service.dispose()
   })
 
   it('standard overflow 成功时保留最近消息与 pulled-back 消息的原始顺序', async () => {
@@ -430,7 +649,7 @@ describe('CompactionService', () => {
     }
     const { service } = createService({ context, client, onCompaction })
 
-    await expect(service.runThresholdCompaction(identitySummaryProjection, abortController.signal)).resolves.toBe(false)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection, abortController.signal)).rejects.toMatchObject({ reason: 'authority-expired' })
 
     expect(context.messages).toBe(original)
     expect(context.compactionLevel).toBe(0)
@@ -463,13 +682,13 @@ describe('CompactionService', () => {
       ]
     })
     const { service } = createService({ context, client, onCompaction })
-    const compaction = service.runThresholdCompaction(projection, abortController.signal)
+    const compaction = service.prepareMainRequest(context.messages, undefined, projection, abortController.signal)
 
     await vi.waitFor(() => expect(projectionCalls).toBe(2))
     abortController.abort()
     releaseSecondProjection?.(snapshot)
 
-    await expect(compaction).resolves.toBe(false)
+    await expect(compaction).rejects.toMatchObject({ reason: 'authority-expired' })
     expect(context.messages).toBe(original)
     expect(context.messages).toEqual(snapshot)
     expect(context.compactionLevel).toBe(0)
@@ -494,7 +713,7 @@ describe('CompactionService', () => {
       })
     const { service } = createService({ context, client, contextWindow: 80 })
 
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     const afterFirst = extractTextFromContent(context.messages[0].content)
     expect(afterFirst).toContain('第一版摘要')
     expect(afterFirst).not.toContain('[对话历史摘要]')
@@ -505,7 +724,7 @@ describe('CompactionService', () => {
         content: `extra-${i}-${'z'.repeat(80)}`
       })
     }
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     const systemText = extractTextFromContent(context.messages[0].content)
     expect(systemText).toContain('第二版摘要')
     expect(systemText).not.toContain('第一版摘要')
@@ -529,7 +748,7 @@ describe('CompactionService', () => {
     const onCompaction = vi.fn()
     const { service } = createService({ context, client, onCompaction })
 
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
 
     expect(context.compactionState?.state?.handoff?.goal).toBe('state still ok')
     expect(context.compactionState?.entries).toHaveLength(1)
@@ -552,7 +771,7 @@ describe('CompactionService', () => {
     const onCompaction = vi.fn()
     const { service } = createService({ context, client, onCompaction })
 
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(false)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'within' })
 
     expect(context.messages).toBe(original)
     expect(context.compactionState).toBeNull()
@@ -605,7 +824,7 @@ describe('CompactionService', () => {
       events: [{ type: 'text_delta', delta: 's' }, { type: 'message_end', finishReason: 'stop' }]
     })
     const { service: foldedService } = createService({ context: foldedCtx, client: foldedClient })
-    await expect(foldedService.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(foldedService.prepareMainRequest(foldedCtx.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     expect(foldedCtx.compactionState?.state?.taskVerbatim?.text).toBe('FOLDED_TASK')
 
     const tailed = [
@@ -626,7 +845,7 @@ describe('CompactionService', () => {
       events: [{ type: 'text_delta', delta: 's' }, { type: 'message_end', finishReason: 'stop' }]
     })
     const { service: tailedService } = createService({ context: tailedCtx, client: tailedClient })
-    await expect(tailedService.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(tailedService.prepareMainRequest(tailedCtx.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     expect(tailedCtx.compactionState?.state?.taskVerbatim).toBeNull()
     expect(extractTextFromContent(tailedCtx.messages[tailedCtx.messages.length - 1]!.content)).toBe('KEEP_IN_TAIL')
   })
@@ -665,7 +884,7 @@ describe('CompactionService', () => {
       })
     const { service } = createService({ context, client, contextWindow: 100 })
 
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     expect(context.compactionState?.state?.taskVerbatim?.text).toBe('FROZEN_TASK')
 
     for (let index = 0; index < 8; index++) {
@@ -675,7 +894,7 @@ describe('CompactionService', () => {
         origin: { messageId: `a-${index}`, step: 0 }
       })
     }
-    await expect(service.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     expect(context.compactionState?.state?.taskVerbatim?.text).toBe('FROZEN_TASK')
   })
 
@@ -709,7 +928,7 @@ describe('CompactionService', () => {
       idleProjection: identitySummaryProjection
     })
 
-    await expect(serviceWithPorts.runThresholdCompaction(identitySummaryProjection)).resolves.toBe(true)
+    await expect(serviceWithPorts.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
     const first = extractTextFromContent(context.messages[0].content)
     expect(context.compactionState?.entries[0]?.touchedFiles).toEqual({
       paths: ['src/a.ts'],

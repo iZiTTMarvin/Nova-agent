@@ -6,7 +6,7 @@
  * 会话只带元数据不带消息内容；renderer 无文件日志是一期已知盲区（README 注明）。
  */
 import { app, dialog } from 'electron'
-import { readdirSync, readFileSync, statSync } from 'fs'
+import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'fs'
 import { join } from 'path'
 import { platform, arch, release } from 'os'
 import * as yazl from 'yazl'
@@ -14,12 +14,12 @@ import { createWriteStream } from 'fs'
 import { getLaunchIdentity } from '../../shared/diagnostics/launchIdentity'
 import { loadLlmRegistry } from '../../runtime/model/config'
 import { getSessionStore } from '../services/SessionStoreHost'
-import { redactSecrets, REDACTED } from './redact'
+import { redactSecrets, REDACTED } from '../../shared/diagnostics/redact'
 
 /** 收进包里的日志天数窗口 */
 const LOG_WINDOW_DAYS = 7
 /** 单个日志文件收进包里的字节上限；超出取尾部并注明 */
-const MAX_LOG_FILE_BYTES = 2 * 1024 * 1024
+export const MAX_LOG_FILE_BYTES = 2 * 1024 * 1024
 
 export type DiagnosticsExportResult =
   | { status: 'saved'; filePath: string }
@@ -48,11 +48,33 @@ function collectLogFiles(logsDir: string, now: Date): string[] {
 }
 
 /** 单日志控量：超上限保留尾部（最近的错误最有诊断价值），头部注明截断 */
-function readLogTailBounded(filePath: string): string {
-  const raw = readFileSync(filePath, 'utf8')
-  if (Buffer.byteLength(raw, 'utf8') <= MAX_LOG_FILE_BYTES) return redactSecrets(raw)
-  const tail = raw.slice(-MAX_LOG_FILE_BYTES)
-  return redactSecrets(`[日志超过 ${MAX_LOG_FILE_BYTES} 字节，仅保留尾部]\n${tail}`)
+export function readLogTailBounded(filePath: string): string {
+  const size = statSync(filePath).size
+  if (size <= MAX_LOG_FILE_BYTES) return redactSecrets(readFileSync(filePath, 'utf8'))
+
+  const fd = openSync(filePath, 'r')
+  try {
+    const tail = Buffer.allocUnsafe(MAX_LOG_FILE_BYTES)
+    const offset = size - MAX_LOG_FILE_BYTES
+    let bytesRead = 0
+    while (bytesRead < tail.length) {
+      const count = readSync(fd, tail, bytesRead, tail.length - bytesRead, offset + bytesRead)
+      if (count === 0) break
+      bytesRead += count
+    }
+    const bounded = tail.subarray(0, bytesRead)
+    let firstCodePoint = 0
+    while (
+      firstCodePoint < Math.min(3, bounded.length)
+      && (bounded[firstCodePoint]! & 0xc0) === 0x80
+    ) {
+      firstCodePoint += 1
+    }
+    const text = new TextDecoder('utf-8', { fatal: false }).decode(bounded.subarray(firstCodePoint))
+    return redactSecrets(`[日志超过 ${MAX_LOG_FILE_BYTES} 字节，仅保留尾部]\n${text}`)
+  } finally {
+    closeSync(fd)
+  }
 }
 
 function buildSystemInfo(now: Date): string {

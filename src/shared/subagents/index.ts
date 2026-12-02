@@ -16,6 +16,7 @@ export type {
   SubagentCatalogEntry,
   SubagentCatalogModel,
   SubagentCatalogReason,
+  SubagentPresentation,
   SubagentSessionHeader,
   SubagentSessionMetadata
 } from './types'
@@ -50,8 +51,25 @@ export {
   BATCH_MIN_ITEMS,
   BATCH_TASK_MAX_LENGTH,
   SubagentBatchDecodeError,
+  batchItemToolCallIdPrefix,
   decodeBatchInput,
   formatBatchSubagentOutput
 } from './batch'
 export type { BatchSubagentOutputResult } from './batch'
 export { parseFollowupArguments } from './followup'
+export {
+  SUBAGENT_HUES,
+  SUBAGENT_NICKNAME_LEXICON,
+  SUBAGENT_NICKNAME_MAX_LENGTH,
+  SUBAGENT_RECENT_HUE_WINDOW,
+  describeLegacyNickname,
+  normalizeSubagentTitle,
+  pickSubagentNickname,
+  resolveNicknameHue
+} from './presentation'
+export type {
+  PickSubagentNicknameOptions,
+  SubagentAssignedHue,
+  SubagentLexiconNickname,
+  SubagentNicknameHue
+} from './presentation'

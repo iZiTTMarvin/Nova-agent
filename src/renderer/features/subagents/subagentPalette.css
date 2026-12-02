@@ -1,0 +1,32 @@
+/*
+ * 子代理名字胶囊固定色板（9 个色相，浅/深两套主题共用 light-dark() 声明）。
+ * 所有色相避开状态语义色（成功绿、警告橙、失败红），并由对比度单测约束 fg/bg >= 4.5:1。
+ */
+:root {
+  --subagent-hue-blue-fg: light-dark(#1d4ed8, #93c5fd);
+  --subagent-hue-blue-bg: light-dark(#e8f0fe, #172540);
+
+  --subagent-hue-sky-fg: light-dark(#036094, #7dd3fc);
+  --subagent-hue-sky-bg: light-dark(#e4f3fc, #142a3a);
+
+  --subagent-hue-teal-fg: light-dark(#0b646e, #67d8e0);
+  --subagent-hue-teal-bg: light-dark(#e1f5f6, #132c30);
+
+  --subagent-hue-indigo-fg: light-dark(#3730a3, #a5b4fc);
+  --subagent-hue-indigo-bg: light-dark(#eaecfe, #1e2242);
+
+  --subagent-hue-violet-fg: light-dark(#5b21b6, #c4b5fd);
+  --subagent-hue-violet-bg: light-dark(#f0eafe, #271d40);
+
+  --subagent-hue-fuchsia-fg: light-dark(#86198f, #e8a8f5);
+  --subagent-hue-fuchsia-bg: light-dark(#f8e8fb, #331b3b);
+
+  --subagent-hue-pink-fg: light-dark(#9d174d, #f5a3c7);
+  --subagent-hue-pink-bg: light-dark(#fbe8f1, #371c2b);
+
+  --subagent-hue-sand-fg: light-dark(#6b5030, #d6c0a1);
+  --subagent-hue-sand-bg: light-dark(#f3ece2, #2d261d);
+
+  --subagent-hue-slate-fg: light-dark(#3b495c, #cbd5e1);
+  --subagent-hue-slate-bg: light-dark(#eaeef4, #222933);
+}

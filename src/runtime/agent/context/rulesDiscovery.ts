@@ -1,82 +1,22 @@
-/**
- * rulesDiscovery — 枚举工作区与全局规则文件
- * 供设置页 Rules 面板与后续 AgentLoop 注入（Task 14）
- */
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { getNovaHomeDir } from '../../settings/novaSettings'
 import type { RuleFileEntry, RuleScope } from '../../../shared/settings/types'
+import { resolveRuleSources } from './projectRulesDiscovery'
 
 export type { RuleFileEntry, RuleScope }
 
-/** 工作区根目录下的经典规则文件名 */
-const WORKSPACE_RULE_FILES = ['AGENTS.md', 'CLAUDE.md', '.cursorrules'] as const
-
-function listGlobalNovaRules(): RuleFileEntry[] {
-  const rulesDir = join(getNovaHomeDir(), 'rules')
-  if (!existsSync(rulesDir)) return []
-  try {
-    return readdirSync(rulesDir)
-      .filter(f => f.endsWith('.md'))
-      .map(f => {
-        const absolutePath = join(rulesDir, f)
-        const relativePath = `.nova/rules/${f}`
-        return {
-          id: `global:${relativePath}`,
-          relativePath,
-          absolutePath,
-          scope: 'global' as const,
-          editable: true
-        }
-      })
-  } catch {
-    return []
-  }
-}
-
-function listWorkspaceRules(workspaceRoot: string): RuleFileEntry[] {
-  const entries: RuleFileEntry[] = []
-
-  for (const file of WORKSPACE_RULE_FILES) {
-    const absolutePath = join(workspaceRoot, file)
-    if (existsSync(absolutePath)) {
-      entries.push({
-        id: `workspace:${file}`,
-        relativePath: file,
-        absolutePath,
-        scope: 'workspace',
-        editable: true
-      })
-    }
-  }
-
-  const novaRulesDir = join(workspaceRoot, '.nova', 'rules')
-  if (existsSync(novaRulesDir)) {
-    try {
-      for (const f of readdirSync(novaRulesDir)) {
-        if (!f.endsWith('.md')) continue
-        const absolutePath = join(novaRulesDir, f)
-        entries.push({
-          id: `workspace:.nova/rules/${f}`,
-          relativePath: `.nova/rules/${f}`,
-          absolutePath,
-          scope: 'workspace',
-          editable: true
-        })
-      }
-    } catch {
-      // 忽略不可读目录
-    }
-  }
-
-  return entries
-}
-
 /** 枚举全部可见规则文件 */
 export function listRuleFiles(workspaceRoot?: string | null): RuleFileEntry[] {
-  const global = listGlobalNovaRules()
-  const workspace = workspaceRoot ? listWorkspaceRules(workspaceRoot) : []
-  return [...workspace, ...global]
+  return resolveRuleSources(workspaceRoot)
+    .filter(source => source.depth === 0)
+    .map(({ file, absolutePath, scope }) => ({
+      id: `${scope}:${file}`,
+      relativePath: file,
+      absolutePath,
+      scope,
+      editable: true
+    }))
 }
 
 /** 读取规则正文 */

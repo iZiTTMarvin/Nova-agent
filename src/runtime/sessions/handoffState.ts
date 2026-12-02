@@ -14,6 +14,7 @@ export function parseStructuredHandoff(value: unknown): StructuredHandoff | null
     if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return null
     const coordinate = origin as Record<string, unknown>
     if (typeof coordinate.messageId !== 'string' || !coordinate.messageId || !Number.isSafeInteger(coordinate.step) || Number(coordinate.step) < 0) return null
+    if (coordinate.runtimeInputId !== undefined && (typeof coordinate.runtimeInputId !== 'string' || !coordinate.runtimeInputId)) return null
     if (typeof fact.id !== 'string' || !fact.id || ids.has(fact.id) ||
       typeof fact.owner !== 'string' || !fact.owner || typeof fact.value !== 'string' || !fact.value.trim() ||
       typeof fact.quote !== 'string' || !fact.quote.trim() || typeof fact.required !== 'boolean') return null
@@ -21,7 +22,8 @@ export function parseStructuredHandoff(value: unknown): StructuredHandoff | null
     if (category !== 'task' && category !== 'constraint' && category !== 'decision' && category !== 'failure' && category !== 'todo') return null
     ids.add(fact.id)
     facts.push({ id: fact.id, owner: fact.owner, value: fact.value, quote: fact.quote, required: fact.required,
-      category, origin: { messageId: coordinate.messageId, step: Number(coordinate.step) } })
+      category, origin: { messageId: coordinate.messageId, step: Number(coordinate.step),
+        ...(coordinate.runtimeInputId ? { runtimeInputId: coordinate.runtimeInputId } : {}) } })
   }
   return { schemaVersion: 1, goal: String(doc.goal), nextActions: String(doc.nextActions), keyContext: String(doc.keyContext),
     progress: String(doc.progress), decisions: String(doc.decisions), facts }

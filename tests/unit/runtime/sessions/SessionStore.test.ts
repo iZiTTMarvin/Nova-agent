@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
@@ -26,6 +26,64 @@ afterEach(() => {
 })
 
 describe('SessionStore', () => {
+  describe('内存草稿', () => {
+    it('回收草稿只删除草稿附件，保留正式历史与附件', () => {
+      const store = new SessionStore(tmpDir)
+      const draft = store.create('/workspace', 'default', { deferPersistence: true })
+      const saved = store.create('/workspace')
+      for (const session of [draft, saved]) {
+        const images = path.join(tmpDir, 'sessions', session.id, 'images')
+        fs.mkdirSync(images, { recursive: true })
+        fs.writeFileSync(path.join(images, 'attachment.png'), 'image')
+      }
+      store.discardDrafts()
+      expect(store.load(draft.id)).toBeNull()
+      expect(fs.existsSync(path.join(tmpDir, 'sessions', draft.id))).toBe(false)
+      expect(store.load(saved.id)?.id).toBe(saved.id)
+      expect(fs.existsSync(path.join(tmpDir, 'sessions', saved.id, 'images', 'attachment.png'))).toBe(true)
+    })
+    it('配置和预热保存只留在内存，首条消息连同图片目录成为可恢复历史', () => {
+      const store = new SessionStore(tmpDir)
+      const draft = store.create('/workspace', 'default', { deferPersistence: true })
+      store.updateMode(draft.id, 'plan')
+      store.updatePermissionMode(draft.id, 'auto')
+      store.updateReasoningEffortOverride(draft.id, 'high')
+      const loaded = store.load(draft.id)!
+      loaded.frozenSystemPrompt = 'frozen'
+      store.save(loaded)
+      loaded.mode = 'default'
+      expect(store.load(draft.id)?.mode).toBe('plan')
+      expect(store.loadForDisplay(draft.id, { tailLimit: 20 })?.hasMore).toBe(false)
+      expect(store.list()).toEqual([])
+      expect(new SessionStore(tmpDir).load(draft.id)).toBeNull()
+      const images = path.join(tmpDir, 'sessions', draft.id, 'images')
+      fs.mkdirSync(images, { recursive: true })
+      fs.writeFileSync(path.join(images, 'attachment.png'), 'image')
+      const message = { id: 'user-first', role: 'user' as const, content: 'hello', timestamp: 1 }
+      expect(store.appendMessageFast(draft.id, message)).toMatchObject({ ok: true, status: 'appended' })
+      expect(store.appendMessageFast(draft.id, message)).toMatchObject({ ok: true, status: 'already_exists' })
+      const recovered = new SessionStore(tmpDir).load(draft.id)!
+      expect(recovered).toMatchObject({ mode: 'plan', permissionMode: 'auto', reasoningEffortOverride: 'high', frozenSystemPrompt: 'frozen', messageCount: 1 })
+      expect(recovered.messages.map(item => item.content)).toEqual(['hello'])
+      expect(fs.readFileSync(path.join(images, 'attachment.png'), 'utf8')).toBe('image')
+      expect(store.listDrafts()).toEqual([])
+    })
+
+    it('首发发布失败保留草稿与配置，重试只提交一条消息', () => {
+      const store = new SessionStore(tmpDir)
+      const draft = store.create('/workspace', 'learn', { deferPersistence: true })
+      const blockedMetadata = path.join(tmpDir, 'sessions', draft.id, 'session.json')
+      fs.mkdirSync(blockedMetadata, { recursive: true })
+      const message = { id: 'first', role: 'user' as const, content: 'question', timestamp: 1 }
+      expect(store.appendMessageFast(draft.id, message)).toMatchObject({ ok: false, status: 'failed' })
+      fs.rmdirSync(blockedMetadata)
+      expect(store.isDraft(draft.id)).toBe(true)
+      expect(store.list()).toEqual([])
+      expect(store.load(draft.id)?.messages).toEqual([])
+      expect(store.appendMessageFast(draft.id, message).ok).toBe(true)
+      expect(new SessionStore(tmpDir).load(draft.id)?.messages).toHaveLength(1)
+    })
+  })
   describe('createChildIfAbsent', () => {
     const spawnKey = 'task_tool:stable-spawn-key'
     const createCommand = () => ({
@@ -149,6 +207,53 @@ describe('SessionStore', () => {
       expect(JSON.stringify(childSummary)).not.toContain('spawnRunId')
       expect(JSON.stringify(childSummary)).not.toContain('parentMessageId')
     })
+
+    it('带 presentation 创建子会话时使用短标题落盘，重复创建幂等，且仅 listInternal 暴露 presentation', () => {
+      const store = new SessionStore(tmpDir)
+      const withPresentation = () => ({
+        ...createCommand(),
+        subagent: {
+          ...createCommand().subagent,
+          presentation: {
+            nickname: '柠檬',
+            title: '梳理后端基础设施'
+          }
+        }
+      })
+
+      const first = store.createChildIfAbsent(withPresentation())
+      const replay = store.createChildIfAbsent(withPresentation())
+
+      expect(first.created).toBe(true)
+      expect(first.session.title).toBe('梳理后端基础设施')
+      expect(first.session.subagent.presentation).toEqual({
+        nickname: '柠檬',
+        title: '梳理后端基础设施'
+      })
+      expect(replay.created).toBe(false)
+      expect(replay.session.id).toBe(first.session.id)
+      expect(replay.session.subagent.presentation).toEqual(first.session.subagent.presentation)
+
+      const mismatched = withPresentation()
+      mismatched.subagent.presentation = { nickname: '草莓', title: '梳理后端基础设施' }
+      expect(() => store.createChildIfAbsent(mismatched)).toThrow(/冲突/)
+
+      const internal = store.listInternal().find((item) => item.id === first.session.id)
+      expect(internal?.kind).toBe('subagent')
+      if (internal?.kind === 'subagent') {
+        expect(internal.subagent.presentation).toEqual({
+          nickname: '柠檬',
+          title: '梳理后端基础设施'
+        })
+      }
+
+      const publicSummary = store.list().find((item) => item.id === first.session.id)
+      expect(publicSummary?.kind).toBe('subagent')
+      if (publicSummary?.kind === 'subagent') {
+        expect(publicSummary.subagent).not.toHaveProperty('presentation')
+      }
+      expect(JSON.stringify(publicSummary)).not.toContain('柠檬')
+    })
   })
 
   describe('create', () => {
@@ -184,9 +289,15 @@ describe('SessionStore', () => {
 
     it('创建会话时可以指定模式', () => {
       const store = new SessionStore(tmpDir)
-      const session = store.create('/project/root', 'compose' as Mode)
+      const session = store.create('/project/root', 'pilot' as Mode)
 
-      expect(session.mode).toBe('compose')
+      expect(session.mode).toBe('pilot')
+    })
+
+    it('非法 mode 在创建入口即拒绝，不落盘', () => {
+      const store = new SessionStore(tmpDir)
+      expect(() => store.create('/project/root', 'nope' as unknown as Mode)).toThrow(/mode 非法/)
+      expect(store.list()).toHaveLength(0)
     })
 
     it('创建后会话数据保存到磁盘', () => {
@@ -269,6 +380,83 @@ describe('SessionStore', () => {
 
       const list = store.list()
       expect(list[0].messageCount).toBe(1)
+    })
+
+    it('读不出来的会话留在列表里并带原因，正常会话不受影响', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const store = new SessionStore(tmpDir)
+      const healthy = store.create('/project/root')
+      const tooNew = store.create('/project/root')
+      const corrupt = store.create('/project/root')
+      const sessionsDir = store.getSessionsDir()
+      store.updateTitle(tooNew.id, '来自更新版本', 'manual')
+      store.updateTitle(corrupt.id, '消息损坏的会话', 'manual')
+
+      // 更新版本写出的会话：元数据可读，但 schemaVersion 高于当前
+      const tooNewFile = path.join(sessionsDir, tooNew.id, 'session.json')
+      fs.writeFileSync(tooNewFile, JSON.stringify({
+        ...JSON.parse(fs.readFileSync(tooNewFile, 'utf8')),
+        schemaVersion: CURRENT_SESSION_SCHEMA_VERSION + 1
+      }))
+      // 旧版本会话 + 消息中间坏行：迁移入口拒绝，原文件不动
+      for (let i = 0; i < 3; i++) {
+        store.appendMessage(corrupt.id, { id: `c_${i}`, role: 'user', content: `c${i}`, timestamp: i + 1 })
+      }
+      const corruptDir = path.join(sessionsDir, corrupt.id)
+      const corruptMessages = path.join(corruptDir, 'messages.jsonl')
+      const corruptLines = fs.readFileSync(corruptMessages, 'utf8').trimEnd().split('\n')
+      corruptLines[1] = '{not json'
+      const corruptBytes = corruptLines.join('\n') + '\n'
+      fs.writeFileSync(corruptMessages, corruptBytes)
+      const corruptFile = path.join(corruptDir, 'session.json')
+      fs.writeFileSync(corruptFile, JSON.stringify({
+        ...JSON.parse(fs.readFileSync(corruptFile, 'utf8')),
+        schemaVersion: 3
+      }))
+
+      const list = store.list()
+      expect(list.map(item => item.id).sort()).toEqual([healthy.id, tooNew.id, corrupt.id].sort())
+      expect(list.find(item => item.id === healthy.id)?.loadError).toBeUndefined()
+      expect(list.find(item => item.id === tooNew.id)).toMatchObject({
+        kind: 'primary',
+        loadError: 'version-too-new',
+        title: '来自更新版本',
+        workspaceRoot: '/project/root'
+      })
+      expect(list.find(item => item.id === corrupt.id)).toMatchObject({
+        loadError: 'corrupt-messages',
+        title: '消息损坏的会话'
+      })
+      // 连续两次列表读取都不改动损坏文件
+      store.list()
+      expect(fs.readFileSync(corruptMessages, 'utf8')).toBe(corruptBytes)
+    })
+
+    it('元数据也解析不了时优先恢复备份中的项目归属，无备份也保留条目', () => {
+      const store = new SessionStore(tmpDir)
+      const withBackup = store.create('/project/backup')
+      const orphan = store.create('/project/orphan')
+      const sessionsDir = store.getSessionsDir()
+      for (const id of [withBackup.id, orphan.id]) {
+        fs.writeFileSync(path.join(sessionsDir, id, 'session.json'), '{ broken json')
+      }
+      fs.writeFileSync(
+        path.join(sessionsDir, withBackup.id, 'session.json.backup'),
+        JSON.stringify({ id: withBackup.id, kind: 'primary', workspaceRoot: '/project/backup', title: '备份里的会话', createdAt: 5, updatedAt: 6 })
+      )
+
+      const list = store.list()
+      expect(list.find(item => item.id === withBackup.id)).toMatchObject({
+        kind: 'primary',
+        workspaceRoot: '/project/backup',
+        title: '备份里的会话',
+        createdAt: 5,
+        updatedAt: 6,
+        loadError: 'corrupt-metadata'
+      })
+      expect(list.find(item => item.id === orphan.id)).toMatchObject({
+        workspaceRoot: '', loadError: 'corrupt-metadata'
+      })
     })
   })
 
@@ -458,11 +646,11 @@ describe('SessionStore', () => {
       const store = new SessionStore(tmpDir)
       const session = store.create('/project/root', 'default')
 
-      const updated = store.updateMode(session.id, 'compose')
+      const updated = store.updateMode(session.id, 'pilot')
 
       expect(updated).not.toBeNull()
-      expect(updated!.mode).toBe('compose')
-      expect(store.load(session.id)!.mode).toBe('compose')
+      expect(updated!.mode).toBe('pilot')
+      expect(store.load(session.id)!.mode).toBe('pilot')
     })
 
     it('更新不存在的会话模式返回 null', () => {
@@ -1032,17 +1220,45 @@ describe('SessionStore', () => {
       expect(loaded!.messages[1].content).toBe('b')
     })
 
-    it('messages.jsonl 存在损坏行时跳过该行', () => {
+    it('当前格式存在损坏行时保留字节，并向列表、打开详情和分页报告失败', () => {
+      const store = new SessionStore(tmpDir)
+      const session = store.create('/project/root')
+      const filePath = path.join(tmpDir, 'sessions', session.id, 'messages.jsonl')
+
+      store.appendMessage(session.id, { id: 'msg_1', role: 'user', content: 'ok', timestamp: 1 })
+      store.appendMessage(session.id, { id: 'msg_2', role: 'assistant', content: 'still here', timestamp: 2 })
+      const original = fs.readFileSync(filePath, 'utf8')
+      const [first, second] = original.trimEnd().split('\n')
+      const corrupt = `${first}\nnot-valid-json\n${second}\n`
+      fs.writeFileSync(filePath, corrupt)
+      const changed = new Date(Date.now() + 2_000)
+      fs.utimesSync(filePath, changed, changed)
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(store.load(session.id)).toBeNull()
+        expect(store.list().find(item => item.id === session.id)?.loadError).toBe('corrupt-messages')
+        expect(store.loadForDisplay(session.id, { tailLimit: 10 })).toMatchObject({
+          loadError: { category: 'corrupt-messages' }
+        })
+        expect(() => store.loadMessagesPage(session.id, { limit: 10 })).toThrow('第 2 行损坏')
+        expect(fs.readFileSync(filePath, 'utf8')).toBe(corrupt)
+      }
+    })
+
+    it('可读历史末尾截断时继续追加，保留损坏字节和此前消息', () => {
       const store = new SessionStore(tmpDir)
       const session = store.create('/project/root')
       const sessionDir = path.join(tmpDir, 'sessions', session.id)
-
+      const filePath = path.join(sessionDir, 'messages.jsonl')
       store.appendMessage(session.id, { id: 'msg_1', role: 'user', content: 'ok', timestamp: 1 })
-      fs.appendFileSync(path.join(sessionDir, 'messages.jsonl'), 'not-valid-json\n', 'utf8')
-
-      const loaded = store.load(session.id)
-      expect(loaded!.messages).toHaveLength(1)
-      expect(loaded!.messages[0].content).toBe('ok')
+      fs.appendFileSync(filePath, '{"id":"cut"')
+      expect(store.loadForDisplay(session.id, { tailLimit: 10 })).toMatchObject({
+        session: { messages: [{ id: 'msg_1' }] }
+      })
+      expect(store.appendMessageFast(session.id, { id: 'msg_2', role: 'assistant', content: 'continued', timestamp: 2 })).toMatchObject({ ok: true })
+      expect(store.load(session.id)?.messages.map(message => message.id)).toEqual(['msg_1', 'msg_2'])
+      const backup = fs.readdirSync(sessionDir).find(name => name.startsWith('messages.jsonl.truncated-'))
+      expect(fs.readFileSync(path.join(sessionDir, backup!), 'utf8')).toBe('{"id":"cut"')
     })
 
     it('save 重写 messages.jsonl 实现截断回退', () => {
@@ -1085,13 +1301,13 @@ describe('SessionStore', () => {
       const sessionDir = path.join(tmpDir, 'sessions', session.id)
       const jsonlBefore = fs.readFileSync(path.join(sessionDir, 'messages.jsonl'), 'utf8')
 
-      store.updateMode(session.id, 'compose' as Mode)
+      store.updateMode(session.id, 'pilot' as Mode)
 
       const jsonlAfter = fs.readFileSync(path.join(sessionDir, 'messages.jsonl'), 'utf8')
       expect(jsonlAfter).toBe(jsonlBefore)
 
       const metadata = JSON.parse(fs.readFileSync(path.join(sessionDir, 'session.json'), 'utf8'))
-      expect(metadata.mode).toBe('compose')
+      expect(metadata.mode).toBe('pilot')
     })
 
     it('appendMessage 对未迁移的旧版会话直接追加，旧消息不丢', () => {
@@ -1330,14 +1546,65 @@ describe('SessionStore', () => {
       }
       const display = store.loadForDisplay(session.id, { tailLimit: 20 })
       expect(display).not.toBeNull()
-      expect(display!.session.messages).toHaveLength(5)
-      expect(display!.session.messageCount).toBe(5)
-      expect(display!.hasMore).toBe(false)
+      if (!display || 'loadError' in display) throw new Error('正常会话不应读取失败')
+      expect(display.session.messages).toHaveLength(5)
+      expect(display.session.messageCount).toBe(5)
+      expect(display.hasMore).toBe(false)
     })
 
     it('不存在的会话返回 null', () => {
       const store = new SessionStore(tmpDir)
       expect(store.loadForDisplay('no-such', { tailLimit: 20 })).toBeNull()
+    })
+
+    it('真正空的会话可正常打开，不是读取失败', () => {
+      const store = new SessionStore(tmpDir)
+      const session = store.create('/project/root')
+      const display = store.loadForDisplay(session.id, { tailLimit: 20 })
+      expect(display).not.toHaveProperty('loadError')
+      if (!display || 'loadError' in display) throw new Error('空会话不应读取失败')
+      expect(display.session.messages).toEqual([])
+      expect(display.hasMore).toBe(false)
+    })
+
+    it('读不出来的会话返回带类别的原因：元数据损坏、消息损坏、版本过新', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const store = new SessionStore(tmpDir)
+      const corruptMetadata = store.create('/project/root')
+      const corruptMessages = store.create('/project/root')
+      const tooNew = store.create('/project/root')
+      const sessionsDir = store.getSessionsDir()
+      fs.writeFileSync(path.join(sessionsDir, corruptMetadata.id, 'session.json'), '{ broken json')
+      fs.writeFileSync(path.join(sessionsDir, tooNew.id, 'session.json'), JSON.stringify({
+        id: tooNew.id, kind: 'primary', workspaceRoot: '/project/root', mode: 'default',
+        schemaVersion: CURRENT_SESSION_SCHEMA_VERSION + 1, createdAt: 1, updatedAt: 1
+      }))
+      for (let i = 0; i < 3; i++) {
+        store.appendMessage(corruptMessages.id, { id: `m_${i}`, role: 'user', content: `m${i}`, timestamp: i + 1 })
+      }
+      const messagesPath = path.join(sessionsDir, corruptMessages.id, 'messages.jsonl')
+      const lines = fs.readFileSync(messagesPath, 'utf8').trimEnd().split('\n')
+      lines[1] = '{not json'
+      const bytes = lines.join('\n') + '\n'
+      fs.writeFileSync(messagesPath, bytes)
+      fs.writeFileSync(path.join(sessionsDir, corruptMessages.id, 'session.json'), JSON.stringify({
+        id: corruptMessages.id, kind: 'primary', workspaceRoot: '/project/root', mode: 'default',
+        schemaVersion: 3, createdAt: 1, updatedAt: 1
+      }))
+
+      const expectCategory = (sessionId: string, category: string): void => {
+        const display = store.loadForDisplay(sessionId, { tailLimit: 20 })
+        expect(display).not.toBeNull()
+        if (!display || !('loadError' in display)) throw new Error(`${sessionId} 应返回读取失败原因`)
+        expect(display.loadError.category).toBe(category)
+        expect(display.loadError.message).toContain(sessionId)
+      }
+      expectCategory(corruptMetadata.id, 'corrupt-metadata')
+      expectCategory(corruptMessages.id, 'corrupt-messages')
+      expectCategory(tooNew.id, 'version-too-new')
+      // 两个周期读取都不改动损坏文件
+      expectCategory(corruptMessages.id, 'corrupt-messages')
+      expect(fs.readFileSync(messagesPath, 'utf8')).toBe(bytes)
     })
 
     it('loadMetadata 不含消息体', () => {

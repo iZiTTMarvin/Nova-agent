@@ -254,7 +254,7 @@ export const StreamingFileCard: React.FC<StreamingFileCardProps> = React.memo(fu
           {/* 截断提示行 */}
           {needsTruncation && !showFull && (
             <Button
-              label={`还有 ${lines.length - PREVIEW_LINE_LIMIT} 行未显示，点击展开全部`}
+              label={`展开其余 ${lines.length - PREVIEW_LINE_LIMIT} 行`}
               variant="ghost"
               size="sm"
               width="100%"
@@ -264,7 +264,7 @@ export const StreamingFileCard: React.FC<StreamingFileCardProps> = React.memo(fu
           )}
           {needsTruncation && showFull && (
             <Button
-              label="点击折叠"
+              label="收起"
               variant="ghost"
               size="sm"
               width="100%"

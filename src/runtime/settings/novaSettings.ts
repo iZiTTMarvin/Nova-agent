@@ -1,7 +1,7 @@
 /**
  * Nova 全局设置持久化（~/.nova/settings.json）
  *
- * Task 5/13：第三方 skill 开关等应用级配置
+ * 第三方 skill 来源开关等应用级配置
  * PRD §5.6：扩展为完整用户偏好 schema，含默认模式、bash shell、字体、主题等。
  *
  * 设计要点：
@@ -10,31 +10,41 @@
  * - 保存时做 schema 校验：非法值拒绝（如负数字号、未知 theme）。
  * - 迁移函数独立，失败不阻塞启动（回退默认值）。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
-import { join } from 'path'
+import { existsSync, mkdirSync, readFileSync } from 'fs'
+import { isAbsolute, join } from 'path'
 import { homedir } from 'os'
+import { atomicWriteFileSync } from '../storage/atomicFile'
+import { isInputQueueMode } from '../../shared/session/inputQueue'
 import type { Mode, PermissionMode } from '../../shared/session/types'
 import type { NovaSettingsDto } from '../../shared/settings/types'
+import type { ThirdPartySkillSources } from '../../shared/skills/types'
+import { normalizeSkillId } from '../../shared/skills/identity'
 
 /** 应用级设置字段（与 NovaSettingsDto 完全对齐） */
 export type NovaSettings = NovaSettingsDto
 
 /** 当前 settings schema 版本（用于未来迁移） */
-const CURRENT_SETTINGS_VERSION = 3
+const CURRENT_SETTINGS_VERSION = 4
 
 /** 默认值：所有字段的兜底 */
 export const DEFAULT_NOVA_SETTINGS: NovaSettings = {
-  loadThirdPartySkills: true,
+  thirdPartySkillSources: { agents: false, claude: false },
   defaultMode: 'default',
+  runningEnterAction: 'steer',
+  pilotSkillIds: [],
+  pilotSkillGuideSeen: false,
+  pilotEntryGuideDismissed: false,
   defaultPermissionMode: 'auto',
   defaultShell: '',
   persistentShellSessions: true,
-  maxToolRounds: 100,
+  maxToolRounds: null,
   editorFontSize: 13,
   editorFontFamily: "'JetBrains Mono', 'Fira Code', 'Cascadia Code', Consolas, monospace",
   theme: 'system',
+  streamSmoothness: 'smooth',
   diffAutoExpand: false,
   lastProjectPath: null,
+  defaultWorkspacePath: null,
   snapshotRetentionDays: 30,
   webSearchTavilyApiKey: undefined,
   notificationsEnabled: true,
@@ -44,17 +54,23 @@ export const DEFAULT_NOVA_SETTINGS: NovaSettings = {
   memorySearchLimit: 10,
   memoryScoreFloor: 0.15,
   memoryReconcileOnSearch: false,
-  // 用户视角下记忆只有「总开关」一个按钮（memoryEnabled）。
-  // 下列三个子开关默认 true：开启记忆即一并启用采集 / 提炼 / episodic 落盘，
-  // 不再要求用户逐个勾选。UI 不暴露这三个开关。
   memoryCaptureEnabled: true,
   memoryEpisodicSummaryEnabled: true,
-  memoryExtractEnabled: true
+  memoryAutoExtractEnabled: false
 }
 
 /** 返回 ~/.nova 目录路径 */
 export function getNovaHomeDir(): string {
   return join(homedir(), '.nova')
+}
+
+/**
+ * 解析「默认工作区」的生效路径：配置为空时回落 ~/.nova/workspace。
+ * 只负责解析，不创建目录、不建会话。
+ */
+export function resolveDefaultWorkspacePath(settings?: NovaSettings): string {
+  const configured = settings?.defaultWorkspacePath?.trim()
+  return configured || join(getNovaHomeDir(), 'workspace')
 }
 
 function getSettingsPath(): string {
@@ -65,25 +81,31 @@ function getSettingsPath(): string {
  * 把任意未知结构的磁盘数据迁移 + 默认值填充为完整 NovaSettings。
  *
  * 迁移逻辑：
- * - 无 settingsVersion 视为 v0（旧版只有 loadThirdPartySkills 单字段）。
+ * - 无 settingsVersion 视为 v0。
  * - v0 → v1：补全所有新增字段为默认值。
  * - 逐字段用默认值兜底（即便 v1 也可能有字段缺失，防御性填充）。
  */
 function migrateAndFill(raw: unknown): NovaSettings {
   const obj = (raw ?? {}) as Record<string, unknown>
   const result: NovaSettings = { ...DEFAULT_NOVA_SETTINGS }
+  const version = typeof obj.settingsVersion === 'number' ? obj.settingsVersion : 0
 
   // 逐字段安全填充：只在类型合法时采用磁盘值，否则用默认值
-  if (typeof obj.loadThirdPartySkills === 'boolean') {
-    result.loadThirdPartySkills = obj.loadThirdPartySkills
-  }
-  // 旧 Mode 含 auto：迁为 default，并保留其自动权限语义。
+  // 旧版 loadThirdPartySkills 布尔值不迁移：第三方技能改为按来源逐项同意，升级后默认关闭。
+  const sources = normalizeThirdPartySkillSources(obj.thirdPartySkillSources)
+  if (sources) result.thirdPartySkillSources = sources
+  result.pilotSkillIds = normalizePilotSkillIds(obj.pilotSkillIds)
+  result.pilotSkillGuideSeen = obj.pilotSkillGuideSeen === true
+  result.pilotEntryGuideDismissed = obj.pilotEntryGuideDismissed === true
+  // 旧 Mode 含 auto：迁为 default，并保留其自动权限语义；旧 compose 归一为 pilot。
   let migratedAutoMode = false
   if (obj.defaultMode === 'auto') {
     result.defaultMode = 'default'
     migratedAutoMode = true
-  } else if (obj.defaultMode === 'plan' || obj.defaultMode === 'default' || obj.defaultMode === 'compose') {
+  } else if (obj.defaultMode === 'plan' || obj.defaultMode === 'default' || obj.defaultMode === 'pilot') {
     result.defaultMode = obj.defaultMode as Mode
+  } else if (obj.defaultMode === 'compose') {
+    result.defaultMode = 'pilot'
   }
   if (
     obj.defaultPermissionMode === 'request_approval' ||
@@ -98,19 +120,30 @@ function migrateAndFill(raw: unknown): NovaSettings {
   } else if (migratedAutoMode) {
     result.defaultPermissionMode = 'auto'
   }
+  if (isInputQueueMode(obj.runningEnterAction)) {
+    result.runningEnterAction = obj.runningEnterAction
+  } else if (obj.runningEnterAction !== undefined) {
+    console.warn('[novaSettings] runningEnterAction 无效，使用默认值')
+  }
   if (typeof obj.defaultShell === 'string') {
     result.defaultShell = obj.defaultShell
   }
   if (typeof obj.persistentShellSessions === 'boolean') {
     result.persistentShellSessions = obj.persistentShellSessions
   }
-  if (
-    typeof obj.maxToolRounds === 'number' &&
-    Number.isInteger(obj.maxToolRounds) &&
-    obj.maxToolRounds >= 1 &&
-    obj.maxToolRounds <= 1000
-  ) {
-    result.maxToolRounds = obj.maxToolRounds
+  // v3 → v4：maxToolRounds 从「够数就停」改为「默认不限制，死循环由循环检测兜底」。
+  // 磁盘上的 v3 旧值（绝大多数是默认 100）一律迁为 null；v4 起用户显式设置才保留。
+  if (version >= CURRENT_SETTINGS_VERSION) {
+    if (obj.maxToolRounds === null) {
+      result.maxToolRounds = null
+    } else if (
+      typeof obj.maxToolRounds === 'number' &&
+      Number.isInteger(obj.maxToolRounds) &&
+      obj.maxToolRounds >= 1 &&
+      obj.maxToolRounds <= 1000
+    ) {
+      result.maxToolRounds = obj.maxToolRounds
+    }
   }
   if (typeof obj.editorFontSize === 'number' && Number.isInteger(obj.editorFontSize) && obj.editorFontSize >= 8 && obj.editorFontSize <= 32) {
     result.editorFontSize = obj.editorFontSize
@@ -121,11 +154,21 @@ function migrateAndFill(raw: unknown): NovaSettings {
   if (obj.theme === 'light' || obj.theme === 'dark' || obj.theme === 'system') {
     result.theme = obj.theme
   }
+  if (obj.streamSmoothness === 'smooth' || obj.streamSmoothness === 'instant') {
+    result.streamSmoothness = obj.streamSmoothness
+  }
   if (typeof obj.diffAutoExpand === 'boolean') {
     result.diffAutoExpand = obj.diffAutoExpand
   }
   if (typeof obj.lastProjectPath === 'string') {
     result.lastProjectPath = obj.lastProjectPath
+  }
+  if (
+    typeof obj.defaultWorkspacePath === 'string' &&
+    obj.defaultWorkspacePath.trim() &&
+    isAbsolute(obj.defaultWorkspacePath.trim())
+  ) {
+    result.defaultWorkspacePath = obj.defaultWorkspacePath.trim()
   }
   if (
     typeof obj.snapshotRetentionDays === 'number' &&
@@ -175,11 +218,28 @@ function migrateAndFill(raw: unknown): NovaSettings {
   }
   // memoryAutoMergeEnabled 已从 schema 移除；旧 settings.json 中的该字段
   // 在此被显式忽略（migrateAndFill 只按已知字段名填充，未知字段自然丢弃）。
-  if (typeof obj.memoryExtractEnabled === 'boolean') {
-    result.memoryExtractEnabled = obj.memoryExtractEnabled
+  // v3 → v4：自动提炼开关从 memoryExtractEnabled 改名为 memoryAutoExtractEnabled。
+  // 0.1.4 老用户开过这项的话，升级后沿用原值，避免自动提炼静默停止。
+  if (version < CURRENT_SETTINGS_VERSION && typeof obj.memoryExtractEnabled === 'boolean') {
+    result.memoryAutoExtractEnabled = obj.memoryExtractEnabled
+  }
+  if (typeof obj.memoryAutoExtractEnabled === 'boolean') {
+    result.memoryAutoExtractEnabled = obj.memoryAutoExtractEnabled
   }
 
   return result
+}
+
+function normalizeThirdPartySkillSources(value: unknown): ThirdPartySkillSources | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  return { agents: record.agents === true, claude: record.claude === true }
+}
+
+function normalizePilotSkillIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const ids = value.map(normalizeSkillId).filter((id): id is string => id !== null)
+  return [...new Set(ids)]
 }
 
 /**
@@ -188,9 +248,27 @@ function migrateAndFill(raw: unknown): NovaSettings {
  */
 function validatePatch(patch: Partial<NovaSettings>): string[] {
   const errors: string[] = []
+  if ('pilotSkillIds' in patch && !Array.isArray(patch.pilotSkillIds)) {
+    errors.push('pilotSkillIds 必须是数组')
+  }
+  if ('pilotSkillGuideSeen' in patch && typeof patch.pilotSkillGuideSeen !== 'boolean') {
+    errors.push('pilotSkillGuideSeen 必须是布尔值')
+  }
+  if ('pilotEntryGuideDismissed' in patch && typeof patch.pilotEntryGuideDismissed !== 'boolean') {
+    errors.push('pilotEntryGuideDismissed 必须是布尔值')
+  }
+  if ('thirdPartySkillSources' in patch && patch.thirdPartySkillSources !== undefined) {
+    const value = patch.thirdPartySkillSources as unknown as Record<string, unknown> | null
+    if (!value || typeof value.agents !== 'boolean' || typeof value.claude !== 'boolean') {
+      errors.push('thirdPartySkillSources 必须包含布尔值 agents 与 claude')
+    }
+  }
+  if (patch.runningEnterAction !== undefined && !isInputQueueMode(patch.runningEnterAction)) {
+    errors.push('runningEnterAction 必须是 steer 或 queue')
+  }
   if ('defaultMode' in patch && patch.defaultMode !== undefined) {
-    if (!['plan', 'default', 'compose'].includes(patch.defaultMode)) {
-      errors.push('defaultMode 必须是 plan / default / compose 之一')
+    if (!['plan', 'default', 'pilot'].includes(patch.defaultMode)) {
+      errors.push('defaultMode 必须是 plan / default / pilot 之一')
     }
   }
   if ('defaultPermissionMode' in patch && patch.defaultPermissionMode !== undefined) {
@@ -203,14 +281,14 @@ function validatePatch(patch: Partial<NovaSettings>): string[] {
       errors.push('persistentShellSessions 必须是布尔值')
     }
   }
-  if ('maxToolRounds' in patch && patch.maxToolRounds !== undefined) {
+  if ('maxToolRounds' in patch && patch.maxToolRounds !== undefined && patch.maxToolRounds !== null) {
     if (
       typeof patch.maxToolRounds !== 'number' ||
       !Number.isInteger(patch.maxToolRounds) ||
       patch.maxToolRounds < 1 ||
       patch.maxToolRounds > 1000
     ) {
-      errors.push('maxToolRounds 必须是 1~1000 之间的整数')
+      errors.push('maxToolRounds 必须是 null（不限制）或 1~1000 之间的整数')
     }
   }
   if ('editorFontSize' in patch && patch.editorFontSize !== undefined) {
@@ -223,8 +301,25 @@ function validatePatch(patch: Partial<NovaSettings>): string[] {
       errors.push('theme 必须是 light / dark / system 之一')
     }
   }
+  if ('streamSmoothness' in patch && patch.streamSmoothness !== undefined) {
+    if (!['smooth', 'instant'].includes(patch.streamSmoothness)) {
+      errors.push('streamSmoothness 必须是 smooth / instant 之一')
+    }
+  }
   if ('defaultShell' in patch && patch.defaultShell !== undefined && typeof patch.defaultShell !== 'string') {
     errors.push('defaultShell 必须是字符串')
+  }
+  if ('defaultWorkspacePath' in patch && patch.defaultWorkspacePath !== undefined) {
+    if (
+      patch.defaultWorkspacePath !== null &&
+      (
+        typeof patch.defaultWorkspacePath !== 'string' ||
+        !patch.defaultWorkspacePath.trim() ||
+        !isAbsolute(patch.defaultWorkspacePath.trim())
+      )
+    ) {
+      errors.push('defaultWorkspacePath 必须是绝对路径字符串或 null')
+    }
   }
   if ('editorFontFamily' in patch && patch.editorFontFamily !== undefined && typeof patch.editorFontFamily !== 'string') {
     errors.push('editorFontFamily 必须是字符串')
@@ -287,9 +382,9 @@ function validatePatch(patch: Partial<NovaSettings>): string[] {
       errors.push('memoryEpisodicSummaryEnabled 必须是布尔值')
     }
   }
-  if ('memoryExtractEnabled' in patch && patch.memoryExtractEnabled !== undefined) {
-    if (typeof patch.memoryExtractEnabled !== 'boolean') {
-      errors.push('memoryExtractEnabled 必须是布尔值')
+  if ('memoryAutoExtractEnabled' in patch && patch.memoryAutoExtractEnabled !== undefined) {
+    if (typeof patch.memoryAutoExtractEnabled !== 'boolean') {
+      errors.push('memoryAutoExtractEnabled 必须是布尔值')
     }
   }
   return errors
@@ -311,6 +406,16 @@ export function loadNovaSettings(): NovaSettings {
 }
 
 /**
+ * 首次运行初始化：全新安装落盘领航默认模式并开启记忆。
+ * 无设置文件但有历史会话的用户保持原默认值。
+ */
+export function initializeNovaSettingsForFirstRun(options: { hasHistorySessions: () => boolean }): void {
+  // 先查设置文件：常规启动到此即返回，不触发会话目录扫描
+  if (existsSync(getSettingsPath()) || options.hasHistorySessions()) return
+  saveNovaSettings({ defaultMode: 'pilot', memoryEnabled: true })
+}
+
+/**
  * 合并写入设置。
  * 保存前校验 patch 字段合法性，非法值抛错（含具体字段提示）。
  * 写盘时附带 settingsVersion，供未来迁移识别。
@@ -329,9 +434,11 @@ export function saveNovaSettings(patch: Partial<NovaSettings>): NovaSettings {
   const next: NovaSettings & { settingsVersion?: number } = {
     ...current,
     ...patch,
+    pilotSkillIds: normalizePilotSkillIds(patch.pilotSkillIds ?? current.pilotSkillIds),
     settingsVersion: CURRENT_SETTINGS_VERSION
   }
-  writeFileSync(getSettingsPath(), JSON.stringify(next, null, 2), 'utf-8')
+  // 与会话、模型配置一致走原子写：写一半崩溃不该让用户的全部设置静默消失
+  atomicWriteFileSync(getSettingsPath(), JSON.stringify(next, null, 2), 'utf-8')
   // 返回不含 settingsVersion 的纯净 dto
   const { settingsVersion: _drop, ...dto } = next
   return dto as NovaSettings

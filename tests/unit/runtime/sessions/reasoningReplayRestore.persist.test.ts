@@ -16,6 +16,7 @@ import {
 } from '../../../../src/runtime/sessions/contextSnapshot'
 import { getSessionActiveMessages } from '../../../../src/runtime/sessions/tree'
 import type { ChatMessage } from '../../../../src/runtime/model/types'
+import { resolveCacheProfile } from '../../../../src/runtime/model/cacheProfile'
 import type { MessageBlock } from '../../../../src/shared/session'
 import { resetSessionIndexHostForTests } from '../../../../src/runtime/sessions/SessionIndexHost'
 import { PermissionManager } from '../../../../src/runtime/permissions/PermissionManager'
@@ -176,6 +177,22 @@ describe('会话持久化：deepseek reasoning 恢复', () => {
         origin: { messageId: 'a1_alt', step: 0 }
       }
     ])
+  })
+
+  it('官方 DeepSeek 恢复纯文本步骤的推理，供带工具的请求回放', () => {
+    const store = new SessionStore(tmpDir)
+    const session = store.create('/tmp/project')
+    store.appendMessage(session.id, { id: 'u1', role: 'user', content: '开始', timestamp: 1 })
+    store.appendMessage(session.id, {
+      id: 'a1', role: 'assistant', content: '已完成', timestamp: 2,
+      blocks: [{ type: 'thinking', content: '文本步骤的思考', providerId: 'deepseek' }, { type: 'text', content: '已完成' }]
+    })
+    const loop = newLoop()
+    const profile = resolveCacheProfile('https://api.deepseek.com/v1', 'deepseek-v4-pro')
+    restoreOrInjectHistory(loop, new SessionStore(tmpDir).load(session.id)!, null, {
+      reasoningReplay: profile.reasoningReplay, currentProviderId: profile.id
+    })
+    expect(nonSystemContext(loop).at(-1)).toMatchObject({ reasoningContent: '文本步骤的思考', reasoningProviderId: 'deepseek' })
   })
 
   it('kimi all-history：落盘重启同样拆子轮并保留 tool 子轮 reasoning', () => {

@@ -66,9 +66,20 @@ export const pendingAskQuestions = new Map<string, PendingAskQuestionEntry>()
  * 并发模型下只按会话归属过滤——用户在某会话发新消息时，只应 dismiss 该会话的挂起提问，
  * 不能误清并发中其它会话正在等待的提问（否则会让别的会话的 agent 拿空回答跑偏）。
  */
-export function dismissPendingAskQuestionsForSession(sessionId: string): void {
+export function dismissPendingAskQuestionsForSession(sessionId: string, coordinator: RunCoordinator): void {
   for (const [requestId, entry] of pendingAskQuestions) {
     if (entry.sessionId !== sessionId) continue
+    const interaction = coordinator.findInteraction(requestId)
+    if (interaction?.status !== 'pending' || interaction.type !== 'askQuestion' ||
+        interaction.runId !== entry.runId || !coordinator.isExecutionCurrent(entry.runId, entry.executionGeneration)) continue
+    const receipt = coordinator.inbox.answer({
+      interactionId: requestId,
+      commandId: `dismiss-for-steering:${requestId}`,
+      expectedVersion: interaction.version,
+      outcome: 'dismissed',
+      payload: { answers: [] }
+    })
+    if (!receipt.ok || !receipt.firstApplied) continue
     pendingAskQuestions.delete(requestId)
     entry.resolve([])
     entry.eventBus.emit({ type: 'ask_question_resolved', requestId })

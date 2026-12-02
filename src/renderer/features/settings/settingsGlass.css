@@ -1,0 +1,357 @@
+/* 设置页共享的液态玻璃：变量、容器、卡片、胶囊与分段控件。
+   底层采用单层静态环境光晕，卡片使用半透明纯色填充 + 0.5px 发丝边 + 顶部受光内高光；
+   悬停仅过渡 background-color / border-color / transform，避免渐变切换闪烁与滚动重排模糊。 */
+
+.settings-glass,
+.glass-dialog {
+  --glass-fill: light-dark(rgba(255, 255, 255, 0.52), rgba(255, 255, 255, 0.055));
+  --glass-fill-hover: light-dark(rgba(255, 255, 255, 0.74), rgba(255, 255, 255, 0.09));
+  --glass-fill-open: light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.075));
+  --glass-well: light-dark(rgba(255, 255, 255, 0.58), rgba(255, 255, 255, 0.045));
+  --glass-edge: light-dark(rgba(70, 80, 130, 0.16), rgba(255, 255, 255, 0.1));
+  --glass-ring: light-dark(rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.11));
+  --glass-shadow:
+    0 10px 26px -14px light-dark(rgba(40, 50, 120, 0.14), rgba(0, 0, 0, 0.55)),
+    0 1px 2px light-dark(rgba(0, 0, 0, 0.03), rgba(0, 0, 0, 0.24));
+  --glass-inset:
+    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.14));
+  --glass-blur: blur(14px) saturate(140%);
+  --glass-accent-fill: color-mix(in srgb, var(--accent-primary) 13%, transparent);
+  --glass-accent-edge: color-mix(in srgb, var(--accent-primary) 42%, transparent);
+  --glass-ease: var(--ease-out-expo);
+}
+
+/* 让组件库控件落在玻璃上：只改它公开的色彩与圆角令牌，不依赖其内部类名 */
+.settings-glass,
+.glass-dialog {
+  --color-neutral: light-dark(rgba(255, 255, 255, 0.65), rgba(255, 255, 255, 0.08));
+  --color-border: var(--glass-edge);
+  --color-background-muted: var(--glass-well);
+  --radius-element: 10px;
+}
+
+.settings-glass .astryx-button:not(:disabled) {
+  box-shadow: var(--glass-inset);
+}
+
+.settings-glass .astryx-button:is(.ghost, [data-variant='ghost']),
+.settings-glass .astryx-button:is(.destructive, [data-variant='destructive']) {
+  box-shadow: none;
+}
+
+.settings-glass-panel {
+  position: relative;
+  isolation: isolate;
+}
+
+/* 静态环境底光：单层绘制透出柔和光晕，零逐帧动画开销 */
+.glass-aurora {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(260px circle at 220px 140px, color-mix(in srgb, var(--accent-primary) 16%, transparent), transparent 100%),
+    radial-gradient(230px circle at calc(100% - 140px) 46%, light-dark(rgba(120, 130, 160, 0.14), rgba(255, 255, 255, 0.04)), transparent 100%),
+    radial-gradient(240px circle at 48% calc(100% - 80px), color-mix(in srgb, var(--accent-primary) 10%, transparent), transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 75% at 50% 42%, #000 38%, transparent 100%);
+  mask-image: radial-gradient(ellipse 80% 75% at 50% 42%, #000 38%, transparent 100%);
+}
+
+.settings-glass-panel > .settings-panel__scroll {
+  position: relative;
+  z-index: 1;
+}
+
+.glass-card {
+  position: relative;
+  border: 0.5px solid var(--glass-edge);
+  border-radius: 18px;
+  background-color: var(--glass-fill);
+  box-shadow: var(--glass-shadow), var(--glass-inset);
+}
+
+/* 独立弹窗：带轻量背景模糊的液态玻璃浮层 */
+dialog.glass-dialog {
+  border: 0.5px solid var(--glass-edge);
+  background-color: light-dark(rgba(255, 255, 255, 0.86), rgba(32, 34, 40, 0.84));
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow:
+    0 20px 48px -16px light-dark(rgba(30, 40, 100, 0.28), rgba(0, 0, 0, 0.7)),
+    var(--glass-inset);
+}
+
+/* 小卡片：纯色半透明背景过渡，无渐变切换闪烁 */
+.glass-tile {
+  position: relative;
+  border: 0.5px solid var(--glass-edge);
+  border-radius: 14px;
+  background-color: var(--glass-fill);
+  box-shadow: var(--glass-inset);
+  transition:
+    background-color 0.18s var(--glass-ease),
+    border-color 0.18s var(--glass-ease),
+    transform 0.18s var(--glass-ease);
+}
+
+.glass-tile--interactive:hover {
+  background-color: var(--glass-fill-hover);
+  border-color: light-dark(rgba(70, 80, 130, 0.24), rgba(255, 255, 255, 0.16));
+  transform: translateY(-1px);
+}
+
+.glass-tile--selected {
+  border-color: var(--glass-accent-edge);
+  background-color: color-mix(in srgb, var(--glass-accent-fill) 100%, var(--glass-fill-hover));
+}
+
+.glass-tile:has(:focus-visible) {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.glass-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 2px 9px;
+  border: 0.5px solid var(--glass-edge);
+  border-radius: 999px;
+  background-color: var(--glass-well);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.glass-chip--accent {
+  border-color: var(--glass-accent-edge);
+  background-color: var(--glass-accent-fill);
+  color: var(--text-primary);
+}
+
+.glass-chip--caution {
+  border-color: color-mix(in srgb, var(--color-warning) 34%, var(--glass-edge));
+  background-color: color-mix(in srgb, var(--color-warning) 7%, var(--glass-well));
+  color: var(--color-warning-text);
+}
+
+.glass-chip--caution::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-warning);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--color-warning) 45%, transparent);
+}
+
+/* 状态色全部取语义 token，浅色下混入文字色加深以保证对比度 */
+.glass-chip--success {
+  border-color: color-mix(in srgb, var(--color-success) 35%, var(--glass-edge));
+  background-color: color-mix(in srgb, var(--color-success) 10%, var(--glass-well));
+  color: light-dark(color-mix(in srgb, var(--color-success) 65%, var(--text-primary)), var(--color-success));
+}
+
+.glass-chip--danger {
+  border-color: color-mix(in srgb, var(--color-error) 35%, var(--glass-edge));
+  background-color: color-mix(in srgb, var(--color-error) 10%, var(--glass-well));
+  color: light-dark(color-mix(in srgb, var(--color-error) 70%, var(--text-primary)), var(--color-error));
+}
+
+.perm-rule-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.perm-rule-form .astryx-text-input {
+  flex: 1;
+  min-width: 160px;
+}
+
+/* 分段控件：滑块跟随选中项 */
+.glass-tabs {
+  --n: 2;
+  --i: 0;
+  position: relative;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(64px, 1fr);
+  padding: 3px;
+  border: 0.5px solid var(--glass-edge);
+  border-radius: 999px;
+  background-color: var(--glass-well);
+  box-shadow: inset 0 1px 2px light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.3));
+}
+
+.glass-tabs__thumb {
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: calc((100% - 6px) / var(--n));
+  border-radius: 999px;
+  background-color: light-dark(#ffffff, rgba(255, 255, 255, 0.16));
+  box-shadow:
+    0 1px 3px light-dark(rgba(20, 30, 80, 0.12), rgba(0, 0, 0, 0.45)),
+    0 0.5px 1px light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.2)),
+    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0.18));
+  transform: translateX(calc(var(--i) * 100%));
+  transition: transform 0.22s var(--glass-ease);
+  pointer-events: none;
+}
+
+.glass-tabs__item {
+  position: relative;
+  z-index: 1;
+  padding: 5px 14px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.16s var(--glass-ease);
+}
+
+.glass-tabs__item:hover:not(:disabled),
+.glass-tabs__item[aria-checked='true'] {
+  color: var(--text-primary);
+}
+
+.glass-tabs__item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.glass-tabs__item:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}
+
+.settings-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 18px 20px 20px;
+}
+
+.settings-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-card__heading {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.settings-card__title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings-card__title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.settings-card__desc {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
+.settings-card__aside {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.settings-card__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+}
+
+.settings-card__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.settings-card__row + .settings-card__row {
+  padding-top: 14px;
+  border-top: 0.5px solid var(--glass-edge);
+}
+
+.settings-card__row-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-card__row-label-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.settings-card__row-label {
+  color: var(--text-primary);
+  font-size: 0.86rem;
+  font-weight: 500;
+}
+
+.settings-card__row-desc {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
+.settings-card__row-control {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+/* 设置页面轻量过渡动效：不写 to 关键帧，动画结束后自动释放 transform 合成层 */
+@keyframes settings-view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+@keyframes settings-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glass-tile,
+  .glass-tabs__thumb {
+    transition: none;
+  }
+  @keyframes settings-view-enter {
+    from { opacity: 0; }
+  }
+}

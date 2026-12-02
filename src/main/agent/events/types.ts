@@ -23,6 +23,8 @@ export interface StreamAccumulator {
   turnStartedAt?: number
   /** 当前未封存思考块的开始时刻；封存时写入 durationMs */
   thinkingStartedAt?: number
+  /** 原地续跑锚定的上一条消息 id */
+  continuationParentId?: string
 }
 
 /**
@@ -41,6 +43,7 @@ export interface TurnEventContext {
   runId?: string
   /** 当前执行 generation；副作用与 late-event fencing */
   executionGeneration?: number
+  continuationParentId?: string
 }
 
 export type MessageContext = TurnEventContext

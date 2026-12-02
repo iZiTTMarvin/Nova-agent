@@ -4,6 +4,7 @@
 import type { Mode, PermissionMode } from '../session/types'
 import type { ToolEffect } from '../permissions/types'
 import type { SubagentProfileModel } from '../subagents/types'
+import type { ThirdPartySkillSources } from '../skills/types'
 
 export type { PermissionMode }
 
@@ -65,11 +66,19 @@ export interface SubagentPresetDiagnostic {
  */
 export interface NovaSettingsDto {
   // ── 现有 ──
-  loadThirdPartySkills: boolean
+  /** 用户同意共享给 Nova 的第三方技能目录；默认全部关闭 */
+  thirdPartySkillSources: ThirdPartySkillSources
 
   // ── PRD §5.6 新增：通用偏好 ──
   /** 默认运行模式（新建会话时使用） */
   defaultMode: Mode
+  runningEnterAction: import('../session/inputQueue').InputQueueMode
+  /** 允许在领航中手动调用的现有 Skill 身份。 */
+  pilotSkillIds: string[]
+  /** 领航 Skill 选择提示是否已展示。 */
+  pilotSkillGuideSeen: boolean
+  /** 普通模式中的领航推荐是否已关闭或经明确退出而不再展示。 */
+  pilotEntryGuideDismissed: boolean
   /** 新建会话使用的默认权限模式。 */
   defaultPermissionMode: PermissionMode
   /** bash 工具默认 shell 路径（空表示用系统默认） */
@@ -79,18 +88,31 @@ export interface NovaSettingsDto {
    * 关闭后退回旧的边界强制终止语义。删除条件见方案文档回滚节。
    */
   persistentShellSessions: boolean
-  /** 主 Agent 单条消息内最大连续工具调用轮数，防止长任务静默截断；范围 1~1000 */
-  maxToolRounds: number
+  /**
+   * 主 Agent 单条消息内最大连续工具调用轮数；null 表示不限制（默认），
+   * 死循环由循环检测兜底。显式设置时范围 1~1000。
+   */
+  maxToolRounds: number | null
   /** 编辑器字体大小（px） */
   editorFontSize: number
   /** 编辑器字体族 */
   editorFontFamily: string
   /** 主题 */
   theme: 'light' | 'dark' | 'system'
+  /**
+   * 流式输出的节奏：smooth = 打字机平滑放出（默认），instant = 即时显示
+   * （模型吐多少立刻显示多少，burst 时文字大段跳出）
+   */
+  streamSmoothness: 'smooth' | 'instant'
   /** DiffViewer 默认是否自动展开 */
   diffAutoExpand: boolean
   /** 上次打开的项目路径（启动时恢复，空表示无） */
   lastProjectPath: string | null
+  /**
+   * 默认工作区路径（未选择项目时的固定工作目录）；
+   * null 表示使用 ~/.nova/workspace。
+   */
+  defaultWorkspacePath: string | null
   /** 陈旧快照自动保留天数（超过此天数的 checkpoint files/ 会被启动时 GC 清理） */
   snapshotRetentionDays: number
   /** Tavily API Key（本地明文存储，不上传） */
@@ -121,8 +143,8 @@ export interface NovaSettingsDto {
   memoryCaptureEnabled: boolean
   /** 是否将会话结束摘要写入 episodic 记忆 */
   memoryEpisodicSummaryEnabled: boolean
-  /** 记忆 LLM 提炼开关（测试版，默认关） */
-  memoryExtractEnabled: boolean
+  /** 可选的后台自动学习，会额外调用模型。 */
+  memoryAutoExtractEnabled: boolean
 }
 
 export interface RulesListParams {

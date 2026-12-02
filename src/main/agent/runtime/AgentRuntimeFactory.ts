@@ -8,18 +8,19 @@ import {
   AgentLoop,
   EventBus,
   renderModeToolInventory,
-  buildStableSystemPrompt,
-  buildSkillContextForMode,
   estimateTokens,
-  discoverProjectRules,
+  resolveSessionRuleText,
   projectEffectiveToolDefinitions,
+  projectBaselineToolDefinitions,
   applyLedgerToolVisibility,
-  renderBaseRules,
-  renderMinimalEngineeringPolicy,
+  xmlToolDisclosureCovers,
   getSubAgentSpec,
   listSubAgents,
-  createAssistantCompletionPolicy
+  createAssistantCompletionPolicy,
+  normalizeFrozenSystemPrompt
 } from '../../../runtime/agent'
+import { SystemPromptBuilder } from '../../../runtime/agent/promptBuilder/SystemPromptBuilder'
+import { renderCompactedSystem } from '../../../runtime/agent/core/renderHandoffPacket'
 import { TurnDispatcher } from '../../../runtime/agent/turn'
 import { runSkillFork } from '../../../runtime/skills/runSkillFork'
 import { loadLlmRegistry, loadModelConfig } from '../../../runtime/model/config'
@@ -32,6 +33,8 @@ import { createModelClient } from '../../services/createModelClient'
 import { ModelClientPool } from '../../../runtime/model/ModelClientPool'
 import { ToolRegistry } from '../../../runtime/tools/ToolRegistry'
 import { ToolAvailability, resolveToolEconomyMode } from '../../../runtime/tools/availability'
+import { getToolGroup, listGroupToolNames } from '../../../runtime/tools/catalog'
+import type { ToolDefinition } from '../../../runtime/model/types'
 import {
   getProcessToolPresentationMode,
   renderCodeModeSdkSection,
@@ -51,6 +54,7 @@ import {
 import type { ModelClient } from '../../../runtime/model/ModelClient'
 import {
   getSessionActiveMessages,
+  extractTextFromSerializableContent,
   type SessionData,
   type SessionStore
 } from '../../../runtime/sessions'
@@ -58,6 +62,7 @@ import {
   restoreOrInjectHistory
 } from '../../../runtime/sessions/contextSnapshot'
 import type { ImageStore } from '../../../runtime/storage/ImageStore'
+import { listSessionEvidence } from '../evidence'
 import { ArtifactStore } from '../../../runtime/artifacts/ArtifactStore'
 import { setPersistentShellEnabled } from '../../../runtime/tools/bash'
 import type { NovaSettings } from '../../../runtime/settings/novaSettings'
@@ -69,16 +74,19 @@ import type { SkillRegistry } from '../../../runtime/skills/SkillRegistry'
 import type { RunCoordinator } from '../../../runtime/run/RunCoordinator'
 import { ensureSkillRegistryForWorkspace } from '../../services/SkillServiceHost'
 import { getMemoryRetrievalService } from '../../services/MemoryServiceHost'
+import { isMemoryExcludedSessionState } from '../../../runtime/memory/MemorySessionExclusion'
+import { getSessionMemorySnapshotText } from '../../../runtime/sessions/memorySnapshot'
 import { getWorkspaceService } from '../../services/WorkspaceService'
 import { createAskQuestionHandler, type PendingAskQuestionEntry } from '../interaction/askQuestionWaiters'
 import { resolveToDataUrl } from './imageResolve'
+import { resolveHistoryProjection } from './historyProjection'
+import { createActiveTurnDraftReader } from './activeTurnDraft'
+import { persistToolDeliveryFact } from '../events'
 import { registerBuiltinTools } from './registerBuiltinTools'
-import {
-  createComposeModeInstructionProvider,
-  createComposeStageFactsProvider,
-  createComposeStageToolPolicy
-} from './composeStageWiring'
-import { getSubagentProjectionService } from '../../services/SubagentProjectionServiceHost'
+import { resolveSessionAgentBinding } from './sessionAgentBinding/resolveSessionAgentBinding'
+import { assertLearningModuleAvailable } from './learningModuleGate'
+import { noteLearningCompaction } from '../../learning/LearningUsageDiagnostics'
+import { getLearningProgressOrNull } from '../../learning/LearningDbHost'
 import { loadDiagnosticState, saveDiagnosticState } from './diagnosticPersistence'
 import { isReadablePlanInWorkspace } from '../../../runtime/plans'
 import {
@@ -87,7 +95,6 @@ import {
 } from '../../../runtime/subagents'
 import type { CodeContextQueryPort } from '../../../runtime/code-graph'
 import { writerLeaseRegistry } from '../../../runtime/workspace'
-import { planReviewWaiters } from '../interaction/planReviewWaiters'
 import { getBrowserSessionHost } from '../../browser/hostRef'
 
 export interface AgentRuntimeRunRefs {
@@ -112,7 +119,7 @@ export interface PreparedAgentRuntime {
   /** 由 TurnService / agentHandler 在 startRun 后填入；runners / askQuestion 读取 */
   runRefs: AgentRuntimeRunRefs
   setAskQuestionHandler: AgentLoop['setAskQuestionHandler']
-  /** compose 阶段工具门禁；非 compose 会话为 null。子代理派生时继承。 */
+  /** 工具授权 overlay；学习会话提供策略，开发会话为 null。子代理派生时继承。 */
   toolAuthorizationPolicy: ToolAuthorizationPolicy | null
 }
 
@@ -164,6 +171,7 @@ export function buildModelPoolWithFallbacks(
 
 export interface PrepareAgentRuntimeInput {
   session: SessionData
+  ignoreContextSnapshot?: boolean
   sessionStore: SessionStore
   sessionId: string
   projectPath: string
@@ -178,6 +186,8 @@ export interface PrepareAgentRuntimeInput {
   runCoordinator: RunCoordinator
   /** 由 TurnService 预先 ensure 的 cache routing key；factory 不写 session */
   promptCacheKey?: string
+  /** 空闲压缩完全结算后，由 TurnService 回收仍受托管的本轮实例。 */
+  onIdleSettled?: () => void
   /** task 工具执行时读取；装配完成后由 TurnService 绑定本 turn 的执行服务。 */
   getSpawnSubagentPort?: () => SpawnSubagentPort | undefined
   /** 只读索引查询端由 Main Host 按 workspace 提供；缺席时工具返回可恢复状态。 */
@@ -199,6 +209,7 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
     pendingAskQuestions,
     runCoordinator,
     promptCacheKey,
+    onIdleSettled,
     getSpawnSubagentPort,
     getCodeContextQueryPort
   } = input
@@ -223,19 +234,12 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
 
   const skillRegistry = ensureSkillRegistryForWorkspace(projectPath)
 
-  const projectRules = discoverProjectRules(projectPath)?.text ?? ''
-  /** 行为契约层：模板化 base rules，与模式指令（挂 user 尾部）分离以保缓存前缀稳定 */
-  const baseRules = renderBaseRules()
-  const skillContext = buildSkillContextForMode(
-    session.mode,
-    (profile) => skillRegistry.listForContext(profile)
-  )
-  /** 技能正文独立 token 估算(传入 AgentLoop,作为"技能"分项桶) */
-  const skillsTokenEstimate = estimateTokens(skillContext)
+  const projectRules = resolveSessionRuleText(projectPath, session.frozenSystemPrompt)
 
   // 记忆层为固定 policy 文本：记忆数据变化不改变稳定 system prefix（缓存前缀契约）；
-  // 动态记忆通过 memory_search 工具结果进入追加式历史。
-  const memoryContext = novaSettings.memoryEnabled ? MEMORY_POLICY_PROMPT : null
+  // 动态记忆通过 memory_search 工具结果进入追加式历史。learn 会话不进入通用记忆体系。
+  const memoryContext =
+    novaSettings.memoryEnabled && !isMemoryExcludedSessionState(session) ? MEMORY_POLICY_PROMPT : null
 
   const eventBus = new EventBus()
   const permissionManager = new PermissionManager()
@@ -250,7 +254,10 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
   // 两阶段局部持有：invoke_skill 创建早于 AgentLoop，执行时惰性读取
   let loop: AgentLoop | null = null
 
+  assertLearningModuleAvailable(session.mode)
+
   registerBuiltinTools(toolRegistry, {
+    mode: session.mode,
     skillRegistry,
     getAgentLoop: () => loop,
     getMemoryRetrievalService,
@@ -267,58 +274,74 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
     getToolAvailability: () => toolAvailability,
     // 构建产物 out/main/codeModeWorker.js；缺失时 run_code 回退进程内沙箱
     codeModeWorkerPath: join(__dirname, 'codeModeWorker.js'),
-    memoryEnabled: novaSettings.memoryEnabled,
+    memoryEnabled: novaSettings.memoryEnabled && !isMemoryExcludedSessionState(session),
     codeIndexEnabled: session.codeIndexEnabled === true,
     getCodeContextQueryPort: getCodeContextQueryPort ?? (() => null),
     getBrowserPort: () => getBrowserSessionHost(),
+    evidence: {
+      getImageStore,
+      getReferences: context => context.sessionId
+        ? listSessionEvidence(sessionStore, runCoordinator, context.sessionId)
+        : []
+    },
     saveBrowserCaptureEvidence: async ({ sessionId, mimeType, base64 }) => {
       try {
-        return getImageStore().save(sessionId, `data:${mimeType};base64,${base64}`).filePath
+        if (!sessionStore.loadMetadata(sessionId)) return null
+        const saved = getImageStore().save(sessionId, `data:${mimeType};base64,${base64}`)
+        return { ...await getImageStore().resolveEvidence(sessionId, saved.url), sourceTool: 'browser_capture', description: '浏览器截图' }
       } catch (error) {
         console.error('[browser_capture] 截图证据落盘失败:', error)
         return null
       }
     },
-    getStageFacts: sid => {
-      let projection
-      try {
-        projection = getSubagentProjectionService()
-      } catch {
-        return { criticCompleted: false, inspectorPassed: false }
-      }
-      return createComposeStageFactsProvider({ sessionStore, projection })(sid)
-    }
   })
+
+  const sessionBinding = resolveSessionAgentBinding(session.mode)
+  sessionBinding.registerDomainTools(toolRegistry, {
+    sessionStore,
+    sessionId,
+    projectPath
+  })
+
+  const promptProfile = sessionBinding.buildPromptProfile({
+    sessionStore,
+    sessionId,
+    projectPath,
+    listSkillsForContext: profile => skillRegistry.listForContext(profile)
+  })
+  /** 技能正文独立 token 估算(传入 AgentLoop,作为"技能"分项桶) */
+  const skillsTokenEstimate = estimateTokens(promptProfile.skillContext)
 
   toolAvailability.bindRegisteredToolNames(
     toolRegistry.getToolDefinitions().map(def => def.name)
   )
+  let availabilityOrderMigrated = false
   if (session.toolAvailability !== undefined) {
-    const restored = toolAvailability.restoreFromSessionState(session.toolAvailability)
+    const restored = toolAvailability.restoreFromSessionState(
+      session.toolAvailability,
+      session.messages
+    )
     if (restored.usable) {
+      availabilityOrderMigrated =
+        session.toolAvailability.version === 1 && restored.restoredGroups.length > 0
       if (restored.restoredGroups.length > 0 && toolAvailability.getEconomyMode() !== 'off') {
         console.log(
           `[tool-economy] session-restore groups=${restored.restoredGroups.join(',')} mode=${toolAvailability.getEconomyMode()}`
         )
       }
+      const persistable = toolAvailability.getPersistableState()
+      const persistedVersion = session.toolAvailability.version
+      if (persistedVersion === 1) {
+        sessionStore.updateToolAvailability(sessionId, persistable)
+      }
     } else {
-      // 字段损坏：视同缺失，回退消息回填并修复落盘
-      const backfill = toolAvailability.backfillFromMessages(session.messages)
-      sessionStore.updateToolAvailability(
-        sessionId,
-        backfill.restoredGroups.length > 0
-          ? { version: 1, activatedGroups: [...backfill.restoredGroups] }
-          : null
-      )
+      toolAvailability.backfillFromMessages(session.messages)
+      sessionStore.updateToolAvailability(sessionId, toolAvailability.getPersistableState())
     }
   } else {
-    // 旧会话兼容：消息 marker 回填一次并落盘，此后不再依赖消息扫描
     const { restoredGroups } = toolAvailability.backfillFromMessages(session.messages)
     if (restoredGroups.length > 0) {
-      sessionStore.updateToolAvailability(sessionId, {
-        version: 1,
-        activatedGroups: [...restoredGroups]
-      })
+      sessionStore.updateToolAvailability(sessionId, toolAvailability.getPersistableState())
     }
   }
   toolAvailability.setPersistCallback(state => {
@@ -341,7 +364,17 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
   )
   // 呈现模式进程级一次解析（会话内稳定）：code-readonly 时只读探索工具改由 SDK 暴露
   const toolPresentation = getProcessToolPresentationMode()
-  const contextSnapshot = sessionStore.loadContextSnapshot(sessionId)
+  const contextSnapshot = input.ignoreContextSnapshot ? null : sessionStore.loadContextSnapshot(sessionId)
+  const ledgerEntryCount = contextSnapshot?.entries.length ?? 0
+  const baselineToolDefinitions = applyLedgerToolVisibility(
+    projectBaselineToolDefinitions(
+      session.mode,
+      toolRegistry.getToolDefinitions(),
+      toolAvailability,
+      toolPresentation
+    ),
+    ledgerEntryCount
+  )
   const effectiveToolDefinitions = applyLedgerToolVisibility(
     projectEffectiveToolDefinitions(
       session.mode,
@@ -349,7 +382,7 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
       toolAvailability,
       toolPresentation
     ),
-    contextSnapshot?.entries.length ?? 0
+    ledgerEntryCount
   )
   let sdkSection = ''
   if (toolPresentation === 'code-readonly') {
@@ -358,26 +391,68 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
       session.mode,
       toolRegistry.getToolDefinitions(),
       toolAvailability
-    ).filter(def => sandboxToolNames.has(def.name))
+    )
+      .filter(def => sandboxToolNames.has(def.name))
+      .map(def => ({
+        ...def,
+        codeModeResultSchema: toolRegistry.getTool(def.name)?.codeModeResultSchema
+      }))
     sdkSection = `\n\n${renderCodeModeSdkSection(sandboxToolDefinitions)}`
   }
 
   const toolSummaryRenderer = (definitions: typeof effectiveToolDefinitions) =>
     renderModeToolInventory(session.mode, definitions, { dialect: toolDialect }) + sdkSection
-  const toolSummary = toolSummaryRenderer(effectiveToolDefinitions)
-
-  const frozenPrompt = buildStableSystemPrompt({
-    workingDir: projectPath
+  const baselineToolSummary = toolSummaryRenderer(baselineToolDefinitions)
+  const effectiveToolSummary = toolSummaryRenderer(effectiveToolDefinitions)
+  const stableToolSummaries = [baselineToolSummary]
+  if (toolAvailability.getEconomyMode() === 'on') {
+    const baselineNames = new Set(baselineToolDefinitions.map(def => def.name))
+    const groups = toolAvailability.getActivatedGroupOrder()
+    for (let count = 1; count <= groups.length; count++) {
+      const allowedGroups = new Set(groups.slice(0, count))
+      const prefixDefinitions = effectiveToolDefinitions.filter(def => {
+        if (baselineNames.has(def.name)) return true
+        const group = getToolGroup(def.name)
+        return group !== null && allowedGroups.has(group)
+      })
+      stableToolSummaries.push(toolSummaryRenderer(prefixDefinitions))
+    }
+  }
+  const baseSystemPromptLayers = {
+    agentRole: promptProfile.agentRole,
+    baseRules: promptProfile.baseRules,
+    projectRules,
+    memoryContext,
+    skillContext: promptProfile.skillContext,
+    taskPolicy: promptProfile.taskPolicy,
+    memorySnapshot: getSessionMemorySnapshotText(session, novaSettings.memoryEnabled)
+  }
+  const stableSystemPrompts = stableToolSummaries.flatMap(toolSummary => {
+    const prompt = SystemPromptBuilder.build({ ...baseSystemPromptLayers, toolSummary })
+    return contextSnapshot ? [prompt, renderCompactedSystem(prompt, contextSnapshot)] : [prompt]
   })
+  const frozenSystemPrompt = session.frozenSystemPrompt
+    ? normalizeFrozenSystemPrompt(session.frozenSystemPrompt)
+    : undefined
+  const systemPromptEpoch = needsFrozenSystemPromptEpoch({
+    dialect: toolDialect,
+    availability: toolAvailability,
+    session,
+    frozenSystemPrompt,
+    ledgerDisclosure: contextSnapshot?.activatedToolDisclosure,
+    effectiveToolDefinitions,
+    stableSystemPrompts
+  })
+  const toolSummary = systemPromptEpoch && toolDialect === 'xml'
+    ? effectiveToolSummary
+    : baselineToolSummary
 
+  const reuseFrozenSystemPrompt =
+    !systemPromptEpoch && frozenSystemPrompt ? frozenSystemPrompt : undefined
   const agentLoop = new AgentLoop(modelPool, eventBus, {
+    ...(reuseFrozenSystemPrompt ? { reuseFrozenSystemPrompt } : {}),
     systemPromptLayers: {
-      agentRole: frozenPrompt,
-      baseRules,
-      projectRules,
-      memoryContext,
-      skillContext,
-      taskPolicy: renderMinimalEngineeringPolicy(),
+      ...baseSystemPromptLayers,
       toolSummary
     },
     toolSummaryRenderer,
@@ -387,6 +462,13 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
     maxToolRounds: novaSettings.maxToolRounds,
     toolDialectOverride: persistedConfig?.toolDialect,
     promptCacheKey,
+    onIdleSettled,
+    onCompaction: () => {
+      if (session.mode !== 'learn') return
+      noteLearningCompaction(sessionId)
+      const progress = getLearningProgressOrNull()
+      if (progress) void progress.invalidateSnapshot(sessionId).catch(() => undefined)
+    },
     reasoningEffort: session.reasoningEffortOverride,
     permissionMode: session.permissionMode,
     permissionManager,
@@ -408,28 +490,22 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
   // 部署开关随设置生效：关闭时 bash 到前台等待边界退回强制终止语义
   setPersistentShellEnabled(novaSettings.persistentShellSessions)
   agentLoop.setMode(session.mode)
-  // compose：模式指令与阶段指南挂 user 消息尾部（每轮实时读取阶段表），
-  // 阶段工具门禁作为 overlay 在基础权限判定之前生效
-  let toolAuthorizationPolicy: ToolAuthorizationPolicy | null = null
-  if (session.mode === 'compose') {
-    agentLoop.setModeInstructionProvider(
-      createComposeModeInstructionProvider(sessionStore, sessionId)
-    )
-    toolAuthorizationPolicy = createComposeStageToolPolicy(sessionStore, sessionId)
-    agentLoop.setToolAuthorizationPolicy(toolAuthorizationPolicy)
-  }
+  // 每轮指令来源由 Binding 的类型契约保证；provider 在每轮开始时才被调用
+  agentLoop.setModeInstructionProvider(promptProfile.modeInstruction)
+  const toolAuthorizationPolicy = sessionBinding.applyToAgentLoop(agentLoop, {
+    sessionStore,
+    sessionId,
+    projectPath
+  })
   agentLoop.restoreSkillRoots(session.grantedSkillRoots)
   agentLoop.setOnSkillRootAdded((dir) => {
     sessionStore.addGrantedSkillRoot(sessionId, dir)
   })
   agentLoop.setActivePlanPath(session.activePlan?.path)
   agentLoop.setSwitchModeHandler(async (targetMode, _reason) => {
-    const currentSession = sessionStore.load(sessionId)
+    const currentSession = sessionStore.loadMetadata(sessionId)
     if (!currentSession) {
       throw new Error('当前会话不存在')
-    }
-    if (currentSession.mode === 'compose') {
-      throw new Error('compose 模式不能通过 switch_mode 切换')
     }
     if (currentSession.mode === 'plan' && targetMode === 'default') {
       const activePath = currentSession.activePlan?.path
@@ -458,38 +534,6 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
     pending: pendingAskQuestions,
     eventBus
   }))
-  agentLoop.setPlanReviewHandler((ref) => {
-    if (
-      ref.sessionId !== sessionId ||
-      ref.runId !== runRefs.runId ||
-      ref.messageId.trim().length === 0 ||
-      ref.toolCallId.trim().length === 0
-    ) {
-      throw new Error('计划审阅工具调用身份与当前 run 不匹配')
-    }
-
-    const pending = planReviewWaiters.create(ref)
-    try {
-      runCoordinator.inbox.enqueue({
-        runId: ref.runId,
-        sessionId: ref.sessionId,
-        messageId: ref.messageId,
-        type: 'planApproval',
-        interactionId: pending.interactionId,
-        payload: {
-          toolName: 'stage_transition',
-          action: 'complete',
-          toolCallId: ref.toolCallId
-        }
-      })
-      writerLeaseRegistry.release(runRefs.resourceOwnerRunId)
-    } catch (error) {
-      planReviewWaiters.cancel(pending.interactionId)
-      throw error
-    }
-    return pending.promise
-  })
-
   const providerForCache =
     modelPool instanceof ModelClientPool
       ? modelPool.getActiveProvider()
@@ -499,26 +543,22 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
           cacheProfile: persistedConfig?.cacheProfile,
           cacheStrategy: persistedConfig?.cacheStrategy
         }
-  const activeCacheProfile = resolveCacheProfile(
-    providerForCache.baseUrl,
-    providerForCache.modelId,
-    {
-      cacheProfile: providerForCache.cacheProfile,
-      cacheStrategy: providerForCache.cacheStrategy
-    }
+  const historyProjection = resolveHistoryProjection(
+    providerForCache,
+    url => resolveToDataUrl(getImageStore(), url)
   )
-  const historyProjection = {
-    resolveImageUrl: (url: string) => resolveToDataUrl(getImageStore(), url),
-    reasoningReplay: activeCacheProfile.reasoningReplay,
-    currentProviderId: activeCacheProfile.id
-  }
-  agentLoop.setSessionContext(sessionStore, sessionId, historyProjection)
+  agentLoop.setSessionContext(sessionStore, sessionId, historyProjection,
+    createActiveTurnDraftReader(runCoordinator, sessionId, () => runRefs))
+  agentLoop.setToolDeliveryPersistence(target => persistToolDeliveryFact(sessionId, runRefs, target))
   restoreOrInjectHistory(agentLoop, session, contextSnapshot, { ...historyProjection, sessionStore })
 
   // 跨回合诊断快照：读回上一轮状态并绑定持久化回调
   const prevDiagState = loadDiagnosticState(sessionsDir, sessionId)
   if (prevDiagState) {
     agentLoop.restoreDiagnosticPersistState(prevDiagState)
+  }
+  if (availabilityOrderMigrated || systemPromptEpoch) {
+    agentLoop.bumpCacheEpoch(availabilityOrderMigrated ? 'session_init' : 'toolset_change')
   }
   agentLoop.setDiagnosticPersistCallback((state) => {
     saveDiagnosticState(sessionsDir, sessionId, state)
@@ -538,6 +578,7 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
 
   // fork skill 与 task 共用 durable child 执行基座。
   agentLoop.setTurnDispatcher(new TurnDispatcher({
+    compactRunner: signal => agentLoop.compactNow(signal),
     skillForkRunner: (request) =>
       runSkillFork(
         {
@@ -572,4 +613,36 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
     setAskQuestionHandler: (handler) => agentLoop.setAskQuestionHandler(handler),
     toolAuthorizationPolicy
   }
+}
+
+function needsFrozenSystemPromptEpoch(input: {
+  dialect: ReturnType<typeof preferredToolDialect>
+  availability: ToolAvailability
+  session: SessionData
+  /** 已过已知旧格式归一化的冻结提示词；由调用方统一处理，避免各消费者口径漂移。 */
+  frozenSystemPrompt: string | undefined
+  ledgerDisclosure: string | undefined
+  effectiveToolDefinitions: readonly ToolDefinition[]
+  stableSystemPrompts: readonly string[]
+}): boolean {
+  const frozen = input.frozenSystemPrompt
+  if (frozen !== undefined) {
+    const hasXmlCatalog = frozen.includes('## Tool catalog (XML inband calls)')
+    if ((input.dialect === 'xml') !== hasXmlCatalog) return true
+    if (!input.stableSystemPrompts.includes(frozen)) return true
+  }
+  if (input.dialect !== 'xml' || input.availability.getEconomyMode() !== 'on') return false
+
+  const groups = input.availability.getActivatedGroupOrder()
+  if (groups.length === 0) return false
+  const wanted = new Set(groups.flatMap(group => [...listGroupToolNames(group)]))
+  const activatedDefinitions = input.effectiveToolDefinitions.filter(def => wanted.has(def.name))
+  const corpus = [
+    frozen ?? '',
+    input.ledgerDisclosure ?? '',
+    ...getSessionActiveMessages(input.session).map(message =>
+      message.role === 'tool' ? extractTextFromSerializableContent(message.content) : ''
+    )
+  ].join('\n')
+  return !xmlToolDisclosureCovers(activatedDefinitions, corpus)
 }

@@ -12,10 +12,10 @@ import {
 import { isAgentTurnInProgress, isSessionTurnInProgress } from '../../../src/main/agent/state'
 import {
   createAskQuestionHandler, pendingAskQuestions,
-  dismissPendingAskQuestionsForSession
+  dismissPendingAskQuestionsForSession, dismissPendingAskQuestionsForRun
 } from '../../../src/main/agent/interaction/askQuestionWaiters'
 import { cancelExecution, respondAskQuestion } from '../../../src/main/agent/interaction/AgentInteractionController'
-import { enqueueSteeringMessage, dequeueSteeringMessage, clearSteeringQueue } from '../../../src/main/agent/turn/SteeringQueue'
+import { getSessionInputQueue } from '../../../src/main/services/SessionInputQueueHost'
 import { registerRunHandler } from '../../../src/main/ipc/runHandler'
 import { handle } from '../../../src/main/ipc/secureIpc'
 import { RUN_FORCE_TERMINATE } from '../../../src/shared/ipc/channels'
@@ -76,8 +76,9 @@ afterEach(async () => {
   for (const settle of settlements.splice(0)) settle()
   await Promise.resolve()
   for (const sessionId of new Set(['session-A', 'session-B', ...store.list().map(session => session.id), ...[...pendingAskQuestions.values()].map(entry => entry.sessionId)])) {
-    dismissPendingAskQuestionsForSession(sessionId)
-    clearSteeringQueue(sessionId)
+    for (const entry of pendingAskQuestions.values()) {
+      if (entry.sessionId === sessionId) dismissPendingAskQuestionsForRun(entry.runId)
+    }
   }
   resetRunCoordinatorHostForTests()
   resetSessionIndexHostForTests()
@@ -96,7 +97,9 @@ describe('main run identity isolation', () => {
     expect(events.filter(event => event.type === 'ask_question_request')).toMatchObject([
       { runId: 'A', messageId: 'message-A' }, { runId: 'B', messageId: 'message-B' }
     ])
-    dismissPendingAskQuestionsForSession('session-A')
+    dismissPendingAskQuestionsForSession('session-A', coord)
+    expect(coord.findInteraction('question-A')).toMatchObject({ status: 'dismissed' })
+    expect(coord.findInteraction('question-B')).toMatchObject({ status: 'pending' })
     await expect(answerA).resolves.toEqual([])
     coord.commitTerminal({ runId: 'A', status: 'completed' })
     a.settle()
@@ -132,7 +135,7 @@ describe('main run identity isolation', () => {
     expect(pendingAskQuestions.has('invalid-question')).toBe(false)
     expect(coord.findInteraction('invalid-question')).toBeNull()
     expect(coord.getSnapshot('B')).toEqual(beforeB)
-    dismissPendingAskQuestionsForSession('session-B')
+    dismissPendingAskQuestionsForSession('session-B', getRunCoordinator())
     await expect(pendingB).resolves.toEqual([])
   })
 
@@ -146,7 +149,7 @@ describe('main run identity isolation', () => {
     await expect(b.ask('failed', [])).rejects.toThrow('disk failed')
     expect(pendingAskQuestions.has('failed')).toBe(false)
     enqueue.mockRestore()
-    dismissPendingAskQuestionsForSession('session-A')
+    dismissPendingAskQuestionsForSession('session-A', getRunCoordinator())
     await expect(answer).resolves.toEqual([])
   })
 
@@ -161,11 +164,14 @@ describe('main run identity isolation', () => {
     expect(result).toMatchObject({ ok: false, code: 'identity_mismatch' })
     expect(getRunCoordinator().findInteraction('question')).toEqual(before)
     expect(pendingAskQuestions.has('question')).toBe(true)
-    dismissPendingAskQuestionsForSession('session-A')
+    dismissPendingAskQuestionsForSession('session-A', getRunCoordinator())
+    expect(getRunCoordinator().findInteraction('question')).toEqual(before)
+    expect(pendingAskQuestions.has('question')).toBe(true)
+    dismissPendingAskQuestionsForRun('A', 1)
     await expect(answer).resolves.toEqual([])
   })
 
-  it('取消 A 在执行收敛前清空 A 队列，不等待 B 也不触碰 B 的提问和队列', async () => {
+  it('取消 A 保留手动排队消息，不等待 B 也不触碰 B 的提问和队列', async () => {
     const sessionA = store.create(host.root).id
     const sessionB = store.create(host.root).id
     const a = start('A', sessionA)
@@ -178,19 +184,19 @@ describe('main run identity isolation', () => {
       abort: () => {},
       settled: answerA.then(() => {})
     })
-    enqueueSteeringMessage(sessionA, { sessionId: sessionA, content: 'queued A' })
-    enqueueSteeringMessage(sessionB, { sessionId: sessionB, content: 'queued B' })
+    getSessionInputQueue().submit({ sessionId: sessionA, content: 'queued A', submissionId: 'queued A', mode: 'queue' })
+    getSessionInputQueue().submit({ sessionId: sessionB, content: 'queued B', submissionId: 'queued B', mode: 'queue' })
     const beforeB = getRunCoordinator().getSnapshot('B')
     const cancelling = cancelExecution({ runId: 'A' })
-    expect(dequeueSteeringMessage(sessionA)).toBeUndefined()
+    expect(getSessionInputQueue().list(sessionA)[0]?.content).toBe('queued A')
     await expect(cancelling).resolves.toEqual({ runId: 'A', status: 'cancelled' })
     await expect(answerA).resolves.toEqual([])
     expect(store.getControlIntent(sessionA)).toBeNull()
     expect(getRunCoordinator().getSnapshot('B')).toEqual(beforeB)
     expect(getRunExecutionRegistry().listActiveRunIds()).toEqual(['B'])
-    expect(dequeueSteeringMessage(sessionB)?.content).toBe('queued B')
+    expect(getSessionInputQueue().list(sessionB)[0]?.content).toBe('queued B')
     expect(pendingAskQuestions.has('question-B')).toBe(true)
-    dismissPendingAskQuestionsForSession(sessionB)
+    dismissPendingAskQuestionsForSession(sessionB, getRunCoordinator())
     await expect(answerB).resolves.toEqual([])
   })
 
@@ -239,7 +245,7 @@ describe('main run identity isolation', () => {
     const otherSession = state === 'active' ? 'session-B' : 'session-A'
     const b = start('B', otherSession)
     const answerB = b.ask('question-B', [])
-    enqueueSteeringMessage(otherSession, { sessionId: otherSession, content: 'keep queued' })
+    getSessionInputQueue().submit({ sessionId: otherSession, content: 'keep queued', submissionId: 'keep queued', mode: 'queue' })
     const beforeB = coord.getSnapshot('B')
     await expect(forceTerminate('A')).resolves.toMatchObject({
       ok: true, lingering: false,
@@ -251,8 +257,8 @@ describe('main run identity isolation', () => {
     expect(coord.getSnapshot('B')).toEqual(beforeB)
     expect(coord.findInteraction('question-A')?.status).toBe('cancelled')
     expect(pendingAskQuestions.has('question-B')).toBe(true)
-    expect(dequeueSteeringMessage(otherSession)?.content).toBe('keep queued')
-    dismissPendingAskQuestionsForSession(otherSession)
+    expect(getSessionInputQueue().list(otherSession)[0]?.content).toBe('keep queued')
+    dismissPendingAskQuestionsForSession(otherSession, getRunCoordinator())
     await expect(answerB).resolves.toEqual([])
   })
 
@@ -269,9 +275,9 @@ describe('main run identity isolation', () => {
     a.settle()
     await a.settled
     start('next-A', sessionA)
-    enqueueSteeringMessage(sessionA, { sessionId: sessionA, content: 'next queued' })
+    getSessionInputQueue().submit({ sessionId: sessionA, content: 'next queued', submissionId: 'next queued', mode: 'queue' })
     await expect(cancelExecution({ runId: 'A' })).resolves.toEqual({ runId: 'A', status: 'completed' })
     expect(isSessionTurnInProgress(sessionA)).toBe(true)
-    expect(dequeueSteeringMessage(sessionA)?.content).toBe('next queued')
+    expect(getSessionInputQueue().list(sessionA)[0]?.content).toBe('next queued')
   })
 })

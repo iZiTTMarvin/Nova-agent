@@ -6,6 +6,8 @@
  */
 import type { ModelConfig, ModelRouteRef, ReasoningEffort } from './types'
 import { lookupModelCapability } from './modelRegistry'
+import { isReasoningEffort } from './types'
+import { getReasoningChoices, resolveReasoningSelection } from './reasoning'
 export type { ReasoningEffort } from './types'
 
 /** 预设服务商 ID */
@@ -52,6 +54,8 @@ export interface LlmRegistry {
   activeModel: ActiveModelRef
   /** 备用模型引用链（错误降级用） */
   fallbacks?: ActiveModelRef[]
+  /** 后台任务（记忆提炼、主题整理）模型；未设时跟随 activeModel */
+  backgroundModel?: ActiveModelRef
 }
 
 /** 预设服务商元数据 */
@@ -80,6 +84,12 @@ export const PRESET_PROVIDERS: Record<PresetProviderId, PresetProviderMeta> = {
     baseUrl: 'https://api.minimaxi.com/v1',
     defaultModels: [
       // 官方 204,800（platform.minimax.io，验证 2026-07）
+      { modelId: 'MiniMax-M2.7', displayName: 'MiniMax-M2.7', contextWindow: 204_800 },
+      {
+        modelId: 'MiniMax-M2.7-highspeed',
+        displayName: 'MiniMax-M2.7-highspeed',
+        contextWindow: 204_800
+      },
       { modelId: 'MiniMax-M2.5', displayName: 'MiniMax-M2.5', contextWindow: 204_800 },
       {
         modelId: 'MiniMax-M2.5-highspeed',
@@ -207,6 +217,33 @@ export function resolveActiveModelAfterSave(
 }
 
 /**
+ * 移除服务商，并清理指向它的引用：活跃模型改指向首个仍有模型的服务商，
+ * 后台模型与降级链中的失效引用直接丢弃。若已无可用模型，activeModel 原样保留，交由保存校验报错。
+ */
+export function removeProviderFromRegistry(registry: LlmRegistry, providerId: string): LlmRegistry {
+  const providers = registry.providers.filter(p => p.id !== providerId)
+  const isDead = (ref: ActiveModelRef): boolean =>
+    !providers.some(p => p.id === ref.providerId && p.models.some(m => m.id === ref.modelEntryId))
+
+  const { backgroundModel, fallbacks, ...rest } = registry
+  const next: LlmRegistry = { ...rest, providers }
+
+  if (isDead(registry.activeModel)) {
+    for (const p of providers) {
+      const entry = p.models.find(m => m.retired !== true)
+      if (entry) {
+        next.activeModel = { providerId: p.id, modelEntryId: entry.id }
+        break
+      }
+    }
+  }
+  if (backgroundModel && !isDead(backgroundModel)) next.backgroundModel = backgroundModel
+  const aliveFallbacks = fallbacks?.filter(ref => !isDead(ref)) ?? []
+  if (aliveFallbacks.length > 0) next.fallbacks = aliveFallbacks
+  return next
+}
+
+/**
  * 将 ActiveModelRef 解析为运行时 ModelConfig。
  * provider 未启用、缺 key、模型不存在时返回 null。
  */
@@ -305,6 +342,23 @@ export function resolveSessionModelRef(
     if (resolved.status === 'available') return override
   }
   return registry.activeModel
+}
+
+/** 后台模型引用：设置且可用时生效，未设、已删除、停用或退役都回落当前活跃模型。 */
+export function resolveBackgroundModelRef(registry: LlmRegistry): ActiveModelRef {
+  return resolveSessionModelRef(registry, registry.backgroundModel)
+}
+
+/**
+ * 后台任务的运行时配置，思考强度固定为模型支持的最低档（通常 low）。
+ * 上下文压缩不走这里：压缩复用主请求前缀命中缓存，换模型会让缓存失效。
+ */
+export function resolveBackgroundModelConfig(registry: LlmRegistry): ModelConfig | null {
+  const resolved = resolveModelReference(registry, resolveBackgroundModelRef(registry))
+  if (resolved.status !== 'available') return null
+  const capability = lookupModelCapability(resolved.entry.modelId)?.reasoning
+  const lowest = capability?.kind === 'effort' ? capability.levels[0] : 'auto'
+  return { ...resolved.config, reasoningEffort: lowest }
 }
 
 /** 解析 fallback 链为 ModelConfig 数组 */
@@ -421,33 +475,19 @@ export function getModelDisplayName(registry: LlmRegistry, ref?: ActiveModelRef)
 
 /** 未登记能力时返回 null；仅返回 auto 表示已知不提供可区分档位。 */
 export function getSupportedReasoningEfforts(entry: ModelEntry): readonly ReasoningEffort[] | null {
-  const efforts = lookupModelCapability(entry.modelId)?.reasoningEfforts
-  return efforts ? ['auto', ...efforts] : null
+  return getReasoningChoices(entry.modelId)
 }
 
 function normalizeConfiguredReasoningEffort(entry: ModelEntry): ReasoningEffort {
-  const configured = isReasoningEffort(entry.reasoningEffort) ? entry.reasoningEffort : 'auto'
-  if (configured === 'auto') return 'auto'
-  const supported = getSupportedReasoningEfforts(entry)
-  return supported && !supported.includes(configured) ? 'auto' : configured
-}
-
-function isReasoningEffort(value: unknown): value is ReasoningEffort {
-  return value === 'auto' || value === 'low' || value === 'medium' ||
-    value === 'high' || value === 'xhigh' || value === 'max'
+  return resolveReasoningSelection({
+    modelId: entry.modelId,
+    reasoningEffort: isReasoningEffort(entry.reasoningEffort) ? entry.reasoningEffort : 'auto'
+  })
 }
 
 /** 解析单个模型条目的有效默认强度；非法值与已知不支持的配置回落为 auto。 */
 export function resolveModelReasoningEffort(entry: ModelEntry): ReasoningEffort {
-  const configured = normalizeConfiguredReasoningEffort(entry)
-  const capability = lookupModelCapability(entry.modelId)
-  if (configured === 'auto') {
-    return capability?.defaultReasoningEffort ?? 'auto'
-  }
-  const supported = getSupportedReasoningEfforts(entry)
-  return supported && !supported.includes(configured)
-    ? capability?.defaultReasoningEffort ?? 'auto'
-    : configured
+  return normalizeConfiguredReasoningEffort(entry)
 }
 
 /** 获取活跃模型的有效默认思考强度；已知不支持的配置回落为 auto。 */
@@ -947,6 +987,11 @@ export function validateLlmRegistry(raw: unknown): LlmRegistryValidationResult {
     }
   }
 
+  const bg = raw.backgroundModel
+  const backgroundModel = bg && providers.find(p => p.id === bg.providerId)?.models.some(m => m.id === bg.modelEntryId)
+    ? { providerId: bg.providerId, modelEntryId: bg.modelEntryId }
+    : undefined
+
   return {
     valid: true,
     registry: {
@@ -956,7 +1001,8 @@ export function validateLlmRegistry(raw: unknown): LlmRegistryValidationResult {
         providerId: raw.activeModel.providerId,
         modelEntryId: raw.activeModel.modelEntryId
       },
-      ...(fallbacks.length > 0 ? { fallbacks } : {})
+      ...(fallbacks.length > 0 ? { fallbacks } : {}),
+      ...(backgroundModel ? { backgroundModel } : {})
     }
   }
 }

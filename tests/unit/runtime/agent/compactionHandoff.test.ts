@@ -43,6 +43,21 @@ describe('交接事实校验', () => {
     expect(validateHandoff(text, [source], [fact], [])).toBeNull()
   })
 
+  it('同一步的多条用户引导各自保留原文和来源', () => {
+    const first = { role: 'user', content: '先检查页面标题。', origin: { messageId: 'assistant', step: 1, runtimeInputId: 'first' } } as const
+    const second = { role: 'user', content: '再看移动端。\n只检查首页。', origin: { messageId: 'assistant', step: 1, runtimeInputId: 'second' } } as const
+    const input: ChatMessage[] = [first, second]
+    const required = collectRequiredFacts(input, [])
+    expect(required.map(fact => [fact.quote, fact.origin.runtimeInputId])).toEqual([
+      [first.content, 'first'], [second.content, 'second']
+    ])
+    const candidate = JSON.stringify({
+      schemaVersion: 1, goal: '检查首页', nextActions: '检查标题', keyContext: '移动端',
+      progress: '已收到补充', decisions: '仅检查首页', facts: []
+    })
+    expect(completeHandoff(candidate, input, required, [])?.facts).toEqual(required)
+  })
+
   it('保留原句、来源及归属的完整候选通过', () => {
     expect(validateHandoff(JSON.stringify(document), [source], [fact], [])).toEqual(document)
   })
@@ -57,7 +72,7 @@ describe('交接事实校验', () => {
     const service = new CompactionService({ context, modelClient: client, contextWindow: 1000,
       contextBudgetManager: defaultContextBudgetManager, cacheDiagnostics: new CacheDiagnostics(),
       getIdleCacheProfile: () => null, idleProjection: identitySummaryProjection })
-    expect(await service.runThresholdCompaction(identitySummaryProjection)).toBe(false)
+    await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'within' })
     expect(context.messages).toBe(original)
     expect(context.compactionState).toBeNull()
     service.dispose()

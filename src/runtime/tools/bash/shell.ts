@@ -43,25 +43,26 @@ export function getShellConfig(customShellPath?: string): ShellConfig {
   return resolveUnixShell()
 }
 
+const POWERSHELL_ARGS = ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command']
+
 function resolveWindowsShell(): ShellConfig {
-  const candidates: Array<{ shell: string; args: string[]; name: string }> = [
+  const systemRoot = process.env['SystemRoot'] ?? 'C:/Windows'
+  const candidates: ShellConfig[] = [
     {
       shell: join(process.env['ProgramFiles'] ?? 'C:/Program Files', 'PowerShell', '7', 'pwsh.exe'),
-      args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command'],
+      args: POWERSHELL_ARGS,
       name: 'pwsh'
     },
+    // Windows PowerShell 5.1 不认 && / ||，而模型习惯写 POSIX 串联；
+    // 装了 Git Bash 就优先用它，方言与退出码都与工具描述一致。
+    ...gitBashCandidates(),
     {
-      shell: join(process.env['SystemRoot'] ?? 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-      args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command'],
+      shell: join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      args: POWERSHELL_ARGS,
       name: 'powershell'
     },
     {
-      shell: 'C:/Program Files/Git/bin/bash.exe',
-      args: ['-c'],
-      name: 'bash'
-    },
-    {
-      shell: join(process.env['SystemRoot'] ?? 'C:/Windows', 'System32', 'cmd.exe'),
+      shell: join(systemRoot, 'System32', 'cmd.exe'),
       args: ['/d', '/s', '/c'],
       name: 'cmd'
     }
@@ -74,11 +75,21 @@ function resolveWindowsShell(): ShellConfig {
   }
 
   // 兜底：直接交给 spawn 拼 cmd.exe
-  return {
-    shell: candidates[candidates.length - 1].shell,
-    args: candidates[candidates.length - 1].args,
-    name: 'cmd'
-  }
+  return candidates[candidates.length - 1]
+}
+
+function gitBashCandidates(): ShellConfig[] {
+  const localAppData = process.env['LOCALAPPDATA']
+  const roots = [
+    process.env['ProgramFiles'] ?? 'C:/Program Files',
+    process.env['ProgramFiles(x86)'] ?? 'C:/Program Files (x86)',
+    ...(localAppData ? [join(localAppData, 'Programs')] : [])
+  ]
+  return roots.map(root => ({
+    shell: join(root, 'Git', 'bin', 'bash.exe'),
+    args: ['-c'],
+    name: 'bash'
+  }))
 }
 
 function resolveUnixShell(): ShellConfig {
@@ -93,7 +104,7 @@ function buildConfigForCustom(shellPath: string): ShellConfig {
   if (lower.endsWith('pwsh') || lower.endsWith('pwsh.exe') || lower.includes('powershell')) {
     return {
       shell: shellPath,
-      args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command'],
+      args: POWERSHELL_ARGS,
       name: lower.includes('pwsh') ? 'pwsh' : 'powershell'
     }
   }
@@ -167,8 +178,12 @@ function createProcessTreeKiller(pid: number | undefined): () => Promise<void> {
   const terminate = async () => {
     if (!pid || confirmed) return
     if (process.platform === 'win32') {
+      // 经 SystemRoot 定位 taskkill，PATH 被裁剪的环境（隔离测试 profile 等）也能终止进程树。
+      const taskkill = process.env.SystemRoot
+        ? join(process.env.SystemRoot, 'System32', 'taskkill.exe')
+        : 'taskkill'
       await new Promise<void>((resolve, reject) => {
-        execFile('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: 5000 }, error => {
+        execFile(taskkill, ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: 5000 }, error => {
           if (error && !isTaskkillProcessNotFound(error)) reject(error)
           else resolve()
         })
@@ -280,16 +295,7 @@ async function listProcesses(): Promise<Map<number, ProcessIdentity>> {
 }
 
 /**
- * 等待子进程退出，处理 Windows 上的 stdio 句柄泄漏问题。
- *
- * Node 的 child_process 有两个相关事件：
- *   - 'exit'：进程本身结束（拿到 exitCode / signal）
- *   - 'close'：所有 stdio 流完全关闭后才触发
- *
- * Windows 上 'exit' 触发后 stdio 句柄可能还没 drain，进程对象也未必能立即被复用。
- * 之前的实现用 exit + 100ms 延迟兜底，但 100ms 是经验值——大型子进程有时
- * 确实需要更久。直接监听 'close' 就能拿到真实"完全结束"信号，不需要任何时间假设。
- *
+ * 等待子进程完全结束：以 'close'（stdio 全部关闭）为准，'exit' 后 30s 仍未 close 时用 exit code 兜底。
  * 返回 exit code（null 表示被信号终止或 spawn 失败）。
  */
 export function waitForChildProcess(child: ChildProcess): Promise<number | null> {
@@ -302,23 +308,26 @@ export function waitForChildProcess(child: ChildProcess): Promise<number | null>
       resolve(code)
     }
 
-    // 先记下 exit code；'close' 触发后用它 finalize。
-    // 如果只监听 'close' 也能拿到 exitCode（事件签名一致），但分开记录更直观。
+    let safety: ReturnType<typeof setTimeout> | null = null
+    const clearSafety = () => {
+      if (safety) clearTimeout(safety)
+      safety = null
+    }
+
+    // 兜底计时只能从 'exit' 起算：孙进程继承管道时 'close' 可能永不触发；
+    // 若从 spawn 起算，运行超过兜底时长的命令会被当成已退出而遭杀树。
     child.once('exit', (code) => {
       exitCode = code
+      safety = setTimeout(() => finalize(exitCode), 30_000)
     })
 
-    // 'close' 在 stdio 完全关闭后触发，比 'exit' 更可靠。
-    // 兜底：如果 30s 内还没 close（极端 IO 卡死），用 exitCode 直接 finalize。
-    const safety = setTimeout(() => finalize(exitCode), 30_000)
-
     child.once('close', (code) => {
-      clearTimeout(safety)
+      clearSafety()
       finalize(code)
     })
 
     child.once('error', (err) => {
-      clearTimeout(safety)
+      clearSafety()
       finalize(null)
       void err
     })
@@ -355,11 +364,24 @@ export function spawnShell(
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal
 ): ChildProcess {
-  const child = spawn(config.shell, [...config.args, command], buildSpawnOptions(env, cwd, { signal }))
+  const child = spawn(config.shell, [...config.args, shellPayload(config, command)], buildSpawnOptions(env, cwd, { signal }))
   // stdin 不立即关闭：让出为持久会话后仍可写入。不读 stdin 的命令在进程退出时
   // 管道随之关闭，行为不受影响（waitForChildProcess 等 close 已兜底）。
   // 子进程退出瞬间若有未完成写入会触发 EPIPE——预期现象，吞掉避免成为
   // 未处理流错误炸掉宿主进程。
   child.stdin?.on('error', () => {})
   return child
+}
+
+function shellPayload(config: ShellConfig, command: string): string {
+  if (config.name !== 'pwsh' && config.name !== 'powershell') return command
+  // $? 反映最终语句的状态。PowerShell 错误存在时，旧的原生退出码归属不明确。
+  return [
+    '& {',
+    command,
+    'if ($?) { exit 0 }',
+    "if ($LASTEXITCODE -and ($Error.Count -eq 0 -or $Error[0].FullyQualifiedErrorId -like 'NativeCommandError*')) { exit $LASTEXITCODE }",
+    'exit 1',
+    '}'
+  ].join('\n')
 }

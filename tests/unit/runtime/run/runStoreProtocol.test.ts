@@ -2,7 +2,7 @@
  * RunStore 统一落盘协议：event→fsync→snapshot；尾部重放；非法 runId
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync, appendFileSync } from 'fs'
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync, writeFileSync, appendFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { createRunCoordinator, RunCoordinator, RunStore, assertSafeRunId } from '../../../../src/runtime/run'
@@ -411,5 +411,191 @@ describe('terminal outbox 崩溃恢复', () => {
     const found = store.findSnapshotsBySessions(new Set(['live', 's0']))
     expect(found.map(snap => snap.runId).sort()).toEqual(['run_done_0', 'run_live'])
     expect(loadEvents.mock.calls.map(call => call[0])).toEqual(['run_live'])
+  })
+
+  it('snapshot.json 持续被 EPERM 占用时，读路径重放不抛错，终态立即广播且解锁后可刷盘一致', () => {
+    const published: Array<{ status: string; sequence: number; messageId: string }> = []
+    let locked = false
+    const store = new RunStore({
+      runsRoot: tmp,
+      writeSnapshot: (filePath, content) => {
+        if (locked) {
+          throw Object.assign(new Error('EPERM: locked snapshot'), { code: 'EPERM' })
+        }
+        writeFileSync(filePath, content, 'utf8')
+      }
+    })
+    const coord = new RunCoordinator({
+      store,
+      onSnapshot: snap => {
+        published.push({ status: snap.status, sequence: snap.sequence, messageId: snap.messageId })
+      }
+    })
+    const snap = coord.startRun({
+      kind: 'agent',
+      workspaceId: 'ws',
+      sessionId: 'sess_lock',
+      runId: 'run_locked'
+    })
+    coord.markRunning(snap.runId)
+
+    locked = true
+    // 非终态写入失败向上抛出，不静默吞错
+    expect(() => coord.setMessageId(snap.runId, 'msg_bound_1')).toThrow(/EPERM/)
+
+    // 读路径重放不因 snapshot.json 仍被占用而崩溃，且保留已追加的 message_bound
+    const duringLock = store.loadSnapshot(snap.runId)
+    expect(duringLock?.messageId).toBe('msg_bound_1')
+    expect(store.listNonTerminalSnapshots().map(item => item.runId)).toContain(snap.runId)
+
+    // 终态提交时 WAL 已落盘：即使 snapshot.json 仍被锁，仍立即向订阅者发布终态
+    const terminal = coord.commitTerminal({
+      runId: snap.runId,
+      status: 'interrupted',
+      reason: 'LocalPersistenceError: EPERM'
+    })
+    expect(terminal?.status).toBe('interrupted')
+    expect(published.at(-1)?.status).toBe('interrupted')
+    expect(published.at(-1)?.messageId).toBe('msg_bound_1')
+
+    // 锁解除后补写快照，冷启动重启读盘状态一致
+    locked = false
+    expect(store.flushPendingSnapshot(snap.runId, coord.getSnapshot(snap.runId) ?? undefined)).toBe(true)
+    const coldStore = new RunStore({ runsRoot: tmp })
+    const cold = coldStore.loadSnapshot(snap.runId)
+    expect(cold?.status).toBe('interrupted')
+    expect(cold?.messageId).toBe('msg_bound_1')
+  })
+
+  it('工具结果落盘时 snapshot.json 遇 EPERM：解锁后保留 committed 与完整草稿，冷重放同步工具阶段且不重复同步等锁', () => {
+    let locked = false
+    const writeAttempts: Array<{ bestEffort: boolean }> = []
+    const store = new RunStore({
+      runsRoot: tmp,
+      writeSnapshot: (filePath, content, options) => {
+        writeAttempts.push({ bestEffort: Boolean(options?.bestEffort) })
+        if (locked) {
+          throw Object.assign(new Error('EPERM: locked snapshot'), { code: 'EPERM' })
+        }
+        writeFileSync(filePath, content, 'utf8')
+      }
+    })
+    const coord = new RunCoordinator({ store })
+    const snap = coord.startRun({
+      kind: 'agent',
+      workspaceId: 'ws',
+      sessionId: 'sess_tool_lock',
+      runId: 'run_tool_lock'
+    })
+    coord.markRunning(snap.runId, 'msg_1')
+    coord.batch(snap.runId, () => {
+      coord.recordToolPhase(snap.runId, 'call_w1', 'write', 'prepared', { idempotent: false })
+      coord.recordToolPhase(snap.runId, 'call_w1', 'write', 'executing', { idempotent: false })
+      coord.upsertTurnDraft(snap.runId, {
+        messageId: 'msg_1',
+        blocks: [
+          {
+            type: 'tool',
+            toolCallId: 'call_w1',
+            toolName: 'write',
+            arguments: { path: 'a.txt' },
+            status: 'running'
+          }
+        ]
+      })
+    })
+
+    // 工具已执行完，工具结果批次写 WAL 成功但 snapshot.json 被锁
+    locked = true
+    writeAttempts.length = 0
+    expect(() =>
+      coord.batch(snap.runId, () => {
+        coord.recordToolPhase(snap.runId, 'call_w1', 'write', 'committed', { idempotent: false })
+        coord.upsertTurnDraft(snap.runId, {
+          messageId: 'msg_1',
+          blocks: [
+            {
+              type: 'tool',
+              toolCallId: 'call_w1',
+              toolName: 'write',
+              arguments: { path: 'a.txt' },
+              status: 'success',
+              result: '已写入 a.txt'
+            }
+          ]
+        })
+      })
+    ).toThrow(/EPERM/)
+    // 首次锁盘走完整有界重试（bestEffort=false）
+    expect(writeAttempts).toEqual([{ bestEffort: false }])
+
+    // 紧接其后的终态提交不再重复同步等锁（bestEffort=true），且保留已提交工具状态与草稿
+    writeAttempts.length = 0
+    const terminal = coord.commitTerminal({
+      runId: snap.runId,
+      status: 'interrupted',
+      reason: 'LocalPersistenceError: EPERM'
+    })
+    expect(terminal?.status).toBe('interrupted')
+    expect(terminal?.toolCommits?.[0]?.phase).toBe('committed')
+    expect(terminal?.turnDraft?.blocks[0]).toMatchObject({ type: 'tool', status: 'success', result: '已写入 a.txt' })
+    // 读路径与终态提交均走非阻塞 bestEffort，不再重复触发 355ms 同步退避
+    expect(writeAttempts.length).toBeGreaterThan(0)
+    expect(writeAttempts.every(a => a.bestEffort)).toBe(true)
+
+    // 模拟解锁前进程崩溃：冷启动新 RunStore 仅凭磁盘 snapshot + events.jsonl 重放仍能把工具阶段收敛为 committed
+    const crashRecoveryStore = new RunStore({
+      runsRoot: tmp,
+      writeSnapshot: () => {
+        throw Object.assign(new Error('EPERM: still locked'), { code: 'EPERM' })
+      }
+    })
+    const coldReplayed = crashRecoveryStore.loadSnapshotWithReplay(snap.runId)
+    expect(coldReplayed?.toolCommits?.[0]?.phase).toBe('committed')
+    expect(coldReplayed?.status).toBe('interrupted')
+
+    // 解锁后同进程补写落盘：磁盘快照保留 committed 与工具执行后的完整草稿
+    locked = false
+    expect(store.flushPendingSnapshot(snap.runId)).toBe(true)
+    const persisted = new RunStore({ runsRoot: tmp }).loadSnapshot(snap.runId)
+    expect(persisted?.status).toBe('interrupted')
+    expect(persisted?.toolCommits?.[0]?.phase).toBe('committed')
+    expect(persisted?.turnDraft?.blocks[0]).toMatchObject({ type: 'tool', status: 'success', result: '已写入 a.txt' })
+  })
+
+  it('events.jsonl 写入失败且终态已广播时，按 runId 与按 sessionId 查询均返回内存终态而非磁盘旧 running', () => {
+    const published: string[] = []
+    const store = new RunStore({ runsRoot: tmp })
+    const coord = new RunCoordinator({
+      store,
+      onSnapshot: snap => {
+        published.push(snap.status)
+      }
+    })
+    const snap = coord.startRun({
+      kind: 'agent',
+      workspaceId: 'ws',
+      sessionId: 'sess_wal_fail',
+      runId: 'run_wal_fail'
+    })
+    coord.markRunning(snap.runId)
+
+    // 将 events.jsonl 替换为同名目录，使后续 appendEventsFsynced 真实失败，磁盘 snapshot.json 保持 running
+    const eventsPath = join(tmp, snap.runId, 'events.jsonl')
+    rmSync(eventsPath, { force: true })
+    mkdirSync(eventsPath)
+
+    expect(() =>
+      coord.commitTerminal({
+        runId: snap.runId,
+        status: 'interrupted',
+        reason: 'LocalPersistenceError: WAL write failed'
+      })
+    ).toThrow()
+
+    expect(published.at(-1)).toBe('interrupted')
+    expect(coord.getSnapshot(snap.runId)?.status).toBe('interrupted')
+    expect(coord.getSnapshotForSession('sess_wal_fail')?.status).toBe('interrupted')
+    expect(coord.getSnapshotForSession('sess_wal_fail')?.runId).toBe(snap.runId)
   })
 })

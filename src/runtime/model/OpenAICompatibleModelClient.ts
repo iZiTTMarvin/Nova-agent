@@ -1,4 +1,4 @@
-import { resolveContextWindow } from '../../shared/config/types'
+import { normalizeOpenAIBaseUrl, resolveContextWindow } from '../../shared/config/types'
 import { measureRequestBudget, type RequestBudgetMeasurement } from './requestBudget'
 /**
  * OpenAI-compatible 模型客户端
@@ -22,9 +22,10 @@ import { deriveTransportDurations, toTransportAttemptMetric } from './transportO
 import { metricTransportAttempt, metricUsageReport, recordMetric } from '../../shared/diagnostics/metrics'
 import { toUsageReportMetric } from './usage'
 import type { ModelClient, ChatOptions } from './ModelClient'
+import type { ModelFailure, ModelFailureKind } from './failureTypes'
 import { ThinkTagParser } from './ThinkTagParser'
 import { normalizeUsage } from './usage'
-import { applyCacheMarkers, applyToolCacheMarker, sanitizeToolMessages } from './messageFormat'
+import { applyCacheMarkers, applyToolCacheMarker, projectTerminalErrorNotices, sanitizeToolMessages } from './messageFormat'
 import { buildReasoningParams, resolveRequestReasoningEffort } from './reasoningDialect'
 import { isReasoningSourceCompatible } from './reasoningSource'
 import { projectMessagesForVision } from './visionProjection'
@@ -62,6 +63,129 @@ function dumpWireBody(body: string): void {
   } catch {
     /* 诊断落盘失败不影响请求 */
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function toolCallProtocolError(detail: string): ChatEvent {
+  const message = `模型工具调用响应格式错误：${detail}`
+  return { type: 'error', error: message, failure: { kind: 'provider_protocol', retryable: false, message } }
+}
+
+type InlineErrorClassification =
+  | { kind: 'context_overflow'; rawError: string }
+  | { kind: 'error'; error: string; failure: ModelFailure }
+
+type InlineErrorSource = 'openai_error' | 'minimax_base_resp'
+
+function inlineFailure(
+  kind: ModelFailureKind,
+  retryable: boolean,
+  message: string
+): InlineErrorClassification {
+  return { kind: 'error', error: message, failure: { kind, retryable, message } }
+}
+
+/** MiniMax base_resp 使用独立业务码表；不能与 Z.AI 等 chunk.error 数字码混用。 */
+const MINIMAX_AUTH_CODES = new Set([1004, 2049, 2057])
+const MINIMAX_BILLING_CODES = new Set([1008, 2053, 2067])
+const MINIMAX_RATE_LIMIT_CODES = new Set([1002, 1041, 1045, 2045, 2046, 2047, 2056, 2062])
+const MINIMAX_TIMEOUT_CODES = new Set([1001, 2066])
+const MINIMAX_TRANSIENT_CODES = new Set([1000, 1013, 1024, 1033, 2064, 2160])
+const MINIMAX_FATAL_REQUEST_CODES = new Set([1026, 1027, 1042, 1046, 2013, 2014, 2022, 2061, 2068, 2069])
+
+function classifyMiniMaxBaseResp(numericCode: number | undefined, errMsg: string): InlineErrorClassification | null {
+  if (numericCode === undefined) return null
+  if (MINIMAX_AUTH_CODES.has(numericCode)) return inlineFailure('auth', false, errMsg)
+  if (MINIMAX_BILLING_CODES.has(numericCode)) return inlineFailure('provider_billing', false, errMsg)
+  if (MINIMAX_RATE_LIMIT_CODES.has(numericCode)) return inlineFailure('rate_limit', true, errMsg)
+  if (MINIMAX_TIMEOUT_CODES.has(numericCode)) return inlineFailure('timeout', true, errMsg)
+  if (MINIMAX_TRANSIENT_CODES.has(numericCode)) return inlineFailure('provider_unavailable', true, errMsg)
+  if (MINIMAX_FATAL_REQUEST_CODES.has(numericCode)) return inlineFailure('unknown', false, errMsg)
+  // 1039 在 MiniMax 不同接口文档中同时覆盖 token/TPM 限制，缺少进一步信号时不强行归类。
+  return null
+}
+
+/**
+ * 归一化 HTTP 200 体内嵌错误。MiniMax base_resp 与 OpenAI/Z.AI chunk.error 的
+ * 数字码属于不同厂商码表，必须先按错误载体分流，再精确匹配，避免 1002 这类撞码。
+ */
+function classifyInlineBodyError(rawError: unknown, source: InlineErrorSource): InlineErrorClassification {
+  const rec = isRecord(rawError) ? rawError : null
+  const errMsg =
+    typeof rawError === 'string'
+      ? rawError
+      : String(rec?.message ?? rec?.status_msg ?? JSON.stringify(rawError))
+  const rawCode = rec?.code ?? rec?.status_code ?? rec?.status
+  const numericCode = typeof rawCode === 'number'
+    ? rawCode
+    : typeof rawCode === 'string' && /^\d+$/.test(rawCode.trim())
+      ? Number(rawCode.trim())
+      : undefined
+  const typeText = typeof rec?.type === 'string' ? rec.type : ''
+  const codeText = rawCode !== undefined && rawCode !== null ? String(rawCode) : ''
+  const signal = `${typeText} ${codeText} ${errMsg}`
+
+  // 内嵌业务码不是 HTTP 状态码；context overflow 只按错误文本识别，不能把业务码当 HTTP 状态门控。
+  if (isContextOverflowError(400, errMsg)) {
+    return { kind: 'context_overflow', rawError: errMsg }
+  }
+
+  if (source === 'minimax_base_resp') {
+    const minimax = classifyMiniMaxBaseResp(numericCode, errMsg)
+    if (minimax) return minimax
+  }
+
+  if (
+    numericCode === 401 ||
+    numericCode === 403 ||
+    /authentication_error|invalid_api_key|unauthorized|permission_error|forbidden/i.test(signal)
+  ) {
+    return inlineFailure('auth', false, errMsg)
+  }
+  if (
+    numericCode === 402 ||
+    numericCode === 1113 ||
+    /insufficient_balance|insufficient_quota|billing|payment_required|balance.*not enough/i.test(signal)
+  ) {
+    return inlineFailure('provider_billing', false, errMsg)
+  }
+  if (
+    numericCode === 429 ||
+    numericCode === 1302 ||
+    /rate_limit|too_many_requests|throttl/i.test(signal)
+  ) {
+    return inlineFailure('rate_limit', true, errMsg)
+  }
+  if (
+    numericCode === 400 ||
+    numericCode === 404 ||
+    numericCode === 422 ||
+    numericCode === 1214 ||
+    /invalid_request|invalid_params|bad_request|invalid_argument|model_not_found|not_found_error|unprocessable/i.test(signal)
+  ) {
+    return inlineFailure('unknown', false, errMsg)
+  }
+  return inlineFailure('provider_unavailable', true, errMsg)
+}
+
+/** 尝试从 HTTP 200 非 SSE JSON 响应体中提取业务错误对象（兼容 OpenAI error 与 MiniMax base_resp）。 */
+function extractNonSseJsonError(rawText: string): { error: unknown; source: InlineErrorSource } | null {
+  const trimmed = rawText.trim()
+  if (!trimmed.startsWith('{')) return null
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (!isRecord(parsed)) return null
+    if (parsed.error) return { error: parsed.error, source: 'openai_error' }
+    if (isRecord(parsed.base_resp) && typeof parsed.base_resp.status_code === 'number' && parsed.base_resp.status_code !== 0) {
+      return { error: parsed.base_resp, source: 'minimax_base_resp' }
+    }
+  } catch {
+    return null
+  }
+  return null
 }
 
 export class OpenAICompatibleModelClient implements ModelClient {
@@ -168,7 +292,7 @@ export class OpenAICompatibleModelClient implements ModelClient {
     // OpenAI 严格后端（DeepSeek 等）要求每个 tool 消息都有前置配对的 assistant.tool_calls，
     // 否则报 400。共享历史可能因 abort 残留、压缩边界、跨 provider 切换产生孤立消息，
     // 这里统一规整以覆盖所有来源。详见 sanitizeToolMessages 注释。
-    const pairedMessages = sanitizeToolMessages(selectedMessages)
+    const pairedMessages = sanitizeToolMessages(projectTerminalErrorNotices(selectedMessages))
     // 按当前模型视觉能力投影：非视觉剥离 image_url；MiMo 等把 tool 多模态提升为后续 user。
     // 只改 API 字节流，不碰 SessionStore——换视觉模型后历史图可恢复。
     const supportsVision = resolveSupportsVision(this.config.modelId, this.config.supportsVision)
@@ -177,7 +301,13 @@ export class OpenAICompatibleModelClient implements ModelClient {
       modelId: this.config.modelId,
       baseUrl: this.config.baseUrl
     })
-    const apiMessages = projectedMessages.map(m => this.toApiMessage(m, requestDisabled, true))
+    const requestTools = tools?.length ? tools : undefined
+    const reasoningEffort = this.effectiveReasoningEffort(options)
+    let replay = this.cacheProfile.reasoningReplay
+    if (replay === 'all-history-with-tools') {
+      replay = requestTools && reasoningEffort !== 'none' ? 'all-history' : 'none'
+    }
+    const apiMessages = projectedMessages.map(m => this.toApiMessage(m, requestDisabled, replay))
     const markedMessages = applyCacheMarkers(apiMessages, this.cacheMarker)
       .map(msg => this.stripInternalMarker(msg))
 
@@ -187,20 +317,24 @@ export class OpenAICompatibleModelClient implements ModelClient {
       stream: true,
       stream_options: { include_usage: true }
     }
+    if (options?.maxOutputTokens !== undefined) {
+      if (!Number.isSafeInteger(options.maxOutputTokens) || options.maxOutputTokens <= 0) throw new Error('Invalid maxOutputTokens')
+      body.max_tokens = options.maxOutputTokens
+    }
 
     // 思考参数：GLM 在 auto 时也注入保留式思考；能力降级后再剥离 clear_thinking。
     // 请求级覆盖（会话思考强度覆盖）优先于 client config 的模型默认值。
     const reasoningParams = buildReasoningParams(
       this.config.modelId,
       this.config.baseUrl,
-      this.effectiveReasoningEffort(options)
+      reasoningEffort
     )
     if (reasoningParams) {
-      Object.assign(body, this.applyThinkingCapabilityFilter(reasoningParams, requestDisabled))
+      Object.assign(body, this.applyThinkingCapabilityFilter({ ...reasoningParams }, requestDisabled))
     }
 
-    if (tools && tools.length > 0) {
-      const rawTools = tools.map(t => ({
+    if (requestTools) {
+      const rawTools = requestTools.map(t => ({
         type: 'function',
         function: {
           name: t.name,
@@ -208,7 +342,12 @@ export class OpenAICompatibleModelClient implements ModelClient {
           parameters: t.parameters
         }
       }))
-      body.tools = applyToolCacheMarker(rawTools, this.cacheMarker)
+      const anchorIndex = requestTools.findIndex(tool => tool.cacheAnchor === true)
+      body.tools = applyToolCacheMarker(
+        rawTools,
+        this.cacheMarker,
+        anchorIndex >= 0 ? anchorIndex : undefined
+      )
     }
 
     // 白名单：仅 kimi/openai（promptCacheKey==='session'）且 options 有 key、且未禁用时注入
@@ -225,7 +364,7 @@ export class OpenAICompatibleModelClient implements ModelClient {
 
   measureRequest(messages: ChatMessage[], tools?: ToolDefinition[], options?: ChatOptions): RequestBudgetMeasurement {
     const route = resolveRouteIdentity({ ...this.config, reasoningEffort: this.effectiveReasoningEffort(options), cacheProfile: this.cacheProfile.id })
-    return measureRequestBudget(this.buildRequestBody(messages, tools, options), route.routeId, resolveContextWindow(this.config.modelId, this.config.contextWindow))
+    return measureRequestBudget(this.buildRequestBody(messages, tools, options), route.routeId, resolveContextWindow(this.config.modelId, this.config.contextWindow), undefined, this.cacheProfile)
   }
 
   async *chat(
@@ -233,9 +372,8 @@ export class OpenAICompatibleModelClient implements ModelClient {
     tools?: ToolDefinition[],
     options?: ChatOptions
   ): AsyncIterable<ChatEvent> {
-    // baseUrl 应为完整 API 根地址（如 https://api.openai.com/v1），
-    // 只需拼接路径后缀 /chat/completions
-    const url = `${this.config.baseUrl.replace(/\/+$/, '')}/chat/completions`
+    // baseUrl 规范化为 API 根地址（自动剥离误粘贴的 /chat/completions 或 /models）
+    const url = `${normalizeOpenAIBaseUrl(this.config.baseUrl)}/chat/completions`
 
     // 网关级禁用能力（直接读实例态）：同一网关对所有请求行为一致，
     // 并发 turn 共享同一底层 client 时共享同一份降级记忆是正确语义。
@@ -489,10 +627,16 @@ export class OpenAICompatibleModelClient implements ModelClient {
       attempt
     })
     const decoder = new TextDecoder()
+    const responseContentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
+    const isSseContentType = responseContentType === '' || responseContentType === 'text/event-stream'
     let buffer = ''
+    let sawAnySseData = false
+    let nonSsePreview = ''
+    const MAX_NON_SSE_PREVIEW_CHARS = 4096
 
     try {
-      while (true) {
+      let eof = false
+      while (!eof) {
         if (options?.abortSignal?.aborted) {
           break
         }
@@ -504,34 +648,58 @@ export class OpenAICompatibleModelClient implements ModelClient {
           yield transportErrorEvent(err)
           return
         }
-        if (readResult.done) break
-        const value = readResult.value
-        if (!value) continue
-
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        // 保留最后一行（可能不完整）
-        buffer = lines.pop() ?? ''
+        let lines: string[]
+        if (readResult.done) {
+          eof = true
+          buffer += decoder.decode()
+          lines = buffer.length > 0 ? buffer.split('\n') : []
+          buffer = ''
+        } else {
+          const value = readResult.value
+          if (!value) continue
+          buffer += decoder.decode(value, { stream: true })
+          lines = buffer.split('\n')
+          // 保留最后一行（可能不完整）
+          buffer = lines.pop() ?? ''
+        }
 
         for (const line of lines) {
           const trimmed = line.trim()
           if (!trimmed) continue
-          if (trimmed === 'data: [DONE]') {
+          const sseData = parseSseDataPayload(line)
+          if (sseData === null) {
+            // text/event-stream 下的注释/心跳/控制行（: keepalive、event: 等）属于合法 SSE 帧，不得误判为非 SSE 响应
+            if (
+              !sawAnySseData &&
+              !(isSseContentType && isSseFramingLine(trimmed)) &&
+              nonSsePreview.length < MAX_NON_SSE_PREVIEW_CHARS
+            ) {
+              nonSsePreview += `${trimmed}\n`
+            }
+            continue
+          }
+          sawAnySseData = true
+          if (sseData.trim() === '[DONE]') {
             sawDone = true
             bodyReader.markSemanticEvent()
             continue
           }
-          if (!trimmed.startsWith('data: ')) continue
 
           try {
-            const chunk = JSON.parse(trimmed.slice(6))
+            const chunk = JSON.parse(sseData)
             const choice = chunk.choices?.[0]
             const delta = choice?.delta
+            const contentDelta = extractDeltaTextContent(delta?.content)
+            const hasBaseRespError =
+              isRecord(chunk.base_resp) &&
+              typeof chunk.base_resp.status_code === 'number' &&
+              chunk.base_resp.status_code !== 0
             // 只允许模型可观察的实际进展续期；usage/role/ping 等元数据不算。
             if (
               chunk.error ||
+              hasBaseRespError ||
               choice?.finish_reason ||
-              delta?.content ||
+              contentDelta ||
               delta?.reasoning_content ||
               delta?.reasoning ||
               (Array.isArray(delta?.tool_calls) && delta.tool_calls.length > 0)
@@ -539,17 +707,19 @@ export class OpenAICompatibleModelClient implements ModelClient {
               bodyReader.markSemanticEvent()
             }
 
-            // SSE chunk.error：无 choice 时也必须产出明确 error，不能只 mark 后跳过。
-            // 产出的 error 携带结构化 failure（provider 中段错误默认按可重试瞬态处理，
-            // 由 hasNoObservableOutput 门闩决定是否真的重试）。
-            if (chunk.error && !choice) {
-              const errMsg =
-                typeof chunk.error === 'string'
-                  ? chunk.error
-                  : String(chunk.error?.message ?? JSON.stringify(chunk.error))
-              const failure = { kind: 'provider_unavailable', retryable: true, message: errMsg } as const
-              yield { type: 'error', error: errMsg, failure }
-              continue
+            // SSE 内嵌错误（OpenAI error / MiniMax base_resp）：按真实错误语义分类，
+            // 明确的参数/鉴权/计费错误立即终止，不再按瞬态错误重试 10 次。
+            if ((chunk.error || hasBaseRespError) && !choice) {
+              const classified = hasBaseRespError
+                ? classifyInlineBodyError(chunk.base_resp, 'minimax_base_resp')
+                : classifyInlineBodyError(chunk.error, 'openai_error')
+              if (classified.kind === 'context_overflow') {
+                yield { type: 'context_overflow', rawError: classified.rawError }
+                return
+              }
+              yield { type: 'error', error: classified.error, failure: classified.failure }
+              // 体内嵌业务错误已经是本次 attempt 的终态；继续读到 EOF 只会再制造一次断流错误。
+              return
             }
 
             // 末尾 usage chunk：无 choices 但有 usage 字段
@@ -578,9 +748,9 @@ export class OpenAICompatibleModelClient implements ModelClient {
               yield { type: 'thinking_delta', delta: reasoningDelta }
             }
 
-            // 文本增量（经过 think 标签状态机处理）
-            if (delta?.content) {
-              for (const seg of thinkTagParser.feed(delta.content)) {
+            // 文本增量（支持字符串与分段数组，经过 think 标签状态机处理）
+            if (contentDelta) {
+              for (const seg of thinkTagParser.feed(contentDelta)) {
                 yield {
                   type: seg.type === 'thinking' ? 'thinking_delta' : 'text_delta',
                   delta: seg.content
@@ -589,51 +759,65 @@ export class OpenAICompatibleModelClient implements ModelClient {
             }
 
             // 工具调用增量
-            if (delta?.tool_calls) {
-              for (const tc of delta.tool_calls) {
+            const toolCallDeltas: unknown = delta?.tool_calls
+            if (toolCallDeltas != null) {
+              if (!Array.isArray(toolCallDeltas)) {
+                yield toolCallProtocolError('tool_calls 必须是数组')
+                return
+              }
+              for (const rawToolCall of toolCallDeltas) {
+                const tc: unknown = rawToolCall
+                if (!isRecord(tc) || (tc.function != null && !isRecord(tc.function))) {
+                  yield toolCallProtocolError('工具分片及 function 必须是对象')
+                  return
+                }
                 const idx = tc.index ?? 0
-                const existing = pendingToolCalls.get(idx)
+                const fn = isRecord(tc.function) ? tc.function : {}
+                if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 ||
+                    (tc.id != null && typeof tc.id !== 'string') ||
+                    (fn.name != null && typeof fn.name !== 'string') ||
+                    (fn.arguments != null && typeof fn.arguments !== 'string')) {
+                  yield toolCallProtocolError('工具分片的 index、id、name 或 arguments 类型无效')
+                  return
+                }
+                const id = typeof tc.id === 'string' ? tc.id : ''
+                const name = typeof fn.name === 'string' ? fn.name : ''
+                const args = typeof fn.arguments === 'string' ? fn.arguments : ''
+                let pending = pendingToolCalls.get(idx)
+                if (!pending) {
+                  pending = { id: '', name: '', arguments: '' }
+                  pendingToolCalls.set(idx, pending)
+                }
+                if (id && pending.id && id !== pending.id) {
+                  yield toolCallProtocolError(`index=${idx} 的工具调用 id 在流中发生冲突`)
+                  return
+                }
+                const started = Boolean(pending.id)
+                if (id) pending.id = id
+                // 仅把已声明工具的重复完整名称当元数据；同文名称片段仍按增量拼接。
+                const repeatedName = name === pending.name && tools?.some(tool => tool.name === name)
+                if (name && !repeatedName) pending.name += name
+                pending.arguments += args
 
-                if (tc.id) {
-                  // 新的工具调用启动。OpenAI SSE 协议保证第一个带 id 的 chunk
-                  // 同时携带 function.name，无须从 existing 兜底取 name/arguments。
-                  const name = tc.function?.name ?? ''
-                  const initialArgs = tc.function?.arguments ?? ''
-
-                  pendingToolCalls.set(idx, {
-                    id: tc.id,
-                    name,
-                    arguments: initialArgs
-                  })
-
-                  // 立刻 emit start，让 UI 提前插入 running 卡片
+                if (!started && pending.id) {
                   yield {
                     type: 'tool_call_start',
-                    toolCallId: tc.id,
-                    toolName: name,
+                    toolCallId: pending.id,
+                    toolName: pending.name,
                     index: idx
                   }
-
-                  // 第一个 chunk 也可能携带 arguments 片段，一并 yield
-                  if (initialArgs) {
+                  if (pending.arguments) {
                     yield {
                       type: 'tool_call_delta',
-                      toolCallId: tc.id,
-                      argumentsDelta: initialArgs
+                      toolCallId: pending.id,
+                      argumentsDelta: pending.arguments
                     }
                   }
-                } else if (existing) {
-                  // 追加 arguments 片段
-                  if (tc.function?.arguments) {
-                    existing.arguments += tc.function.arguments
-                    yield {
-                      type: 'tool_call_delta',
-                      toolCallId: existing.id,
-                      argumentsDelta: tc.function.arguments
-                    }
-                  }
-                  if (tc.function?.name) {
-                    existing.name = tc.function.name
+                } else if (started && args) {
+                  yield {
+                    type: 'tool_call_delta',
+                    toolCallId: pending.id,
+                    argumentsDelta: args
                   }
                 }
               }
@@ -652,6 +836,33 @@ export class OpenAICompatibleModelClient implements ModelClient {
       yield { type: 'cancelled' }
       return
     }
+    if (!sawAnySseData) {
+      const trailing = nonSsePreview.trim()
+      const inlineError = extractNonSseJsonError(trailing)
+      if (inlineError) {
+        const classified = classifyInlineBodyError(inlineError.error, inlineError.source)
+        if (classified.kind === 'context_overflow') {
+          yield { type: 'context_overflow', rawError: classified.rawError }
+        } else {
+          yield { type: 'error', error: classified.error, failure: classified.failure }
+        }
+        return
+      }
+      if (trailing.length > 0 || (responseContentType && responseContentType !== 'text/event-stream')) {
+        const summary = summarizeNonSseBody(trailing)
+        const typeLabel = responseContentType || 'unknown'
+        const detail = summary
+          ? `服务端返回非 SSE 响应（${typeLabel}）：${summary}`
+          : `服务端返回非 SSE 响应（${typeLabel}）`
+        const message = formatTransportError('http_fatal', detail)
+        yield {
+          type: 'error',
+          error: message,
+          failure: { kind: 'unknown', retryable: false, message }
+        }
+        return
+      }
+    }
     if ((!finishReason && !sawDone) || (pendingToolCalls.size > 0 && !finishReason)) {
       yield transportErrorEvent(new Error('network_reset: SSE ended before model completion'))
       return
@@ -663,6 +874,16 @@ export class OpenAICompatibleModelClient implements ModelClient {
         type: seg.type === 'thinking' ? 'thinking_delta' : 'text_delta',
         delta: seg.content
       }
+    }
+
+    // 整批身份校验完成后才交付可执行调用，避免残缺响应被回灌给模型反复空转。
+    const toolCallIds = new Set<string>()
+    for (const [idx, tc] of pendingToolCalls) {
+      if (!tc.id.trim() || !tc.name.trim() || toolCallIds.has(tc.id)) {
+        yield toolCallProtocolError(`index=${idx} 的工具调用缺少 id/名称，或 id 重复`)
+        return
+      }
+      toolCallIds.add(tc.id)
     }
 
     // 发射完整的 tool_call 事件
@@ -681,7 +902,7 @@ export class OpenAICompatibleModelClient implements ModelClient {
     if (rawUsage) {
       const usage = normalizeUsage(rawUsage)
       if (usage) {
-        yield { type: 'usage', usage, requestBudget: measureRequestBudget(body, route.routeId, resolveContextWindow(this.config.modelId, this.config.contextWindow), serializationMemo), source: { logicalRequestId, physicalAttemptId, routeId: route.routeId, purpose } }
+        yield { type: 'usage', usage, requestBudget: measureRequestBudget(body, route.routeId, resolveContextWindow(this.config.modelId, this.config.contextWindow), serializationMemo, this.cacheProfile), source: { logicalRequestId, physicalAttemptId, routeId: route.routeId, purpose } }
       }
     }
 
@@ -702,11 +923,10 @@ export class OpenAICompatibleModelClient implements ModelClient {
   /**
    * 将内部消息格式转为 API 请求格式。
    *
-   * preserveInternal=true 时仅在本地缓存标记阶段保留 internal 元数据，
-   * 之后会在真正发请求前统一剥离，不污染 API 字节流。
+   * internal 元数据供本地缓存标记使用，发送前统一剥离。
    *
    * reasoning 回放按 cacheProfile.reasoningReplay 白名单输出，并做来源门控：
-   * - tool-call-history（deepseek）：仅含 tool_calls 的 assistant
+   * - tool-call-history：仅含 tool_calls 的 assistant
    * - all-history（kimi / glm / minimax）：全部有 reasoningContent 的 assistant
    * - none：绝不输出（即使 ChatMessage 上有值）
    * - 跨档案：不输出
@@ -718,17 +938,17 @@ export class OpenAICompatibleModelClient implements ModelClient {
   private toApiMessage(
     msg: ChatMessage,
     disabled: Set<DowngradeCapability>,
-    preserveInternal = false
+    replay: Exclude<CacheProfile['reasoningReplay'], 'all-history-with-tools'>
   ): Record<string, unknown> {
     const result: Record<string, unknown> = {
       role: msg.role,
       content: msg.content
     }
 
-    if (preserveInternal && msg.internal === true) {
+    if (msg.internal === true) {
       result.internal = true
     }
-    if (preserveInternal && msg.skipCacheMarker === true) {
+    if (msg.skipCacheMarker === true) {
       result.skipCacheMarker = true
     }
 
@@ -753,7 +973,6 @@ export class OpenAICompatibleModelClient implements ModelClient {
       msg.reasoningContent !== undefined &&
       isReasoningSourceCompatible(msg.reasoningProviderId, this.cacheProfile.id)
     ) {
-      const replay = this.cacheProfile.reasoningReplay
       const shouldReplay =
         replay === 'all-history' ||
         (replay === 'tool-call-history' && !!msg.toolCalls && msg.toolCalls.length > 0)
@@ -902,4 +1121,50 @@ function normalizeRawUsageDetails(raw: Record<string, unknown>): Record<string, 
     ...raw,
     prompt_tokens_details: { ...(details ?? {}), cached_tokens: raw.cached_tokens }
   }
+}
+
+/**
+ * 解析单行 SSE `data:` 字段：按 WHATWG EventSource 规范允许冒号后有 0 或 1 个可选空格。
+ */
+function parseSseDataPayload(line: string): string | null {
+  const withoutCr = line.endsWith('\r') ? line.slice(0, -1) : line
+  const leadingTrimmed = withoutCr.trimStart()
+  if (!leadingTrimmed.startsWith('data:')) return null
+  const afterColon = leadingTrimmed.slice(5)
+  return afterColon.startsWith(' ') ? afterColon.slice(1) : afterColon
+}
+
+/** SSE 注释/心跳与事件控制行（`: keepalive`、`event:`、`id:`、`retry:`），在 text/event-stream 中不算非 SSE 正文。 */
+function isSseFramingLine(trimmed: string): boolean {
+  return trimmed.startsWith(':') || /^(?:event|id|retry):/i.test(trimmed)
+}
+
+/**
+ * 从 delta.content 提取文本增量：兼容标准字符串与分段对象数组，避免数组被强转为 [object Object]。
+ */
+function extractDeltaTextContent(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  let text = ''
+  for (const part of content) {
+    if (typeof part === 'string') {
+      text += part
+    } else if (isRecord(part)) {
+      if (typeof part.text === 'string') text += part.text
+      else if (typeof part.content === 'string') text += part.content
+    }
+  }
+  return text
+}
+
+/** 从非 SSE 响应体（如代理 HTML 拦截页或纯文本报错）提取简短可读摘要。 */
+function summarizeNonSseBody(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(trimmed)
+  const candidate = titleMatch
+    ? titleMatch[1]!.replace(/\s+/g, ' ').trim()
+    : trimmed.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!candidate) return ''
+  return candidate.length > 160 ? `${candidate.slice(0, 160)}…` : candidate
 }

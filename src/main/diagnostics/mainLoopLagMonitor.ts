@@ -37,6 +37,7 @@ function buildSnapshot(histogram: IntervalHistogram, enabled: boolean): MainLoop
 }
 
 let histogram: IntervalHistogram | null = null
+let warnHistogram: IntervalHistogram | null = null
 let checkTimer: ReturnType<typeof setInterval> | null = null
 let installed = false
 
@@ -68,6 +69,7 @@ const api: MainLoopLagApi = {
   },
   reset(): void {
     histogram?.reset()
+    warnHistogram?.reset()
   }
 }
 
@@ -86,8 +88,15 @@ export function installMainLoopLagMonitor(options?: { devOnly?: boolean }): Main
   const enablePeriodicWarn = options?.devOnly !== false ? isDev : true
 
   if (enablePeriodicWarn) {
+    // 周期告警独立采样并按窗口重置，避免启动期单次峰值永久重复刷屏；
+    // api.snapshot() 仍保留进程累计直方图供手动诊断查询。
+    warnHistogram = monitorEventLoopDelay({ resolution: RESOLUTION_MS })
+    warnHistogram.enable()
     checkTimer = setInterval(() => {
-      maybeWarn(api.snapshot())
+      if (!warnHistogram) return
+      const windowSnapshot = buildSnapshot(warnHistogram, true)
+      warnHistogram.reset()
+      maybeWarn(windowSnapshot)
     }, CHECK_INTERVAL_MS)
     // 不阻止进程退出
     checkTimer.unref?.()
@@ -104,6 +113,8 @@ export function disposeMainLoopLagMonitor(): void {
   }
   histogram?.disable()
   histogram = null
+  warnHistogram?.disable()
+  warnHistogram = null
   installed = false
 }
 

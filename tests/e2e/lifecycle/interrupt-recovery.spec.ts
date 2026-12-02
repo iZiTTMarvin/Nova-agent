@@ -6,11 +6,15 @@
  * - 挂起的权限请求在启动对账时收敛为已取消，不再残留「等待你处理」徽标
  * - 轮次失败/中断后，落盘工具块为终态：重载后仍是终态而非永久执行中
  */
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { readFile, writeFile } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import sharp from 'sharp'
 import path from 'node:path'
+import { UNCERTAIN_DISPATCH_REPLAY_BUDGET } from '../../../src/runtime/agent/recovery/AttemptController'
 import type { ElectronApplication } from '@playwright/test'
+import type { FakeTurn } from '../fixtures/fake-runtime'
 import {
   RUN_LIST_WAITING,
   SAVE_MODEL_CONFIG,
@@ -64,6 +68,22 @@ async function quitAppWithoutCancelling(app: ElectronApplication): Promise<void>
   await new Promise(resolve => setTimeout(resolve, 1_000))
 }
 
+async function killApp(app: ElectronApplication): Promise<void> {
+  const proc = app.process()
+  const closed = app.waitForEvent('close')
+  if (process.platform === 'win32') {
+    try {
+      await promisify(execFile)('taskkill', ['/pid', String(proc.pid), '/T', '/F'])
+    } catch (error) {
+      // 子进程可能已自行退出，确认主进程仍会被强制终止。
+      if (proc.exitCode === null && proc.signalCode === null && !proc.kill('SIGKILL')) throw error
+    }
+  } else {
+    proc.kill('SIGKILL')
+  }
+  await closed
+}
+
 async function relaunchSameProfile(
   testInfo: Parameters<typeof launchNova>[0],
   nova: NovaHarness
@@ -75,7 +95,7 @@ async function relaunchSameProfile(
   })
 }
 
-test('运行中退出重启后按中断终态恢复，手动继续开新轮次', async ({ nova }, testInfo) => {
+test('强杀后启动只恢复本地记录，继续按钮开新轮次且不新增用户消息', async ({ nova }, testInfo) => {
   const state = await nova.createSession('default')
   const sessionId = state.currentSessionId
   if (!sessionId) throw new Error('session id missing')
@@ -96,15 +116,26 @@ test('运行中退出重启后按中断终态恢复，手动继续开新轮次',
   await expect(nova.page.locator('.tool-trace-row').filter({ hasText: 'interrupt-target.txt' }))
     .toBeVisible()
 
-  // 进程退出：不取消运行，run 保持非终态落盘
-  await quitAppWithoutCancelling(nova.app)
+  const input = nova.page.getByLabel('消息输入')
+  await input.fill('重启后仍要处理')
+  await input.press('Enter')
+  await expect(nova.page.getByTestId('input-queue-steering')).toContainText('重启后仍要处理')
+
+  await killApp(nova.app)
 
   const resumed = await relaunchSameProfile(testInfo, nova)
   try {
     await resumed.selectSession(sessionId)
 
-    // 启动对账：run 收敛为 interrupted，消息流显示异常提示
-    await expect(resumed.page.getByText('任务意外中断', { exact: false })).toBeVisible()
+    await expect(resumed.page.getByText('上次运行中断，待发送消息已暂停')).toBeVisible()
+    await expect(resumed.page.getByTestId('input-queue-steering')).toContainText('重启后仍要处理')
+
+    await expect(resumed.page.getByText('上次运行已中断', { exact: true })).toBeVisible()
+    const resume = resumed.page.getByRole('button', { name: '继续执行' })
+    await expect(resume).toBeEnabled()
+    expect(await resumed.invoke('resume-turn', { sessionId, expectedLastRunId: 'stale-run' }))
+      .toMatchObject({ kind: 'rejected', code: 'stale_run' })
+    expect(resumed.provider.requests).toHaveLength(2)
     await expect(resumed.page.getByRole('button', { name: '继续分析' })).toHaveCount(0)
     await expect.poll(async () => (await resumed.getRunSnapshot(sessionId))?.status)
       .toBe('interrupted')
@@ -116,17 +147,17 @@ test('运行中退出重启后按中断终态恢复，手动继续开新轮次',
     await expect(resumed.page.locator('.tool-trace-row--live')).toHaveCount(0)
     await expect(resumed.page.getByRole('button', { name: '中断生成' })).toHaveCount(0)
     await expect(resumed.page.getByLabel('消息输入')).toBeEditable()
+    // 停靠式输入区应贴着聊天面板底边：底部间距即输入区自身高度
     await expect.poll(async () => resumed.page.locator('.chat-panel').evaluate(panel => {
-      const scroll = panel.querySelector('.chat-messages')
       const dock = panel.querySelector('.chat-panel__composer-area')
-      return scroll && dock ? parseFloat(getComputedStyle(scroll).paddingBottom) - dock.getBoundingClientRect().height : -1
-    })).toBeGreaterThanOrEqual(16)
+      return dock ? panel.getBoundingClientRect().bottom - dock.getBoundingClientRect().bottom : -1
+    })).toBeLessThanOrEqual(1)
     expect(await readFile(path.join(nova.workspacePath, 'interrupt-target.txt'), 'utf8'))
       .toContain('nova e2e interrupt')
 
     // 手动继续开新轮次
     resumed.provider.enqueue({ kind: 'hold', id: 'resume-hold', text: 'NOVA_E2E_RECOVERED' })
-    await resumed.sendPrompt(CONTINUE_PROMPT)
+    await resume.click()
 
     await resumed.provider.waitForRequestCount(3)
     await expect(resumed.page.getByRole('button', { name: '继续分析' })).toHaveCount(0)
@@ -141,11 +172,21 @@ test('运行中退出重启后按中断终态恢复，手动继续开新轮次',
     }).toBeGreaterThanOrEqual(0)
     resumed.provider.release('resume-hold')
     expect(JSON.stringify(resumed.provider.requests[2].body.messages)).toContain('interrupt-target.txt')
-    await expect(resumed.page.getByText(CONTINUE_PROMPT, { exact: false })).toBeVisible()
+    expect(JSON.stringify(resumed.provider.requests[2].body.messages)).toContain('<turn_aborted>')
+    const history = await resumed.invoke('load-session-messages', { sessionId, limit: 50 })
+    expect(history.messages.filter(message => message.role === 'user' && !message.internalSource)).toHaveLength(1)
     await expect(resumed.page.getByText('NOVA_E2E_RECOVERED', { exact: false })).toBeVisible()
     await expect(resumed.page.getByRole('button', { name: '继续分析' })).toHaveCount(0)
     await resumed.waitUntilIdle()
     expect((await resumed.getRunSnapshot(sessionId))?.status).toBe('completed')
+
+    await expect(resumed.page.getByText('上次运行中断，待发送消息已暂停')).toBeVisible()
+    expect(resumed.provider.requests).toHaveLength(3)
+    resumed.provider.enqueue({ kind: 'text', text: 'RECOVERED_QUEUE_SENT' })
+    await resumed.page.getByRole('button', { name: '继续发送' }).click()
+    await expect(resumed.page.getByText('RECOVERED_QUEUE_SENT', { exact: true })).toBeVisible()
+    await expect(resumed.page.getByTestId('input-queue-steering')).toHaveCount(0)
+    expect(JSON.stringify(resumed.provider.requests[3].body.messages)).toContain('重启后仍要处理')
 
     expect(resumed.pageErrors).toEqual([])
   } finally {
@@ -175,6 +216,15 @@ test('挂起权限请求在重启对账后收敛为已取消，不残留「等�
     .toBe('waiting_user')
   await expect(nova.page.locator('.inline-perm')).toBeVisible()
 
+  const input = nova.page.getByLabel('消息输入')
+  await input.fill('先处理其他工作')
+  await input.press('Enter')
+  await expect(nova.page.getByText(/请先处理权限或计划审批/)).toBeVisible()
+  await expect(input).toHaveText('先处理其他工作')
+  await expect(nova.page.locator('.inline-perm')).toBeVisible()
+  await expect(nova.page.getByTestId('input-queue-steering')).toHaveCount(0)
+  await input.fill('')
+
   // 当前会话处于等待视图时，「等待你处理」徽标只出现在其他会话行；
   // 先切到新会话，确认等待中的旧会话带徽标，退出后必须消失
   await expect.poll(async () => (await nova.invoke(RUN_LIST_WAITING)).length).toBe(1)
@@ -191,7 +241,7 @@ test('挂起权限请求在重启对账后收敛为已取消，不残留「等�
     await resumed.selectSession(sessionId)
 
     // 对账：run 为 interrupted，挂起权限请求已收敛为已取消，等待列表为空
-    await expect(resumed.page.getByText('任务意外中断', { exact: false })).toBeVisible()
+    await expect(resumed.page.getByText('上次运行已中断', { exact: true })).toBeVisible()
     await expect.poll(async () => (await resumed.getRunSnapshot(sessionId))?.status)
       .toBe('interrupted')
     await expect.poll(async () => {
@@ -224,38 +274,38 @@ test('工具调用流中途失败后重载：工具块保持终态不转圈', as
   const sessionId = state.currentSessionId
   if (!sessionId) throw new Error('session id missing')
 
-  // 不完整工具流的远端结果未知，必须直接失败而不是再次请求供应商。
-  nova.provider.enqueue(
-    {
-      kind: 'raw',
-      events: [
-        {
-          payload: {
-            choices: [
-              {
-                index: 0,
-                delta: {
-                  tool_calls: [
-                    {
-                      index: 0,
-                      id: 'call_partial_write',
-                      type: 'function',
-                      function: {
-                        name: 'write',
-                        arguments: '{"path":'
-                      }
+  // 不完整工具流远端结果未知：步骤内有界重放，预算耗尽后以失败收敛，绝不执行半截工具。
+  const partialToolTurn: FakeTurn = {
+    kind: 'raw',
+    events: [
+      {
+        payload: {
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_partial_write',
+                    type: 'function',
+                    function: {
+                      name: 'write',
+                      arguments: '{"path":'
                     }
-                  ]
-                },
-                finish_reason: null
-              }
-            ]
-          }
-        },
-        { payload: '[DONE]' }
-      ]
-    }
-  )
+                  }
+                ]
+              },
+              finish_reason: null
+            }
+          ]
+        }
+      },
+      { payload: '[DONE]' }
+    ]
+  }
+  const maxRequests = 1 + UNCERTAIN_DISPATCH_REPLAY_BUDGET
+  nova.provider.enqueue(...Array.from({ length: maxRequests }, () => partialToolTurn))
 
   await nova.sendPrompt('触发工具调用中断')
   await expect.poll(async () => (await nova.getRunSnapshot(sessionId))?.status, { timeout: 15_000 })
@@ -264,7 +314,7 @@ test('工具调用流中途失败后重载：工具块保持终态不转圈', as
 
   // 轮次以失败收敛：错误文案可见，对话不残留 live 转圈行
   await expect(nova.page.getByText('远端结果与费用未知，已停止自动重试。', { exact: false })).toBeVisible()
-  expect(nova.provider.requests).toHaveLength(1)
+  expect(nova.provider.requests).toHaveLength(maxRequests)
   await expect(nova.page.locator('.tool-trace-row--live')).toHaveCount(0)
 
   // 重载后：错误终态保持，无 live 转圈行、无「中断生成」，会话可继续输入
@@ -274,7 +324,184 @@ test('工具调用流中途失败后重载：工具块保持终态不转圈', as
   await expect(nova.page.getByRole('button', { name: '中断生成' })).toHaveCount(0)
   await expect(nova.page.getByLabel('消息输入')).toBeEditable()
   await expect(nova.page.getByText('远端结果与费用未知，已停止自动重试。', { exact: false })).toBeVisible()
-  expect(nova.provider.requests).toHaveLength(1)
+  expect(nova.provider.requests).toHaveLength(maxRequests)
 
   expect(nova.pageErrors).toEqual([])
+})
+
+test('已提交工具后服务暂不可用，错误卡可原地继续并保留成果', async ({ nova }) => {
+  let available = false
+  nova.provider.setTurnFactory(() => {
+    if (nova.provider.requests.length === 1) {
+      return { kind: 'tool', name: 'write', callId: 'write-before-503',
+        arguments: { path: 'before-503.txt', content: 'preserved' } }
+    }
+    return available
+      ? { kind: 'text', text: 'NOVA_E2E_RESUMED_AFTER_503' }
+      : { kind: 'error', status: 503, retryAfterSeconds: 0 }
+  })
+
+  await nova.sendPrompt('写入文件后报告结果')
+  await expect.poll(async () => (await nova.getRunSnapshot())?.status).toBe('failed')
+  const previous = (await nova.getRunSnapshot())!
+  expect(previous.terminalReason).toContain('ModelFailure:provider_unavailable:')
+  expect(previous.toolCommits).toContainEqual(expect.objectContaining({
+    toolCallId: 'write-before-503', phase: 'committed'
+  }))
+  const notice = nova.page.getByTestId('terminal-error-notice')
+  await expect(notice.getByRole('button', { name: '原地继续' })).toBeVisible()
+  await expect(notice.getByRole('button', { name: '重新生成' })).toBeVisible()
+  await expect(nova.page.getByRole('button', { name: '继续执行' })).toBeEnabled()
+  available = true
+  await notice.getByRole('button', { name: '原地继续' }).click()
+  await expect(nova.page.getByText('NOVA_E2E_RESUMED_AFTER_503')).toBeVisible()
+  await nova.waitUntilIdle()
+  const latest = (await nova.getRunSnapshot())!
+  expect(latest.runId).not.toBe(previous.runId)
+  expect(latest.status).toBe('completed')
+  expect(JSON.stringify(nova.provider.requests.at(-1)?.body.messages)).toContain('<turn_aborted>')
+  expect(await readFile(path.join(nova.workspacePath, 'before-503.txt'), 'utf8')).toBe('preserved')
+  const history = await nova.invoke('load-session-messages', { sessionId: previous.sessionId, limit: 50 })
+  expect(history.messages.filter(message => message.role === 'user' && !message.internalSource)).toHaveLength(1)
+})
+
+
+test('重启按会话事实清理两个已接纳但尚未删队列的崩溃窗口', async ({ nova }, testInfo) => {
+  const { currentSessionId: sessionId } = await nova.createSession('default')
+  if (!sessionId) throw new Error('session id missing')
+  nova.provider.enqueue(
+    { kind: 'hold', id: 'window-before-steer', text: 'STARTED' },
+    { kind: 'hold', id: 'window-after-steer', text: 'STEERED' },
+    { kind: 'hold', id: 'window-queue-accepted', text: 'QUEUED' }
+  )
+  await nova.sendPrompt('开始验证')
+  await nova.provider.waitForRequestCount(1)
+  const input = nova.page.getByLabel('消息输入')
+  await input.fill('已经落盘的引导')
+  await input.press('Enter')
+  await expect(nova.page.getByTestId('input-queue-steering')).toBeVisible()
+  await input.fill('已经接纳的排队消息')
+  await input.press('Control+Enter')
+  await expect(nova.page.getByTestId('input-queue-queued')).toBeVisible()
+  const queueFile = path.join(nova.profileRoot, 'userData', 'sessions', sessionId, 'input-queue.json')
+  const document = JSON.parse(await readFile(queueFile, 'utf8')) as {
+    items: { mode: string; status: string; content: string }[]
+  }
+  expect(document.items.map(item => [item.mode, item.status])).toEqual([['steer', 'pending'], ['queue', 'pending']])
+
+  nova.provider.release('window-before-steer')
+  await nova.provider.waitForRequestCount(2)
+  await expect(nova.page.getByTestId('user-steering-message')).toHaveText('已经落盘的引导')
+  nova.provider.release('window-after-steer')
+  await nova.provider.waitForRequestCount(3)
+  await expect(nova.page.getByTestId('input-queue-queued')).toHaveCount(0)
+  await killApp(nova.app)
+
+  // 恢复重命名前的队列内容，保留真实运行留下的引导块和用户消息。
+  document.items[1].status = 'sending'
+  await writeFile(queueFile, JSON.stringify(document), 'utf8')
+  const resumed = await relaunchSameProfile(testInfo, nova)
+  try {
+    await resumed.selectSession(sessionId)
+    const result = await resumed.invoke('input-queue:command', { sessionId, action: 'list' })
+    expect(result).toMatchObject({ kind: 'view', view: { items: [], paused: null } })
+    const history = await resumed.invoke('load-session-messages', { sessionId, limit: 50 })
+    expect(history.messages.filter(message => message.role === 'user' && message.content === '已经接纳的排队消息')).toHaveLength(1)
+    expect(history.messages.flatMap(message => message.blocks ?? []).filter(block =>
+      block.type === 'runtime_input' && block.inputKind === 'user_steering' && block.content === '已经落盘的引导'
+    )).toHaveLength(1)
+    expect(resumed.provider.requests).toHaveLength(3)
+  } finally {
+    await resumed.cleanup()
+  }
+})
+
+async function crashBeforeQueuedTurn(nova: NovaHarness, withImage = false) {
+  const { currentSessionId: sessionId } = await nova.createSession('default')
+  if (!sessionId) throw new Error('session id missing')
+  if (withImage) {
+    await nova.invoke(SAVE_MODEL_CONFIG, {
+      baseUrl: nova.provider.baseUrl, apiKey: 'nova-e2e-key', modelId: 'nova-e2e-model',
+      cacheProfile: 'generic', toolDialect: 'native', supportsVision: true
+    })
+    await nova.page.reload()
+  }
+  const queuedText = '这条消息需要在重启后得到回答'
+  nova.provider.enqueue({ kind: 'hold', id: 'hold-before-queue-start', text: 'FIRST_DONE' })
+  await nova.sendPrompt('开始第一轮')
+  await nova.provider.waitForRequestCount(1)
+  if (withImage) {
+    await nova.page.locator('input[type="file"]').setInputFiles({
+      name: 'queued.png', mimeType: 'image/png',
+      buffer: await sharp({ create: { width: 1, height: 1, channels: 3, background: 'white' } }).png().toBuffer()
+    })
+    await expect(nova.page.locator('.image-preview-bar__item')).toHaveCount(1)
+  }
+  const input = nova.page.getByLabel('消息输入')
+  await input.fill(queuedText)
+  await input.press('Control+Enter')
+  await expect(nova.page.getByTestId('input-queue-queued')).toBeVisible()
+  const sessionDir = path.join(nova.profileRoot, 'userData', 'sessions', sessionId)
+  const document = JSON.parse(await readFile(path.join(sessionDir, 'input-queue.json'), 'utf8')) as {
+    items: { userMessageId: string; imageRefs?: { dataUrl: string }[] }[]
+  }
+  const userMessageId = document.items[0]!.userMessageId
+  await nova.app.evaluate((_electron, { sessionFile, userMessageId }) => {
+    const fs = process.getBuiltinModule('fs')!
+    const rename = fs.renameSync
+    fs.renameSync = (from, to) => {
+      rename(from, to)
+      if (String(to) === sessionFile && JSON.parse(fs.readFileSync(sessionFile, 'utf8')).currentLeafId === userMessageId) {
+        process.kill(process.pid, 'SIGKILL')
+      }
+    }
+  }, { sessionFile: path.join(sessionDir, 'session.json'), userMessageId })
+  const processExited = new Promise(resolve => nova.app.process().once('exit', resolve))
+  nova.provider.release('hold-before-queue-start')
+  await processExited
+  return { sessionId, sessionDir, queuedText, userMessageId, imageUrl: document.items[0]?.imageRefs?.[0]?.dataUrl }
+}
+
+test('排队消息落盘后尚未开轮即退出，重启后可发送且只投递一次', async ({ nova }, testInfo) => {
+  const { sessionId, queuedText, userMessageId } = await crashBeforeQueuedTurn(nova)
+  const requestsBeforeRestart = nova.provider.requests.length
+  const restarted = await relaunchSameProfile(testInfo, nova)
+  try {
+    await restarted.selectSession(sessionId)
+    await expect(restarted.page.getByTestId('input-queue-queued')).toContainText(queuedText)
+    expect(restarted.provider.requests).toHaveLength(requestsBeforeRestart)
+    restarted.provider.enqueue({ kind: 'text', text: 'RECOVERED_QUEUED_REPLY' })
+    await restarted.page.getByRole('button', { name: '继续发送' }).click()
+    await expect(restarted.page.getByText('RECOVERED_QUEUED_REPLY', { exact: true })).toBeVisible()
+    await expect(restarted.page.getByTestId('input-queue-queued')).toHaveCount(0)
+    const history = await restarted.invoke('load-session-messages', { sessionId, limit: 50 })
+    expect(history.messages.filter(message => message.role === 'user' && message.content === queuedText)
+      .map(message => message.id)).toEqual([userMessageId])
+    const delivered = restarted.provider.requests.slice(requestsBeforeRestart)
+      .flatMap(request => Array.isArray(request.body.messages) ? request.body.messages : [])
+      .filter(message => JSON.stringify(message).includes(queuedText))
+    expect(delivered).toHaveLength(1)
+  } finally {
+    await restarted.cleanup()
+  }
+})
+
+test('清空重启后待执行的队列时保留会话历史里的图片', async ({ nova }, testInfo) => {
+  const { sessionId, sessionDir, userMessageId, imageUrl } = await crashBeforeQueuedTurn(nova, true)
+  const imageName = imageUrl?.split('/').at(-1)
+  if (!imageName) throw new Error('缺少队列图片')
+  const imageFile = path.join(sessionDir, 'images', imageName)
+  const original = await readFile(imageFile)
+  const restarted = await relaunchSameProfile(testInfo, nova)
+  try {
+    await restarted.selectSession(sessionId)
+    await restarted.invoke('input-queue:command', { sessionId, action: 'clear' })
+    await expect(restarted.page.getByTestId('input-queue-queued')).toHaveCount(0)
+    const history = await restarted.invoke('load-session-messages', { sessionId, limit: 50 })
+    expect(history.messages.find(message => message.id === userMessageId)?.blocks)
+      .toContainEqual(expect.objectContaining({ type: 'image', dataUrl: imageUrl }))
+    expect(await readFile(imageFile)).toEqual(original)
+  } finally {
+    await restarted.cleanup()
+  }
 })

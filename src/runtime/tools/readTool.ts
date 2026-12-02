@@ -13,6 +13,7 @@ import { resolveAndValidateToolPath } from './ToolRegistry'
 import type { ToolExecutor, ToolContext, ToolResult } from './types'
 import { resolveToolArg } from './toolArgResolver'
 import { decodeFileBuffer } from './editDiff'
+import { normalizeToLF, stripBom } from './editTool'
 import { detectImageMimeTypeFromFile } from './mime'
 import { OutputSink } from './OutputSink'
 import {
@@ -27,8 +28,6 @@ import {
 } from './readSummarizer'
 
 // ── 常量 ──────────────────────────────────────────────────────────────────────
-
-const UTF8_BOM = '\uFEFF'
 
 const BINARY_EXTENSIONS = new Set([
   '.exe', '.dll', '.dylib', '.so', '.o', '.obj', '.lib', '.a',
@@ -71,14 +70,6 @@ export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-function stripBomForRead(text: string): string {
-  return text.startsWith(UTF8_BOM) ? text.slice(1) : text
-}
-
-function normalizeToLF(text: string): string {
-  return text.replace(/\r\n/g, '\n')
 }
 
 // ── 安全截断 ──────────────────────────────────────────────────────────────────
@@ -616,8 +607,7 @@ export const readTool: ToolExecutor = {
         }
       }
 
-      const stripped = stripBomForRead(text)
-      const normalized = normalizeToLF(stripped)
+      const normalized = normalizeToLF(stripBom(text).text)
       const allLines = normalized.split('\n')
       const lineCount = countEffectiveLines(allLines)
 

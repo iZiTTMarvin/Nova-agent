@@ -157,7 +157,6 @@ function workspaceState(
     reasoningEffortOverride: null,
     availableSessions: [],
     messagesRevision: 1,
-    tier1BranchContext: null,
     ...overrides
   }
 }

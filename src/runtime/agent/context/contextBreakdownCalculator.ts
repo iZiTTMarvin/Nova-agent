@@ -10,26 +10,16 @@
  */
 import { estimateTokens, estimateChatMessageTokens } from '../tokenEstimator'
 import { SystemPromptBuilder } from '../promptBuilder/SystemPromptBuilder'
-import { getStableSystemPrompt } from '../promptBuilder/modePrompt'
+import { getStableSystemPrompt, normalizeFrozenSystemPrompt } from '../promptBuilder/modePrompt'
 import { buildSkillContext } from '../promptBuilder/buildSkillContext'
-import { discoverProjectRules } from './projectRulesDiscovery'
+import { resolveSessionRuleText } from './projectRulesDiscovery'
 import { renderBaseRules, renderMinimalEngineeringPolicy } from '../promptRenderer'
 import { buildConversationContext } from '../../sessions'
 import type { SessionData } from '../../sessions'
 import type { SkillManifest } from '../../skills/types'
 import type { ChatMessage } from '../../model/types'
 import type { ContextBreakdown } from '../../../shared/agent/contextBreakdown'
-
-/** 从冻结 system prompt 中提取 SystemPromptBuilder 某层正文 */
-function extractPromptLayer(frozenPrompt: string, layerTitle: string): string {
-  const marker = `=== ${layerTitle} ===`
-  const idx = frozenPrompt.indexOf(marker)
-  if (idx === -1) return ''
-  const start = idx + marker.length
-  let end = frozenPrompt.indexOf('\n=== ', start)
-  if (end === -1) end = frozenPrompt.length
-  return frozenPrompt.slice(start, end).replace(/^\n/, '').trimEnd()
-}
+import { getSessionMemorySnapshotText } from '../../sessions/memorySnapshot'
 
 export interface BreakdownInputs {
   /** 当前会话数据（历史消息、模式、工作区） */
@@ -62,15 +52,15 @@ export interface BreakdownResult {
 export function calculateContextBreakdown(inputs: BreakdownInputs): BreakdownResult {
   const { session, skills, toolDefinitions, contextLimit } = inputs
 
-  const fullSystemPrompt = session.frozenSystemPrompt ?? getStableSystemPrompt()
+  const fullSystemPrompt = normalizeFrozenSystemPrompt(session.frozenSystemPrompt)
   const skillsTokens = skills === undefined
-    ? estimateTokens(extractPromptLayer(fullSystemPrompt, 'Skills'))
+    ? estimateTokens(SystemPromptBuilder.readLayer(fullSystemPrompt, 'skillContext'))
     : typeof skills === 'number'
     ? Math.max(0, skills)
     : estimateTokens(buildSkillContext(skills))
 
   // tools 桶从 frozen prompt 的 Available Tools 层提取，避免与 JSON schema 重复计算
-  const toolSummaryText = extractPromptLayer(fullSystemPrompt, 'Available Tools')
+  const toolSummaryText = SystemPromptBuilder.readLayer(fullSystemPrompt, 'toolSummary')
   const toolsTokens = toolSummaryText
     ? estimateTokens(toolSummaryText)
     : toolDefinitions.length > 0
@@ -117,22 +107,24 @@ export function calculateContextBreakdown(inputs: BreakdownInputs): BreakdownRes
 }
 
 /**
- * 根据 6 层 system prompt 结构重新生成 frozenSystemPrompt。
+ * 根据会话字段重新生成 frozenSystemPrompt。
  * 用于旧会话没有持久化 frozenSystemPrompt 时兜底；如果会话已保存 frozenSystemPrompt，
  * 优先复用会话里的值以保证缓存前缀稳定。
  */
 export function buildFrozenSystemPromptForSession(
   session: SessionData,
-  skills: SkillManifest[]
+  skills: SkillManifest[],
+  memoryEnabled = true
 ): string {
   const skillContext = buildSkillContext(skills)
   return SystemPromptBuilder.build({
     agentRole: getStableSystemPrompt(),
     baseRules: renderBaseRules(),
-    projectRules: discoverProjectRules(session.workspaceRoot)?.text ?? '',
+    projectRules: resolveSessionRuleText(session.workspaceRoot, session.frozenSystemPrompt),
     skillContext,
     modeInstruction: '',
     taskPolicy: renderMinimalEngineeringPolicy(),
-    toolSummary: ''
+    toolSummary: '',
+    memorySnapshot: getSessionMemorySnapshotText(session, memoryEnabled)
   })
 }

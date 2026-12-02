@@ -100,7 +100,7 @@ export const PlanInspectorView: React.FC = () => {
 
       {stale && (
         <div className="inspector-plan__banner">
-          这张计划卡已被更新，当前显示会话中的最新计划。
+          已更新，当前显示最新计划
         </div>
       )}
 

@@ -2,7 +2,8 @@ import { expect, test } from '@playwright/test'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { launchNova, packagedExecutablePath } from '../fixtures/nova'
-import { BROWSER_CLOSE, BROWSER_OPEN, CODEINDEX_GET_STATUS, WORKSPACE_SET_PERMISSION_MODE } from '../../../src/shared/ipc/channels'
+import { assertWindowsNovaIcon } from '../fixtures/appIcon'
+import { BROWSER_CLOSE, BROWSER_OPEN, CODEINDEX_GET_STATUS, LEARNING_GET_SURFACE, WORKSPACE_SET_PERMISSION_MODE } from '../../../src/shared/ipc/channels'
 
 function hasCodeContextTool(tools: unknown): boolean {
   if (!Array.isArray(tools)) return false
@@ -137,14 +138,54 @@ test('Windows unpacked release 的内置网页不带应用桥，关掉后页面�
       }).length
     })
     expect(guestsLeft).toBe(0)
-    // 卸旧 webview 时 Electron 44.4.3 会抛 Invalid guestInstanceId，不是应用桥泄漏
-    expect(
-      nova.pageErrors.filter((error) => !error.includes('Invalid guestInstanceId'))
-    ).toEqual([])
+    expect(nova.pageErrors).toEqual([])
   } finally {
     await nova.cleanup()
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()))
     })
+  }
+})
+
+test('Windows unpacked release 能进入学习模式并冷启动学习数据库 Worker', async ({}, testInfo) => {
+  test.skip(process.platform !== 'win32', 'packaged release gate runs on Windows')
+
+  const nova = await launchNova(testInfo, { executablePath: packagedExecutablePath() })
+
+  try {
+    const state = await nova.createSession('learn')
+    const sessionId = state.currentSessionId
+    expect(sessionId).toBeTruthy()
+    if (!sessionId) throw new Error('learn session id missing')
+
+    await expect(nova.page.locator('.learning-surface')).toBeVisible()
+
+    // 触发主进程确保 learningDbWorker 启动并返回投影
+    const surface = await nova.invoke(LEARNING_GET_SURFACE, { sessionId })
+    expect(surface.sessionId).toBe(sessionId)
+    expect(surface.workspaceRoot).toBeTruthy()
+    expect(Array.isArray(surface.tree?.nodes)).toBe(true)
+    expect(nova.pageErrors).toEqual([])
+  } finally {
+    await nova.cleanup()
+  }
+})
+
+
+
+test('Windows unpacked release 使用 Nova 窗口与任务栏图标', async ({}, testInfo) => {
+  test.skip(process.platform !== 'win32', 'Windows 原生窗口图标检查')
+
+  const nova = await launchNova(testInfo, {
+    executablePath: packagedExecutablePath(),
+    skipWorkspaceSetup: true,
+    skipViewportResize: true,
+    recordTrace: false
+  })
+
+  try {
+    await assertWindowsNovaIcon(nova, testInfo)
+  } finally {
+    await nova.cleanup()
   }
 })

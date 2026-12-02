@@ -1,19 +1,23 @@
 .permission-mode__menu {
   display: inline-flex;
+  flex: 0 0 auto;
 }
 
 .permission-mode__trigger {
-  min-width: 0;
+  order: 2;
+  min-width: max-content;
+  white-space: nowrap;
 }
 
 .permission-mode__trigger--full_access {
-  color: var(--color-warning);
+  /* 深色走零彩色路线：全权限是状态而非品牌，琥珀只留在浅色与确认弹窗 */
+  color: light-dark(var(--color-warning-text), var(--text-secondary));
 }
 
 .permission-mode__menu-title {
   padding: 8px 12px 6px;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -24,17 +28,8 @@
   border-radius: 6px;
   background: color-mix(in srgb, var(--color-error) 8%, transparent);
   color: var(--color-error);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.35;
-}
-
-.permission-mode__item--active {
-  background: var(--color-brand);
-  color: #fff;
-}
-
-.permission-mode__item--active [class*='description'] {
-  color: rgba(255, 255, 255, 0.78);
 }
 
 .full-access-confirm__body {
@@ -62,14 +57,7 @@
 }
 
 .full-access-confirm__enable {
-  background: var(--color-warning);
-  border-color: var(--color-warning);
-}
-
-@media (max-width: 720px) {
-  .permission-mode__trigger {
-    width: 32px;
-    overflow: hidden;
-    white-space: nowrap;
-  }
+  background: var(--color-warning-fill);
+  border-color: var(--color-warning-fill);
+  color: var(--color-warning-on-fill);
 }

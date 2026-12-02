@@ -2,7 +2,7 @@ import type { PrimarySession, Session } from '../../../shared/session/types'
 
 /** 侧栏只展示用户级会话；子代理数据仍留在 store，经消息流活动行呈现。 */
 export function listSidebarRootSessions(sessions: readonly Session[]): PrimarySession[] {
-  return sessions.filter((session): session is PrimarySession => session.kind === 'primary')
+  return sessions.filter((session): session is PrimarySession => session.kind === 'primary' && !session.isDraft)
 }
 
 /**
@@ -26,4 +26,27 @@ export function resolveSidebarActiveSessionId(
     return current.subagent.lineage.parentSessionId
   }
   return currentSessionId
+}
+
+/**
+ * 按表面过滤：开发面只显示 default/plan/pilot 会话，学习面只显示 learn 会话
+ * （§20.2 会话抽屉按面过滤，学习会话不混入开发列表）。
+ */
+export function listSidebarSessionsForSurface(
+  sessions: readonly Session[],
+  surface: 'dev' | 'learn'
+): PrimarySession[] {
+  return listSidebarRootSessions(sessions).filter(session =>
+    surface === 'learn' ? session.mode === 'learn' : session.mode !== 'learn'
+  )
+}
+
+
+/** 面包屑下拉：当前工作区、当前表面的用户级会话（学习与开发会话不混列）。 */
+export function listBreadcrumbSessions(
+  sessions: readonly Session[],
+  workspaceRoot: string,
+  surface: 'dev' | 'learn'
+): PrimarySession[] {
+  return listSidebarSessionsForSurface(sessions, surface).filter(session => session.workspaceRoot === workspaceRoot)
 }

@@ -1,4 +1,18 @@
+import { randomUUID } from 'crypto'
+import { encodeLocalPersistenceError } from '../../shared/session/terminalErrorBlocks'
+import type { SubagentInteractCommand, SubagentSteerCommand, TaskSteerOutcome } from '../../shared/subagents/interaction'
+import { hasPendingRunInteraction } from '../../shared/run/canResume'
+import type { ResumeSubagentCommand, ResumeSubagentResult } from '../../shared/subagents/recovery'
+import {
+  isDetachedSubagentDispatch,
+  isRecoverableChildRun,
+  isSubagentOnActiveBranch,
+  listUncertainSubagentTools,
+  resolveSubagentRunOwnership
+} from './subagentRecovery'
 import * as path from 'path'
+import { containsWritePath, resolveWriteScope, writerLeaseRegistry, workspaceConflictResult } from '../workspace'
+import { isReasoningEffort, normalizeReasoningEffort } from '../../shared/config'
 import { isDeepStrictEqual } from 'util'
 import type { AgentEvent, AgentLoop, EventBus } from '../agent'
 import {
@@ -23,15 +37,18 @@ import {
   deriveFollowupUserMessageId
 } from './identity'
 import { settleSubagentToolCall } from './toolSettlement'
-import type {
-  FollowupSubagentCommand,
-  SpawnSubagentCommand,
-  SubagentExecutionResult,
-  SubagentFailureCode,
-  SubagentSessionHeader,
-  SubagentLineage,
-  SubagentOrigin,
-  SubagentProfileSnapshot
+import {
+  normalizeSubagentTitle,
+  type FollowupSubagentCommand,
+  type SpawnSubagentCommand,
+  type SubagentExecutionResult,
+  type SubagentFailureCode,
+  type SubagentLineage,
+  type SubagentOrigin,
+  type SubagentPresentation,
+  type SubagentProfileSnapshot,
+  type SubagentSessionHeader,
+  type SubagentSessionMetadata
 } from '../../shared/subagents'
 import {
   isHardTerminalRunStatus,
@@ -43,7 +60,7 @@ import {
 } from '../../shared/run/types'
 import type { ToolInvocationRef } from '../tools/types'
 import type { SessionControlIntent } from '../sessions/types'
-import type { Mode } from '../../shared/session'
+import type { Mode, PersistedQueueImageRef } from '../../shared/session/types'
 import type { SpawnSubagentContext, SpawnSubagentPort } from './ports'
 import {
   applyHostArchiveCapabilities,
@@ -57,6 +74,8 @@ import {
   SubagentScheduleRejectedError,
   type SubagentScheduler
 } from './SubagentScheduler'
+import { SubagentNicknameAllocator } from './SubagentNicknameAllocator'
+import type { RuntimeInputSteerPort } from '../agent/turn/RuntimeInputSteerPort'
 
 export interface PrepareSubagentTurnInput {
   readonly profile: SubagentProfileSnapshot
@@ -67,6 +86,9 @@ export interface PrepareSubagentTurnInput {
   readonly childSession: SubagentSessionData
   readonly parentRunId: string
   readonly rootRunId: string
+  readonly runRefs: Readonly<AgentTurnRunRefs>
+  readonly userMessageId?: string
+  readonly continuation?: SubagentEventContext['continuation']
 }
 
 /**
@@ -88,6 +110,12 @@ export interface SubagentEventContext extends AgentTurnRunRefs {
   readonly mode: Mode
   readonly workspaceRoot: string
   readonly agentLoop: AgentLoop
+  readonly continuation?: {
+    readonly parentMessageId: string
+    readonly source: RunSnapshot
+    readonly content: string
+    readonly note?: string
+  }
 }
 
 export interface SubagentExecutionLifecycleContext extends SubagentEventContext {}
@@ -98,6 +126,7 @@ export interface SubagentExecutionServiceDeps {
   readonly turnExecutor: AgentTurnExecutor
   readonly loadProfile: (profileId: string) => unknown
   readonly prepareTurn: (input: PrepareSubagentTurnInput) => PreparedSubagentTurn
+  readonly steerRuntimeInput?: RuntimeInputSteerPort
   /** 派生前校验 registry 并为新 child 解析、冻结 header；不得返回凭据。 */
   readonly resolveExecutionTarget: (
     input:
@@ -112,8 +141,7 @@ export interface SubagentExecutionServiceDeps {
   readonly onEvent?: (event: AgentEvent, context: SubagentEventContext) => void
   readonly onExecutionStarted?: (context: SubagentExecutionLifecycleContext) => void
   readonly onExecutionSettled?: (context: SubagentExecutionLifecycleContext) => void
-  /** 句柄注销后触发，用于需要 isRunExecutionActive=false 的后续动作。 */
-  readonly onUnregistered?: (context: SubagentExecutionLifecycleContext) => void | Promise<void>
+  readonly onExecutionFinished?: (runId: string) => void
   /** Child relation 已持久化后的失效通知；不得成为第二份状态。 */
   readonly onLinked?: (input: {
     readonly childSession: SubagentSessionData
@@ -122,6 +150,8 @@ export interface SubagentExecutionServiceDeps {
   readonly maxDepth?: number
   readonly allowRecursion?: boolean
   readonly scheduler: SubagentScheduler
+  /** 进程内唯一名字分配器；未注入时默认绑定当前 sessionStore。 */
+  readonly nicknameAllocator?: SubagentNicknameAllocator
   readonly isRunExecutionActive?: (runId: string) => boolean
   /** 按会话查进程内执行句柄，主进程由 registry 组合实现。 */
   readonly hasSessionExecutionHandle?: (sessionId: string) => boolean
@@ -142,6 +172,12 @@ interface ActiveSubagentExecution {
   readonly acceptance?: Promise<SubagentExecutionResult>
 }
 
+export interface SubagentFollowupImage extends PersistedQueueImageRef {
+  readonly modelUrl: string
+}
+
+type FollowupPlanCommand = Omit<FollowupSubagentCommand, 'parentToolCallId'> & { parentToolCallId?: string }
+
 interface StartedSubagentExecution {
   readonly result: Promise<SubagentExecutionResult>
   readonly completion: Promise<SubagentExecutionResult>
@@ -150,12 +186,16 @@ interface StartedSubagentExecution {
 /** 已完成身份与归属校验的一次子代理执行的输入；spawn 与 followup 共用执行段。 */
 interface ResolvedExecutionPlan {
   readonly task: string
+  readonly userMessageId?: string
   readonly workingDirectory: string
   readonly isolation: SpawnSubagentCommand['isolation']
   readonly timeoutMs?: number
   readonly parentSessionId: string
   readonly parentRunId: string
   readonly dispatch?: SubagentRunDispatch
+  readonly recoveryNote?: string
+  readonly writePaths?: readonly string[]
+  readonly images?: readonly SubagentFollowupImage[]
 }
 
 /**
@@ -166,10 +206,16 @@ export class SubagentExecutionService implements SpawnSubagentPort {
   private readonly activeExecutions = new Map<string, ActiveSubagentExecution>()
   private readonly maxDepth: number
   private readonly allowRecursion: boolean
+  private readonly nicknameAllocator: SubagentNicknameAllocator
 
   constructor(private readonly deps: SubagentExecutionServiceDeps) {
     this.maxDepth = Math.min(deps.maxDepth ?? 2, 2)
     this.allowRecursion = deps.allowRecursion === true
+    this.nicknameAllocator =
+      deps.nicknameAllocator ??
+      new SubagentNicknameAllocator({
+        listSessions: () => deps.sessionStore.listInternal()
+      })
   }
 
   spawn(
@@ -204,6 +250,182 @@ export class SubagentExecutionService implements SpawnSubagentPort {
     )
   }
 
+  steerActiveChild(command: SubagentSteerCommand): TaskSteerOutcome {
+    const { parentSessionId, childSessionId, expectedRunId, content, actor } = command
+    const reject = (reason: string): TaskSteerOutcome => ({ status: 'not_steerable', childSessionId, reason })
+    const { sessionStore, runCoordinator, steerRuntimeInput } = this.deps
+    const parent = sessionStore.load(parentSessionId)
+    const child = sessionStore.load(childSessionId)
+    const run = runCoordinator.getSnapshotForSession(childSessionId)
+    if (!parent || parent.mode === 'learn' || child?.kind !== 'subagent' ||
+        child.subagent.lineage.parentSessionId !== parentSessionId || run?.dispatch?.parentSessionId !== parentSessionId ||
+        !this.isChildOnActiveBranch(parent, run.dispatch, run.deliveryBinding?.invalidatedReason)) return reject('当前分支没有该子任务')
+    if (expectedRunId && run.runId !== expectedRunId) return reject('子任务轮次已变化，请刷新后重试')
+    if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled' || run.status === 'interrupted') {
+      return { status: 'already_finished', childSessionId, lastRunId: run.runId, lastStatus: run.status,
+        hint: '子任务已结束，可用 task_followup 在原会话继续。' }
+    }
+    if (!steerRuntimeInput || run.executionGeneration === undefined || run.status === 'cancelling' ||
+        this.deps.isShuttingDown?.() || sessionStore.getControlIntent(parentSessionId) ||
+        sessionStore.getControlIntent(run.dispatch.topParentSessionId)) return reject('子任务当前无法接收引导')
+    const submissionId = command.submissionId ?? randomUUID()
+    try {
+      steerRuntimeInput({ sessionId: childSessionId, runId: run.runId, executionGeneration: run.executionGeneration,
+        submissionId, actor, content, images: command.images, imageSourceSessionId: command.imageSourceSessionId })
+      return { status: 'steered', childSessionId, childRunId: run.runId, submissionId }
+    } catch (error) {
+      return reject(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  async followupDirect(command: Extract<SubagentInteractCommand, { kind: 'followup' }>, images: readonly SubagentFollowupImage[] = []): Promise<ResumeSubagentResult> {
+    const { parentSessionId, childSessionId, expectedRunId, content } = command
+    const parent = this.deps.sessionStore.load(parentSessionId)
+    const latest = this.deps.runCoordinator.getSnapshotForSession(childSessionId)
+    const source = latest?.dispatch
+    if (!parent || parent.mode === 'learn' || !latest || source?.parentSessionId !== parentSessionId ||
+        !this.isChildOnActiveBranch(parent, source, latest.deliveryBinding?.invalidatedReason)) {
+      return { kind: 'rejected', code: 'not_found', message: '当前分支没有该子任务' }
+    }
+    if (!isTerminalRunStatus(latest.status) || this.deps.isShuttingDown?.() ||
+        this.deps.sessionStore.getControlIntent(source.topParentSessionId)) {
+      return { kind: 'rejected', code: 'busy', message: '子任务正在执行或停止' }
+    }
+    if ((expectedRunId && expectedRunId !== latest.runId) || isRecoverableChildRun(latest)) {
+      return { kind: 'rejected', code: 'stale_run', message: '子任务轮次已变化或需要原地续跑' }
+    }
+    const runId = randomUUID()
+    const started = await this.followupOnce({
+      parentSessionId, parentRunId: source.parentRunId, parentMessageId: source.parentMessageId,
+      previousChildSessionId: childSessionId, task: content, background: true, writeScope: ['.']
+    }, {}, { spawnKey: runId, spawnRunId: runId }, images)
+    void started.completion.catch(error => console.error('[SubagentExecutionService] 追问失败:', error))
+    return { kind: 'accepted', runId }
+  }
+
+  private isChildOnActiveBranch(
+    parent: SessionData,
+    dispatch: Pick<SubagentRunDispatch, 'parentSessionId' | 'parentRunId' | 'parentMessageId' | 'originUserMessageId'>,
+    invalidatedReason?: string
+  ): boolean {
+    return isSubagentOnActiveBranch(
+      parent,
+      dispatch,
+      invalidatedReason,
+      this.deps.runCoordinator.getSnapshot(dispatch.parentRunId)
+    )
+  }
+
+  async resumeDirect(command: ResumeSubagentCommand): Promise<ResumeSubagentResult> {
+    const { parentSessionId, childSessionId, resumeRunId, note, acknowledgeUncertainTools } = command
+    const { runCoordinator, sessionStore } = this.deps
+    const reject = (code: Extract<ResumeSubagentResult, { kind: 'rejected' }>['code'], message: string) =>
+      ({ kind: 'rejected' as const, code, message })
+    const parent = sessionStore.load(parentSessionId)
+    const child = sessionStore.load(childSessionId)
+    const source = runCoordinator.getSnapshot(resumeRunId)
+    if (!parent || child?.kind !== 'subagent' ||
+        child.subagent.lineage.parentSessionId !== parentSessionId ||
+        source?.sessionId !== childSessionId || source.dispatch?.parentSessionId !== parentSessionId) {
+      return reject('not_found', '找不到该父会话下的子任务')
+    }
+    const latest = runCoordinator.listSnapshotsForSession(childSessionId).at(-1)
+    if (this.deps.isShuttingDown?.() || (latest && !isTerminalRunStatus(latest.status)) ||
+        this.deps.hasSessionExecutionHandle?.(childSessionId) || this.deps.isRunExecutionActive?.(resumeRunId) ||
+        sessionStore.getControlIntent(parentSessionId) || sessionStore.getControlIntent(childSessionId)) {
+      return reject('busy', '子任务正在执行或停止，请稍后再试')
+    }
+    if (latest?.runId !== resumeRunId || !isRecoverableChildRun(source)) {
+      return reject('stale_run', '子任务轮次已变化，请刷新后再试')
+    }
+    if (hasPendingRunInteraction(source)) return reject('pending_interaction', '请先处理子任务待确认的交互')
+    const dispatch = source.dispatch
+    if (!this.isChildOnActiveBranch(parent, dispatch, source.deliveryBinding?.invalidatedReason)) {
+      return reject('stale_run', '子任务所属消息已离开当前分支')
+    }
+    try {
+      if (!child.subagent.header) throw new Error('历史子会话缺少冻结的模型配置')
+      this.deps.resolveExecutionTarget({ header: child.subagent.header })
+    } catch (error) {
+      return reject('model_unavailable', error instanceof Error ? error.message : String(error))
+    }
+    const uncertainTools = listUncertainSubagentTools(source, child)
+    if (uncertainTools.length && !acknowledgeUncertainTools) {
+      return { kind: 'needs_confirmation', uncertainTools }
+    }
+
+    const taskMessage = getSessionActiveMessages(child).find(message => message.role === 'user')
+    if (!taskMessage) return reject('stale_run', '子任务的原始指令已不可用')
+    const task = extractTextFromSerializableContent(taskMessage.content)
+    const runId = randomUUID()
+    const profile = child.subagent.profile
+    const identity = { spawnKey: runId, spawnRunId: runId }
+    const started = await this.withWriteReservation({
+      execution: dispatch.execution, writeScope: dispatch.writeScope, identity, existingRun: null,
+      rootRunId: child.subagent.lineage.rootRunId, workspaceRoot: child.workspaceRoot, ownerName: profile.name
+    }, writePaths => this.runResolvedExecution({
+      writePaths,
+      task,
+      workingDirectory: child.workspaceRoot,
+      isolation: parent.mode === 'plan' || profile.permissionCeiling === 'read_only' || dispatch.execution === 'background_read_only'
+        ? 'readonly' : 'shared',
+      timeoutMs: SUBAGENT_WALL_CLOCK_TIMEOUT_MS,
+      parentSessionId,
+      parentRunId: dispatch.parentRunId,
+      dispatch: { ...dispatch, callKind: 'direct_resume', sourceChildRunId: resumeRunId },
+      ...(note?.trim() ? { recoveryNote: note.trim() } : {})
+    }, {}, identity, child, profile, null, child.subagent.lineage.rootRunId, source))
+    void started.completion.catch(error => {
+      console.error('[SubagentExecutionService] 子任务恢复执行失败:', error)
+    })
+    return { kind: 'accepted', runId }
+  }
+
+  private requireWithinParentScope(root: string, parent: readonly string[] | undefined, scope: readonly string[] | undefined, readOnly: boolean): void {
+    if (!parent || readOnly) return
+    const allowed = resolveWriteScope(root, parent)
+    const requested = resolveWriteScope(root, scope)
+    if (requested.some(target => !allowed.some(path => containsWritePath(path, target)))) {
+      throw new Error(workspaceConflictResult('out_of_scope', '子任务写集必须在父任务写集内').output)
+    }
+  }
+
+  private async withWriteReservation(input: {
+    execution: SubagentRunDispatch['execution']
+    writeScope?: readonly string[]
+    workspaceRoot: string
+    rootRunId: string
+    ownerName: string
+    identity: SpawnIdentity
+    existingRun: RunSnapshot | null
+  }, start: (paths?: readonly string[]) => Promise<StartedSubagentExecution>): Promise<StartedSubagentExecution> {
+    if (input.existingRun && isHardTerminalRunStatus(input.existingRun.status)) return start()
+    const ownerRunId = input.identity.spawnRunId
+    if (isDetachedSubagentDispatch(input.existingRun?.dispatch) && this.deps.scheduler.hasRequest(ownerRunId)) {
+      throw new Error(`child run ${ownerRunId} 已持有或正在等待执行名额`)
+    }
+    const paths = input.execution === 'background_write' || input.writeScope
+      ? resolveWriteScope(input.workspaceRoot, input.writeScope) : undefined
+    if (input.execution === 'background_write' && paths) {
+      const overlaps = writerLeaseRegistry.reserve({
+        workspaceRoot: input.workspaceRoot, ownerRunId, treeRootRunId: input.rootRunId,
+        ownerName: input.ownerName, paths
+      })
+      if (overlaps.length) throw new Error(workspaceConflictResult('scope_reserved', overlaps.join('\n')).output)
+    }
+    try {
+      const { result, completion } = await start(paths)
+      return { result, completion: completion.finally(() => {
+        writerLeaseRegistry.release(ownerRunId)
+        writerLeaseRegistry.releaseReservation(ownerRunId)
+        this.deps.onExecutionFinished?.(ownerRunId)
+      }) }
+    } catch (error) {
+      writerLeaseRegistry.releaseReservation(ownerRunId)
+      throw error
+    }
+  }
+
   private runDeduplicated(
     spawnKey: string,
     command: SpawnSubagentCommand | FollowupSubagentCommand,
@@ -227,25 +449,21 @@ export class SubagentExecutionService implements SpawnSubagentPort {
     this.activeExecutions.set(spawnKey, {
       command,
       promise: completion,
-      ...(isBackgroundSpawnCommand(command) ? { acceptance: execution } : {})
+      ...(command.background === true ? { acceptance: execution } : {})
     })
     void completion.finally(() => {
       if (this.activeExecutions.get(spawnKey)?.promise === completion) {
         this.activeExecutions.delete(spawnKey)
       }
     }).catch(() => undefined)
-    return isBackgroundSpawnCommand(command) ? execution : completion
+    return command.background === true ? execution : completion
   }
 
   private async spawnOnce(
-    rawCommand: SpawnSubagentCommand,
+    command: SpawnSubagentCommand,
     context: SpawnSubagentContext,
     identity: SpawnIdentity
   ): Promise<StartedSubagentExecution> {
-    // 后台派遣以只读执行；归一化先于接纳校验，后台资格按生效隔离判定
-    const command: SpawnSubagentCommand = rawCommand.background === true
-      ? { ...rawCommand, isolation: 'readonly' }
-      : rawCommand
     const parentSession = this.deps.sessionStore.load(command.parentSessionId)
     if (!parentSession) {
       throw new Error(`父会话 ${command.parentSessionId} 不存在`)
@@ -257,7 +475,7 @@ export class SubagentExecutionService implements SpawnSubagentPort {
     if (command.background !== true || !existingRun) {
       this.requireParentRun(command)
     }
-    const lineageBase = resolveLineageBase(parentSession, command.parentRunId)
+    const lineageBase = this.resolveLineageBase(parentSession, command.parentRunId)
     if (lineageBase.depth > this.maxDepth) {
       throw new Error(`子代理深度 ${lineageBase.depth} 超过上限 ${this.maxDepth}`)
     }
@@ -305,7 +523,20 @@ export class SubagentExecutionService implements SpawnSubagentPort {
     }
     validateSkillRoots(command, profile)
     const callKind = resolveCallKind(command)
-    validateBackgroundSpawn(command, profile, callKind, this.deps.isShuttingDown)
+    if (command.background && (callKind === 'skill_fork' || this.deps.isShuttingDown?.())) {
+      throw new Error('当前无法接纳后台子任务')
+    }
+    const frozenDispatch = existingRun?.dispatch
+    const readOnly = parentSession.mode === 'plan' || command.isolation === 'readonly' ||
+      profile.permissionCeiling === 'read_only' || frozenDispatch?.execution === 'background_read_only'
+    const execution = frozenDispatch?.execution ?? (command.background ? (readOnly ? 'background_read_only' : 'background_write') : 'sync')
+    const parentDispatch = this.deps.runCoordinator.getSnapshot(command.parentRunId)?.dispatch
+    const inheritedScope = parentDispatch?.writeScope
+    const writeScope = frozenDispatch?.writeScope ?? (readOnly ? undefined : execution === 'background_write' ? command.writeScope : inheritedScope)
+    if (frozenDispatch?.writeScope && command.writeScope && !isDeepStrictEqual(frozenDispatch.writeScope, command.writeScope)) {
+      throw new Error(`spawnKey ${identity.spawnKey} 的 write_scope 与已有派遣冲突`)
+    }
+    this.requireWithinParentScope(command.workingDirectory, inheritedScope, writeScope, readOnly)
     if (command.background === true) {
       // 剩余控制意图冻结该树接纳：覆盖本派遣的停止/分支/删除意图存在时，
       // 后台接纳在持久化 child 前拒绝，不给停止窗口塞进新的排队目标
@@ -343,76 +574,115 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       }
       this.deps.resolveExecutionTarget({ header })
     }
-    const subagent = {
-      lineage,
-      profile,
-      ...(header ? { header } : {})
-    }
-    const childResult = this.deps.sessionStore.createChildIfAbsent({
-      childSessionId,
-      workspaceRoot: command.workingDirectory,
-      mode: 'default',
-      permissionMode: parentSession.permissionMode,
-      task: command.task,
-      codeIndexEnabled: parentSession.codeIndexEnabled === true,
-      subagent
-    })
-    const childSession = childResult.session
-    this.deps.onLinked?.({ childSession, created: childResult.created })
+    const existingPresentation = existingChild?.subagent.presentation
+    return this.withWriteReservation({
+      execution, writeScope, existingRun, identity, rootRunId: lineageBase.rootRunId,
+      workspaceRoot: command.workingDirectory, ownerName: profile.name
+    }, async writePaths => {
+      const topParentSessionId = resolveTopParentSessionId(
+        this.deps.sessionStore,
+        command.parentSessionId
+      )
+      // 同步段内完成名字分配与子会话持久化，避免并行批次抢名；持久化前失败必须回滚占用
+      let presentation: SubagentPresentation | undefined = existingPresentation
+      let allocatedNickname: string | undefined
+      if (!existingChild) {
+        allocatedNickname = this.nicknameAllocator.allocate(topParentSessionId)
+        presentation = {
+          nickname: allocatedNickname,
+          title: normalizeSubagentTitle(command.title, command.task)
+        }
+      }
+      const subagent: SubagentSessionMetadata = {
+        lineage,
+        profile,
+        ...(header ? { header } : {}),
+        ...(presentation ? { presentation } : {})
+      }
 
-    const topParentSessionId = resolveTopParentSessionId(
-      this.deps.sessionStore,
-      command.parentSessionId
-    )
-    const originUserMessageId = this.resolveOriginUserMessageId(
-      command.parentRunId,
-      command.parentSessionId,
-      command.invocation.parentMessageId
-    )
-    const dispatch = buildDispatch({
-      callKind,
-      parentSessionId: command.parentSessionId,
-      parentRunId: command.parentRunId,
-      parentMessageId: command.invocation.parentMessageId,
-      parentToolCallId: command.invocation.parentToolCallId,
-      topParentSessionId,
-      execution: command.background === true ? 'background_read_only' : 'sync',
-      ...(originUserMessageId ? { originUserMessageId } : {})
-    })
+      let childResult: ReturnType<SessionStore['createChildIfAbsent']>
+      try {
+        childResult = this.deps.sessionStore.createChildIfAbsent({
+          childSessionId,
+          workspaceRoot: command.workingDirectory,
+          mode: 'default',
+          permissionMode: parentSession.permissionMode,
+          task: command.task,
+          codeIndexEnabled: parentSession.codeIndexEnabled === true,
+          subagent
+        })
+      } catch (error) {
+        if (allocatedNickname !== undefined) {
+          this.nicknameAllocator.release(topParentSessionId, allocatedNickname)
+        }
+        throw error
+      }
+      if (
+        allocatedNickname !== undefined &&
+        !childResult.created &&
+        childResult.session.subagent.presentation?.nickname !== allocatedNickname
+      ) {
+        this.nicknameAllocator.release(topParentSessionId, allocatedNickname)
+      }
 
-    return this.runResolvedExecution(
-      {
-        task: command.task,
-        workingDirectory: command.workingDirectory,
-        isolation: command.isolation,
-        ...(command.background === true
-          ? { timeoutMs: command.timeoutMs ?? SUBAGENT_WALL_CLOCK_TIMEOUT_MS }
-          : command.timeoutMs !== undefined
-            ? { timeoutMs: command.timeoutMs }
-            : {}),
+      const childSession = childResult.session
+      this.deps.onLinked?.({ childSession, created: childResult.created })
+
+      const originUserMessageId = this.resolveOriginUserMessageId(
+        command.parentRunId,
+        command.parentSessionId,
+        command.invocation.parentMessageId
+      )
+      const dispatch = frozenDispatch ?? buildDispatch({
+        callKind,
         parentSessionId: command.parentSessionId,
         parentRunId: command.parentRunId,
-        dispatch
-      },
-      context,
-      identity,
-      childSession,
-      profile,
-      existingRun,
-      lineageBase.rootRunId
-    )
+        parentMessageId: command.invocation.parentMessageId,
+        parentToolCallId: command.invocation.parentToolCallId,
+        topParentSessionId,
+        execution,
+        ...(writeScope ? { writeScope: [...writeScope] } : {}),
+        ...(originUserMessageId ? { originUserMessageId } : {})
+      })
+
+      return this.runResolvedExecution(
+        {
+          task: command.task,
+          userMessageId: childResult.userMessageId,
+          workingDirectory: command.workingDirectory,
+          isolation: readOnly ? 'readonly' : 'shared',
+          writePaths,
+          ...(command.background === true
+            ? { timeoutMs: command.timeoutMs ?? SUBAGENT_WALL_CLOCK_TIMEOUT_MS }
+            : command.timeoutMs !== undefined
+              ? { timeoutMs: command.timeoutMs }
+              : {}),
+          parentSessionId: command.parentSessionId,
+          parentRunId: command.parentRunId,
+          dispatch
+        },
+        context,
+        identity,
+        childSession,
+        profile,
+        existingRun,
+        lineageBase.rootRunId
+      )
+    })
   }
 
   private async followupOnce(
-    command: FollowupSubagentCommand,
+    command: FollowupPlanCommand,
     context: SpawnSubagentContext,
-    identity: SpawnIdentity
+    identity: SpawnIdentity,
+    directImages?: readonly SubagentFollowupImage[]
   ): Promise<StartedSubagentExecution> {
+    const direct = directImages !== undefined
     const parentSession = this.deps.sessionStore.load(command.parentSessionId)
     if (!parentSession) {
       throw new Error(`父会话 ${command.parentSessionId} 不存在`)
     }
-    this.requireParentRunAlive(command.parentSessionId, command.parentRunId)
+    if (!direct) this.requireParentRunAlive(command.parentSessionId, command.parentRunId)
 
     const targetChild = this.deps.sessionStore.load(command.previousChildSessionId)
     if (!targetChild) {
@@ -427,20 +697,15 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       )
     }
     // 排除自己的 spawnRunId：同一 followup 调用崩溃后重试需经共享段收敛 interrupted 再恢复，不能按忙拒绝
-    if (
-      this.deps.runCoordinator.hasActiveRunForSession(command.previousChildSessionId, {
-        excludeRunId: identity.spawnRunId
-      })
-    ) {
+    const childRuns = this.deps.runCoordinator.listSnapshotsForSession(command.previousChildSessionId)
+    if (childRuns.some(run => run.runId !== identity.spawnRunId && !isTerminalRunStatus(run.status))) {
       throw new Error(`子会话 ${command.previousChildSessionId} 正在执行中，请稍后重试`)
     }
     if (this.deps.hasSessionExecutionHandle?.(command.previousChildSessionId)) {
       throw new Error(`子会话 ${command.previousChildSessionId} 的执行尚未收敛，请稍后重试`)
     }
     // 与 spawnOnce 恢复路径的 unresolved 检查同理：挂着没人回答的授权时继续执行会让交互状态错乱
-    const latest = this.deps.runCoordinator.getSnapshotForSession(
-      command.previousChildSessionId
-    )
+    const latest = childRuns.at(-1)
     if (
       latest?.status === 'interrupted' &&
       latest.pendingInteractions.some(
@@ -457,7 +722,8 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       throw new Error('历史子会话缺少模型 header，无法 followup；请重新派遣子代理')
     }
 
-    // resume 校验链：仅当显式 resumeRunId 存在时执行
+    const existingRun = this.deps.runCoordinator.getSnapshot(identity.spawnRunId)
+    // 新恢复只能接替尚未有后继的子轮次；同一调用的幂等重放保留。
     let resumeSource: RunSnapshot | undefined
     if (command.resumeRunId) {
       const resumeTarget = this.deps.runCoordinator.getSnapshot(command.resumeRunId)
@@ -469,9 +735,9 @@ export class SubagentExecutionService implements SpawnSubagentPort {
           `指定的恢复 run ${command.resumeRunId} 不属于该子会话 ${command.previousChildSessionId}`
         )
       }
-      if (resumeTarget.status !== 'interrupted') {
+      if (!isRecoverableChildRun(resumeTarget)) {
         throw new Error(
-          `只能恢复 interrupted 状态的子 run（当前 ${resumeTarget.status}）`
+          `只能恢复中断或因停止被取消的子 run（当前 ${resumeTarget.status}）`
         )
       }
       if (this.deps.isRunExecutionActive?.(command.resumeRunId)) {
@@ -486,14 +752,35 @@ export class SubagentExecutionService implements SpawnSubagentPort {
           `指定的恢复 run ${command.resumeRunId} 有待处理交互，需先回答或忽略`
         )
       }
+      if (!existingRun && latest?.runId !== command.resumeRunId) {
+        throw new Error('指定的恢复轮次已被接替')
+      }
       resumeSource = resumeTarget
     }
 
-    const existingRun = this.deps.runCoordinator.getSnapshot(identity.spawnRunId)
+    const sourceRun = resumeSource ?? existingRun ?? latest
+    const { lineage } = targetChild.subagent
+    const source = sourceRun?.dispatch ?? {
+      parentSessionId: lineage.parentSessionId, parentRunId: lineage.parentRunId, parentMessageId: lineage.origin.parentMessageId
+    }
+    if (!this.isChildOnActiveBranch(parentSession, source, sourceRun?.deliveryBinding?.invalidatedReason)) {
+      throw new Error('当前分支没有该子任务')
+    }
+
     if (!existingRun || !isHardTerminalRunStatus(existingRun.status)) {
       this.deps.resolveExecutionTarget({ header })
     }
-    const lineageBase = resolveLineageBase(parentSession, command.parentRunId)
+    const lineageBase = this.resolveLineageBase(parentSession, command.parentRunId)
+
+    const previousDispatch = (resumeSource ?? latest)?.dispatch
+    if (command.background && (this.deps.isShuttingDown?.() ||
+        this.deps.sessionStore.getControlIntent(command.parentSessionId) ||
+        this.deps.sessionStore.getControlIntent(targetChild.id))) throw new Error('子任务正在停止，无法追问')
+    const readOnly = parentSession.mode === 'plan' || profile.permissionCeiling === 'read_only' || previousDispatch?.execution === 'background_read_only'
+    const inheritedScope = direct ? undefined : this.deps.runCoordinator.getSnapshot(command.parentRunId)?.dispatch?.writeScope
+    const writeScope = readOnly ? undefined : previousDispatch?.writeScope ?? command.writeScope ?? inheritedScope
+    this.requireWithinParentScope(targetChild.workspaceRoot, inheritedScope, writeScope, readOnly)
+    const execution = command.background ? (readOnly ? 'background_read_only' : 'background_write') : 'sync'
 
     // 构造 dispatch
     const topParentSessionId = resolveTopParentSessionId(
@@ -506,45 +793,55 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       command.parentMessageId
     )
     const dispatch = buildDispatch({
-      callKind: 'task_followup',
+      callKind: direct ? 'direct_followup' : 'task_followup',
       parentSessionId: command.parentSessionId,
       parentRunId: command.parentRunId,
       parentMessageId: command.parentMessageId,
       parentToolCallId: command.parentToolCallId,
       topParentSessionId,
-      execution: 'sync',
+      execution,
+      ...(writeScope ? { writeScope: [...writeScope] } : {}),
       ...(originUserMessageId ? { originUserMessageId } : {}),
       ...(resumeSource ? { sourceChildRunId: resumeSource.runId } : {})
     })
 
     // 指令先落子会话历史再执行：后续 followup 恢复上下文与详情弹窗都要看到
     // 当初的追加指令。硬终态重放路径不写——重放的是旧执行，不引入新指令。
-    let childSession = targetChild
-    if (!existingRun || !isHardTerminalRunStatus(existingRun.status)) {
-      childSession = this.persistFollowupInstruction(command, identity) ?? targetChild
-    }
+    return this.withWriteReservation({
+      execution, writeScope, existingRun, identity, rootRunId: lineageBase.rootRunId,
+      workspaceRoot: targetChild.workspaceRoot, ownerName: profile.name
+    }, async writePaths => {
+      const userMessageId = deriveFollowupUserMessageId(identity.spawnKey)
+      let childSession = targetChild
+      if (!existingRun || !isHardTerminalRunStatus(existingRun.status)) {
+        childSession = this.persistFollowupInstruction(command, userMessageId, directImages)
+      }
 
-    // 不走 createChildIfAbsent：既有子会话没有可创建的关系，而创建路径会用
-    // 命令 task 与首条消息深比较，followup 的 task 是新指令，语义上不该经过它；
-    // 存在性与归属已在上面校验。
-    return this.runResolvedExecution(
-      {
-        task: command.task,
-        workingDirectory: childSession.workspaceRoot,
-        isolation: profile.permissionCeiling === 'read_only' ? 'readonly' : 'shared',
-        timeoutMs: SUBAGENT_WALL_CLOCK_TIMEOUT_MS,
-        parentSessionId: command.parentSessionId,
-        parentRunId: command.parentRunId,
-        dispatch
-      },
-      context,
-      identity,
-      childSession,
-      profile,
-      existingRun,
-      lineageBase.rootRunId,
-      resumeSource
-    )
+      // 不走 createChildIfAbsent：既有子会话没有可创建的关系，而创建路径会用
+      // 命令 task 与首条消息深比较，followup 的 task 是新指令，语义上不该经过它；
+      // 存在性与归属已在上面校验。
+      return this.runResolvedExecution(
+        {
+          task: command.task,
+          userMessageId,
+          workingDirectory: childSession.workspaceRoot,
+          isolation: readOnly ? 'readonly' : 'shared',
+          writePaths,
+          images: directImages,
+          timeoutMs: SUBAGENT_WALL_CLOCK_TIMEOUT_MS,
+          parentSessionId: command.parentSessionId,
+          parentRunId: command.parentRunId,
+          dispatch
+        },
+        context,
+        identity,
+        childSession,
+        profile,
+        existingRun,
+        lineageBase.rootRunId,
+        resumeSource
+      )
+    })
   }
 
   /**
@@ -553,20 +850,24 @@ export class SubagentExecutionService implements SpawnSubagentPort {
    * 身份冲突，fail closed。
    */
   private persistFollowupInstruction(
-    command: FollowupSubagentCommand,
-    identity: SpawnIdentity
-  ): SubagentSessionData | null {
+    command: FollowupPlanCommand,
+    messageId: string,
+    images?: readonly SubagentFollowupImage[]
+  ): SubagentSessionData {
     const settle = (input: Parameters<typeof settleSubagentToolCall>[1]) =>
       settleSubagentToolCall(
         { sessionStore: this.deps.sessionStore, runCoordinator: this.deps.runCoordinator },
         input
       )
     recoverSessionTurnDrafts(command.previousChildSessionId, this.deps.sessionStore, this.deps.runCoordinator, settle)
-    const messageId = deriveFollowupUserMessageId(identity.spawnKey)
     const append = this.deps.sessionStore.appendMessageFast(command.previousChildSessionId, {
       id: messageId,
       role: 'user',
       content: command.task,
+      ...(images?.length ? { blocks: [
+        { type: 'text' as const, content: command.task },
+        ...images.map(({ dataUrl, fileName, mimeType }) => ({ type: 'image' as const, dataUrl, fileName, mimeType }))
+      ] } : {}),
       timestamp: Date.now()
     })
     if (!append.ok) {
@@ -583,7 +884,7 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       throw new Error(`子会话 ${command.previousChildSessionId} 的 followup 指令持久化后不可见`)
     }
     if (extractTextFromSerializableContent(persisted.content) !== command.task) {
-      throw new Error(`spawnKey ${identity.spawnKey} 的 followup 指令文本与既有持久化记录冲突`)
+      throw new Error(`消息 ${messageId} 的 followup 指令文本与既有持久化记录冲突`)
     }
     return reloaded
   }
@@ -599,7 +900,7 @@ export class SubagentExecutionService implements SpawnSubagentPort {
     rootRunId: string,
     resumeSource?: RunSnapshot
   ): Promise<StartedSubagentExecution> {
-    const isBackground = plan.dispatch?.execution === 'background_read_only'
+    const isBackground = isDetachedSubagentDispatch(plan.dispatch)
     let recoverySnapshot: RunSnapshot | null = null
     if (existingRun) {
       try {
@@ -665,13 +966,17 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       recoverySnapshot = interrupted ?? null
     }
 
-    const rootRun = this.deps.runCoordinator.getSnapshot(rootRunId)
+    const ancestor = resolveSubagentRunOwnership(plan.parentRunId, id => this.deps.runCoordinator.getSnapshot(id))
+    const ownerRunId = ancestor.resourceOwnerRunId === plan.parentRunId &&
+      !this.deps.runCoordinator.getSnapshot(plan.parentRunId)?.dispatch && ancestor.treeRootRunId !== rootRunId
+      ? rootRunId : ancestor.resourceOwnerRunId
+    const ownerRun = this.deps.runCoordinator.getSnapshot(ownerRunId)
     if (!isBackground && (
-      !rootRun ||
-      rootRun.executionGeneration === undefined ||
+      !ownerRun ||
+      ownerRun.executionGeneration === undefined ||
       !this.deps.runCoordinator.isExecutionCurrent(
-        rootRunId,
-        rootRun.executionGeneration
+        ownerRunId,
+        ownerRun.executionGeneration
       )
     )) {
       throw new Error(`root run ${rootRunId} 的 execution generation 不可用`)
@@ -720,7 +1025,8 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       childSession,
       profile,
       rootRunId,
-      rootExecutionGeneration: rootRun?.executionGeneration,
+      resourceOwnerRunId: isBackground ? identity.spawnRunId : ownerRunId,
+      resourceOwnerGeneration: ownerRun?.executionGeneration,
       recoverySnapshot,
       resumeSource
     })
@@ -749,7 +1055,8 @@ export class SubagentExecutionService implements SpawnSubagentPort {
     readonly childSession: SubagentSessionData
     readonly profile: SubagentProfileSnapshot
     readonly rootRunId: string
-    readonly rootExecutionGeneration?: number
+    readonly resourceOwnerRunId: string
+    readonly resourceOwnerGeneration?: number
     readonly recoverySnapshot: RunSnapshot | null
     readonly resumeSource?: RunSnapshot
   }): Promise<SubagentExecutionResult> {
@@ -761,11 +1068,12 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       childSession,
       profile,
       rootRunId,
-      rootExecutionGeneration,
+      resourceOwnerRunId,
+      resourceOwnerGeneration,
       recoverySnapshot,
       resumeSource
     } = input
-    const isBackground = plan.dispatch?.execution === 'background_read_only'
+    const isBackground = isDetachedSubagentDispatch(plan.dispatch)
     const permitResult = await permitPromise
     if (!permitResult.ok) {
       const current = this.deps.runCoordinator.getSnapshot(identity.spawnRunId)
@@ -840,7 +1148,8 @@ export class SubagentExecutionService implements SpawnSubagentPort {
         childSession,
         profile,
         rootRunId,
-        rootExecutionGeneration,
+        resourceOwnerRunId,
+        resourceOwnerGeneration,
         recoverySnapshot,
         resumeSource
       )
@@ -856,15 +1165,34 @@ export class SubagentExecutionService implements SpawnSubagentPort {
     childSession: SubagentSessionData,
     profile: SubagentProfileSnapshot,
     rootRunId: string,
-    rootExecutionGeneration: number | undefined,
+    resourceOwnerRunId: string,
+    resourceOwnerGeneration: number | undefined,
     recoverySnapshot: RunSnapshot | null,
     resumeSource?: RunSnapshot
   ): Promise<SubagentExecutionResult> {
-    const isBackground = plan.dispatch?.execution === 'background_read_only'
+    const isBackground = isDetachedSubagentDispatch(plan.dispatch)
     const abortSignal = isBackground ? undefined : context.abortSignal
+    const runRefs: AgentTurnRunRefs = {
+      runId: identity.spawnRunId,
+      resourceOwnerRunId,
+      executionGeneration: 0
+    }
+
+    const recoverySnapshots = [resumeSource, recoverySnapshot].filter((run): run is RunSnapshot => !!run)
+    const recoveryTask = recoverySnapshots.length ? buildRecoveryTask(plan.task, recoverySnapshots) : plan.task
+    const executionTask = plan.dispatch?.execution === 'background_write'
+      ? `${recoveryTask}\n写入范围：${plan.dispatch.writeScope?.join(', ')}。在最终总结中列出实际修改的文件路径。`
+      : recoveryTask
+    const continuation = plan.dispatch?.callKind === 'direct_resume' && resumeSource && childSession.currentLeafId
+      ? { parentMessageId: childSession.currentLeafId, source: resumeSource, content: executionTask, note: plan.recoveryNote }
+      : undefined
 
     let prepared: PreparedSubagentTurn
     try {
+      if (!continuation && !getSessionActiveMessages(childSession).some(message =>
+        message.role === 'user' && message.id === plan.userMessageId)) {
+        throw new Error(`子代理执行任务缺少持久化用户消息: ${childSession.id}`)
+      }
       const hostHasArchiveRead = this.deps.hostHasArchiveRead?.()
       const toolNames = applyHostArchiveCapabilities(
         profile.toolNames,
@@ -882,7 +1210,10 @@ export class SubagentExecutionService implements SpawnSubagentPort {
         ...(context.invocationRef ? { invocationRef: context.invocationRef } : {}),
         childSession,
         parentRunId: plan.parentRunId,
-        rootRunId
+        rootRunId,
+        runRefs,
+        userMessageId: plan.userMessageId,
+        continuation
       })
     } catch (error) {
       this.commitWithoutExecution(
@@ -895,20 +1226,6 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       return this.projectResult(childSession, identity.spawnRunId, 'host')
     }
 
-    const runRefs: AgentTurnRunRefs = {
-      runId: identity.spawnRunId,
-      resourceOwnerRunId: isBackground ? identity.spawnRunId : rootRunId,
-      executionGeneration: 0
-    }
-    const executionUserMessage = [...getSessionActiveMessages(childSession)]
-      .reverse()
-      .find(message =>
-        message.role === 'user'
-        && extractTextFromSerializableContent(message.content) === plan.task
-      )
-    if (!executionUserMessage) {
-      throw new Error(`子代理执行任务缺少持久化用户消息: ${childSession.id}`)
-    }
     const eventContext = (): SubagentEventContext => ({
       ...runRefs,
       parentRunId: plan.parentRunId,
@@ -916,24 +1233,36 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       childSessionId: childSession.id,
       mode: childSession.mode,
       workspaceRoot: childSession.workspaceRoot,
-      agentLoop: prepared.agentLoop
+      agentLoop: prepared.agentLoop,
+      ...(continuation ? { continuation } : {})
     })
+    let persistenceFailure: unknown = null
     const unsubscribe = prepared.eventBus.on((event) => {
+      if (persistenceFailure) return
       const currentContext = eventContext()
       const adapted = this.deps.adaptEvent?.(event, currentContext) ?? event
-      applyAgentEventToRun(
-        {
-          runCoordinator: this.deps.runCoordinator,
-          runId: currentContext.runId,
-          resourceOwnerRunId: currentContext.resourceOwnerRunId,
-          sessionId: currentContext.childSessionId
-        },
-        adapted,
-        () => {
-          this.deps.runCoordinator.touchHeartbeat(currentContext.runId)
-          this.deps.onEvent?.(adapted, currentContext)
-        }
-      )
+      try {
+        applyAgentEventToRun(
+          {
+            runCoordinator: this.deps.runCoordinator,
+            runId: currentContext.runId,
+            resourceOwnerRunId: currentContext.resourceOwnerRunId,
+            sessionId: currentContext.childSessionId
+          },
+          adapted,
+          () => {
+            this.deps.runCoordinator.touchHeartbeat(currentContext.runId)
+            this.deps.onEvent?.(adapted, currentContext)
+          }
+        )
+      } catch (error) {
+        persistenceFailure = error
+        console.error(
+          `[SubagentExecutionService] 子代理运行状态持久化失败，中止执行 run=${currentContext.runId}:`,
+          error
+        )
+        prepared.agentLoop.cancel()
+      }
     })
     let timedOut = false
     let parentCancelled = false
@@ -951,10 +1280,7 @@ export class SubagentExecutionService implements SpawnSubagentPort {
           }, plan.timeoutMs)
         : null
 
-    // 收尾必须在句柄 settled 前完成：Registry 句柄清空即代表订阅已释放、loop 已
-    // dispose、完成唤醒已发出。否则空 Registry 会误放行抢先读取结果的 live drain。
-    // 幂等保护：执行器 context 未建立（如 startRun 身份冲突）时不触发 onCleanup，
-    // catch 兜底一次；正常路径由执行器 finally 先 await onCleanup 再 settled。
+    // 订阅和 loop 须在执行句柄注销前释放，通知接收方才可读取最终结果。
     let cleanedUp = false
     const cleanupOnce = (): void => {
       if (cleanedUp) return
@@ -965,14 +1291,12 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       prepared.agentLoop.dispose()
     }
     try {
-      const recoverySnapshots = [resumeSource, recoverySnapshot].filter(Boolean) as readonly RunSnapshot[]
-      const executionTask =
-        recoverySnapshots.length > 0
-          ? buildRecoveryTask(plan.task, recoverySnapshots)
-          : plan.task
       await this.deps.turnExecutor.execute({
         agentLoop: prepared.agentLoop,
-        task: executionTask,
+        task: continuation ? '' : plan.images?.length ? [
+          { type: 'text', text: executionTask },
+          ...plan.images.map(image => ({ type: 'image_url' as const, image_url: { url: image.modelUrl } }))
+        ] : executionTask,
         route: agentRoute(),
         sessionId: childSession.id,
         workingDirectory: plan.workingDirectory,
@@ -980,14 +1304,20 @@ export class SubagentExecutionService implements SpawnSubagentPort {
         ...(context.invocationRef ? { invocationRef: context.invocationRef } : {}),
         profile,
         runId: identity.spawnRunId,
-        resourceOwnerRunId: isBackground ? identity.spawnRunId : rootRunId,
-        ...(!isBackground && rootExecutionGeneration !== undefined
-          ? { resourceOwnerGeneration: rootExecutionGeneration }
+        resourceOwnerRunId,
+        treeRootRunId: rootRunId,
+        writeScope: plan.writePaths,
+        ...(!isBackground && resourceOwnerGeneration !== undefined
+          ? { resourceOwnerGeneration }
           : {}),
         runRefs,
-        userMessageId: executionUserMessage.id,
+        ...(continuation ? { continueFromHistory: true } : { userMessageId: plan.userMessageId, recordDeliveredInput: true }),
         ...(plan.dispatch ? { dispatch: plan.dispatch } : {}),
         onStarted: () => this.deps.onExecutionStarted?.(eventContext()),
+        resolveOutcome: (outcome) => {
+          if (!persistenceFailure) return outcome
+          return { status: 'interrupted', reason: encodeLocalPersistenceError(persistenceFailure) }
+        },
         afterOutcome: () => {
           if (!timedOut) return
           const snapshot = this.deps.runCoordinator.getSnapshot(identity.spawnRunId)
@@ -1001,10 +1331,8 @@ export class SubagentExecutionService implements SpawnSubagentPort {
         },
         onCleanup: () => {
           cleanupOnce()
-          // 返回值传回执行器：完成唤醒（含其异步收尾）全部结束才算收尾完成
           return this.deps.onExecutionSettled?.(eventContext())
-        },
-        onUnregistered: () => this.deps.onUnregistered?.(eventContext())
+        }
       })
     } catch {
       cleanupOnce()
@@ -1020,6 +1348,14 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       identity.spawnRunId,
       timedOut ? 'timeout' : undefined
     )
+  }
+
+  private resolveLineageBase(parent: SessionData, parentRunId: string): { rootRunId: string; depth: number } {
+    if (parent.kind === 'primary') return { rootRunId: parentRunId, depth: 1 }
+    const rootRunId = this.deps.runCoordinator.getSnapshot(parentRunId)?.dispatch
+      ? resolveSubagentRunOwnership(parentRunId, id => this.deps.runCoordinator.getSnapshot(id)).treeRootRunId
+      : parent.subagent.lineage.rootRunId
+    return { rootRunId, depth: parent.subagent.lineage.depth + 1 }
   }
 
   private requireParentRunAlive(parentSessionId: string, parentRunId: string): RunSnapshot {
@@ -1117,6 +1453,9 @@ export class SubagentExecutionService implements SpawnSubagentPort {
     const parentSession = this.deps.sessionStore.load(plan.parentSessionId)
     if (!parentSession) {
       return { status: 'failed', reason: `父会话 ${plan.parentSessionId} 不存在` }
+    }
+    if (!childRun.dispatch || !this.isChildOnActiveBranch(parentSession, childRun.dispatch, childRun.deliveryBinding?.invalidatedReason)) {
+      return { status: 'cancelled', reason: '当前分支没有该子任务' }
     }
     const parentRun = this.deps.runCoordinator.getSnapshot(plan.parentRunId)
     if (parentRun && parentRun.sessionId !== plan.parentSessionId) {
@@ -1258,34 +1597,6 @@ function resolveCallKind(command: SpawnSubagentCommand): SubagentRunDispatchCall
   return 'task'
 }
 
-function isBackgroundSpawnCommand(
-  command: SpawnSubagentCommand | FollowupSubagentCommand
-): command is SpawnSubagentCommand {
-  return 'background' in command && command.background === true
-}
-
-function validateBackgroundSpawn(
-  command: SpawnSubagentCommand,
-  profile: SubagentProfileSnapshot,
-  callKind: SubagentRunDispatchCallKind,
-  isShuttingDown: (() => boolean) | undefined
-): void {
-  if (command.background !== true) return
-  if (callKind !== 'task') {
-    throw new Error('后台子代理仅支持只读 task，batch_task 与 skill fork 保持同步契约')
-  }
-  // 生效上限与 SubagentRuntimeFactory.resolveReadonlyCeiling 一致：
-  // profile 或调用隔离任一要求只读即为 read_only，不按 profile 名字判断。
-  if (profile.permissionCeiling !== 'read_only' && command.isolation !== 'readonly') {
-    throw new Error('拒绝后台：首版仅支持只读后台任务')
-  }
-  if (isShuttingDown?.()) {
-    throw new Error('应用正在退出，已关闭后台子代理接纳')
-  }
-}
-
-const REASONING_EFFORT_VALUES = ['auto', 'low', 'medium', 'high', 'max'] as const
-
 function validateSpawnModelOverride(command: SpawnSubagentCommand): void {
   if (command.modelOverride) {
     const providerId = command.modelOverride.providerId?.trim()
@@ -1295,8 +1606,8 @@ function validateSpawnModelOverride(command: SpawnSubagentCommand): void {
     }
   }
   if (command.reasoningEffort !== undefined) {
-    if (!(REASONING_EFFORT_VALUES as readonly string[]).includes(command.reasoningEffort)) {
-      throw new Error('reasoningEffort 必须是 auto/low/medium/high/max 之一')
+    if (!isReasoningEffort(command.reasoningEffort)) {
+      throw new Error('reasoningEffort 不是有效的思考控制选项')
     }
   }
 }
@@ -1317,23 +1628,12 @@ function isSameModelOverride(
       return false
     }
   }
-  if (effort !== undefined && header.reasoningEffort !== effort) {
-    return false
+  if (effort !== undefined) {
+    const requested = normalizeReasoningEffort(header.modelId, effort) ?? effort
+    const frozen = normalizeReasoningEffort(header.modelId, header.reasoningEffort) ?? header.reasoningEffort
+    if (requested !== frozen) return false
   }
   return true
-}
-
-function resolveLineageBase(
-  parentSession: SessionData,
-  parentRunId: string
-): { rootRunId: string; depth: number } {
-  if (parentSession.kind === 'primary') {
-    return { rootRunId: parentRunId, depth: 1 }
-  }
-  return {
-    rootRunId: parentSession.subagent.lineage.rootRunId,
-    depth: parentSession.subagent.lineage.depth + 1
-  }
 }
 
 function validateWorkingDirectory(
@@ -1392,7 +1692,7 @@ function buildRecoveryTask(originalTask: string, snapshots: readonly RunSnapshot
     .filter((interaction) => interaction.status === 'answered' || interaction.status === 'dismissed')
     .map((interaction) => `${interaction.status}`)
   return [
-    '继续此前因进程退出而中断的子任务。基于 Child Session 现有历史重新规划，不重新派生会话。',
+    '继续此前中断或被停止的子任务。基于 Child Session 现有历史重新规划，不重新派生会话。',
     `原始任务：${originalTask}`,
     `已提交步骤：${committed.join(', ') || '无'}`,
     `禁止自动重放的未提交非幂等步骤：${blockedReplay.join(', ') || '无'}`,
@@ -1461,6 +1761,7 @@ function buildDispatch(opts: {
   parentToolCallId?: string
   topParentSessionId: string
   execution: SubagentRunDispatch['execution']
+  writeScope?: readonly string[]
   originUserMessageId?: string
   sourceChildRunId?: string
 }): SubagentRunDispatch {
@@ -1472,6 +1773,7 @@ function buildDispatch(opts: {
     parentMessageId: opts.parentMessageId,
     ...(opts.parentToolCallId ? { parentToolCallId: opts.parentToolCallId } : {}),
     execution: opts.execution,
+    ...(opts.writeScope ? { writeScope: opts.writeScope } : {}),
     topParentSessionId: opts.topParentSessionId,
     ...(opts.originUserMessageId ? { originUserMessageId: opts.originUserMessageId } : {}),
     ...(opts.sourceChildRunId ? { sourceChildRunId: opts.sourceChildRunId } : {})

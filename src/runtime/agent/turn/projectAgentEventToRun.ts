@@ -1,5 +1,6 @@
 import type { AgentEvent } from '../types'
 import type { RunCoordinator } from '../../run/RunCoordinator'
+import { RunSnapshotWriteError } from '../../run/RunStore'
 import { writerLeaseRegistry } from '../../workspace'
 import { isToolFailureText } from '../../../shared/toolResultStatus'
 
@@ -85,10 +86,36 @@ export function projectAgentEventToRun(
     case 'ask_question_request':
       writerLeaseRegistry.release(resourceOwnerRunId)
       break
+    case 'recovery_state': {
+      const current = runCoordinator.getSnapshot(runId)
+      if (event.state.kind === 'retrying') {
+        const attemptInfo = {
+          attemptId: `${runId}:retry:${event.state.attempt}`,
+          providerAttempt: event.state.attempt,
+          totalAttempts: event.state.attempt
+        }
+        if (current?.status === 'running') {
+          runCoordinator.markRetrying(runId, attemptInfo)
+        } else if (current?.status === 'retrying') {
+          runCoordinator.setCurrentAttempt(runId, attemptInfo)
+        }
+      } else if (event.state.kind === 'continuing' && current?.status === 'retrying') {
+        runCoordinator.markRunning(runId, event.messageId)
+      }
+      break
+    }
     case 'message_end':
-      runCoordinator.heartbeat(runId, {
-        label: event.interrupted ? 'interrupted' : '完成一轮回复'
-      })
+      try {
+        if (!event.interrupted && runCoordinator.getSnapshot(runId)?.status === 'retrying') {
+          runCoordinator.markRunning(runId, event.messageId)
+        }
+        runCoordinator.heartbeat(runId, {
+          label: event.interrupted ? 'interrupted' : '完成一轮回复'
+        })
+      } catch (err) {
+        if (!(err instanceof RunSnapshotWriteError)) throw err
+        // WAL 已记录，仅 snapshot.json 短暂被占用：放行后续正式消息落盘与终态后台补写
+      }
       break
     default:
       break

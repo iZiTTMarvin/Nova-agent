@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunSnapshot } from '../../../src/shared/run/types'
+import { toRendererRunSnapshot } from '../../../src/shared/run/rendererProjection'
+import { restoreTurnDraftMessage } from '../../../src/renderer/lib/focusedSessionRecovery'
+import type { EvidenceReference } from '../../../src/shared/evidence'
 import type { WorkspaceState } from '../../../src/shared/workspace/types'
 import {
   resetWorkspaceDispatcherForTests,
@@ -69,7 +72,6 @@ function workspaceState(
       }
     ],
     messagesRevision,
-    tier1BranchContext: null
   }
 }
 
@@ -98,6 +100,32 @@ describe('运行中会话切回恢复', () => {
     resetChatStoreForTests()
     resetWorkspaceDispatcherForTests()
     useRunStore.getState().resetForTests()
+  })
+
+  it('展示快照兼容无效证据并恢复合法证据与工具步骤', () => {
+    const evidence: EvidenceReference = {
+      kind: 'artifact', artifactId: 'abcdef123456', mimeType: 'text/plain',
+      sourceTool: 'bash', description: '构建日志', bytes: 32
+    }
+    const tool = {
+      type: 'tool' as const, toolCallId: 'evidence', toolName: 'present_evidence',
+      arguments: {}, status: 'success' as const, responseStep: 3,
+      evidence: [evidence, { ...evidence, artifactId: 'invalid' }],
+      delivery: { version: 1 as const, kind: 'archive' as const, bodySha256: 'deadbeef', placeholder: '仅供模型' },
+      artifactId: 'abcdef123456', resultImages: [], subagentNotificationIds: ['internal']
+    }
+    const projected = toRendererRunSnapshot({
+      ...runningSnapshot,
+      turnDraft: { ...runningSnapshot.turnDraft!, blocks: [tool] }
+    })!
+    const display = projected.turnDraft?.blocks[0]
+    const restored = restoreTurnDraftMessage(sessionId, projected)?.blocks?.[0]
+    for (const block of [restored, display]) {
+      expect(block).toMatchObject({ evidence: [evidence], responseStep: 3, artifactId: tool.artifactId })
+      expect(block).not.toHaveProperty('resultImages')
+      expect(block).not.toHaveProperty('subagentNotificationIds')
+      expect(block).not.toHaveProperty('delivery')
+    }
   })
 
   it('切换到空工作区会结束加载，迟到水合不会重新挂起 spinner', async () => {

@@ -13,6 +13,7 @@ import { SessionStore, deriveChildSessionId } from '../../../../src/runtime/sess
 import {
   SubagentExecutionService,
   SubagentLifecycleCoordinator,
+  SubagentNicknameAllocator,
   SubagentScheduler,
   createFollowupSpawnIdentity,
   createSpawnIdentity,
@@ -20,6 +21,15 @@ import {
   projectSubagentExecutionResult,
   type SubagentExecutionServiceDeps
 } from '../../../../src/runtime/subagents'
+import { createBatchTaskTool } from '../../../../src/runtime/tools/batch_task'
+import { createReadState } from '../../../../src/runtime/tools/editTool'
+import {
+  SUBAGENT_NICKNAME_LEXICON,
+  resolveNicknameHue,
+  type FollowupSubagentCommand,
+  type SpawnSubagentCommand,
+  type SubagentSessionHeader
+} from '../../../../src/shared/subagents'
 import {
   settleSubagentToolCall,
   type SubagentToolSettlementInput,
@@ -27,13 +37,9 @@ import {
 } from '../../../../src/runtime/subagents/toolSettlement'
 import { buildSubagentToolResult } from '../../../../src/runtime/subagents/resultText'
 import { writerLeaseRegistry } from '../../../../src/runtime/workspace'
-import type {
-  FollowupSubagentCommand,
-  SpawnSubagentCommand,
-  SubagentSessionHeader
-} from '../../../../src/shared/subagents'
 import type { PrepareSubagentTurnInput } from '../../../../src/runtime/subagents'
 import * as atomicFile from '../../../../src/runtime/storage/atomicFile'
+import { normalizeReasoningEffort } from '../../../../src/shared/config'
 
 const profile = {
   id: 'explore',
@@ -124,6 +130,8 @@ describe('SubagentExecutionService', () => {
     isShuttingDown?: () => boolean
     emitPermissionRequest?: boolean
     onExecutionSettled?: SubagentExecutionServiceDeps['onExecutionSettled']
+    nicknameAllocator?: SubagentNicknameAllocator
+    allowRecursion?: boolean
   } = {}) {
     const prepareTurn = vi.fn((input: PrepareSubagentTurnInput) => {
       const eventBus = new EventBus()
@@ -227,7 +235,9 @@ describe('SubagentExecutionService', () => {
       ...(options.onExecutionSettled
         ? { onExecutionSettled: options.onExecutionSettled }
         : {}),
-      ...(options.onLinked ? { onLinked: options.onLinked } : {})
+      ...(options.onLinked ? { onLinked: options.onLinked } : {}),
+      ...(options.nicknameAllocator ? { nicknameAllocator: options.nicknameAllocator } : {}),
+      ...(options.allowRecursion !== undefined ? { allowRecursion: options.allowRecursion } : {})
     })
     return { service, prepareTurn, scheduler, registry }
   }
@@ -244,6 +254,8 @@ describe('SubagentExecutionService', () => {
     expect(execution).toEqual({
       childSessionId: expect.stringMatching(/^sess_sub_[0-9a-f]{32}$/),
       childRunId: expectedIdentity.spawnRunId,
+      nickname: expect.any(String),
+      title: 'inspect runtime',
       status: 'completed',
       summary: 'child summary',
       artifactIds: ['artifact-1'],
@@ -391,6 +403,42 @@ describe('SubagentExecutionService', () => {
     expect(replayed).toEqual(firstResult)
     expect(prepareTurn).toHaveBeenCalledTimes(1)
     expect(sessionStore.list().filter((item) => item.kind === 'subagent')).toHaveLength(1)
+
+    const messages = sessionStore.load(firstResult.childSessionId)?.messages
+    expect(messages?.filter(message => message.role === 'user').map(message => message.content))
+      .toEqual([spawnCommand.task])
+    for (let cycle = 0; cycle < 2; cycle++) {
+      sessionStore = new SessionStore(tempRoot)
+      coordinator = createRunCoordinator(tempRoot)
+      const restarted = createService()
+      await expect(restarted.service.spawn(spawnCommand, context)).resolves.toEqual(firstResult)
+      expect(restarted.prepareTurn).not.toHaveBeenCalled()
+      expect(sessionStore.load(firstResult.childSessionId)?.messages).toEqual(messages)
+    }
+  })
+
+  it.each([
+    ['glm-5.2', 'medium', 'max'],
+    ['MiniMax-M3', 'max', 'none'],
+    ['MiniMax-M2.7', 'high', 'none']
+  ] as const)('%s 别名覆盖的并发重试和终态重放复用原执行', async (modelId, effort, conflict) => {
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const { service, prepareTurn } = createService({
+      wait,
+      resolveExecutionTarget: () => ({
+        ...modelHeader, modelId, reasoningEffort: normalizeReasoningEffort(modelId, effort)!
+      })
+    })
+    const request = command({ reasoningEffort: effort })
+    const context = { invocationRef: invocationRef() }
+    const first = service.spawn(request, context)
+    expect(service.spawn(request, context)).toBe(first)
+    release()
+    const result = await first
+    expect(await service.spawn(request, context)).toEqual(result)
+    await expect(service.spawn({ ...request, reasoningEffort: conflict }, context)).rejects.toThrow(/模型覆盖冲突/)
+    expect(prepareTurn).toHaveBeenCalledTimes(1)
   })
 
   it('全局 profile 修改或模型不可用后，终态重放仍使用持久化结果', async () => {
@@ -663,7 +711,8 @@ describe('SubagentExecutionService', () => {
     expect(fence()).toBe(true)
     expect(prepared.agentLoop.setExecutionIdentity).toHaveBeenCalledWith({
       runId: accepted.childRunId,
-      resourceOwnerRunId: accepted.childRunId
+      resourceOwnerRunId: accepted.childRunId,
+      treeRootRunId: 'run-parent'
     })
 
     release()
@@ -678,24 +727,27 @@ describe('SubagentExecutionService', () => {
     }).status).toBe('completed')
   })
 
-  it('后台派遣对可写 profile 强制只读生效上限并按后台接纳', async () => {
-    const background = command({
-      background: true,
-      profileId: 'code',
-      isolation: 'shared'
-    })
-    const { service, prepareTurn } = createService()
-
-    // background 即只读契约：执行装配按 readonly 生效，而非拒绝接纳
-    const accepted = await service.spawn(background, { invocationRef: invocationRef() })
-    expect(accepted.status).toBe('accepted')
+  it('后台写任务先校验范围，再接纳并预留路径直至终态', async () => {
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const scheduler = new SubagentScheduler()
+    const { service, prepareTurn } = createService({ wait, scheduler })
+    const background = command({ background: true, profileId: 'code', isolation: 'shared' })
+    await expect(service.spawn(background, { invocationRef: invocationRef() })).rejects.toThrow(/write_scope/)
+    expect(sessionStore.listInternal().filter(item => item.kind === 'subagent')).toHaveLength(0)
+    const accepted = await service.spawn({ ...background, writeScope: ['out'] }, { invocationRef: invocationRef() })
+    expect(accepted).toMatchObject({ status: 'accepted', execution: 'background_write' })
+    expect(writerLeaseRegistry.holder(workspace)).toBe(accepted.childRunId)
     await vi.waitFor(() => expect(prepareTurn).toHaveBeenCalledTimes(1))
-    expect(prepareTurn.mock.calls[0]?.[0]).toEqual(
-      expect.objectContaining({ isolation: 'readonly' })
-    )
-    expect(coordinator.getSnapshot(accepted.childRunId)).toEqual(expect.objectContaining({
-      dispatch: expect.objectContaining({ execution: 'background_read_only' })
-    }))
+    expect(prepareTurn.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ isolation: 'shared' }))
+    expect(coordinator.getSnapshot(accepted.childRunId)?.dispatch?.writeScope).toEqual(['out'])
+    const replay = createService({ scheduler })
+    await expect(replay.service.spawn({ ...background, writeScope: ['out'] }, { invocationRef: invocationRef() }))
+      .rejects.toThrow(/执行名额/)
+    expect(writerLeaseRegistry.holder(workspace)).toBe(accepted.childRunId)
+    expect(coordinator.getSnapshot(accepted.childRunId)?.status).toBe('running')
+    release()
+    await vi.waitFor(() => expect(writerLeaseRegistry.holder(workspace)).toBeNull())
   })
 
   it('可写 profile 使用 readonly isolation 时生效上限为只读，允许后台接纳', async () => {
@@ -938,7 +990,7 @@ describe('SubagentExecutionService', () => {
     await vi.waitFor(() => expect(coordinator.getSnapshot(accepted.childRunId)?.status).toBe('completed'))
   })
 
-  it('终态已提交但收尾未完成时 Registry 句柄仍在；空 Registry 代表完成唤醒已发出', async () => {
+  it('终态已提交但收尾未完成时仍保留执行句柄', async () => {
     // 受控清理屏障：onExecutionSettled 完成前执行段不得 settled
     let releaseCleanup!: () => void
     const cleanupGate = new Promise<void>((resolve) => { releaseCleanup = resolve })
@@ -1014,7 +1066,7 @@ describe('SubagentExecutionService', () => {
   })
 
   it('后台 child 的提问/拒权清理只释放自身，不会抢走父 writer lease', async () => {
-    await expect(writerLeaseRegistry.acquire(workspace, 'run-parent')).resolves.toEqual({ ok: true })
+    await expect(writerLeaseRegistry.acquire({ scope: { kind: 'path', workspaceRoot: workspace, targetPath: workspace }, ownerRunId: 'run-parent', treeRootRunId: 'run-parent' })).resolves.toEqual({ ok: true })
     let release!: () => void
     const wait = new Promise<void>((resolveWait) => { release = resolveWait })
     const { service, registry } = createService({
@@ -1700,6 +1752,70 @@ describe('SubagentExecutionService', () => {
       expect(coordinator.getSnapshot(birth.childRunId)?.status).toBe('completed')
     })
 
+    it('切换分支后模型追问与侧栏追问都拒绝已失效来源，且不写入子会话', async () => {
+      sessionStore.appendMessageFast(parentSessionId, { id: 'original-user', role: 'user', content: '旧分支', timestamp: 1 })
+      sessionStore.appendMessageFast(parentSessionId, { id: 'msg-parent', role: 'assistant', content: '旧派遣', timestamp: 2 })
+      const { service } = createService()
+      const birth = await service.spawn(command(), { invocationRef: invocationRef() })
+      const active = await service.followup(followupCommand(birth.childSessionId), { invocationRef: followupRef() })
+      expect(active.status).toBe('completed')
+
+      sessionStore.setCurrentLeaf(parentSessionId, null)
+      sessionStore.appendMessageFast(parentSessionId, { id: 'new-user', role: 'user', content: '新分支', timestamp: 3 })
+      coordinator.updateDeliveryBinding(active.childRunId, { invalidatedReason: 'branch_invalidate:switched' })
+      const recorded = sessionStore.load(birth.childSessionId)?.messages
+      const runs = coordinator.listSnapshotsForSession(birth.childSessionId)
+      await expect(service.followup(followupCommand(birth.childSessionId, { parentToolCallId: 'call-stale' }), {
+        invocationRef: followupRef('call-stale')
+      })).rejects.toThrow('当前分支没有该子任务')
+      await expect(service.followupDirect({
+        kind: 'followup', parentSessionId, childSessionId: birth.childSessionId,
+        expectedRunId: active.childRunId, content: '旧分支的新指令'
+      })).resolves.toMatchObject({ kind: 'rejected', code: 'not_found' })
+      expect(sessionStore.load(birth.childSessionId)?.messages).toEqual(recorded)
+      expect(coordinator.listSnapshotsForSession(birth.childSessionId)).toEqual(runs)
+    })
+
+    it('两次同文追问分别绑定自己的持久化用户消息', async () => {
+      const { service, prepareTurn } = createService()
+      const birth = await service.spawn(command(), { invocationRef: invocationRef() })
+      for (const callId of ['same-text-1', 'same-text-2']) {
+        await service.followup(followupCommand(birth.childSessionId, { parentToolCallId: callId, task: '重复文字' }), {
+          invocationRef: followupRef(callId)
+        })
+      }
+      const users = sessionStore.load(birth.childSessionId)!.messages.filter(message => message.role === 'user')
+      expect(users.map(message => message.content)).toEqual(['inspect runtime', '重复文字', '重复文字'])
+      expect(new Set(users.map(message => message.id)).size).toBe(3)
+      for (const [index, [prepared]] of prepareTurn.mock.calls.entries()) {
+        expect(prepared).toMatchObject({ userMessageId: users[index].id })
+      }
+    })
+
+    it('侧栏追问将图片写入同一子会话，并随新轮次发给模型', async () => {
+      sessionStore.appendMessageFast(parentSessionId, {
+        id: 'msg-parent', role: 'user', content: 'inspect', timestamp: 1
+      })
+      const { service, prepareTurn } = createService()
+      const birth = await service.spawn(command(), { invocationRef: invocationRef() })
+      coordinator.commitTerminal({ runId: 'run-parent', status: 'completed' })
+      const dataUrl = `nova-image://${birth.childSessionId}/image.png`
+      const modelUrl = 'data:image/png;base64,AQID'
+      const result = await service.followupDirect({
+        kind: 'followup', parentSessionId, childSessionId: birth.childSessionId,
+        expectedRunId: birth.childRunId, content: '核对截图'
+      }, [{ dataUrl, mimeType: 'image/png', fileName: 'image.png', modelUrl }])
+      if (result.kind !== 'accepted') throw new Error(`追问未接纳: ${JSON.stringify(result)}`)
+      await vi.waitFor(() => expect(coordinator.getSnapshot(result.runId)?.status).toBe('completed'))
+      const child = sessionStore.load(birth.childSessionId)
+      expect(child?.messages.find(message => message.role === 'user' && message.blocks?.some(block => block.type === 'image'))?.blocks).toEqual([
+        { type: 'text', content: '核对截图' }, { type: 'image', dataUrl, fileName: 'image.png', mimeType: 'image/png' }
+      ])
+      expect(prepareTurn.mock.results[1]?.value.agentLoop.sendMessage).toHaveBeenCalledWith([
+        { type: 'text', text: '核对截图' }, { type: 'image_url', image_url: { url: modelUrl } }
+      ], expect.anything(), expect.anything())
+    })
+
     it('followup 后既有 subagent metadata 逐字段保持出生记录不变', async () => {
       const { service } = createService()
       const birth = await service.spawn(command(), { invocationRef: invocationRef() })
@@ -2184,7 +2300,7 @@ describe('SubagentExecutionService', () => {
           followupCmd(child.id, { resumeRunId: 'run-not-inter' }),
           { invocationRef: ref() }
         )
-      ).rejects.toThrow('只能恢复 interrupted 状态的子 run（当前 completed）')
+      ).rejects.toThrow('只能恢复中断或因停止被取消的子 run（当前 completed）')
     })
 
     it('指定 run 有活跃执行句柄时拒绝', async () => {
@@ -2293,6 +2409,46 @@ describe('SubagentExecutionService', () => {
       expect(second.childRunId).toBe(newRunId)
       const snap = coordinator.getSnapshot(newRunId)
       expect(snap?.status).toBe('completed')
+    })
+
+    it('直连恢复被连带停止的子任务，确认未提交工具后在原会话接纳一次', async () => {
+      const child = createTargetChild()
+      const sourceId = 'stopped-child'
+      sessionStore.appendMessageFast(parentSessionId, {
+        role: 'user', id: 'parent-input', content: '检查工作区', timestamp: 1
+      })
+      coordinator.startRun({
+        kind: 'agent', runId: sourceId, sessionId: child.id, workspaceId: workspace,
+        dispatch: {
+          version: 1, callKind: 'task', execution: 'sync', parentSessionId, parentRunId: 'run-parent',
+          parentMessageId: 'msg-parent', originUserMessageId: 'parent-input', topParentSessionId: parentSessionId
+        }
+      })
+      coordinator.markRunning(sourceId, 'stopped-message')
+      coordinator.recordToolPhase(sourceId, 'read-finished', 'read', 'committed', { idempotent: true })
+      coordinator.recordToolPhase(sourceId, 'write-uncertain', 'write', 'executing', { idempotent: false })
+      coordinator.updateDeliveryBinding(sourceId, { invalidatedReason: 'control_intent:stop:run-parent' })
+      coordinator.commitTerminal({ runId: sourceId, status: 'cancelled' })
+      const { service, prepareTurn } = createService()
+      const request = { kind: 'resume' as const, parentSessionId, childSessionId: child.id, resumeRunId: sourceId }
+
+      expect(await service.resumeDirect(request)).toEqual({
+        kind: 'needs_confirmation', uncertainTools: [{ toolName: 'write', target: 'write-uncertain' }]
+      })
+      expect(coordinator.listSnapshotsForSession(child.id)).toHaveLength(1)
+      expect(prepareTurn).not.toHaveBeenCalled()
+
+      const result = await service.resumeDirect({ ...request, acknowledgeUncertainTools: true })
+      expect(result.kind).toBe('accepted')
+      if (result.kind !== 'accepted') throw new Error('子任务恢复未接纳')
+      await vi.waitFor(() => expect(coordinator.getSnapshot(result.runId)?.status).toBe('completed'))
+      const resumed = coordinator.getSnapshot(result.runId)!
+      expect(resumed.sessionId).toBe(child.id)
+      expect(resumed.dispatch).toMatchObject({ callKind: 'direct_resume', sourceChildRunId: sourceId, execution: 'sync' })
+      expect(resumed.deliveryBinding?.invalidatedReason).toBeUndefined()
+      expect(resumed.toolCommits ?? []).toEqual([])
+      expect(sessionStore.load(parentSessionId)?.messages.map(message => message.id)).toEqual(['parent-input'])
+      expect(await service.resumeDirect(request)).toMatchObject({ kind: 'rejected', code: 'stale_run' })
     })
 
     it('普通 followup（无 resumeRunId）行为完全不变：新 run 不带 sourceChildRunId', async () => {
@@ -2414,8 +2570,9 @@ describe('SubagentExecutionService', () => {
       const child = sessionStore.load(exec.childSessionId)!
       const run = coordinator.getSnapshot(exec.childRunId)!
       const projected = projectSubagentExecutionResult({ childSession: child, runSnapshot: run })
+      expect(projected.nickname).toBeTruthy()
       const expectedResult = buildSubagentToolResult(
-        `[子代理 explore / 会话 ${exec.childSessionId} / run ${exec.childRunId}]`,
+        `[子代理 ${projected.nickname}(explore) / 会话 ${exec.childSessionId} / run ${exec.childRunId}]`,
         projected
       ).output
       const settlement = settleSubagentToolCall(
@@ -2427,7 +2584,7 @@ describe('SubagentExecutionService', () => {
       expect(settlement!.result).toBe(expectedResult)
     })
 
-    it('interrupted child 结算：error 文本含 childSessionId/runId/已提交计数/resume 入口提示', async () => {
+    it('interrupted child 结算：error 文本含 nickname/childSessionId/runId/已提交计数/resume 入口提示', async () => {
       const unique = `settle3-${++settlementCallCount}`
       // makeSettledTask creates child + run but commits 'completed' via reconcileAgentTurnTerminal.
       // Override to 'interrupted' by mutating the stored snapshot directly (commitTerminal
@@ -2448,7 +2605,8 @@ describe('SubagentExecutionService', () => {
       )
       expect(settlement).not.toBeNull()
       expect(settlement!.status).toBe('error')
-      expect(settlement!.result).toContain(exec.childSessionId)
+      expect(settlement!.result).toContain(`子代理「${exec.nickname}」`)
+      expect(settlement!.result).toContain(`child_session_id="${exec.childSessionId}"`)
       expect(settlement!.result).toContain(exec.childRunId)
       expect(settlement!.result).toContain('task_followup')
       expect(settlement!.result).toContain('已提交工具调用')
@@ -2536,6 +2694,299 @@ describe('SubagentExecutionService', () => {
       expect(JSON.stringify([...sessionStore.listInternal()])).toBe(snapshotStore)
       const afterRuns = coordinator.getSnapshot(exec.childRunId)
       expect(afterRuns?.updatedAt ?? 0).toBe(snapshotRuns?.updatedAt ?? 0)
+    })
+  })
+
+  describe('子代理名字分配与冻结', () => {
+    it('新建子会话冻结 presentation 到 session.json 且 session.title 等于归一化短标题', async () => {
+      const allocator = new SubagentNicknameAllocator({
+        listSessions: () => sessionStore.listInternal(),
+        random: () => 0
+      })
+      const { service } = createService({ nicknameAllocator: allocator })
+
+      const explicit = await service.spawn(
+        command({
+          title: '  梳理\n  后端基础设施  ',
+          task: '请完整检查后端所有服务模块',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-title-explicit' }
+        }),
+        { invocationRef: invocationRef({ toolCallId: 'call-title-explicit' }) }
+      )
+      const explicitDisk = JSON.parse(
+        fs.readFileSync(join(tempRoot, 'sessions', explicit.childSessionId, 'session.json'), 'utf-8')
+      ) as { title?: string; subagent?: { presentation?: { nickname: string; title: string } } }
+      expect(explicitDisk.subagent?.presentation).toEqual({
+        nickname: '柠檬',
+        title: '梳理 后端基础设施'
+      })
+      expect(explicitDisk.title).toBe('梳理 后端基础设施')
+
+      const fallback = await service.spawn(
+        command({
+          task: '\n  \n  检查   重试逻辑  \n后续详细说明',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-title-fallback' }
+        }),
+        { invocationRef: invocationRef({ toolCallId: 'call-title-fallback' }) }
+      )
+      const fallbackChild = sessionStore.load(fallback.childSessionId)
+      expect(fallbackChild?.kind).toBe('subagent')
+      if (fallbackChild?.kind === 'subagent') {
+        expect(fallbackChild.subagent.presentation).toEqual({
+          nickname: '草莓',
+          title: '检查 重试逻辑'
+        })
+        expect(fallbackChild.title).toBe('检查 重试逻辑')
+      }
+    })
+
+    it('同一 spawnKey 重试沿用已冻结名字，旧会话无 presentation 时也能幂等重放', async () => {
+      const allocator = new SubagentNicknameAllocator({
+        listSessions: () => sessionStore.listInternal(),
+        random: () => 0
+      })
+      const allocateSpy = vi.spyOn(allocator, 'allocate')
+      const { service } = createService({ nicknameAllocator: allocator })
+
+      const cmd = command({
+        title: '核对边界',
+        invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-idempotent' }
+      })
+      const ref = invocationRef({ toolCallId: 'call-idempotent' })
+      const first = await service.spawn(cmd, { invocationRef: ref })
+      const replayed = await service.spawn(cmd, { invocationRef: ref })
+
+      expect(replayed.childSessionId).toBe(first.childSessionId)
+      expect(allocateSpy).toHaveBeenCalledTimes(1)
+      const persisted = sessionStore.load(first.childSessionId)
+      expect(persisted?.kind === 'subagent' ? persisted.subagent.presentation : undefined).toEqual({
+        nickname: '柠檬',
+        title: '核对边界'
+      })
+
+      // 历史子会话（无 presentation）重放时不重新分配且不触发 metadata 冲突
+      const legacyCmd = command({
+        invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-legacy-replay' }
+      })
+      const legacyIdentity = createSpawnIdentity(legacyCmd)
+      const legacySessionId = deriveChildSessionId(legacyIdentity.spawnKey)
+      const legacyProfile = resolveSubagentProfileSnapshot(profile, 'explore', {})
+      sessionStore.createChildIfAbsent({
+        childSessionId: legacySessionId,
+        workspaceRoot: workspace,
+        mode: 'default',
+        permissionMode: 'request_approval',
+        task: legacyCmd.task,
+        codeIndexEnabled: true,
+        subagent: {
+          lineage: {
+            parentSessionId,
+            parentRunId: 'run-parent',
+            rootRunId: 'run-parent',
+            depth: 1,
+            spawnKey: legacyIdentity.spawnKey,
+            spawnRunId: legacyIdentity.spawnRunId,
+            origin: legacyCmd.invocation
+          },
+          profile: legacyProfile,
+          header: modelHeader
+        }
+      })
+
+      const legacyResult = await service.spawn(legacyCmd, {
+        invocationRef: invocationRef({ toolCallId: 'call-legacy-replay' })
+      })
+      expect(legacyResult.childSessionId).toBe(legacySessionId)
+      expect(allocateSpy).toHaveBeenCalledTimes(1)
+      const legacyAfter = sessionStore.load(legacySessionId)
+      expect(legacyAfter?.kind === 'subagent' ? legacyAfter.subagent.presentation : 'invalid').toBeUndefined()
+    })
+
+    it('batch_task 4 项并行派发同步分配拿到 4 个互不相同且避开近期色相的名字', async () => {
+      const allocator = new SubagentNicknameAllocator({
+        listSessions: () => sessionStore.listInternal(),
+        random: () => 0
+      })
+      const { service } = createService({
+        nicknameAllocator: allocator,
+        scheduler: new SubagentScheduler({ globalLimit: 4, perRootLimit: 4 })
+      })
+      const batchTool = createBatchTaskTool({
+        getSpawnSubagentPort: () => service,
+        loadProfile: (id) => (id === 'explore' ? profile : undefined)
+      })
+
+      const result = await batchTool.execute(
+        {
+          items: [
+            { itemId: 'item-1', profileId: 'explore', task: 'check 1', description: '看模块一' },
+            { itemId: 'item-2', profileId: 'explore', task: 'check 2', description: '看模块二' },
+            { itemId: 'item-3', profileId: 'explore', task: 'check 3', description: '看模块三' },
+            { itemId: 'item-4', profileId: 'explore', task: 'check 4', description: '看模块四' }
+          ]
+        },
+        {
+          workingDir: workspace,
+          workspaceRoot: workspace,
+          runId: 'run-parent',
+          resourceOwnerRunId: 'run-parent',
+          readState: createReadState(),
+          invocationRef: invocationRef({ toolCallId: 'call-batch-4' })
+        }
+      )
+
+      expect(result.success).toBe(true)
+      const parsed = JSON.parse(result.output) as { results: Array<{ childSessionId: string }> }
+      expect(parsed.results).toHaveLength(4)
+
+      const nicknames = parsed.results.map((entry) => {
+        const child = sessionStore.load(entry.childSessionId)
+        expect(child?.kind).toBe('subagent')
+        return child?.kind === 'subagent' ? child.subagent.presentation?.nickname : undefined
+      })
+      expect(nicknames).toEqual(['柠檬', '草莓', '橘子', '葡萄'])
+      expect(new Set(nicknames).size).toBe(4)
+      expect(new Set(nicknames.map((n) => resolveNicknameHue(n!))).size).toBe(4)
+    })
+
+    it('同根会话树含嵌套子代理不重名，冷重启水合后延续占用与近期色相，且追问沿用名字', async () => {
+      const allocator = new SubagentNicknameAllocator({
+        listSessions: () => sessionStore.listInternal(),
+        random: () => 0
+      })
+      const { service } = createService({ nicknameAllocator: allocator, allowRecursion: true })
+
+      const childRes = await service.spawn(
+        command({
+          title: '一级探索',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-tree-root' }
+        }),
+        { invocationRef: invocationRef({ toolCallId: 'call-tree-root' }) }
+      )
+
+      // 嵌套子代理（depth = 2）与一级子代理归属同一根会话树
+      coordinator.startRun({
+        kind: 'agent',
+        runId: 'run-child-active',
+        workspaceId: workspace,
+        sessionId: childRes.childSessionId
+      })
+      coordinator.markRunning('run-child-active', 'msg-child-turn')
+      const grandchildRes = await service.spawn(
+        command({
+          parentSessionId: childRes.childSessionId,
+          parentRunId: 'run-child-active',
+          title: '二级深挖',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-child-turn', parentToolCallId: 'call-grandchild' }
+        }),
+        {
+          invocationRef: {
+            sessionId: childRes.childSessionId,
+            runId: 'run-child-active',
+            messageId: 'msg-child-turn',
+            toolCallId: 'call-grandchild'
+          }
+        }
+      )
+      coordinator.commitTerminal({ runId: 'run-child-active', status: 'completed' })
+
+      const childBefore = sessionStore.load(childRes.childSessionId)
+      const grandchild = sessionStore.load(grandchildRes.childSessionId)
+      const childNickname = childBefore?.kind === 'subagent' ? childBefore.subagent.presentation?.nickname : undefined
+      const grandchildNickname = grandchild?.kind === 'subagent' ? grandchild.subagent.presentation?.nickname : undefined
+      expect(childNickname).toBe('柠檬')
+      expect(grandchildNickname).toBe('草莓')
+
+      // 模拟冷重启：全新的服务与分配器从持久化 sessionStore 水合，既跳过已用名也避开近期色相
+      const restartedAllocator = new SubagentNicknameAllocator({
+        listSessions: () => sessionStore.listInternal(),
+        random: () => 0
+      })
+      const { service: restartedService } = createService({ nicknameAllocator: restartedAllocator })
+      const afterRestart = await restartedService.spawn(
+        command({
+          title: '重启后续派',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-after-restart' }
+        }),
+        { invocationRef: invocationRef({ toolCallId: 'call-after-restart' }) }
+      )
+      const restartedChild = sessionStore.load(afterRestart.childSessionId)
+      expect(restartedChild?.kind === 'subagent' ? restartedChild.subagent.presentation?.nickname : undefined).toBe('橘子')
+
+      // 另一棵独立主会话树不受当前树占用影响
+      const otherPrimaryId = sessionStore.create(workspace, 'default').id
+      coordinator.startRun({ kind: 'agent', runId: 'run-other', workspaceId: workspace, sessionId: otherPrimaryId })
+      coordinator.markRunning('run-other', 'msg-other')
+      coordinator.bindExecutionGeneration('run-other', 1)
+      const otherTreeRes = await restartedService.spawn(
+        command({
+          parentSessionId: otherPrimaryId,
+          parentRunId: 'run-other',
+          title: '另一棵树',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-other', parentToolCallId: 'call-other-tree' }
+        }),
+        { invocationRef: { sessionId: otherPrimaryId, runId: 'run-other', messageId: 'msg-other', toolCallId: 'call-other-tree' } }
+      )
+      const otherChild = sessionStore.load(otherTreeRes.childSessionId)
+      expect(otherChild?.kind === 'subagent' ? otherChild.subagent.presentation?.nickname : undefined).toBe('柠檬')
+
+      // 追问/续跑沿用已冻结名字与标题
+      await restartedService.followup(
+        {
+          parentSessionId,
+          parentRunId: 'run-parent',
+          previousChildSessionId: childRes.childSessionId,
+          parentMessageId: 'msg-parent',
+          parentToolCallId: 'call-followup-pres',
+          task: '补充核对边界'
+        },
+        { invocationRef: invocationRef({ toolCallId: 'call-followup-pres' }) }
+      )
+      const childAfterFollowup = sessionStore.load(childRes.childSessionId)
+      expect(childAfterFollowup?.kind === 'subagent' ? childAfterFollowup.subagent.presentation : undefined).toEqual({
+        nickname: '柠檬',
+        title: '一级探索'
+      })
+    })
+
+    it('持久化子会话前失败时释放已占用名字，后续派发可重新分配该名字', async () => {
+      const allocator = new SubagentNicknameAllocator({
+        listSessions: () => sessionStore.listInternal(),
+        random: () => 0
+      })
+      const releaseSpy = vi.spyOn(allocator, 'release')
+      const { service } = createService({ nicknameAllocator: allocator })
+
+      const persistSpy = vi
+        .spyOn(sessionStore, 'createChildIfAbsent')
+        .mockImplementationOnce(() => {
+          throw new Error('disk full')
+        })
+
+      await expect(
+        service.spawn(
+          command({
+            title: '将失败的派发',
+            invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-fail-persist' }
+          }),
+          { invocationRef: invocationRef({ toolCallId: 'call-fail-persist' }) }
+        )
+      ).rejects.toThrow('disk full')
+
+      expect(releaseSpy).toHaveBeenCalledWith(parentSessionId, SUBAGENT_NICKNAME_LEXICON[0])
+      persistSpy.mockRestore()
+
+      const recovered = await service.spawn(
+        command({
+          title: '恢复后派发',
+          invocation: { kind: 'task_tool', parentMessageId: 'msg-parent', parentToolCallId: 'call-after-fail' }
+        }),
+        { invocationRef: invocationRef({ toolCallId: 'call-after-fail' }) }
+      )
+      const recoveredChild = sessionStore.load(recovered.childSessionId)
+      expect(recoveredChild?.kind === 'subagent' ? recoveredChild.subagent.presentation?.nickname : undefined).toBe(
+        SUBAGENT_NICKNAME_LEXICON[0]
+      )
     })
   })
 })

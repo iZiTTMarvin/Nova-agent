@@ -753,6 +753,23 @@ function unknownIfSent(failure: BrowserNotApplied): BrowserControlActResult {
   return failure
 }
 
+// 两次尝试合计必须留在命令时限内，隐藏页 capturePage 挂起时不能吃掉整个预算
+const CAPTURE_BUDGET_MS = 2_500
+
+/** 隐藏 webContents 的 capturePage 可能永不返回；超预算按未就绪处理，不能把命令挂死。 */
+function captureWithinBudget(
+  guest: BrowserGuestContents,
+  rect: { x: number; y: number; width: number; height: number } | undefined
+): Promise<Awaited<ReturnType<BrowserGuestContents['capturePage']>> | null> {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(null), CAPTURE_BUDGET_MS)
+    guest.capturePage(rect).then(
+      image => { clearTimeout(timer); resolve(image) },
+      () => { clearTimeout(timer); resolve(null) }
+    )
+  })
+}
+
 async function shoot(
   guest: BrowserGuestContents,
   clip: { width: number; height: number } | null
@@ -762,7 +779,8 @@ async function shoot(
     : undefined
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const image = await guest.capturePage(rect)
+      const image = await captureWithinBudget(guest, rect)
+      if (!image) continue
       const png = image.toPNG()
       const size = readPngIhdr(png)
       if (!size) continue

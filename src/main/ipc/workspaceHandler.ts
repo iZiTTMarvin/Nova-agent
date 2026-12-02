@@ -5,7 +5,7 @@
  * 所有命令都委托给 WorkspaceService，handler 本身无业务逻辑。
  */
 import { BrowserWindow, shell } from 'electron'
-import { existsSync } from 'fs'
+import { existsSync, statSync } from 'fs'
 import { handle } from './secureIpc'
 import {
   WORKSPACE_GET,
@@ -22,15 +22,16 @@ import {
   WORKSPACE_SET_SESSION_MODEL,
   WORKSPACE_READ_ACTIVE_PLAN,
   WORKSPACE_OPEN_DIRECTORY,
-  WORKSPACE_REGENERATE,
   WORKSPACE_SWITCH_BRANCH,
   WORKSPACE_BUMP_MESSAGES_REVISION,
-  WORKSPACE_EDIT_RESEND,
+  WORKSPACE_SELECT_DEFAULT,
   WORKSPACE_CHANGED
 } from '../../shared/ipc/channels'
 import type { WorkspaceState } from '../../shared/workspace/types'
 import { searchWorkspaceFiles } from '../services/fileSearchService'
 import { getWorkspaceService } from '../services/WorkspaceService'
+import { isWithinRegisteredWorkspace } from '../services/workspaceScope'
+import { canonicalizeTargetPath } from '../../runtime/permissions/pathAccess'
 
 export function registerWorkspaceHandler(getMainWindow: () => BrowserWindow | null): void {
   const service = getWorkspaceService()
@@ -106,16 +107,18 @@ export function registerWorkspaceHandler(getMainWindow: () => BrowserWindow | nu
     return service.readActivePlan(params)
   })
 
+  // 只把已打开项目内的目录交给系统；渲染页传来的路径按真实路径核对
   handle(WORKSPACE_OPEN_DIRECTORY, async (_event, params: { path?: unknown }) => {
     const targetPath = typeof params?.path === 'string' ? params.path.trim() : ''
     if (!targetPath) throw new Error('缺少目录路径')
-    if (!existsSync(targetPath)) throw new Error('工作区目录不存在')
-    const err = await shell.openPath(targetPath)
+    const resolved = canonicalizeTargetPath(targetPath)
+    if (!resolved.ok || !existsSync(resolved.path)) throw new Error('工作区目录不存在')
+    if (!statSync(resolved.path).isDirectory()) throw new Error('只能打开目录，不能打开文件')
+    if (!isWithinRegisteredWorkspace(service.getRegisteredWorkspaceRoots(), resolved.path)) {
+      throw new Error('只能打开已在 Nova 中打开项目的目录')
+    }
+    const err = await shell.openPath(resolved.path)
     if (err) throw new Error(`无法打开目录：${err}`)
-  })
-
-  handle(WORKSPACE_REGENERATE, async (_event, params: { sessionId: string; messageId: string }) => {
-    return service.prepareRegenerate(params)
   })
 
   handle(WORKSPACE_SWITCH_BRANCH, async (_event, params: { sessionId: string; targetMessageId: string }) => {
@@ -126,7 +129,7 @@ export function registerWorkspaceHandler(getMainWindow: () => BrowserWindow | nu
     return service.bumpMessagesRevision()
   })
 
-  handle(WORKSPACE_EDIT_RESEND, async (_event, params: { sessionId: string; messageId: string }) => {
-    return service.prepareEditResend(params)
+  handle(WORKSPACE_SELECT_DEFAULT, async () => {
+    return service.selectDefaultWorkspace()
   })
 }

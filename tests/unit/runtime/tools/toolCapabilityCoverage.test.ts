@@ -21,6 +21,7 @@ import { ToolRegistry } from '../../../../src/runtime/tools/ToolRegistry'
 import type { SkillRegistry } from '../../../../src/runtime/skills/SkillRegistry'
 import { DEFAULT_NOVA_SETTINGS } from '../../../../src/runtime/settings/novaSettings'
 import { registerBuiltinTools } from '../../../../src/main/agent/runtime/registerBuiltinTools'
+import { registerLearningTools } from '../../../../src/main/agent/runtime/registerLearningTools'
 import type { BuiltinToolRegistrationDeps } from '../../../../src/main/agent/runtime/registerBuiltinTools'
 import { getModeVisibleTools } from '../../../../src/shared/session/toolVisibility'
 import { getToolDisplayName } from '../../../../src/renderer/features/chat/toolDisplay'
@@ -33,7 +34,9 @@ import { resolvePermissionEffects } from '../../../../src/runtime/permissions/ef
  */
 function buildRegistry(overrides: Partial<BuiltinToolRegistrationDeps> = {}): ToolRegistry {
   const registry = new ToolRegistry()
+  registerLearningTools(registry)
   registerBuiltinTools(registry, {
+    mode: 'default',
     skillRegistry: {} as SkillRegistry,
     getAgentLoop: () => null,
     getMemoryRetrievalService: () => null,
@@ -138,6 +141,8 @@ describe('memory_search 注册裁剪', () => {
     const registry = buildRegistry({ memoryEnabled: true })
     const names = registry.getToolDefinitions().map(d => d.name)
     expect(names).toContain('memory_search')
+    expect(names).toContain('memory_read')
+    expect(names).toContain('memory_manage')
     const visible = getModeVisibleTools('default', registry.getToolDefinitions()).map(d => d.name)
     expect(visible).toContain('memory_search')
   })
@@ -146,6 +151,8 @@ describe('memory_search 注册裁剪', () => {
     const registry = buildRegistry({ memoryEnabled: false })
     const definitions = registry.getToolDefinitions()
     expect(definitions.map(d => d.name)).not.toContain('memory_search')
+    expect(definitions.map(d => d.name)).not.toContain('memory_read')
+    expect(definitions.map(d => d.name)).not.toContain('memory_manage')
     // 可见性收窄与 XML/native 工具目录同源于注册清单：未注册即无处暴露
     expect(getModeVisibleTools('default', definitions).map(d => d.name)).not.toContain('memory_search')
     expect(getModeVisibleTools('plan', definitions).map(d => d.name)).not.toContain('memory_search')

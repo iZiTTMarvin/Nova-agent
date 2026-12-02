@@ -124,7 +124,7 @@ describe('ContextIndicator', () => {
     renderer.unmount()
   })
 
-  it('本会话还没有 usage 时，在 hover 内明确提示未报告', () => {
+  it('本会话还没有 usage 时，在 hover 内显示简洁空态', () => {
     setContextState({ sessionUsage: null })
 
     const renderer = renderDom(React.createElement(ContextIndicator))
@@ -135,9 +135,8 @@ describe('ContextIndicator', () => {
       vi.advanceTimersByTime(100)
     })
 
-    // 无 usage 必须显示「未报告」，不得伪装成 0 命中
-    expect(renderer.container.querySelector('.context-usage__summary')?.textContent).toBe('未报告')
-    expect(renderer.container.querySelector('.context-usage__hint')?.textContent ?? '').toContain('不会把未知显示为 0')
+    expect(renderer.container.querySelector('.context-usage__summary')?.textContent).toBe('暂无数据')
+    expect(renderer.container.querySelector('.context-usage__hint')).toBeNull()
 
     renderer.unmount()
   })

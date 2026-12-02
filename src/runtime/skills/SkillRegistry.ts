@@ -7,10 +7,10 @@ import { homedir } from 'os'
 import {
   SkillLoader,
   resolveDevBuiltinDir,
-  type SkillContextProjection,
   type SkillLoaderOptions
 } from './SkillLoader'
 import type { LoadError, SkillManifest, SkillSource } from './types'
+import { createSkillId } from '../../shared/skills/identity'
 
 export interface SkillRegistryLoadOptions extends SkillLoaderOptions {
   /** 工作区根目录，自动解析 projectDir = <root>/.nova/skills */
@@ -18,8 +18,6 @@ export interface SkillRegistryLoadOptions extends SkillLoaderOptions {
   /** @deprecated 使用 projectDir 或 workspaceRoot */
   projectDir?: string
 }
-
-let warnedTruncation = false
 
 export class SkillRegistry {
   private loader: SkillLoader
@@ -43,16 +41,10 @@ export class SkillRegistry {
       builtinDir: opts.builtinDir,
       globalDir: opts.globalDir ?? join(homedir(), '.nova', 'skills'),
       projectDir,
-      thirdPartyDir: opts.thirdPartyDir
+      thirdPartyDirs: opts.thirdPartyDirs
     }
 
     const loader = SkillLoader.loadAll(loaderOpts)
-    const all = loader.listAll()
-
-    if (all.length > 30 && !warnedTruncation) {
-      console.warn('[SkillRegistry] 技能超过 30 条，listForContext 将截断')
-      warnedTruncation = true
-    }
 
     return new SkillRegistry(loader, { ...opts, projectDir })
   }
@@ -67,13 +59,14 @@ export class SkillRegistry {
     return SkillRegistry.load(opts)
   }
 
-  /** 重置截断 warn 标志（测试用） */
-  static resetWarnFlag(): void {
-    warnedTruncation = false
-  }
-
   get(name: string): SkillManifest | undefined {
     return this.loader.get(name)
+  }
+
+  isBuiltinPilotReference(name: string): boolean {
+    if (name !== 'builtin:nova-pilot') return false
+    const skill = this.loader.get(name)
+    return skill?.source === 'builtin' && skill.name === 'nova-pilot' && !skill.invalid
   }
 
   getErrors(): LoadError[] {
@@ -88,12 +81,14 @@ export class SkillRegistry {
     return this.loader.listForContext(profile)
   }
 
-  getContextProjection(profile?: string): SkillContextProjection {
-    return this.loader.listForContextProjection(profile)
+  listUserInvocable(profile?: string): SkillManifest[] {
+    return this.loader.listUserInvocable().filter(skill => SkillLoader.isAgentAllowed(skill, profile))
   }
 
-  listUserInvocable(): SkillManifest[] {
-    return this.loader.listUserInvocable()
+  canInvokeInPilot(skill: SkillManifest, permittedIds: readonly string[], workspaceRoot?: string): boolean {
+    return skill.userInvocable && !skill.hidden && !skill.invalid &&
+      SkillLoader.isAgentAllowed(skill, 'default') && SkillLoader.isAgentAllowed(skill, 'pilot') &&
+      permittedIds.includes(createSkillId(skill, workspaceRoot ?? this.lastOpts.workspaceRoot))
   }
 
   /** 内部 loader 访问（测试 / 扩展） */

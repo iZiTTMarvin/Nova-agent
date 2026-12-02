@@ -113,13 +113,28 @@ export function isContentSummary(value: unknown): value is ContentSummary {
  * - write：input.content 超过 4KB → 替换为摘要对象
  * - edit（新 schema）：input.edits[].newText 超过 2KB → 逐项替换
  * - edit（旧 schema）：input.new_string 超过 2KB → 替换为摘要对象
+ * - present_visualization：成功后保留短摘要；生成中的大草稿仅对 UI 做有界预览
  * - 其他工具：原样返回
  */
 export function sanitizeToolInput(
   toolName: string,
-  input: Record<string, unknown>
+  input: Record<string, unknown>,
+  outcome?: 'success'
 ): Record<string, unknown> {
   if (!input || typeof input !== 'object') return input
+  if (outcome === 'success' && toolName !== 'present_visualization') return input
+
+  // 兼容历史 messages.jsonl 中的旧 present_visualization 工具记录；待会话存储大版本迁移清理后删除
+  if (toolName === 'present_visualization') {
+    const draft = input.draft
+    if (outcome === 'success' && typeof draft === 'string') {
+      return { ...input, draft: summarizeLargeText(draft, draft.length > 360 ? 180 : 0, 0) }
+    }
+    if (typeof draft === 'string' && draft.length > WRITE_TOOL_INLINE_LIMIT) {
+      return { ...input, draft: summarizeLargeText(draft, WRITE_TOOL_PREVIEW_CHARS - PREVIEW_TAIL_CHARS) }
+    }
+    return input
+  }
 
   if (toolName === 'write' || toolName === 'save_plan') {
     const content = input.content

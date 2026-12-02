@@ -33,7 +33,7 @@
   border-radius: 6px;
   background: var(--color-text-primary);
   color: var(--color-background-surface);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.2;
   white-space: nowrap;
@@ -76,7 +76,7 @@
 
 .plan-review-card__label {
   color: var(--text-muted);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -105,6 +105,8 @@
 }
 
 .plan-review-card__preview .markdown-body {
+  --text-body-size: 0.9rem;
+  --color-text-primary: var(--text-secondary);
   font-size: inherit;
 }
 
@@ -140,7 +142,17 @@
   left: 0;
   display: flex;
   justify-content: center;
+  gap: 8px;
   pointer-events: none;
+}
+
+.plan-review-card__footer > * {
+  pointer-events: auto;
+}
+
+/* 文件读不到时在卡片内展开参数里的预览，避免内容被固定高度截断后无处可看 */
+.plan-review-card__body.plan-review-card__body--expanded {
+  max-height: none;
 }
 
 .plan-review-card__view {

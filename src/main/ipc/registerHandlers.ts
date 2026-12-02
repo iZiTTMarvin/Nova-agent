@@ -11,19 +11,20 @@ import { registerSettingsHandler } from './settingsHandler'
 import { registerRulesHandler } from './rulesHandler'
 import { registerSubagentsHandler } from './subagentsHandler'
 import { registerWorkspaceHandler } from './workspaceHandler'
+import { registerGitHandler } from './gitHandler'
 import { registerPermissionHandler } from './permissionHandler'
-import { registerDialogHandler } from './dialogHandler'
 import { registerUpdaterHandler } from './updaterHandler'
 import { registerStorageHandler } from './storageHandler'
 import { registerMemoryHandler } from './memoryHandler'
 import { registerFsHandler } from './fsHandler'
 import { registerBrowserHandler } from './browserHandler'
 import { initBrowserSessionHost, getBrowserSessionHost } from '../browser'
+import { registerEvidenceHandler } from './evidenceHandler'
 import { registerImageHandler } from './imageHandler'
 import { registerRunHandler } from './runHandler'
 import { registerCodeIndexHandler } from './codeIndexHandler'
 import { registerSubagentProjectionHandler } from './subagentProjectionHandler'
-import { registerComposeStageHandler } from './composeStageHandler'
+import { registerProcessHandler } from './processHandler'
 import { registerPlanFileHandler } from './planFileHandler'
 import { initWorkspaceService } from '../services/WorkspaceService'
 import { disposeIdleLoopForSession } from '../agent/turn'
@@ -31,7 +32,7 @@ import { getRunCoordinator, initRunCoordinatorHost, convergeRunProtocolTailsOnSt
 import { getSubagentLifecycleCoordinator } from '../services/SubagentLifecycleHost'
 import { getSubagentDeliveryCoordinator } from '../services/SubagentDeliveryCoordinatorHost'
 import { initSubagentProjectionServiceHost } from '../services/SubagentProjectionServiceHost'
-import { scheduleMemoryReconcileForWorkspace } from '../services/MemoryServiceHost'
+import { scheduleMemoryReconcileForWorkspace, setMemoryWorkspaceRootsProvider } from '../services/MemoryServiceHost'
 import {
   closeCodeGraphForWorkspace,
   ensureCodeGraphForWorkspace,
@@ -43,15 +44,19 @@ import {
 } from '../services/MemoryConsolidationHost'
 import {
   extractOnSessionLeave,
+  initializeMemoryExtractHost,
+  clearMemoryExtractSession,
   isMemoryExtractEnabled
 } from '../services/MemoryExtractHost'
 import { getSessionStore } from '../services/SessionStoreHost'
+import { alignSkillsToWorkspace } from '../services/SkillServiceHost'
 import { recoverInterruptedTurnDraftsOnStartup } from '../../runtime/sessions/turnDraftRecovery'
 import { settleSubagentToolCall } from '../../runtime/subagents/toolSettlement'
 import { getMainWindow } from '../mainWindowRef'
 import { registerDevDiagnosticsHandlers } from './devDiagnosticsHandler'
 import { registerDiagnosticsHandler } from './diagnosticsHandler'
-import { loadNovaSettings } from '../../runtime/settings/novaSettings'
+import { initializeNovaSettingsForFirstRun, loadNovaSettings } from '../../runtime/settings/novaSettings'
+import { initializeMemoryMaintenanceHost } from '../services/MemoryMaintenanceHost'
 
 /**
  * 注册所有主进程与渲染进程的 IPC 命令通信处理器
@@ -71,8 +76,6 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
   registerDevDiagnosticsHandlers()
   // 诊断包导出（日志脱敏打包，供用户反馈问题）
   registerDiagnosticsHandler()
-  // 注册异步对话框 IPC（替代阻塞的 window.confirm）
-  registerDialogHandler()
   registerUpdaterHandler()
 
   // 注册模型配置存取 IPC
@@ -83,15 +86,15 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
 
   // 注册会话管理与回退操作 IPC（必须在 workspaceHandler 之前，初始化 SessionStore）
   registerSessionHandler()
-
-  // compose 阶段条手动推进/回退（依赖 SessionStore，须在 registerSessionHandler 之后）
-  registerComposeStageHandler()
+  // 须在任何会话创建前判定，否则全新安装首个会话会让自己被当成老用户
+  initializeNovaSettingsForFirstRun({ hasHistorySessions: () => getSessionStore().list().length > 0 })
+  initializeMemoryExtractHost()
 
   // 注册技能管理 IPC
   registerSkillHandler(getMainWindow)
 
   // 设置 / 规则 / 子代理 IPC
-  registerSettingsHandler()
+  registerSettingsHandler(getMainWindow)
   registerRulesHandler()
   registerSubagentsHandler()
 
@@ -114,6 +117,10 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
     onSessionCaptureCleanup: (sessionId) => {
       cleanupObservationCaptureSession(sessionId)
     },
+    onSessionDeleted: (sessionId) => {
+      getBrowserSessionHost()?.disposeSession(sessionId)
+      clearMemoryExtractSession(sessionId)
+    },
     settleQueuedRelayReservations: (sessionIds) => {
       getSubagentDeliveryCoordinator().settleQueuedRelayReservationsForSessions(sessionIds)
     },
@@ -122,7 +129,13 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
     }
   })
   registerCodeIndexHandler(workspaceService, getSessionStore, getMainWindow)
+  setMemoryWorkspaceRootsProvider(() => {
+    const state = workspaceService.getState()
+    return [...new Set([state.currentProjectPath, ...state.availableSessions.map(session => session.workspaceRoot)].filter((root): root is string => !!root))]
+  })
+  initializeMemoryMaintenanceHost()
   workspaceService.subscribeWorkspaceRootChanges(({ previousRoot, nextRoot }) => {
+    alignSkillsToWorkspace(nextRoot)
     scheduleMemoryReconcileForWorkspace(nextRoot)
     if (previousRoot && previousRoot !== nextRoot) {
       void closeCodeGraphForWorkspace(previousRoot).catch((error) => {
@@ -149,6 +162,8 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
     startupState.currentProjectPath
   )
   registerWorkspaceHandler(getMainWindow)
+  // Git 上下文（Composer 分支 chip）：依赖已初始化的 WorkspaceService
+  registerGitHandler()
   // 打开 active plan 文件（复用 WorkspaceService 的路径边界校验）
   registerPlanFileHandler()
 
@@ -189,6 +204,7 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
   registerRunHandler()
   initSubagentProjectionServiceHost()
   registerSubagentProjectionHandler()
+  registerProcessHandler()
 
   // 跨会话记忆浏览/编辑 IPC
   registerMemoryHandler()
@@ -207,6 +223,7 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
   // 落盘目录与会话目录同级（sessions/{sessionId}/images/），随会话删除自然清理。
   const imageStore = new ImageStore(join(app.getPath('userData'), 'sessions'))
   registerImageHandler(() => imageStore)
+  registerEvidenceHandler()
 
   return imageStore
 }

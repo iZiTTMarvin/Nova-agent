@@ -1,7 +1,12 @@
-import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useImperativeHandle, useMemo, Profiler } from 'react'
+import { canResumeSession, isRetryableRunFailure, selectLatestEffectiveRunOnActiveBranch } from '../../../shared/run/canResume'
+import { isBackgroundSubagentExecution } from '../../../shared/run/types'
+import { useSubagentProjectionStore } from '../subagents/projection'
+import { deriveComposerPrimaryAction } from './deriveComposerPrimaryAction'
+import { ComposerActionIcon } from './ComposerActionIcon'
+import { registerChatEscape } from '../../lib/chatEscape'
+import React, { lazy, Suspense, useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, Profiler } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import { IconButton } from '@astryxdesign/core/IconButton'
-import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import {
   ChatComposerInput,
   type ChatComposerInputHandle,
@@ -12,26 +17,25 @@ import { useAgentStore } from '../../stores/useAgentStore'
 import {
   arePendingPlanReviewsEqual,
   selectPendingPlanReview,
+  selectSessionSnapshot,
   selectSessionIsRunning,
-  getRunInterruptionNotice,
   useRunStore
 } from '../../stores/useRunStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { selectSupportsVisionFromConfig } from '../../stores/selectors'
 import {
-  SendIcon,
-  StopIcon,
   NovaLogo,
   ChevronIcon,
-  CopyIcon
+  CloseIcon
 } from '../../components/Icons'
 import { VirtualMessageList } from './VirtualMessageList'
-import { preSendGate } from './sendOrchestration'
+import { InputQueuePanel } from './InputQueuePanel'
+import { submitQueuedInput } from './submitQueuedInput'
+import type { InputQueueItemView } from '../../../shared/session/inputQueue'
 import { ModeSwitch } from '../mode-switch/ModeSwitch'
 import { PermissionModeButton } from '../permissions/PermissionModeButton'
-import { ModelSelector } from './ModelSelector'
-import { ReasoningEffortControl } from './ReasoningEffortControl'
+import { ModelSelector } from './model-selector'
 import {
   AUTO_SCROLL_BOTTOM_THRESHOLD_PX,
   browserFrameScheduler,
@@ -40,23 +44,28 @@ import {
   createStreamingScrollPoller,
   getDistanceFromBottom,
   isWithinProgrammaticScrollGuard,
+  isWithinUserScrollCooldown,
+  isWithinUserToggleAnchor,
   markProgrammaticScroll,
+  markUserScrollInput,
+  markUserToggle,
   scrollContainerToBottom,
   shouldShowScrollToBottom,
   syncAutoScrollModeOnScroll,
-  type AutoScrollMode
+  type AutoScrollMode,
+  type UserToggleAnchor
 } from './autoScroll'
 import { recordStreamingReactCommit, isStreamingPerfEnabled } from '../../lib/streamingPerf'
 import { ContextIndicator } from './ContextIndicator'
 import { CodeIndexStatusChip } from './CodeIndexStatusChip'
+import { ComposerContextBar } from '../composer-context/ComposerContextBar'
 import { ImagePreviewBar } from '../../components/ImagePreviewBar'
-import { TodoPanel } from '../todo/TodoPanel'
-import { useTodoStore } from '../todo/useTodoStore'
+import { BorderBeam } from '../../components/border-beam'
 import { AskQuestionPanel } from '../ask/AskQuestionPanel'
 import { PlanApprovalCard } from './PlanApprovalCard'
-import { AssistantPendingIndicator } from './AssistantPendingIndicator'
+import { AssistantPendingIndicator, describeRunPhase } from './AssistantPendingIndicator'
 import { RecoveryBanner } from './RecoveryBanner'
-import { ImagePreviewDialog } from '../../components/ImagePreviewDialog'
+import { ComposerNoticeBanner, type ComposerNotice } from './ComposerNoticeBanner'
 import {
   fileToImageAttachment,
   getDroppedImageFiles,
@@ -65,14 +74,17 @@ import {
   type ImageAttachment
 } from '../../lib/image-attachments'
 import { createComposerSkillTrigger, skillComposerToken } from '../skills/composerSkillTrigger'
+import type { SkillSummary } from '../../../shared/skills/types'
 import { createComposerFileTrigger } from './composerFileTrigger'
-import { toUserInvocableSkills, useSkillsStore } from '../skills/store'
+import { useTriggerMenuGeometry } from './useTriggerMenuGeometry'
+import { revealCaretInScroller } from './composerCaret'
+import { useImeEnterGuard } from './imeEnterGuard'
+import { useSkillsStore } from '../skills/store'
 import { WelcomeHero } from './WelcomeHero'
+import { ChatContentWidthHandle } from './ChatContentWidthHandle'
+import './composerShell.css'
 import './ChatPanel.css'
-import { SubagentSessionHeader } from '../subagents/SubagentSessionHeader'
-import { ActiveBackgroundBanner } from '../subagents/ActiveBackgroundBanner'
-import { XForgeCapsule, shouldShowXForgeCapsule } from '../compose/XForgeCapsule'
-import '../todo/TodoPanel.css'
+import { retainDevComposerDrafts, useDevComposerDraft, useDevComposerAttachments } from './devComposerDraft'
 
 /** ChatPanel — 主聊天控制面板 */
 
@@ -95,30 +107,29 @@ const MaybeProfiler: React.FC<{
 }
 
 
+const ImagePreviewDialog = lazy(() =>
+  import('../../components/ImagePreviewDialog').then(m => ({ default: m.ImagePreviewDialog }))
+)
+
 /** 距列表顶部小于此像素时触发向更早方向补载历史 */
 const HISTORY_LOAD_SCROLL_THRESHOLD_PX = 80
 
-/** Inspector 拖拽期间冻结阅读宽度的根节点标记 class（与 CSS 冻结规则成对） */
-const READING_FROZEN_CLASS = 'chat-panel--reading-width-frozen'
+/** 记住阅读位置的会话数上限 */
+const MAX_REMEMBERED_SCROLL_POSITIONS = 50
 
-/**
- * ChatPanel 命令式布局接口：由 App 在 Inspector 拖拽会话期间调用，
- * 冻结消息阅读柱与 Composer 的实际渲染宽度，从源头消除逐帧文字重排。
- */
-export interface ChatPanelHandle {
-  freezeReadingWidth: () => void
-  restoreReadingWidth: () => void
-}
-
-export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref }) => {
+export const ChatPanel: React.FC = () => {
   const rootRef = useRef<HTMLDivElement | null>(null)
   // ── settings store（项目/模型/模式/配置弹窗） ──
   const currentProject = useSettingsStore(state => state.currentProject)
   const modelConfig = useSettingsStore(state => state.modelConfig)
   const currentMode = useSettingsStore(state => state.currentMode)
+  const runningEnterAction = useSettingsStore(state => state.runningEnterAction)
   const selectProject = useSettingsStore(state => state.selectProject)
   const composerPrefill = useSettingsStore(state => state.composerPrefill)
   const clearComposerPrefill = useSettingsStore(state => state.clearComposerPrefill)
+  const openMemorySettings = useSettingsStore(state => state.openMemorySettings)
+  const openPilotSettings = useSettingsStore(state => state.openPilotSettings)
+  const setMode = useSettingsStore(state => state.setMode)
   const isSessionLoading = useWorkspaceStore(state => state.isSessionLoading)
   const setPermissionMode = useWorkspaceStore(state => state.setPermissionMode)
 
@@ -131,39 +142,44 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
   const currentSessionId = useChatStore(state => state.currentSessionId)
   const runtimeRunning = useRunStore(state => selectSessionIsRunning(state, currentSessionId))
   const isGenerating = runtimeRunning || sendInFlight
-  const currentSubagentTask = useChatStore(state => state.currentSubagentTask)
   const currentSession = useChatStore(state =>
     state.sessions.find((session) => session.id === state.currentSessionId)
   )
+  const parentRunId = useRunStore(state => currentSessionId ? state.activeRunIdBySessionId[currentSessionId] : undefined)
+  const waitingForSubagentRunId = useSubagentProjectionStore(state => {
+    if (!runtimeRunning || !currentSessionId) return
+    for (const runId of state.childRunIdsByParentSessionId[currentSessionId] ?? []) {
+      const child = state.byChildRunId[runId]
+      if (child.parentRunId === parentRunId && !child.detached && !isBackgroundSubagentExecution(child.execution) &&
+          (child.status === 'running' || child.status === 'waiting_user' || child.status === 'retrying')) {
+        return child.childRunId
+      }
+    }
+  })
+  const waitingForSubagent = useSubagentProjectionStore(state => waitingForSubagentRunId
+    ? state.byChildRunId[waitingForSubagentRunId] : undefined)
   const currentGeneratingMessageId = useChatStore(state => state.currentGeneratingMessageId)
+  const [dismissedMemoryNotices, setDismissedMemoryNotices] = useState<ReadonlySet<string>>(() => new Set())
+  const memoryCount = (currentSession?.memorySnapshot?.globalCoreCount ?? 0) + (currentSession?.memorySnapshot?.projectCoreCount ?? 0)
+  const memoryNoticeKey = `${currentSessionId}:${currentSession?.memorySnapshot?.capturedAt}`
+  const showMemoryNotice = !isSessionLoading && currentSession?.kind === 'primary' && currentSession.mode !== 'learn'
+    && !currentSession.memoryOptOut && memoryCount > 0 && !dismissedMemoryNotices.has(memoryNoticeKey)
   const sendMessage = useChatStore(state => state.sendMessage)
+  // 历史读取失败时显示原因与重试，并停用发送、编辑、分支；旧会话的失败不影响新会话
+  const sessionLoadError = useChatStore(state =>
+    state.sessionHydration.sessionId === state.currentSessionId && state.sessionHydration.status === 'error'
+      ? state.sessionHydration.error ?? '无法读取这个会话'
+      : null
+  )
+  const retrySessionHydration = useChatStore(state => state.retrySessionHydration)
+  const olderMessagesError = useChatStore(state => state.olderMessagesError)
   const regenerateAssistant = useChatStore(state => state.regenerateAssistant)
   const switchBranch = useChatStore(state => state.switchBranch)
   const editResend = useChatStore(state => state.editResend)
-  const messageDiffs = useChatStore(state => state.messageDiffs)
-  const loadingDiffs = useChatStore(state => state.loadingDiffs)
-  const loadingDiffPlaceholders = useChatStore(state => state.loadingDiffPlaceholders)
   const rollbackErrors = useChatStore(state => state.rollbackErrors)
-  const rejectFile = useChatStore(state => state.rejectFile)
-  const acceptFile = useChatStore(state => state.acceptFile)
-  const acceptAllFiles = useChatStore(state => state.acceptAllFiles)
-  const rejectAllFiles = useChatStore(state => state.rejectAllFiles)
-  const loadMessageDiffs = useChatStore(state => state.loadMessageDiffs)
-  // Steering Queue
-  const pendingUserMessages = useChatStore(state => state.pendingUserMessages)
-  const enqueuePendingMessage = useChatStore(state => state.enqueuePendingMessage)
-  const removePendingMessage = useChatStore(state => state.removePendingMessage)
   const hasMoreMessagesAbove = useChatStore(state => state.hasMoreMessagesAbove)
   const isLoadingOlderMessages = useChatStore(state => state.isLoadingOlderMessages)
   const loadOlderMessages = useChatStore(state => state.loadOlderMessages)
-  const tier1BranchContext = useChatStore(state => state.tier1BranchContext)
-  const dismissTier1BranchNotice = useChatStore(state => state.dismissTier1BranchNotice)
-  // 灰显标记与横幅解耦：关闭横幅不影响未重放 diff 卡的安全禁用
-  const tier1StaleDiffMessageIds = useChatStore(state => state.tier1StaleDiffMessageIds)
-  const tier1StaleDiffSet = useMemo(
-    () => new Set(tier1StaleDiffMessageIds),
-    [tier1StaleDiffMessageIds]
-  )
 
   // ── agent store（权限/取消/验证权限/askQuestion） ──
   const cancelExecution = useAgentStore(state => state.cancelExecution)
@@ -171,8 +187,14 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
   const cancellingSessionId = useRunStore(state => state.cancellingSessionId)
   const cancelGraceExceeded = useRunStore(state => state.cancelGraceExceeded)
   const forceTerminate = useRunStore(state => state.forceTerminate)
-  const interruptionNotice = useRunStore(state =>
-    state.snapshot?.sessionId === currentSessionId ? getRunInterruptionNotice(state.snapshot) : null
+  const cancelError = useRunStore(state =>
+    state.cancelError && (state.cancelError.sessionId == null || state.cancelError.sessionId === currentSessionId)
+      ? state.cancelError.message
+      : null
+  )
+  const dismissCancelError = useRunStore(state => state.dismissCancelError)
+  const runPhaseLabel = useRunStore(state =>
+    describeRunPhase(selectSessionSnapshot(state, currentSessionId))
   )
   const pendingPlanReview = useRunStore(
     state => selectPendingPlanReview(state.snapshot),
@@ -180,7 +202,6 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
   )
   const pendingPermissionRequest = useAgentStore(state => state.pendingPermissionRequest)
   const pendingAskQuestion = useAgentStore(state => state.pendingAskQuestion)
-  const dismissAskQuestion = useAgentStore(state => state.dismissAskQuestion)
 
   const isPausedForUserInput =
     !!pendingAskQuestion ||
@@ -202,15 +223,6 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
     return generatingMsg?.turnStartedAt ?? generatingMsg?.timestamp
   }, [messages, currentGeneratingMessageId])
 
-  // 新轮发起（isGenerating false→true）时清 turnTouched，避免 dock 秒弹上一轮残留 todo
-  const prevGeneratingRef = useRef(isGenerating)
-  useEffect(() => {
-    if (!prevGeneratingRef.current && isGenerating && currentSessionId) {
-      useTodoStore.getState().resetTurnTouched(currentSessionId)
-    }
-    prevGeneratingRef.current = isGenerating
-  }, [isGenerating, currentSessionId])
-
   const handleRegenerate = useCallback(async (messageId: string) => {
     if (!currentSessionId) return
     await regenerateAssistant(currentSessionId, messageId)
@@ -221,92 +233,65 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
     await switchBranch(currentSessionId, targetMessageId)
   }, [currentSessionId, switchBranch])
 
-  // 编辑用户消息并重发（分叉保留旧分支，走 workspace:edit-resend + 普通 sendMessage）
   const handleEditResend = useCallback(async (messageId: string, newContent: string) => {
-    if (!currentSessionId) return
-    await editResend(currentSessionId, messageId, newContent)
+    if (!currentSessionId) return false
+    return editResend(currentSessionId, messageId, newContent)
   }, [currentSessionId, editResend])
 
-  // acceptFile / rejectFile 用 useCallback 包裹 store action，稳定引用
-  const handleAcceptFile = useCallback(async (sessionId: string, messageId: string, filePath: string) => {
-    await acceptFile(sessionId, messageId, filePath)
-  }, [acceptFile])
-
-  const handleRejectFile = useCallback(async (sessionId: string, messageId: string, filePath: string) => {
-    await rejectFile(sessionId, messageId, filePath)
-  }, [rejectFile])
-
-  const [inputVal, setInputVal] = useState('')
-  /** compose 点「补充要求」后的输入框提示；切会话即清，避免带到非 compose */
-  const [composeSupplementHint, setComposeSupplementHint] = useState(false)
+  // 草稿按会话暂存：切会话、切学习表面再返回时各自原文可用
+  const chatSessions = useChatStore(state => state.sessions)
+  const [inputVal, setInputVal] = useDevComposerDraft(currentSessionId)
+  // 会话删除或工作区切换后清掉已不存在会话的草稿；
+  // 空列表是 hydration 前状态，跳过以免把全部草稿误清
+  useEffect(() => {
+    if (chatSessions.length > 0) {
+      retainDevComposerDrafts(chatSessions.map(session => session.id))
+    }
+  }, [chatSessions])
   /** 用户上滚离开底部时显示「回到底部」 */
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
   const slashSkills = useSkillsStore(state => state.skills)
-  const skillsLoading = useSkillsStore(state => state.loading)
-  const skillsError = useSkillsStore(state => state.error)
   const skillsDiagnostics = useSkillsStore(state => state.diagnostics)
   const refreshSkills = useSkillsStore(state => state.refresh)
   const setSnapshot = useSkillsStore(state => state.setSnapshot)
   const composerInputHandleRef = useRef<ChatComposerInputHandle>(null)
-  const isComposeSession = currentSession?.mode === 'compose'
-
+  const composerFocusVersion = useWorkspaceStore(state => state.composerFocusVersion)
   useEffect(() => {
-    setComposeSupplementHint(false)
-  }, [currentSessionId])
-
-  const handleComposeSupplement = useCallback(() => {
-    setComposeSupplementHint(true)
     composerInputHandleRef.current?.focus()
-  }, [])
+  }, [currentSessionId, composerFocusVersion])
   const composerBoxRef = useRef<HTMLDivElement>(null)
+  const composerStackRef = useRef<HTMLDivElement>(null)
+  const composerStackTopRef = useRef<number | null>(null)
+  const composerMotionRef = useRef<Animation | null>(null)
+  const imeEnterGuard = useImeEnterGuard()
   const slashSkillsRef = useRef(slashSkills)
   slashSkillsRef.current = slashSkills
   const skillsDiagnosticsRef = useRef(skillsDiagnostics)
   skillsDiagnosticsRef.current = skillsDiagnostics
+  const currentModeRef = useRef(currentMode)
+  currentModeRef.current = currentMode
 
-  // 空态文案按可用性区分：加载失败、无可用技能、有技能但无匹配是三种状态。
-  // trigger 只在文案类别翻转时重建，日常 skills 变更不重建，避免打断已打开的 `/` 菜单。
-  const hasUsableSkill = toUserInvocableSkills(slashSkills).length > 0
-  const skillEmptyText = skillsError
-    ? '技能目录加载失败'
-    : hasUsableSkill ? '没有匹配的技能' : '暂无可用技能'
-  // `+` 菜单项与受控 `/` 插入共用同一门控：刷新中、失败或无可用时禁用并给出原因。
-  const skillsEntryState = skillsLoading
-    ? { disabled: true, reason: '技能目录刷新中…' }
-    : skillsError
-      ? { disabled: true, reason: '技能目录加载失败' }
-      : !hasUsableSkill
-        ? { disabled: true, reason: '暂无可用技能' }
-        : { disabled: false, reason: undefined }
-  const skillTrigger = useMemo(
-    () => createComposerSkillTrigger(() => slashSkillsRef.current, {
-      emptySearchResultsText: skillEmptyText,
-      getDiagnostics: () => skillsDiagnosticsRef.current
-    }),
-    [skillEmptyText]
-  )
-  const fileTrigger = useMemo(
-    () => createComposerFileTrigger(() => currentProject),
-    [currentProject]
-  )
-  const composerTriggers = useMemo<ChatComposerTrigger[]>(
-    () => [skillTrigger, fileTrigger],
-    [skillTrigger, fileTrigger]
-  )
+  const getSlashSkills = useCallback(async (): Promise<SkillSummary[]> => {
+    if (currentModeRef.current === 'pilot') {
+      try {
+        const snapshot = await window.nova.skill.list({ mode: 'pilot' })
+        return snapshot.skills
+      } catch {
+        return []
+      }
+    }
+    return slashSkillsRef.current
+  }, [])
 
-  // 应用启动即可加载技能列表；工作区切换时 reload，并订阅 skill:changed
+  // `/`、`@` 菜单钉在 composer 盒上沿并等宽，几何由盒上 CSS 变量驱动
+  useTriggerMenuGeometry(composerBoxRef)
+
+  // 技能目录随工作区切换由主进程对齐并推送 skill:changed，这里只拉首帧并订阅
   useEffect(() => {
     void refreshSkills()
     const unsub = window.nova.skill.onChange(snapshot => setSnapshot(snapshot))
     return unsub
   }, [refreshSkills, setSnapshot])
-
-  useEffect(() => {
-    if (currentProject) {
-      // 失败由 skill:changed 错误快照广播，这里只避免未处理拒绝
-      void window.nova.skill.reload(currentProject).catch(() => {})
-    }
-  }, [currentProject])
 
   // 设置页「使用技能」预填 composer：纯 slash 插入芯片，其余仍写明文
   useEffect(() => {
@@ -323,7 +308,8 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
       })
       return
     }
-    setInputVal(text)
+    // 已有未发送草稿时不覆盖：预填内容追加其后，用户输入不丢
+    setInputVal(current => current.trim() ? `${current}\n${text}` : text)
     requestAnimationFrame(() => {
       composerInputHandleRef.current?.focus()
     })
@@ -343,9 +329,21 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
   }, [])
   /** 自动滚动模式：off=用户上滚远离底部；stream=流式跟随；user=用户点击回底 */
   const autoScrollModeRef = useRef<AutoScrollMode>('off')
+  /**
+   * 各会话的阅读位置：切走时记下，切回时恢复；离开时停在底部的会话回到底部继续跟随。
+   * 只在本组件生命周期内有效，上限防止长时间使用后无限增长。
+   */
+  const scrollPositionsRef = useRef(new Map<string, { top: number; atBottom: boolean }>())
+  const scrollSessionIdRef = useRef(currentSessionId)
+  scrollSessionIdRef.current = currentSessionId
   /** 程序滚动保护截止时间戳 */
   const programmaticScrollUntilRef = useRef(0)
+  /** 用户主动滚轮/触摸输入后的 150ms 防抢夺冷却时间戳 */
+  const userScrollCooldownUntilRef = useRef(0)
+  /** 用户刚点过的展开/收起控件所在的消息行：窗口内不补偿该行高度变化、不跟随到底部 */
+  const userToggleAnchorRef = useRef<UserToggleAnchor>({ rowIndex: null, until: 0 })
   const lastScrollTopRef = useRef(0)
+
   /** prepend 历史消息前记录的 scrollHeight，用于补载后修正 scrollTop 防止视口跳动 */
   const scrollHeightBeforePrependRef = useRef<number | null>(null)
   // 生成阶段 rAF 合并滚动（render-pool tick 补充路径）
@@ -353,53 +351,69 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
   const streamScrollPollerRef = useRef<ReturnType<typeof createStreamingScrollPoller> | null>(null)
 
   // 图片附件状态
-  const [imageAttachments, setImageAttachments] = useState<ImageAttachment[]>([])
+  const [imageAttachments, setImageAttachments] = useDevComposerAttachments(currentSessionId)
   const [isDragOver, setIsDragOver] = useState(false)
+  const [composerNotice, setComposerNotice] = useState<ComposerNotice | null>(null)
+  const composerNoticeTimerRef = useRef<number | null>(null)
+
+  const dismissComposerNotice = useCallback(() => {
+    if (composerNoticeTimerRef.current !== null) {
+      window.clearTimeout(composerNoticeTimerRef.current)
+      composerNoticeTimerRef.current = null
+    }
+    setComposerNotice(null)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (composerNoticeTimerRef.current !== null) {
+        window.clearTimeout(composerNoticeTimerRef.current)
+      }
+    }
+  }, [])
   // 全屏预览状态
-  const [previewDialog, setPreviewDialog] = useState<{ open: boolean; images: { dataUrl: string; fileName: string }[]; index: number }>({
+  const [previewDialog, setPreviewDialog] = useState<{
+    open: boolean
+    images: { dataUrl: string; fileName: string }[]
+    index: number
+    originEl?: HTMLElement | null
+  }>({
     open: false,
     images: [],
-    index: 0
+    index: 0,
+    originEl: null
   })
   // 隐藏的文件上传 input
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  // 悬浮输入区高度动态监测（保证消息流滚动到底部时刚好避让输入框与 Todo 卡片）
-  const composerAreaRef = useRef<HTMLDivElement | null>(null)
-  /** composer 阅读柱容器：Inspector 拖拽时冻结其实际渲染宽度 */
-  const composerInnerRef = useRef<HTMLDivElement | null>(null)
-
-  // 冻结值取两个容器各自的实际渲染宽度（窄窗口、滚动条和响应式 padding 下互不相同），
-  // 不能用主区宽度或单一 max-width 代替；已冻结时重复调用保持首次测量值不变
-  const freezeReadingWidth = useCallback(() => {
-    const root = rootRef.current
-    if (!root || root.classList.contains(READING_FROZEN_CLASS)) return
-    const flow = messagesContentRef.current
-    const composer = composerInnerRef.current
-    if (flow) {
-      root.style.setProperty('--chat-frozen-flow-width', `${flow.getBoundingClientRect().width}px`)
-    }
-    if (composer) {
-      root.style.setProperty('--chat-frozen-composer-width', `${composer.getBoundingClientRect().width}px`)
-    }
-    root.classList.add(READING_FROZEN_CLASS)
-  }, [])
-
-  const restoreReadingWidth = useCallback(() => {
-    const root = rootRef.current
-    if (!root) return
-    root.classList.remove(READING_FROZEN_CLASS)
-    root.style.removeProperty('--chat-frozen-flow-width')
-    root.style.removeProperty('--chat-frozen-composer-width')
-  }, [])
-
-  useImperativeHandle(ref, () => ({ freezeReadingWidth, restoreReadingWidth }), [
-    freezeReadingWidth,
-    restoreReadingWidth
-  ])
-
   const canAutoScroll = useCallback(() => {
+    if (isWithinUserScrollCooldown(userScrollCooldownUntilRef.current)) {
+      return false
+    }
+    if (isWithinUserToggleAnchor(userToggleAnchorRef.current)) {
+      return false
+    }
     return canFollowAutoScroll(autoScrollModeRef.current)
+  }, [])
+
+  const shouldHoldScrollAnchor = useCallback(
+    (rowIndex: number) => isWithinUserToggleAnchor(userToggleAnchorRef.current, rowIndex),
+    []
+  )
+
+  // 点击展开/收起控件：标题要留在原位，不能被虚拟列表的高度补偿或自动跟随带走。
+  // 捕获阶段早于控件自己的处理器；此刻 aria-expanded 仍是点击前的值。
+  const handleToggleCapture = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    const target = event.target instanceof Element ? event.target : null
+    const toggle = target?.closest('[aria-expanded]')
+    if (!toggle) return
+    const row = toggle.closest('[data-index]')
+    const rowIndex = row instanceof HTMLElement ? Number(row.dataset.index) : Number.NaN
+    markUserToggle(userToggleAnchorRef, Number.isNaN(rowIndex) ? null : rowIndex)
+    // 展开会让内容变长，若仍在跟随底部，标题会被推出视口
+    if (toggle.getAttribute('aria-expanded') === 'false') {
+      autoScrollModeRef.current = 'off'
+    }
   }, [])
 
   // 对滚动容器滚到底（scrollTo，避免 scrollIntoView 强制同步布局整棵消息树）
@@ -420,23 +434,60 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
       clientHeight: container.clientHeight
     }
     const isProgrammatic = isWithinProgrammaticScrollGuard(programmaticScrollUntilRef.current)
+    const isCoolingDown = isWithinUserScrollCooldown(userScrollCooldownUntilRef.current)
     autoScrollModeRef.current = syncAutoScrollModeOnScroll({
       metrics,
       previousScrollTop: lastScrollTopRef.current,
       autoScrollMode: autoScrollModeRef.current,
       isOutputting: isGenerating,
-      isProgrammaticScroll: isProgrammatic
+      isProgrammaticScroll: isProgrammatic,
+      isWithinUserCooldown: isCoolingDown
     })
     lastScrollTopRef.current = container.scrollTop
     // 显隐只看距底部距离，与 autoScrollMode 解耦
     setShowScrollToBottom(shouldShowScrollToBottom(metrics))
+    const sessionId = scrollSessionIdRef.current
+    if (sessionId) {
+      const positions = scrollPositionsRef.current
+      positions.delete(sessionId)
+      positions.set(sessionId, {
+        top: container.scrollTop,
+        atBottom: getDistanceFromBottom(metrics) <= AUTO_SCROLL_BOTTOM_THRESHOLD_PX
+      })
+      if (positions.size > MAX_REMEMBERED_SCROLL_POSITIONS) {
+        positions.delete(positions.keys().next().value!)
+      }
+    }
   }, [isGenerating])
 
   const handleScrollToBottomClick = useCallback(() => {
+    userScrollCooldownUntilRef.current = 0
     autoScrollModeRef.current = 'user'
     setShowScrollToBottom(false)
     scrollToBottomInstant('smooth')
   }, [scrollToBottomInstant])
+
+  // 会话就绪后恢复阅读位置；首次打开或离开时在底部的会话落到底部并继续跟随
+  useLayoutEffect(() => {
+    const container = scrollElement
+    if (!container || isSessionLoading || !currentSessionId) return
+    const saved = scrollPositionsRef.current.get(currentSessionId)
+    if (saved && !saved.atBottom) {
+      autoScrollModeRef.current = 'off'
+      const restore = (): void => {
+        markProgrammaticScroll(programmaticScrollUntilRef)
+        container.scrollTop = saved.top
+      }
+      restore()
+      // 虚拟列表首轮测量会改变总高度，下一帧再校正一次
+      const frame = requestAnimationFrame(restore)
+      return () => cancelAnimationFrame(frame)
+    }
+    autoScrollModeRef.current = 'user'
+    markProgrammaticScroll(programmaticScrollUntilRef)
+    container.scrollTop = container.scrollHeight
+    return undefined
+  }, [currentSessionId, isSessionLoading, scrollElement])
 
   const tryLoadOlderMessages = useCallback(() => {
     const container = scrollContainerRef.current
@@ -451,7 +502,14 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
 
   const followBottomInstant = useCallback(() => {
     const container = scrollContainerRef.current
-    if (!container || autoScrollModeRef.current === 'off') return
+    if (
+      !container ||
+      autoScrollModeRef.current === 'off' ||
+      isWithinUserScrollCooldown(userScrollCooldownUntilRef.current) ||
+      isWithinUserToggleAnchor(userToggleAnchorRef.current)
+    ) {
+      return
+    }
     markProgrammaticScroll(programmaticScrollUntilRef)
     scrollContainerToBottom(container)
   }, [])
@@ -504,8 +562,11 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
   }, [syncBottomState, tryLoadOlderMessages])
 
   const handleWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
-    if (event.deltaY < 0 && autoScrollModeRef.current === 'stream') {
-      autoScrollModeRef.current = 'off'
+    if (event.deltaY < 0) {
+      markUserScrollInput(userScrollCooldownUntilRef)
+      if (autoScrollModeRef.current === 'stream' || autoScrollModeRef.current === 'user') {
+        autoScrollModeRef.current = 'off'
+      }
     }
   }, [])
 
@@ -589,15 +650,158 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
     setInputVal(nextValue)
   }
 
-  const handleSend = async () => {
+  /** 非阻塞内联提示：在输入框上方展示并在 3.2s 后自动消退 */
+  const showToast = useCallback((message: string, tone: ComposerNotice['tone'] = 'warning') => {
+    if (composerNoticeTimerRef.current !== null) {
+      window.clearTimeout(composerNoticeTimerRef.current)
+    }
+    setComposerNotice({ message, tone })
+    composerNoticeTimerRef.current = window.setTimeout(() => {
+      composerNoticeTimerRef.current = null
+      setComposerNotice(null)
+    }, 3200)
+  }, [])
+
+  const handleSelectPlan = useCallback(() => {
+    void setMode('plan').catch(error => {
+      showToast(error instanceof Error ? error.message : '切换计划模式失败')
+    })
+  }, [setMode, showToast])
+
+  const skillTrigger = useMemo(
+    () => createComposerSkillTrigger(getSlashSkills, {
+      emptySearchResultsText: '没有匹配的技能或命令',
+      getDiagnostics: () => skillsDiagnosticsRef.current,
+      getMode: () => currentModeRef.current,
+      onOpenPilotSettings: () => openPilotSettings(),
+      onSelectPlan: handleSelectPlan
+    }),
+    [getSlashSkills, handleSelectPlan, openPilotSettings]
+  )
+  const fileTrigger = useMemo(
+    () => createComposerFileTrigger(() => currentProject),
+    [currentProject]
+  )
+  const composerTriggers = useMemo<ChatComposerTrigger[]>(
+    () => [skillTrigger, fileTrigger],
+    [skillTrigger, fileTrigger]
+  )
+
+  const handleTriggerSelect = useCallback((trigger: ChatComposerTrigger, item: Parameters<ChatComposerTrigger['onSelect']>[0]) => {
+    const handle = composerInputHandleRef.current
+    if (!handle) return
+    handle.focus()
+    const result = trigger.onSelect(item)
+    if (typeof result === 'string') {
+      if (result) handle.insertText(result)
+    } else {
+      handle.insertToken(result)
+    }
+  }, [])
+
+  const [resumingSessionId, setResumingSessionId] = useState<string | null>(null)
+  const resumeTurn = useAgentStore(state => state.resumeTurn)
+  const activeMessageIds = useMemo(() => new Set(messages.map(message => message.id)), [messages])
+  const latestEffectiveRun = useRunStore(state => selectLatestEffectiveRunOnActiveBranch(
+    Object.values(state.snapshotsByRunId).filter(run => run.sessionId === currentSessionId),
+    activeMessageIds
+  ))
+  const undeliveredResult = useSubagentProjectionStore(state => {
+    if (!currentSessionId) return undefined
+    const ids = state.childRunIdsByParentSessionId[currentSessionId] ?? []
+    return ids.map(id => state.byChildRunId[id]?.undeliveredResult).find(Boolean)
+  })
+  const resumeAvailable = currentSession?.kind === 'primary' && canResumeSession({
+    sessionMode: currentMode,
+    latestEffectiveRunOnActiveBranch: latestEffectiveRun,
+    hasUndeliveredCompletedSubagents: undeliveredResult !== undefined,
+    hasPendingGoalConfirmation: false
+  })
+  const handleResume = useCallback(async () => {
+    if (!currentSessionId || resumingSessionId === currentSessionId || !resumeAvailable ||
+        runtimeRunning || sendInFlight || cancellingForCurrentSession || isPausedForUserInput) return
+    setResumingSessionId(currentSessionId)
+    autoScrollModeRef.current = 'stream'
+    try {
+      const result = await resumeTurn({
+        sessionId: currentSessionId,
+        expectedLastRunId: latestEffectiveRun?.runId ?? null
+      })
+      if (result.kind === 'rejected') throw new Error(result.message)
+    } catch (error) {
+      if (useChatStore.getState().currentSessionId === currentSessionId) {
+        showToast(error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      setResumingSessionId(session => session === currentSessionId ? null : session)
+    }
+  }, [currentSessionId, resumingSessionId, resumeAvailable, runtimeRunning, sendInFlight,
+    cancellingForCurrentSession, isPausedForUserInput, resumeTurn, latestEffectiveRun, showToast])
+
+  const [escArmed, setEscArmed] = useState(false)
+  const escTimer = useRef<number | null>(null)
+  useEffect(() => {
+    if (!runtimeRunning || cancellingForCurrentSession || currentSession?.kind !== 'primary') return
+    const clearHint = () => {
+      if (escTimer.current !== null) window.clearTimeout(escTimer.current)
+      escTimer.current = null
+      setEscArmed(false)
+    }
+    const unregister = registerChatEscape('stop', event => {
+      if (event.repeat) return false
+      if (escTimer.current !== null) {
+        clearHint()
+        void cancelExecution()
+      } else {
+        setEscArmed(true)
+        escTimer.current = window.setTimeout(clearHint, 2500)
+      }
+      return true
+    })
+    return () => {
+      unregister()
+      clearHint()
+    }
+  }, [runtimeRunning, cancellingForCurrentSession, currentSessionId, currentSession?.kind, cancelExecution])
+  const primaryAction = deriveComposerPrimaryAction({
+    hasContent: !!inputVal.trim() || imageAttachments.length > 0,
+    running: runtimeRunning,
+    starting: sendInFlight,
+    stopping: cancellingForCurrentSession,
+    stopGraceExceeded: cancelGraceExceeded,
+    resuming: resumingSessionId === currentSessionId && currentSessionId !== null,
+    canResume: resumeAvailable,
+    learning: currentMode === 'learn',
+    pendingInteraction: isPausedForUserInput,
+    escArmed,
+    runningEnterAction
+  })
+  const primaryLabel = primaryAction.kind === 'stop'
+    ? (cancellingForCurrentSession ? '正在停止' : runtimeRunning ? '中断生成' : '正在启动')
+    : primaryAction.kind === 'resume'
+      ? (primaryAction.loading ? '正在继续' : '继续执行')
+      : '发送'
+  const resumeTooltip = undeliveredResult === 'relay_budget_exhausted'
+    ? '自动接力已达上限，后台结果待交付'
+    : undeliveredResult === 'restart_leftover'
+      ? '上次运行遗留的后台结果待交付'
+      : '原地继续'
+
+  const queueSubmitting = useRef<string | null>(null)
+
+  const handleSend = async (alternate = false) => {
+    if (useChatStore.getState().branchForkInProgress) {
+      showToast('正在切换对话分支，请稍后再试')
+      return
+    }
     if (!inputVal.trim() && imageAttachments.length === 0) return
     if (!modelConfig) {
-      alert("请先在设置中配置 LLM 服务商与模型！")
+      showToast('请先配置模型', 'warning')
       useSettingsStore.getState().openLlmSettings()
       return
     }
     if (!currentProject) {
-      alert("请先在左侧选择或新建一个项目工作区！")
+      showToast('请先选择工作区', 'warning')
       selectProject()
       return
     }
@@ -605,41 +809,65 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
     const text = inputVal.trim()
     const images = imageAttachments
     const sendingSessionId = useChatStore.getState().currentSessionId
+    const shouldRestoreFocus = composerBoxRef.current?.contains(document.activeElement) ?? false
+    const restoreComposerFocus = () => {
+      if (!shouldRestoreFocus) return
+      requestAnimationFrame(() => composerInputHandleRef.current?.focus())
+    }
     const clearAcceptedDraft = () => {
       if (useChatStore.getState().currentSessionId !== sendingSessionId) return
       setInputVal(current => current === inputVal ? '' : current)
       setImageAttachments(current => current === images ? [] : current)
+      restoreComposerFocus()
     }
     // 本地拒绝恢复草稿：只在输入框仍空时回填，避免覆盖用户新输入
     const restoreRejectedDraft = (rejectedText: string) => {
       if (useChatStore.getState().currentSessionId !== sendingSessionId) return
       setInputVal(current => current === '' ? rejectedText : current)
+      setImageAttachments(current => current.length === 0 ? images : current)
+      restoreComposerFocus()
     }
 
     // 用户主动发送：无论之前是否上滚离开底部，都恢复跟随，让用户看到自己刚发的消息。
     autoScrollModeRef.current = 'stream'
 
-    // askQuestion 面板仍开着时用户发了新消息：先 dismiss 当前提问（resolve 空 answers），
-    // 让旧轮次能正常走到 message_end。否则新消息只会进 steering 队列，而旧轮次被
-    // 未 resolve 的 askQuestion 阻塞、永不到达 message_end → 互等死锁。
-    await preSendGate({ hasPendingAskQuestion: !!pendingAskQuestion, dismissAskQuestion })
-
-    // 提问答复可能已经使旧 run 进入终态，发送前重新读取权威快照。
     const latestSendState = useChatStore.getState()
-    if (latestSendState.currentSessionId !== sendingSessionId) return
     const stillGenerating = selectSessionIsRunning(useRunStore.getState(), sendingSessionId) || latestSendState.sendInFlight
+    const mode = alternate ? (runningEnterAction === 'steer' ? 'queue' : 'steer') : runningEnterAction
 
-    // Steering Queue：Agent 正在运行时，新消息进入挂起队列，turn boundary 自动 dispatch
-    if (stillGenerating) {
-      enqueuePendingMessage(text, images)
-      clearAcceptedDraft()
+    if (stillGenerating && sendingSessionId) {
+      if (queueSubmitting.current === sendingSessionId) return
+      queueSubmitting.current = sendingSessionId
+      try {
+        const result = await submitQueuedInput(sendingSessionId, text, mode, images)
+        if (result.kind === 'rejected') throw new Error(result.message)
+        // 草稿写入按 sessionId 绑定，切走后也要清掉已确认入队的那一份。
+        setInputVal(current => current === inputVal ? '' : current)
+        setImageAttachments(current => current === images ? [] : current)
+        if (useChatStore.getState().currentSessionId === sendingSessionId) restoreComposerFocus()
+      } catch (error) {
+        if (useChatStore.getState().currentSessionId === sendingSessionId) {
+          showToast(error instanceof Error ? error.message : String(error))
+        }
+      } finally {
+        if (queueSubmitting.current === sendingSessionId) queueSubmitting.current = null
+      }
       return
     }
 
-    // 旧轮次已结束（dismiss 后 message_end 先到）：直接发送，避免消息滞留队列。
-    // sendMessage 返回 false 表示被守卫拦截（如分叉准备窗口、缺工作区），
-    // 此时必须保留草稿，不能让用户刚输入的内容凭空消失。
-    await sendMessage(text, images, { onAccepted: clearAcceptedDraft, onRejected: restoreRejectedDraft })
+    const result = await sendMessage(text, images, { mode, onAccepted: clearAcceptedDraft, onRejected: restoreRejectedDraft })
+    if (result.status === 'unknown' && useChatStore.getState().currentSessionId === sendingSessionId) {
+      showToast('结果未知，请查看对话')
+    }
+  }
+
+  const editQueueItem = (item: InputQueueItemView) => {
+    setInputVal(current => [current, item.content].filter(Boolean).join('\n\n'))
+    setImageAttachments(current => [
+      ...current,
+      ...(item.imageRefs ?? []).map(ref => ({ ...ref, id: crypto.randomUUID(), size: 0 }))
+    ])
+    if (useChatStore.getState().currentSessionId === currentSessionId) composerInputHandleRef.current?.focus()
   }
 
   /**
@@ -648,54 +876,19 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
    * preventDefault 后走 handleSend。
    */
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (imeEnterGuard.interceptKeyDown(e)) return
     if (e.key !== 'Enter' || e.shiftKey || e.altKey) return
-    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
     // 菜单打开时不发送：高亮项的 Enter 交给官方 trigger；无高亮也不要把草稿当消息发出。
     if (e.currentTarget.getAttribute('aria-expanded') === 'true') {
       e.preventDefault()
       return
     }
     e.preventDefault()
-    void handleSend()
-  }
-
-  const handleSlashButton = () => {
-    if (skillsEntryState.disabled) return
-    // 官方 trigger 靠输入 `/` 打开同一份 Palette。空草稿才写入触发符；
-    // 已有非 slash 内容不改写，避免把「hello」变成「/hello」。
-    setInputVal(prev => {
-      if (prev.startsWith('/')) return prev
-      if (prev.trim() === '') return '/'
-      return prev
-    })
-    requestAnimationFrame(() => {
-      composerInputHandleRef.current?.focus()
-    })
+    if (primaryAction.kind === 'resume') void handleResume()
+    else if (primaryAction.kind === 'send' && !primaryAction.disabled) void handleSend(e.ctrlKey || e.metaKey)
   }
 
   // ── 图片上传交互 ─────────────────────────────────────────
-
-  /** toast 提示工具（项目未引入 toast 库，用轻量 alert 或 console.warn） */
-  const showToast = useCallback((message: string) => {
-    // eslint-disable-next-line no-alert
-    window.alert(message)
-  }, [])
-
-  /** 会话导出：主进程一次性读激活路径并转 Markdown */
-  const handleExportSession = useCallback(async (target: 'clipboard' | 'file') => {
-    if (!currentSessionId) {
-      showToast('当前没有可导出的会话')
-      return
-    }
-    try {
-      const result = await window.api.invoke('session:export-markdown', { sessionId: currentSessionId, target })
-      if (result.status === 'copied') showToast('已复制全部对话')
-      else if (result.status === 'saved') showToast(`已导出到 ${result.filePath}`)
-      else if (result.status === 'failed') showToast(`导出失败：${result.error}`)
-    } catch (err) {
-      showToast(`导出失败：${err instanceof Error ? err.message : String(err)}`)
-    }
-  }, [currentSessionId, showToast])
 
   /** 按钮上传：将有效图片加入附件列表，失败项逐条提示 */
   const addImageFiles = useCallback(async (files: File[]) => {
@@ -749,6 +942,12 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
     }
   }, [supportsVision, addImageFiles])
 
+  /** 输入框手动插入粘贴文本，浏览器不会自动跟随插入点；插入后补一次，返回 false 仍由输入框插入 */
+  const handleComposerPaste = useCallback((): boolean => {
+    requestAnimationFrame(() => revealCaretInScroller(window.getSelection()))
+    return false
+  }, [])
+
   /** 拖拽交互 */
   const handleDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault()
@@ -795,11 +994,12 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
   }, [supportsVision, addImageFiles])
 
   /** 点击预览条缩略图打开全屏 */
-  const openPreviewFromBar = useCallback((index: number) => {
+  const openPreviewFromBar = useCallback((index: number, originEl?: HTMLElement | null) => {
     setPreviewDialog({
       open: true,
       images: imageAttachments.map(a => ({ dataUrl: a.dataUrl, fileName: a.fileName })),
-      index
+      index,
+      originEl: originEl ?? null
     })
   }, [imageAttachments])
 
@@ -809,31 +1009,33 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
   }, [])
 
   // ── 空状态引导界面 ─────────────────────────────────────────
-  const isEmptyState = messages.length === 0 && !isSessionLoading
+  const isEmptyState = messages.length === 0 && !isSessionLoading && !sessionLoadError
 
-  // 悬浮输入区高度动态监测：通过 rAF 直接同步 DOM paddingBottom，避免在动画期间每帧触发 React 重渲染
-  useEffect(() => {
-    const composerEl = composerAreaRef.current
-    if (!composerEl || typeof ResizeObserver === 'undefined') return
-    let rafId: number | null = null
-    const update = (entries: ResizeObserverEntry[]) => {
-      if (rafId !== null) cancelAnimationFrame(rafId)
-      rafId = requestAnimationFrame(() => {
-        for (const entry of entries) {
-          const h = Math.round(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height)
-          if (h > 0 && scrollContainerRef.current) {
-            scrollContainerRef.current.style.paddingBottom = `${h + 16}px`
-          }
-        }
-      })
+  useLayoutEffect(() => {
+    const stack = composerStackRef.current
+    if (!stack) {
+      composerStackTopRef.current = null
+      return
     }
-    const ro = new ResizeObserver(update)
-    ro.observe(composerEl)
-    return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId)
-      ro.disconnect()
+    const nextTop = stack.getBoundingClientRect().top
+    const previousTop = composerStackTopRef.current
+    composerStackTopRef.current = nextTop
+    composerMotionRef.current?.cancel()
+    composerMotionRef.current = null
+    if (previousTop === null || isSessionLoading || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const deltaY = previousTop - nextTop
+    if (Math.abs(deltaY) < 2) return
+    const animation = stack.animate(
+      [{ transform: `translateY(${deltaY}px)` }, { transform: 'translateY(0)' }],
+      { duration: 260, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }
+    )
+    composerMotionRef.current = animation
+    animation.onfinish = () => {
+      if (composerMotionRef.current === animation) composerMotionRef.current = null
     }
   }, [isEmptyState, isSessionLoading])
+
+  useEffect(() => () => composerMotionRef.current?.cancel(), [])
 
   // ── 聊天消息渲染界面 ────────────────────────────────────────
   return (
@@ -844,17 +1046,6 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {currentSession?.kind === 'subagent' ? (
-        <SubagentSessionHeader originalTask={currentSubagentTask} />
-      ) : null}
-      {currentSession && shouldShowXForgeCapsule(currentSession) ? (
-        <XForgeCapsule
-          sessionId={currentSession.id}
-          interactionLocked={isGenerating}
-          isRunning={isGenerating && !isPausedForUserInput && !cancellingForCurrentSession}
-          onRequestSupplement={handleComposeSupplement}
-        />
-      ) : null}
       {/* 拖拽高亮遮罩 */}
       {isDragOver && (
         <div className="chat-panel__drag-overlay">
@@ -862,8 +1053,14 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
         </div>
       )}
 
-      {/* 会话切换加载中等待状态 */}
-      {isSessionLoading ? (
+      {/* 历史读取失败：说明原因并提供重试，不落到空会话 */}
+      {sessionLoadError ? (
+        <div className="chat-session-error" role="alert">
+          <p className="chat-session-error__title">无法读取这个会话</p>
+          <p className="chat-session-error__reason">{sessionLoadError}</p>
+          <Button label="重试" variant="secondary" size="sm" onClick={() => void retrySessionHydration()} />
+        </div>
+      ) : isSessionLoading ? (
         <div className="chat-session-loading" role="status" aria-live="polite">
           <div className="chat-session-loading__spinner" aria-hidden="true" />
           <span className="chat-session-loading__text">加载中...</span>
@@ -874,33 +1071,24 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
           ref={bindScrollContainer}
           onScroll={handleScroll}
           onWheel={handleWheel}
-          style={{
-            overflowAnchor: 'none',
-            paddingBottom: '156px'
-          }}
+          onClickCapture={handleToggleCapture}
+          style={{ overflowAnchor: 'none' }}
         >
-          {tier1BranchContext && (
-            <div className="chat-tier1-notice" role="status">
-              <span className="chat-tier1-notice__text">
-                已切换到分支 {tier1BranchContext.branchIndex}/{tier1BranchContext.branchTotal}
-                {tier1BranchContext.partialReplay
-                  ? '（部分文件改动因缺少 forward 快照未能重放）'
-                  : '（仅对话历史，工作区停在分叉点状态）'}
-              </span>
-              <IconButton
-                label="关闭提示"
-                icon={<span aria-hidden="true">×</span>}
-                variant="ghost"
-                size="sm"
-                className="chat-tier1-notice__dismiss"
-                onClick={dismissTier1BranchNotice}
-              />
+          {showMemoryNotice && (
+            <div className="chat-memory-notice" role="status">
+              <Button label={`已加载 ${memoryCount} 条记忆`} variant="ghost" size="sm" onClick={openMemorySettings} />
+              <IconButton className="chat-memory-notice__dismiss" label="关闭记忆提示" icon={<span aria-hidden="true">×</span>}
+                variant="ghost" size="sm" onClick={() => setDismissedMemoryNotices(previous => new Set([...previous, memoryNoticeKey]))} />
             </div>
           )}
-
-          {(isLoadingOlderMessages || hasMoreMessagesAbove) && (
+          {(isLoadingOlderMessages || hasMoreMessagesAbove || olderMessagesError) && (
             <div className="chat-messages__history-hint" aria-live="polite">
-              {isLoadingOlderMessages ? '正在加载更早的消息…' : '向上滚动加载更早的消息'}
+              {olderMessagesError ? (
+                <>
+                  <span>加载更早的消息失败：{olderMessagesError}</span>
+                  <Button label="重试" variant="ghost" size="sm" onClick={() => void loadOlderMessages()} />
+                </>
+              ) : isLoadingOlderMessages ? '正在加载更早的消息…' : '向上滚动加载更早的消息'}
             </div>
           )}
 
@@ -914,34 +1102,24 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
           currentMode={currentMode}
           currentSessionId={currentSessionId}
           onRegenerate={handleRegenerate}
+          resumableErrorMessageId={resumeAvailable && resumingSessionId !== currentSessionId && latestEffectiveRun && isRetryableRunFailure(latestEffectiveRun)
+            ? latestEffectiveRun.messageId
+            : undefined}
+          onResume={handleResume}
           onSwitchBranch={handleSwitchBranch}
           onEditResend={handleEditResend}
-          tier1StaleDiffSet={tier1StaleDiffSet}
           rollbackErrors={rollbackErrors}
-          onAcceptFile={handleAcceptFile}
-          onRejectFile={handleRejectFile}
-          onAcceptAllFiles={acceptAllFiles}
-          onRejectAllFiles={rejectAllFiles}
           onRenderPoolTick={scheduleStreamAutoScroll}
+          shouldHoldScrollAnchor={shouldHoldScrollAnchor}
           isPausedForUserInput={isPausedForUserInput}
           pausedMessageId={pausedMessageId}
-          messageDiffs={messageDiffs}
-          loadingDiffs={loadingDiffs}
-          loadingDiffPlaceholders={loadingDiffPlaceholders}
-          onLoadDiffs={loadMessageDiffs}
           pendingPlanReview={pendingPlanReview}
         />
-
-        {interruptionNotice && (
-          <div className="chat-messages__interruption" role="status">
-            {interruptionNotice}
-          </div>
-        )}
 
         {/* 流尾状态指示器：在 Agent 运行时稳稳挂在消息流最底部（零抖动） */}
         {isGenerating && !isPausedForUserInput && !cancellingForCurrentSession && (
           <div className="chat-messages__tail-status">
-            <AssistantPendingIndicator turnStartedAt={currentGeneratingTurnStartedAt} />
+            <AssistantPendingIndicator turnStartedAt={currentGeneratingTurnStartedAt} label={runPhaseLabel} />
           </div>
         )}
 
@@ -952,26 +1130,13 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
 
       {/* 底部输入框 / 空状态中央输入框 */}
       <div
-        ref={composerAreaRef}
         className={`chat-panel__composer-area ${
           isEmptyState ? 'chat-panel__composer-area--empty' : ''
         }`}
       >
-        <div ref={composerInnerRef} className="chat-panel__composer-inner">
+        <div className="chat-panel__composer-inner">
           {/* 回到底部：悬浮小箭头；自有实心底保证叠在代码块上也清晰 */}
-          {!isEmptyState && currentSessionId && (
-            <div className="chat-session-export">
-              <DropdownMenu
-                button={{ label: '导出会话', variant: 'ghost', size: 'sm', icon: <CopyIcon size={14} /> }}
-                placement="above"
-                menuWidth={200}
-                items={[
-                  { label: '复制全部对话', onClick: () => void handleExportSession('clipboard') },
-                  { label: '导出为 .md 文件', onClick: () => void handleExportSession('file') }
-                ]}
-              />
-            </div>
-          )}
+
           {!isEmptyState && showScrollToBottom && (
             <button
               type="button"
@@ -983,10 +1148,35 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
             </button>
           )}
 
+          {/* 停止请求本身失败：运行仍在继续，给出原因与重试入口 */}
+          {cancelError && !cancellingForCurrentSession && (
+            <div className="chat-cross-turn-notice" role="alert">
+              <span className="chat-cross-turn-notice__text">{cancelError}</span>
+              {isGenerating && (
+                <Button
+                  label="重试停止"
+                  variant="secondary"
+                  size="sm"
+                  className="chat-cross-turn-notice__stop"
+                  onClick={() => void cancelExecution()}
+                />
+              )}
+              <IconButton
+                label="关闭提示"
+                icon={<CloseIcon size={12} />}
+                variant="ghost"
+                size="sm"
+                onClick={dismissCancelError}
+              />
+            </div>
+          )}
+
           {/* 取消 grace 超时：部分任务未退出 + 强制终止 */}
           {graceExceededForCurrentSession && (
             <div className="chat-cross-turn-notice" role="alert">
-              <span className="chat-cross-turn-notice__text">部分任务未退出</span>
+              <span className="chat-cross-turn-notice__text">
+                {cancelError ?? '部分任务未退出'}
+              </span>
               <Button
                 label="强制终止"
                 variant="destructive"
@@ -1010,89 +1200,37 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
             getBoundingClientRect 强制同步 flush 布局。ChatPanel 在 bash/流式期间因 store
             更新频繁重渲染，每次都会触发对上方巨大消息 DOM 的强制 layout + 投影 spring，
             导致合成循环（Recalculate style / Pre-paint / Layerize / Commit）持续打满、界面卡死。
-            composer 不需要布局补间动画，改为普通 div。
+            composer 不使用随渲染运行的 layout 动画，改为普通 div。
           */}
           <div
-            className="w-full flex flex-col items-center pointer-events-none"
+            className="w-full min-w-0 flex flex-col items-center pointer-events-none"
           >
-            {/* 常驻后台子任务指示横条 */}
-            <div className="w-full pointer-events-auto">
-              <ActiveBackgroundBanner parentSessionId={currentSessionId} />
-            </div>
-
+            <ComposerNoticeBanner notice={composerNotice} onDismiss={dismissComposerNotice} />
             {/* Agent 恢复 / Hook 状态条：贴近输入框，对齐主流 Agent IDE 的 composer 状态区 */}
             <RecoveryBanner messageId={currentGeneratingMessageId} />
 
-            {/* 当前会话计划 dock：细条常驻至下一条消息；ask 面板在场时锁细条。
-                compose 模式下任务清单由右上胶囊展开查看，不再重复展示这条独立 dock。 */}
-            {currentMode !== 'compose' && (
-              <div className="w-full pointer-events-auto">
-                <TodoPanel
-                  sessionId={currentSessionId}
-                  priorityDockOccupied={!!pendingAskQuestion || !!planReviewForCurrentSession}
-                />
-              </div>
+            {!sessionLoadError && currentSessionId && currentSession?.kind === 'primary' && currentMode !== 'learn' && (
+              <InputQueuePanel key={currentSessionId} sessionId={currentSessionId} running={isGenerating}
+                blocked={cancellingForCurrentSession} waitingFor={waitingForSubagent} onEdit={editQueueItem} />
             )}
 
-          {/* Steering Queue：排队消息吸附在 composer 上方，像一叠待发卡片 */}
-          {pendingUserMessages.length > 0 && (
-            <div className="w-full pointer-events-auto">
-              <div className="steering-queue">
-                <div className="steering-queue__header">
-                  <span className="steering-queue__title">
-                    已排队 {pendingUserMessages.length} 条消息
-                  </span>
-                  <span className="steering-queue__hint">
-                    {isGenerating ? '本轮正常结束后发送' : '等待继续'}
-                  </span>
-                  {!isGenerating && !sendInFlight && (
-                    <Button label="发送排队消息" variant="secondary" size="sm" onClick={() => void useChatStore.getState().sendNextPendingMessage()}>
-                      发送排队消息
-                    </Button>
-                  )}
-                </div>
-                <div className="steering-queue__list">
-                  {pendingUserMessages.map((msg, idx) => (
-                    <div key={`pending-${idx}`} className="steering-queue__item">
-                      <span className="steering-queue__index">{idx + 1}</span>
-                      <span className="steering-queue__text">{msg.text || '(空文本)'}</span>
-                      <IconButton
-                        label="从队列移除"
-                        icon={<span aria-hidden="true">×</span>}
-                        variant="ghost"
-                        size="sm"
-                        className="steering-queue__remove"
-                        onClick={() => removePendingMessage(idx)}
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
+            {isEmptyState && <WelcomeHero hasDraft={Boolean(inputVal.trim())} />}
 
-            {isEmptyState && <WelcomeHero />}
-
-            {/* Child Session 是 durable 执行记录；继续/恢复必须回到统一子代理执行服务。 */}
-            {currentSession?.kind === 'subagent' ? (
-              <div
-                className="chat-subagent-note w-full px-4 py-3 text-sm"
-                role="note"
-              >
-                子会话为只读执行记录。请从父会话的子任务行继续、授权或重试。
-              </div>
-            ) : planReviewForCurrentSession ? (
+            {sessionLoadError || currentSession?.kind === 'subagent' ? null : planReviewForCurrentSession ? (
               /* 计划审批 dock：替换输入区（同 ZCode 形态），审批期间不再排队输入 */
               <div className="plan-approval-dock w-full">
                 <PlanApprovalCard review={planReviewForCurrentSession} />
               </div>
             ) : (
-              /* 同上：去掉 layout 动画，避免每次渲染强制 flush 布局 */
+              /* 输入栈仅在空态切换时做一次位置补间；上下文条垫在卡片正下方并与之连体 */
+              <div ref={composerStackRef} className="chat-composer-stack w-full">
               <div
               ref={composerBoxRef}
+              onCompositionEnd={imeEnterGuard.handleCompositionEnd}
+              onKeyUp={imeEnterGuard.handleKeyUp}
               className={`chat-composer-box w-full flex flex-col p-3 ${
                 isDragOver ? 'chat-composer-box--dragover' : ''
-              }`}
+              } ${currentMode === 'pilot' ? 'chat-composer-box--pilot' : ''}`}
             >
               {/* 图片预览条 */}
               <ImagePreviewBar
@@ -1115,18 +1253,15 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
                 handleRef={composerInputHandleRef}
                 label="消息输入"
                 placeholder={pendingAskQuestion
-                  ? '请先回答上方问题，再发送新消息（或输入排队）'
-                  : isGenerating && isComposeSession
-                    ? '按 Enter 排队，本轮结束后处理；需立即调整可先暂停…'
-                    : isGenerating
-                      ? 'Agent 正在运行，输入将进入排队队列...'
-                      : isComposeSession && composeSupplementHint
-                        ? '输入补充要求并发送'
-                        : '向 Nova 提问或分配编程任务...'}
+                  ? '回答上方问题，或输入内容排队…'
+                  : isGenerating
+                    ? '运行中，输入内容将加入排队…'
+                    : '向 Nova 提问或描述任务…'}
                 value={inputVal}
                 onChange={handleInputChange}
                 onKeyDown={handleComposerKeyDown}
                 onFiles={handleComposerFiles}
+                onPaste={handleComposerPaste}
                 triggers={composerTriggers}
                 // Nova 无跨会话持久化 prompt history；内置 hasHistory 是 per-mount 且不可清除。
                 hasHistory={false}
@@ -1134,14 +1269,14 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
                 pasteAsToken={false}
                 maxRows={14}
               />
-              <div className="flex items-center justify-between mt-2 pt-1">
-                <div className="flex items-center gap-2">
+              <div className="chat-composer__footer">
+                <div className="chat-composer__footer-start">
                   <ModeSwitch
                     supportsVision={supportsVision}
+                    fileTrigger={fileTrigger}
+                    skillTrigger={skillTrigger}
                     onSelectImage={() => fileInputRef.current?.click()}
-                    onSelectSkills={handleSlashButton}
-                    skillsDisabled={skillsEntryState.disabled}
-                    skillsDisabledReason={skillsEntryState.reason}
+                    onSelectTriggerItem={handleTriggerSelect}
                   />
                   {currentSession && (
                     <PermissionModeButton
@@ -1152,31 +1287,31 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
                   )}
                   <CodeIndexStatusChip />
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="chat-composer__footer-end">
                   <ContextIndicator />
                   <ModelSelector />
-                  <ReasoningEffortControl />
-                  {isGenerating || sendInFlight || cancellingForCurrentSession ? (
+                  <div className="chat-composer__primary-action">
+                    {escArmed && <span className="chat-composer__esc-hint" role="status">再按一次 Esc 停止</span>}
                     <IconButton
-                      label={cancellingForCurrentSession ? '正在停止' : '中断生成'}
-                      icon={<StopIcon size={14} />}
-                      variant="destructive"
+                      label={primaryLabel}
+                      tooltip={primaryAction.kind === 'resume' ? resumeTooltip : undefined}
+                      icon={<ComposerActionIcon kind={primaryAction.kind} />}
+                      variant={primaryAction.kind === 'stop' ? 'destructive' : 'primary'}
                       size="md"
-                      onClick={() => void cancelExecution()}
-                      isDisabled={cancellingForCurrentSession && !cancelGraceExceeded}
+                      isDisabled={primaryAction.disabled}
+                      isLoading={primaryAction.loading}
+                      onClick={() => {
+                        if (primaryAction.kind === 'stop') void cancelExecution()
+                        else if (primaryAction.kind === 'resume') void handleResume()
+                        else void handleSend()
+                      }}
                     />
-                  ) : (
-                    <IconButton
-                      label="发送"
-                      icon={<SendIcon size={14} />}
-                      variant="primary"
-                      size="md"
-                      onClick={handleSend}
-                      isDisabled={!inputVal.trim() && imageAttachments.length === 0}
-                    />
-                  )}
+                  </div>
                 </div>
               </div>
+              <BorderBeam active={currentMode === 'pilot'} />
+              </div>
+              <ComposerContextBar />
               </div>
             )}
 
@@ -1186,13 +1321,21 @@ export const ChatPanel: React.FC<{ ref?: React.Ref<ChatPanelHandle> }> = ({ ref 
       </div>
 
       {/* 全屏图片预览 */}
-      <ImagePreviewDialog
-        images={previewDialog.images}
-        currentIndex={previewDialog.index}
-        isOpen={previewDialog.open}
-        onClose={() => setPreviewDialog(prev => ({ ...prev, open: false }))}
-        onNavigate={(idx) => setPreviewDialog(prev => ({ ...prev, index: idx }))}
-      />
+      {(previewDialog.open || previewDialog.images.length > 0) && (
+        <Suspense fallback={null}>
+          <ImagePreviewDialog
+            images={previewDialog.images}
+            currentIndex={previewDialog.index}
+            isOpen={previewDialog.open}
+            originElement={previewDialog.originEl ?? null}
+            onClose={() => setPreviewDialog(prev => ({ ...prev, open: false }))}
+            onNavigate={(idx) => setPreviewDialog(prev => ({ ...prev, index: idx }))}
+          />
+        </Suspense>
+      )}
+
+      {/* 阅读区宽度手柄：贴阅读柱左缘的隐形热区，空会话（尚无消息）不挂载 */}
+      <ChatContentWidthHandle enabled={!isEmptyState && !sessionLoadError} />
     </div>
   )
 }

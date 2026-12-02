@@ -13,10 +13,46 @@ export function failure(error: string): ToolResult {
   return { success: false, output: '', error }
 }
 
+/**
+ * 格式化面向父模型的子代理结果表头。
+ * 保留「会话 <id> /」片段以兼容中断结算的会话 id 解析；旧子会话无 nickname 时沿用原格式。
+ */
+export function formatSubagentResultHeader(input: {
+  readonly kind: 'task' | 'followup'
+  readonly profileId?: string
+  readonly nickname?: string
+  readonly childSessionId: string
+  readonly childRunId: string
+}): string {
+  const { kind, profileId, nickname, childSessionId, childRunId } = input
+  if (kind === 'followup') {
+    const label = nickname ? `子代理续跑 ${nickname}` : '子代理续跑'
+    return `[${label} / 会话 ${childSessionId} / run ${childRunId}]`
+  }
+  const label = nickname
+    ? `子代理 ${nickname}(${profileId ?? '未知'})`
+    : `子代理 ${profileId ?? '未知'}`
+  return `[${label} / 会话 ${childSessionId} / run ${childRunId}]`
+}
+
 export function buildSubagentToolResult(
   header: string,
   result: SubagentExecutionResult
 ): ToolResult {
+  if (result.status === 'accepted') {
+    const { childSessionId, childRunId, nickname, title, status, execution } = result
+    return {
+      success: true,
+      output: JSON.stringify({
+        childSessionId,
+        childRunId,
+        ...(nickname ? { nickname } : {}),
+        ...(title ? { title } : {}),
+        status,
+        execution
+      })
+    }
+  }
   const output = `${header}\n${result.summary}`
   if (result.status === 'completed') {
     return { success: true, output }

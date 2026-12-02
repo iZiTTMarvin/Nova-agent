@@ -1,14 +1,12 @@
-/**
- * 只读取 playwright-core 随包的注入脚本字符串。
- * 不加载、不连接、不运行 Playwright 驱动。
- */
-import { readFileSync } from 'node:fs'
+/** 读取构建期提取的 Playwright 注入脚本；开发与单测回退到随包源文件。 */
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 
 const runtimeRequire = createRequire(__filename)
 const GENERATED_SOURCE_ASSIGNMENT = /const source\s*=\s*/
+export const PLAYWRIGHT_INJECTED_SOURCE_FILENAME = 'playwrightInjectedSource.txt'
 
 let cachedSource: string | undefined
 
@@ -33,11 +31,16 @@ function readStringLiteralEnd(source: string, start: number): number {
   throw new Error('Playwright 注入脚本字符串没有结束')
 }
 
-export function getPlaywrightInjectedScriptSource(): string {
-  if (cachedSource) return cachedSource
-  const packageJsonPath = runtimeRequire.resolve('playwright-core/package.json')
-  const generatedSourcePath = join(dirname(packageJsonPath), 'lib', 'generated', 'injectedScriptSource.js')
-  const generatedModule = readFileSync(generatedSourcePath, 'utf8')
+function assertCompleteSource(source: string): void {
+  if (
+    !source.includes('module.exports = __toCommonJS(injectedScript_exports)')
+    || !source.includes('incrementalAriaSnapshot')
+  ) {
+    throw new Error('Playwright 注入脚本未通过完整性检查')
+  }
+}
+
+export function parsePlaywrightInjectedScriptSource(generatedModule: string): string {
   const assignment = GENERATED_SOURCE_ASSIGNMENT.exec(generatedModule)
   if (!assignment) {
     throw new Error('找不到 Playwright 注入脚本赋值')
@@ -47,13 +50,26 @@ export function getPlaywrightInjectedScriptSource(): string {
   const decoded: unknown = runInNewContext(generatedModule.slice(literalStart, literalEnd), Object.create(null), {
     timeout: 1_000
   })
-  if (
-    typeof decoded !== 'string'
-    || !decoded.includes('module.exports = __toCommonJS(injectedScript_exports)')
-    || !decoded.includes('incrementalAriaSnapshot')
-  ) {
+  if (typeof decoded !== 'string') {
     throw new Error('Playwright 注入脚本未通过完整性检查')
   }
-  cachedSource = decoded
+  assertCompleteSource(decoded)
   return decoded
+}
+
+export function readPlaywrightInjectedScriptSourceFromPackage(): string {
+  const packageJsonPath = runtimeRequire.resolve('playwright-core/package.json')
+  const generatedSourcePath = join(dirname(packageJsonPath), 'lib', 'generated', 'injectedScriptSource.js')
+  return parsePlaywrightInjectedScriptSource(readFileSync(generatedSourcePath, 'utf8'))
+}
+
+export function getPlaywrightInjectedScriptSource(): string {
+  if (cachedSource) return cachedSource
+  const builtSourcePath = join(__dirname, 'browser', PLAYWRIGHT_INJECTED_SOURCE_FILENAME)
+  const source = existsSync(builtSourcePath)
+    ? readFileSync(builtSourcePath, 'utf8')
+    : readPlaywrightInjectedScriptSourceFromPackage()
+  assertCompleteSource(source)
+  cachedSource = source
+  return source
 }

@@ -12,6 +12,8 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { OpenAICompatibleModelClient } from '../../../../src/runtime/model/OpenAICompatibleModelClient'
+import { measureRequestBudget } from '../../../../src/runtime/model/requestBudget'
+import { resolveCacheProfile } from '../../../../src/runtime/model/cacheProfile'
 import type { ChatMessage, ModelClientConfig, ToolDefinition } from '../../../../src/runtime/model/types'
 
 /** 拦截 fetch，同时保留原始 JSON 字符串与解析后的 body */
@@ -205,6 +207,39 @@ describe('请求体契约快照（改造前基线）', () => {
         tools.map(t => (t.function as { name: string }).name)
       ).toEqual(['ls', 'read', 'grep'])
     })
+
+    it('追加工具后基线锚点 cache_control 逐字节不变', async () => {
+      interceptor = interceptFetch()
+      const client = new OpenAICompatibleModelClient({
+        ...BASE_CONFIG,
+        cacheStrategy: 'anthropic'
+      })
+      const baseline: ToolDefinition[] = STABLE_TOOLS.map((tool, index) =>
+        index === STABLE_TOOLS.length - 1 ? { ...tool, cacheAnchor: true as const } : tool
+      )
+      await drainChat(client, [{ role: 'user', content: '基线' }], baseline)
+      const raw1 = interceptor.rawBody
+      expect(raw1).toBeTruthy()
+      const tools1 = (JSON.parse(raw1!) as { tools: Array<Record<string, unknown>> }).tools
+      expect(tools1.at(-1)?.cache_control).toEqual({ type: 'ephemeral' })
+
+      const appended: ToolDefinition[] = [
+        ...baseline,
+        {
+          name: 'task',
+          description: '委派任务',
+          parameters: { type: 'object', properties: {} }
+        }
+      ]
+      await drainChat(client, [{ role: 'user', content: '追加' }], appended)
+      const raw2 = interceptor.rawBody
+      expect(raw2).toBeTruthy()
+      const tools2 = (JSON.parse(raw2!) as { tools: Array<Record<string, unknown>> }).tools
+      expect(JSON.stringify(tools2.slice(0, tools1.length))).toBe(JSON.stringify(tools1))
+      expect(tools2.at(-1)).not.toHaveProperty('cache_control')
+      const markerCount = JSON.stringify(tools2).split('"cache_control"').length - 1
+      expect(markerCount).toBe(1)
+    })
   })
 
   describe('generic + cacheStrategy=auto：禁止出现缓存/reasoning 相关字段', () => {
@@ -343,10 +378,33 @@ describe('请求体契约快照（改造前基线）', () => {
       }
     ]
 
-    it('deepseek：含 tool_calls 的 assistant 输出 reasoning_content，无工具的不输出', async () => {
+    it.each([
+      { label: '官方思考模式带工具', baseUrl: 'https://api.deepseek.com/v1', effort: 'high', tools: true, source: 'deepseek', replay: true },
+      { label: '官方默认思考模式带工具', baseUrl: 'https://api.deepseek.com/v1', effort: 'auto', tools: true, source: 'deepseek', replay: true },
+      { label: '官方思考模式无工具', baseUrl: 'https://api.deepseek.com/v1', effort: 'high', tools: false, source: 'deepseek', replay: false },
+      { label: '官方关闭思考', baseUrl: 'https://api.deepseek.com/v1', effort: 'none', tools: true, source: 'deepseek', replay: false },
+      { label: '官方思考模式带工具但来源不同', baseUrl: 'https://api.deepseek.com/v1', effort: 'high', tools: true, source: 'kimi', replay: false },
+      { label: '兼容网关', baseUrl: 'https://gateway.invalid/v1', effort: 'high', tools: true, source: 'deepseek', replay: false }
+    ] as const)('DeepSeek 文本历史回放：$label', async ({ baseUrl, effort, tools, source, replay }) => {
+      interceptor = interceptFetch()
+      const client = new OpenAICompatibleModelClient({ baseUrl, apiKey: 'test-key', modelId: 'deepseek-v4-pro' })
+      const history: ChatMessage[] = [{ role: 'user', content: '上一个问题' }, {
+        role: 'assistant', content: '上一条回答', reasoningContent: '之前的思考', reasoningProviderId: source
+      }, { role: 'user', content: '继续' }]
+      const definitions = tools ? [{ name: 'read', description: 'read', parameters: { type: 'object' } }] : undefined
+      await drainChat(client, history, definitions, { reasoningEffort: effort })
+      const messages = interceptor.body!.messages as Array<Record<string, unknown>>
+      expect(messages[1].reasoning_content).toBe(replay ? '之前的思考' : undefined)
+      const measurement = client.measureRequest(history, definitions, { reasoningEffort: effort })
+      const onWire = measureRequestBudget(interceptor.body!, measurement.routeId, measurement.contextWindow,
+        undefined, resolveCacheProfile(baseUrl, 'deepseek-v4-pro'))
+      expect(measurement).toEqual(onWire)
+    })
+
+    it('DeepSeek 兼容网关保留原有的工具步骤回放', async () => {
       interceptor = interceptFetch()
       const client = new OpenAICompatibleModelClient({
-        baseUrl: 'https://api.deepseek.com/v1',
+        baseUrl: 'https://gateway.invalid/v1',
         apiKey: 'test-key',
         modelId: 'deepseek-chat',
         cacheProfile: 'deepseek'

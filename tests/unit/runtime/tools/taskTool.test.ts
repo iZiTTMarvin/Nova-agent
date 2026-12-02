@@ -53,17 +53,23 @@ describe('task tool spawn adapter', () => {
     const { tool } = setup()
     expect(tool.name).toBe('task')
     expect(tool.description).toBe(
-      'Launch a subagent to complete a subtask. Subagents run in a clean context and return results as a summary. Prefer explore/code/review for specialized tasks; general-purpose is only for mixed tasks that do not fit pure exploration/coding/review. Under XForge, use critic to poke holes in the one-pager and inspector for independent verification.'
+      'Launch a subagent asynchronously by default. Continue unrelated work immediately. Use task_wait only if the next step truly depends on the result. Assign non-overlapping write_scope paths and ask each writer to list changed files. Review its changes and diff before integrating and verifying. Prefer explore/code/review for specialized tasks; general-purpose is only for mixed tasks that do not fit pure exploration/coding/review. Use critic to challenge a proposed plan and inspector for independent verification. Always pass description: a 3-8 character label of what this subagent does, in the user\'s language (e.g. 梳理后端基础设施). The user sees each subagent as an assigned nickname plus your label. When speaking to the user, refer to subagents by their nickname (e.g. 柠檬已完成梳理); keep using session IDs and run IDs in tool calls.'
     )
     expect(tool.parameters).toEqual({
       type: 'object',
       properties: {
         subagent_type: { type: 'string', description: 'The subagent type, e.g. explore / code / review / general-purpose / critic / inspector' },
         task: { type: 'string', description: 'The subtask description' },
+        description: {
+          type: 'string',
+          description: 'A short 3-8 character label of what this subagent does, in the user\'s language (e.g. 梳理后端基础设施)'
+        },
         background: {
           type: 'boolean',
-          description: 'Optional background execution: returns an acceptance handle immediately and continues the parent task; results arrive later as a background notification. Background tasks are forced read-only and may not write to the workspace'
+          default: true,
+          description: 'Return an acceptance handle immediately. Set false only for a short task that blocks the next step.'
         },
+        write_scope: { type: 'array', minItems: 1, items: { type: 'string' }, description: 'Required for an asynchronous writer. Workspace-relative paths to files or directories.' },
         model: {
           type: 'object',
           description: 'Optional canonical model override; changes only model routing, not the profile prompt/tools/permissions/isolation',
@@ -76,8 +82,8 @@ describe('task tool spawn adapter', () => {
         },
         reasoningEffort: {
           type: 'string',
-          description: 'Optional reasoning-effort override (auto/low/medium/high/max); changes only the reasoning effort',
-          enum: ['auto', 'low', 'medium', 'high', 'max']
+          description: 'Optional reasoning control; use model_list to check supported choices',
+          enum: ['auto', 'enabled', 'none', 'low', 'medium', 'high', 'xhigh', 'max']
         }
       },
       required: ['subagent_type', 'task'],
@@ -91,7 +97,7 @@ describe('task tool spawn adapter', () => {
     const executionContext = context()
 
     const output = await tool.execute(
-      { subagent_type: 'explore', task: 'find TODOs' },
+      { subagent_type: 'explore', task: 'find TODOs', background: false },
       executionContext
     )
 
@@ -108,6 +114,7 @@ describe('task tool spawn adapter', () => {
         task: 'find TODOs',
         workingDirectory: process.cwd(),
         isolation: 'readonly',
+        background: false,
         timeoutMs: SUBAGENT_WALL_CLOCK_TIMEOUT_MS
       },
       { invocationRef }
@@ -132,18 +139,18 @@ describe('task tool spawn adapter', () => {
     )
   })
 
-  it('background 参数按布尔透传：true 才进入 spawn 命令，非法类型失败关闭', async () => {
+  it('默认后台接纳，显式 false 走同步，非法类型失败关闭', async () => {
     const { tool, spawn } = setup()
     await tool.execute({ subagent_type: 'explore', task: 'survey' }, context())
-    await tool.execute({ subagent_type: 'explore', task: 'survey', background: true }, context())
+    await tool.execute({ subagent_type: 'explore', task: 'survey', background: false }, context())
     const rejected = await tool.execute(
       { subagent_type: 'explore', task: 'survey', background: 'yes' },
       context()
     )
 
-    expect(spawn.mock.calls[0]?.[0]).not.toHaveProperty('background')
+    expect(spawn.mock.calls[0]?.[0]).toHaveProperty('background', true)
     expect(spawn.mock.calls[1]?.[0]).toEqual(
-      expect.objectContaining({ background: true })
+      expect.objectContaining({ background: false })
     )
     expect(rejected.success).toBe(false)
     expect(rejected.error).toContain('background')
@@ -292,5 +299,92 @@ describe('task tool spawn adapter', () => {
     expect(spawn.mock.calls[1]?.[0]).toEqual(
       expect.objectContaining({ profileId: 'code', isolation: 'shared', modelOverride: expect.any(Object) })
     )
+  })
+
+  it('支持可选 description 短标题：缺省透传空、非字符串拒绝、超长不拒绝并按码点截断，且不接受 nickname', async () => {
+    const { tool, spawn } = setup()
+
+    await tool.execute({ subagent_type: 'explore', task: 'inspect config' }, context())
+    expect(spawn.mock.calls[0]?.[0]).not.toHaveProperty('title')
+
+    await tool.execute(
+      { subagent_type: 'explore', task: 'inspect config', description: '  梳理\n  后端基础设施  ' },
+      context()
+    )
+    expect(spawn.mock.calls[1]?.[0]).toEqual(
+      expect.objectContaining({ title: '梳理 后端基础设施' })
+    )
+
+    const longEmoji = '🚀'.repeat(35)
+    const longResult = await tool.execute(
+      { subagent_type: 'explore', task: 'inspect config', description: longEmoji },
+      context()
+    )
+    expect(longResult.success).toBe(true)
+    const longTitle = spawn.mock.calls[2]?.[0]?.title ?? ''
+    expect(Array.from(longTitle)).toHaveLength(30)
+    expect(longTitle).toBe('🚀'.repeat(30))
+
+    const invalidDesc = await tool.execute(
+      { subagent_type: 'explore', task: 'inspect config', description: 123 },
+      context()
+    )
+    expect(invalidDesc.success).toBe(false)
+    expect(invalidDesc.error).toBe('description 必须是字符串')
+
+    const withNickname = await tool.execute(
+      { subagent_type: 'explore', task: 'inspect config', nickname: '柠檬' } as Record<string, unknown>,
+      context()
+    )
+    expect(withNickname.success).toBe(false)
+    expect(withNickname.error).toContain('未知字段')
+  })
+
+  it('带 nickname/title 时后台接纳 JSON 包含两者，同步表头用新格式且可被会话正则解析', async () => {
+    const acceptedSpawn = vi.fn(async () =>
+      result({
+        status: 'accepted',
+        execution: 'background_read_only',
+        nickname: '柠檬',
+        title: '梳理后端基础设施'
+      })
+    )
+    const acceptedTool = createTaskTool({
+      getSpawnSubagentPort: () => ({ spawn: acceptedSpawn } as SpawnSubagentPort)
+    })
+    const acceptedOut = await acceptedTool.execute(
+      { subagent_type: 'explore', task: 'inspect backend', description: '梳理后端基础设施' },
+      context()
+    )
+    expect(acceptedOut.success).toBe(true)
+    expect(JSON.parse(acceptedOut.output)).toEqual({
+      childSessionId: 'sess_sub_1234',
+      childRunId: '11111111-2222-3333-4444-555555555555',
+      nickname: '柠檬',
+      title: '梳理后端基础设施',
+      status: 'accepted',
+      execution: 'background_read_only'
+    })
+
+    const syncSpawn = vi.fn(async () =>
+      result({
+        nickname: '柠檬',
+        title: '梳理后端基础设施'
+      })
+    )
+    const syncTool = createTaskTool({
+      getSpawnSubagentPort: () => ({ spawn: syncSpawn } as SpawnSubagentPort)
+    })
+    const syncOut = await syncTool.execute(
+      { subagent_type: 'explore', task: 'inspect backend', background: false },
+      context()
+    )
+    expect(syncOut.success).toBe(true)
+    const headerLine = syncOut.output.split('\n')[0] ?? ''
+    expect(headerLine).toBe(
+      '[子代理 柠檬(explore) / 会话 sess_sub_1234 / run 11111111-2222-3333-4444-555555555555]'
+    )
+    // 钉住中断结算对新表头的会话 id 正则提取仍成立
+    expect(headerLine.match(/会话 ([^/]+)/)?.[1]?.trim()).toBe('sess_sub_1234')
   })
 })

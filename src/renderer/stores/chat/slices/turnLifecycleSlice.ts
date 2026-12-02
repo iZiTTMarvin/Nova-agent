@@ -1,8 +1,8 @@
 import {
   appendTerminalErrorToBlocks,
-  formatTerminalErrorMessage,
-  resolveTerminalErrorActions
+  formatTerminalErrorMessage
 } from '../../../../shared/session/terminalErrorBlocks'
+import { USER_CANCELLED_TOOL_RESULT } from '../../../../shared/session/toolCancellation'
 import { markThinkingEndedForMessage } from '../../../lib/thinkingTimingMemory'
 import type { ChatState, ExtendedMessage, RendererToolBlock } from '../types'
 import {
@@ -41,7 +41,7 @@ function cancelToolBlock(block: RendererToolBlock): RendererToolBlock {
   return {
     ...restBlock,
     ...(block.status === 'running'
-      ? { status: 'error' as const, result: '用户取消执行' }
+      ? { status: 'error' as const, result: USER_CANCELLED_TOOL_RESULT }
       : {}),
     ...(nestedActivities ? { nestedActivities } : {})
   }
@@ -86,19 +86,21 @@ export const createTurnLifecycleSlice: ChatSliceCreator<TurnLifecycleSliceState>
 
   handleRunTerminal: async snapshot => {
     if (get().currentSessionId !== snapshot.sessionId) return
-    set({ sendInFlight: false, branchForkInProgress: false })
+    set(state => ({
+      sendInFlight: false,
+      branchForkInProgress: false,
+      ...(!snapshot.messageId && state.activeAgentSessionId === snapshot.sessionId
+        ? { currentGeneratingMessageId: null, activeAgentSessionId: null }
+        : {})
+    }))
     const messageId = snapshot.messageId
-    const reconcile = !messageId
-      ? Promise.resolve()
-      : snapshot.status === 'failed'
-        ? get().handleError(messageId, snapshot.terminalReason ?? '执行失败')
-        : get().handleMessageEnd(messageId, snapshot.status === 'cancelled' || snapshot.status === 'interrupted')
-    // 消息对账不拥有运行终态，慢或失败的 load-session 不阻塞队列。
-    // 取消与异常中断不自动续发；截断轮次与旧版一致，终态仍触发一次派发。
-    const dispatch = snapshot.status === 'completed' || snapshot.status === 'failed'
-      ? get().sendNextPendingMessage()
-      : Promise.resolve()
-    await Promise.all([reconcile, dispatch])
+    if (!messageId) return
+    const isLocalPersistenceInterruption =
+      snapshot.status === 'interrupted' &&
+      Boolean(snapshot.terminalReason?.startsWith('LocalPersistenceError:'))
+    await (snapshot.status === 'failed' || isLocalPersistenceInterruption
+      ? get().handleError(messageId, snapshot.terminalReason ?? '执行失败')
+      : get().handleMessageEnd(messageId, snapshot.status === 'cancelled' || snapshot.status === 'interrupted'))
   },
 
   handleMessageEnd: async (messageId: string, interrupted?: boolean) => {
@@ -137,7 +139,7 @@ export const createTurnLifecycleSlice: ChatSliceCreator<TurnLifecycleSliceState>
           const toolCalls = base.toolCalls?.map(tc => {
             if (tc.status === 'running') {
               const { argumentsRaw: _tcDrop, ...restTc } = tc
-              return { ...restTc, status: 'error' as const, result: '用户取消执行' }
+              return { ...restTc, status: 'error' as const, result: USER_CANCELLED_TOOL_RESULT }
             }
             return tc
           })
@@ -187,22 +189,19 @@ export const createTurnLifecycleSlice: ChatSliceCreator<TurnLifecycleSliceState>
     // 更新当前会话的消息数属性，并自动加载 diff
     const { currentSessionId, sessions, messages } = get()
     if (currentSessionId) {
-      get().loadMessageDiffs(currentSessionId, messageId)
+      // 终态加载是权威结果：force 绕过缓存守卫，空结果也要提交以清掉 live 占位
+      get().loadMessageDiffs(currentSessionId, messageId, true)
       set({
         sessions: sessions.map(s =>
           s.id === currentSessionId ? { ...s, messageCount: messages.length, updatedAt: Date.now() } : s
         )
       })
     }
-
-    // 分叉轮次正常结束：补 bump revision 拉取 branch 元信息（翻页器）
-    await get().finishBranchMetaRefresh()
   },
 
   handleError: async (messageId: string, error: string, opts?: { skipReconcile?: boolean }) => {
     const epoch = getHydrationEpoch()
     const displayError = formatTerminalErrorMessage(error)
-    const errorActions = resolveTerminalErrorActions(error)
     const { currentSessionId } = get()
     const activeSessionId = currentSessionId || 'session_default'
     let applied = false
@@ -244,7 +243,6 @@ export const createTurnLifecycleSlice: ChatSliceCreator<TurnLifecycleSliceState>
           thinking: prev.thinking,
           blocks: nextBlocks,
           toolCalls: prev.toolCalls,
-          ...(errorActions.length > 0 ? { errorActions } : {}),
           turnEndedAt: Date.now()
         })
         return {
@@ -263,7 +261,6 @@ export const createTurnLifecycleSlice: ChatSliceCreator<TurnLifecycleSliceState>
         role: 'assistant',
         content: displayError,
         isError: true,
-        ...(errorActions.length > 0 ? { errorActions } : {}),
         timestamp: now,
         turnStartedAt: now,
         turnEndedAt: now,
@@ -291,8 +288,8 @@ export const createTurnLifecycleSlice: ChatSliceCreator<TurnLifecycleSliceState>
     }
 
     if (get().currentSessionId !== currentSessionId || !isHydrationEpochCurrent(epoch)) return
-    if (get().pendingBranchMetaReload) {
-      await get().finishBranchMetaRefresh()
+    if (currentSessionId) {
+      get().loadMessageDiffs(currentSessionId, messageId, true)
     }
   }
 })

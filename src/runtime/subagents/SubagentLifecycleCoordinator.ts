@@ -1,3 +1,6 @@
+import { getSessionActiveMessages } from '../sessions/tree'
+import { isDetachedSubagentDispatch, isRecoverableChildRun, listUncertainSubagentTools, resolveSubagentRunOwnership } from './subagentRecovery'
+import type { UncertainSubagentTool } from '../../shared/subagents/recovery'
 import { createHash } from 'crypto'
 import type { RunCoordinator } from '../run/RunCoordinator'
 import type { AbortResult, RunExecutionRegistry } from '../run/RunExecutionRegistry'
@@ -7,6 +10,27 @@ import { writerLeaseRegistry } from '../workspace'
 import { isTerminalRunStatus, type RunSnapshot } from '../../shared/run/types'
 import type { SubagentScheduler } from './SubagentScheduler'
 import { isSubagentNotificationEligible } from './SubagentDeliveryCoordinator'
+
+interface RecoverableChild {
+  childSessionId: string
+  resumeRunId: string
+  nickname?: string
+  title?: string
+  name: string
+  task: string
+  execution: NonNullable<RunSnapshot['dispatch']>['execution']
+  currentTurn: boolean
+  committedTools: number
+  uncertainTools: readonly UncertainSubagentTool[]
+}
+
+/**
+ * 中断恢复提示的上下文卫生：过时中断子任务不得长期占用父会话 token 并反复误导模型恢复旧工作。
+ * 非当前轮的中断子任务只在父轮未正常完成（中断/取消/失败）时保留；父轮已正常完成即视为已接替，不再重放。
+ * 再叠加时间窗口与数量上限，保证任意历史时间点的中断子任务不会每轮无上限注入。
+ */
+const RECOVERABLE_CHILD_MAX_AGE_MS = 24 * 60 * 60 * 1000
+const RECOVERABLE_CHILD_MAX_PER_GROUP = 8
 
 export interface CancelSubagentTreeResult {
   readonly requestedRunIds: readonly string[]
@@ -31,7 +55,67 @@ export class SubagentLifecycleCoordinator {
     private readonly scheduler: SubagentScheduler
   ) {}
 
+  listRecoverableChildrenForParent(parentSessionId: string, lastParentRunId: string | null): {
+    resumeSuggested: RecoverableChild[]
+    informOnly: RecoverableChild[]
+  } {
+    const resumeSuggested: RecoverableChild[] = []
+    const informOnly: RecoverableChild[] = []
+    const children = this.sessionStore.listInternal().filter(child =>
+      child.kind === 'subagent' && child.subagent.lineage.parentSessionId === parentSessionId)
+    if (children.length === 0) return { resumeSuggested, informOnly }
+    const runs = this.runCoordinator.listSnapshotsForSessions(new Set(children.map(child => child.id)))
+    const latestBySession = new Map(runs.map(run => [run.sessionId, run]))
+    // 父轮未正常完成时，早先轮次的中断子任务才可能是同一次故障的遗留；父轮已完成即视为已接替。
+    const parentRun = lastParentRunId ? this.runCoordinator.getSnapshot(lastParentRunId) : null
+    const parentTurnUnsettled = parentRun != null && parentRun.status !== 'completed'
+    const now = Date.now()
+    const candidates: Array<{ item: RecoverableChild; group: 'resume' | 'inform'; updatedAt: number }> = []
+    for (const child of children) {
+      if (child.kind !== 'subagent') continue
+      const run = latestBySession.get(child.id)
+      const dispatch = run?.dispatch
+      if (!run || !dispatch || dispatch.parentSessionId !== parentSessionId || !isRecoverableChildRun(run)) continue
+      if (run.status === 'cancelled' &&
+          run.deliveryBinding?.invalidatedReason !== `control_intent:stop:${lastParentRunId}`) continue
+      const currentTurn = dispatch.parentRunId === lastParentRunId
+      // 分支隔离 + 已接替不重放：非当前轮的中断子任务，父轮已正常完成时不再注入。
+      if (!currentTurn && !parentTurnUnsettled) continue
+      // 时间窗口：超过窗口的陈旧中断不再重放（当前轮崩溃恢复不受窗口限制）。
+      if (!currentTurn && now - run.updatedAt > RECOVERABLE_CHILD_MAX_AGE_MS) continue
+      const session = this.sessionStore.load(child.id)
+      if (!session) continue
+      const task = getSessionActiveMessages(session).find(message => message.role === 'user')?.content
+      const presentation = child.subagent.presentation
+      const item: RecoverableChild = {
+        childSessionId: child.id,
+        resumeRunId: run.runId,
+        ...(presentation?.nickname ? { nickname: presentation.nickname } : {}),
+        ...(presentation?.title ? { title: presentation.title } : {}),
+        name: child.subagent.profile.name,
+        task: typeof task === 'string' ? task.slice(0, 300) : child.title ?? '',
+        execution: dispatch.execution,
+        currentTurn,
+        committedTools: (run.toolCommits ?? []).filter(commit => commit.phase === 'committed').length,
+        uncertainTools: listUncertainSubagentTools(run, session, true)
+      }
+      const group = run.status === 'interrupted' || currentTurn ? 'resume' : 'inform'
+      candidates.push({ item, group, updatedAt: run.updatedAt })
+    }
+    // 数量上限：每组保留最近的中断子任务，避免历史批量中断无上限堆进父上下文。
+    const capGroup = (group: 'resume' | 'inform'): RecoverableChild[] =>
+      candidates
+        .filter(candidate => candidate.group === group)
+        .sort((a, b) => b.updatedAt - a.updatedAt || a.item.resumeRunId.localeCompare(b.item.resumeRunId))
+        .slice(0, RECOVERABLE_CHILD_MAX_PER_GROUP)
+        .map(candidate => candidate.item)
+    return { resumeSuggested: capGroup('resume'), informOnly: capGroup('inform') }
+  }
+
   getRootRunId(runId: string): string {
+    if (this.runCoordinator.getSnapshot(runId)?.dispatch) {
+      return resolveSubagentRunOwnership(runId, id => this.runCoordinator.getSnapshot(id)).treeRootRunId
+    }
     const child = this.sessionStore.listInternal().find(session =>
       session.kind === 'subagent' && session.subagent.lineage.spawnRunId === runId)
     return child?.kind === 'subagent' ? child.subagent.lineage.rootRunId : runId
@@ -135,11 +219,14 @@ export class SubagentLifecycleCoordinator {
         const result = abortResults.get(candidate)
         const current = this.runCoordinator.getSnapshot(candidate)
         writerLeaseRegistry.release(candidate)
-        const rootOwnerRunId = rootOwnerByRun.get(candidate)
-        if (rootOwnerRunId && current && current.dispatch?.execution !== 'background_read_only') {
+        const rootOwnerRunId = current?.dispatch
+          ? resolveSubagentRunOwnership(candidate, id => this.runCoordinator.getSnapshot(id)).resourceOwnerRunId
+          : rootOwnerByRun.get(candidate)
+        if (rootOwnerRunId && current && !isDetachedSubagentDispatch(current.dispatch)) {
           writerLeaseRegistry.release(rootOwnerRunId)
         }
         if (!current || isTerminalRunStatus(current.status)) {
+          writerLeaseRegistry.releaseReservation(candidate)
           if (current?.status === 'cancelled') cancelledRunIds.push(candidate)
           continue
         }
@@ -157,6 +244,7 @@ export class SubagentLifecycleCoordinator {
           this.runCoordinator.commitTerminal({ runId: candidate, status: 'cancelled', reason })
           cancelledRunIds.push(candidate)
         }
+        writerLeaseRegistry.releaseReservation(candidate)
       } catch (error) {
         errors.push(error)
       } finally {
@@ -523,10 +611,11 @@ export class SubagentLifecycleCoordinator {
         if (committed) interrupted.push(committed)
       }
       writerLeaseRegistry.release(snapshot.runId)
+      writerLeaseRegistry.releaseReservation(snapshot.runId)
       const rootOwnerRunId = rootOwnerByRun.get(snapshot.runId)
       if (
         rootOwnerRunId &&
-        snapshot.dispatch?.execution !== 'background_read_only'
+        !isDetachedSubagentDispatch(snapshot.dispatch)
       ) {
         writerLeaseRegistry.release(rootOwnerRunId)
       }

@@ -62,6 +62,10 @@ describe('compaction', () => {
       expect(prompt).toContain('完整 JSON')
       expect(prompt).toContain('不得虚构')
       expect(prompt).toContain('不要调用任何工具')
+      expect(prompt).toContain('openui')
+      expect(prompt).toContain('名字=会话id,标题,状态')
+      expect(prompt).toContain('task_steer')
+      expect(prompt).toContain('task_followup')
     })
   })
 
@@ -153,6 +157,27 @@ describe('compaction', () => {
     it('同一账本渲染两次交接包字节相同', () => {
       const ledger = makeCompactionLedger({ summary: '冻结 state' })
       expect(renderHandoffPacket(ledger)).toBe(renderHandoffPacket(ledger))
+    })
+
+    it('XML 已激活工具契约进入交接包，不改写冻结 prompt 前缀', () => {
+      const disclosure = [
+        '### task',
+        '委派子代理',
+        '',
+        '示例调用：',
+        '```xml',
+        '<invoke name="task"></invoke>',
+        '```'
+      ].join('\n')
+      const ledger = {
+        ...makeCompactionLedger({ summary: '压缩摘要' }),
+        activatedToolDisclosure: disclosure
+      }
+      const packet = renderHandoffPacket(ledger)
+      expect(packet).toContain('<invoke name="task"')
+      const rebuilt = rebuildWithCompression('frozen-baseline-system', ledger, [])
+      expect(String(rebuilt[0].content).startsWith('frozen-baseline-system')).toBe(true)
+      expect(String(rebuilt[0].content)).toContain('<invoke name="task"')
     })
   })
 

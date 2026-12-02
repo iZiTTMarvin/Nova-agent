@@ -1,0 +1,220 @@
+import { Fragment, useCallback, useMemo } from 'react'
+import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat'
+import { IconButton } from '@astryxdesign/core/IconButton'
+import { CheckIcon, CopyIcon } from '../../components/Icons'
+import { useCopyFeedback } from '../../hooks/useCopyFeedback'
+import type { ExtendedMessage } from '../../stores/types'
+import type { LearningQuestionView, LearningSurfaceProjection } from '../../../shared/learning/surface'
+import {
+  LEARNING_CHECKPOINT_TOOL_NAME,
+  parseCheckpointToolResult
+} from '../../../shared/learning/checkpointToolResult'
+import { parseLearningSuggestions, stripLearningSuggestions } from '../../../shared/learning/suggestions'
+import { formatFullTimestamp } from '../../lib/time'
+import { resolveTurnPhase } from '../chat/turnProcessModel'
+import { AssistantPendingIndicator } from '../chat/AssistantPendingIndicator'
+import { TurnTranscriptMessage } from '../chat/TurnTranscriptMessage'
+import { LearningQuestionRow } from './LearningQuestionRow'
+import { LearningSuggestions } from './LearningSuggestions'
+import {
+  LEARNING_COPY_MESSAGE,
+  LEARNING_MESSAGE_COPIED,
+  LEARNING_TURN_ERROR,
+  LEARNING_TURN_INTERRUPTED,
+  learningTopicDivider
+} from './learningCopy'
+
+/**
+ * 学习会话复用开发侧同一套回合渲染管线（TurnProcessTree → ProcessTraceList →
+ * ToolCallGroup / ToolTraceRow / ThinkingBlock），不另建工具轨迹渲染器。
+ * 题目行锚定在产生它的回复之后；找不到锚点的题渲染在对话末尾。
+ * 最后一条回复下方另起一行放「下一步」建议，不与复制、时间挤在同一行。
+ */
+const LEARN_MODE = 'learn' as const
+
+interface LearningConversationProps {
+  messages: readonly ExtendedMessage[]
+  isGenerating: boolean
+  currentGeneratingMessageId: string | null
+  sessionId: string
+  projection: LearningSurfaceProjection | null
+  actionsDisabled: boolean
+  onSendMessage: (text: string) => void
+}
+
+function messageText(message: ExtendedMessage): string {
+  if (message.content) return message.content
+  const parts: string[] = []
+  for (const block of message.blocks ?? []) {
+    if (block.type === 'text') parts.push(block.content)
+  }
+  return parts.join('\n')
+}
+
+/** 分隔线只按结构化主题编号查标题；节点被新版大纲移除时明确降级。 */
+function topicDividerLabel(nodeId: string, projection: LearningSurfaceProjection | null): string {
+  const title = projection?.tree.nodes.find(node => node.nodeId === nodeId)?.title ?? '已不在当前大纲的主题'
+  return learningTopicDivider(title)
+}
+
+function CopyMessageButton({ message }: { message: ExtendedMessage }): React.ReactElement {
+  const { copied, isDecaying, copy } = useCopyFeedback()
+  const handleCopy = useCallback(() => {
+    const text = stripLearningSuggestions(message.content || messageText(message))
+    copy(text)
+  }, [message, copy])
+  return (
+    <IconButton
+      label={copied ? LEARNING_MESSAGE_COPIED : LEARNING_COPY_MESSAGE}
+      icon={
+        copied ? (
+          <span className={isDecaying ? 'copy-feedback-icon copy-feedback-icon--decaying' : 'copy-feedback-icon'}>
+            <CheckIcon size={13} />
+          </span>
+        ) : (
+          <CopyIcon size={13} />
+        )
+      }
+      variant="ghost"
+      size="sm"
+      onClick={handleCopy}
+      tooltip={LEARNING_COPY_MESSAGE}
+    />
+  )
+}
+
+export function LearningConversation({
+  messages,
+  isGenerating,
+  currentGeneratingMessageId,
+  sessionId,
+  projection,
+  actionsDisabled,
+  onSendMessage
+}: LearningConversationProps): React.ReactElement {
+  const topicStarts = useMemo(
+    () => new Map((projection?.topicStarts ?? []).map(start => [start.messageId, start.nodeId])),
+    [projection?.topicStarts]
+  )
+  const questions = projection?.questions
+  const lastAssistantId = useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      if (messages[index].role === 'assistant') return messages[index].id
+    }
+    return null
+  }, [messages])
+  const hasAwaitingQuestion = Boolean(
+    projection?.questions.some(
+      question => question.checkpointId === projection.currentCheckpointId && question.state === 'awaiting_answer'
+    )
+  )
+
+  // 题目行锚定：从助手消息的 learning_checkpoint 工具块取 checkpointId
+  const { rowsByMessageId, tailRows } = useMemo(() => {
+    const visible = (questions ?? []).filter(question => question.state !== 'awaiting_answer')
+    const anchorOf = new Map<string, string>()
+    for (const message of messages) {
+      if (message.role !== 'assistant') continue
+      for (const block of message.blocks ?? []) {
+        if (block.type !== 'tool' || block.toolName !== LEARNING_CHECKPOINT_TOOL_NAME) continue
+        const parsed = parseCheckpointToolResult(block.result)
+        if (parsed && !anchorOf.has(parsed.checkpointId)) anchorOf.set(parsed.checkpointId, message.id)
+      }
+    }
+    const byMessage = new Map<string, LearningQuestionView[]>()
+    const tail: LearningQuestionView[] = []
+    for (const question of visible) {
+      const messageId = anchorOf.get(question.checkpointId)
+      if (messageId) {
+        byMessage.set(messageId, [...(byMessage.get(messageId) ?? []), question])
+      } else {
+        tail.push(question)
+      }
+    }
+    return { rowsByMessageId: byMessage, tailRows: tail }
+  }, [messages, questions])
+
+  const currentGeneratingTurnStartedAt = useMemo(() => {
+    if (!currentGeneratingMessageId) return undefined
+    const generating = messages.find(message => message.id === currentGeneratingMessageId)
+    return generating?.turnStartedAt ?? generating?.timestamp
+  }, [messages, currentGeneratingMessageId])
+
+  return (
+    <>
+      {messages.map(message => {
+        if (message.role === 'user') {
+          const text = messageText(message)
+          if (!text.trim()) return null
+          const topicNodeId = topicStarts.get(message.id)
+          if (topicNodeId) {
+            return (
+              <div key={message.id} className="learning-topic-divider">
+                <span className="learning-topic-divider__label">{topicDividerLabel(topicNodeId, projection)}</span>
+              </div>
+            )
+          }
+          return (
+            <ChatMessage key={message.id} sender="user">
+              <ChatMessageBubble variant="filled" className="chat-msg chat-msg--user">
+                {text}
+              </ChatMessageBubble>
+            </ChatMessage>
+          )
+        }
+        if (message.role !== 'assistant') return null
+        const rows = rowsByMessageId.get(message.id) ?? []
+        return (
+          <Fragment key={message.id}>
+            <ChatMessage
+              sender="assistant"
+              className="chat-msg-row"
+              metadata={
+                !isGenerating ? (
+                  <div className="chat-msg__footer chat-msg__footer--assistant">
+                    <CopyMessageButton message={message} />
+                    <span className="chat-msg__timestamp">
+                      {formatFullTimestamp(message.timestamp)}
+                    </span>
+                  </div>
+                ) : undefined
+              }
+            >
+              <div className="chat-msg chat-msg--assistant">
+                <TurnTranscriptMessage
+                  message={message}
+                  sessionId={sessionId}
+                  mode={LEARN_MODE}
+                  isLive={resolveTurnPhase(message.id, currentGeneratingMessageId, isGenerating) === 'live'}
+                />
+                {message.interrupted && <div className="learning-msg__state">{LEARNING_TURN_INTERRUPTED}</div>}
+                {message.isError && (
+                  <div className="learning-msg__state learning-msg__state--error">{LEARNING_TURN_ERROR}</div>
+                )}
+              </div>
+            </ChatMessage>
+            {rows.map(question => (
+              <LearningQuestionRow key={question.checkpointId} sessionId={sessionId} question={question} />
+            ))}
+            {message.id === lastAssistantId && !isGenerating && !hasAwaitingQuestion && !message.isError
+              && !message.interrupted && messageText(message).trim() && (
+              <LearningSuggestions
+                suggestions={parseLearningSuggestions(messageText(message))}
+                disabled={actionsDisabled}
+                onSend={onSendMessage}
+              />
+            )}
+          </Fragment>
+        )
+      })}
+      {tailRows.map(question => (
+        <LearningQuestionRow key={question.checkpointId} sessionId={sessionId} question={question} />
+      ))}
+      {isGenerating && (
+        <div className="chat-messages__tail-status">
+          <AssistantPendingIndicator turnStartedAt={currentGeneratingTurnStartedAt} />
+        </div>
+      )}
+    </>
+  )
+}

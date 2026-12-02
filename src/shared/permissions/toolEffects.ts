@@ -18,6 +18,7 @@ const DESCRIPTORS: Record<string, ToolPermissionDescriptor> = {
   history_read: { effects: ['filesystem.read'], pathScope: 'none' },
   subagent_read: { effects: ['filesystem.read'], pathScope: 'none' },
   memory_search: { effects: ['filesystem.read'], pathScope: 'none' },
+  memory_read: { effects: ['filesystem.read'], pathScope: 'none' },
   memory_manage: { effects: ['session.write'], pathScope: 'none' },
   code_context: { effects: ['filesystem.read'], pathScope: 'none' },
   write: { effects: ['filesystem.write'], pathScope: 'dynamic' },
@@ -40,9 +41,8 @@ const DESCRIPTORS: Record<string, ToolPermissionDescriptor> = {
   browser_close: { effects: ['network.write'], pathScope: 'none' },
   run_code: { effects: [], pathScope: 'none' },
   todo_write: { effects: ['session.write'], pathScope: 'none' },
-  stage_transition: { effects: ['session.write'], pathScope: 'none' },
-  inspection_report: { effects: ['session.write'], pathScope: 'none' },
   askQuestion: { effects: ['session.write'], pathScope: 'none' },
+  present_evidence: { effects: ['session.write'], pathScope: 'none' },
   load_tools: { effects: ['session.write'], pathScope: 'none' },
   save_plan: {
     effects: ['filesystem.write'],
@@ -52,11 +52,15 @@ const DESCRIPTORS: Record<string, ToolPermissionDescriptor> = {
   switch_mode: { effects: ['mode.transition'], pathScope: 'none' },
   task: { effects: ['orchestration'], pathScope: 'none' },
   task_followup: { effects: ['orchestration'], pathScope: 'none' },
+  task_steer: { effects: ['orchestration'], pathScope: 'none' },
   task_wait: { effects: ['orchestration'], pathScope: 'none' },
   batch_task: { effects: ['orchestration'], pathScope: 'none' },
   invoke_skill: { effects: ['orchestration'], pathScope: 'none' },
   agent_list: { effects: [], pathScope: 'none' },
-  model_list: { effects: [], pathScope: 'none' }
+  model_list: { effects: [], pathScope: 'none' },
+  learning_context: { effects: ['filesystem.read'], pathScope: 'none' },
+  learning_checkpoint: { effects: ['session.write'], pathScope: 'none' },
+  learning_assess: { effects: ['session.write'], pathScope: 'none' }
 }
 
 export function getToolPermissionDescriptor(

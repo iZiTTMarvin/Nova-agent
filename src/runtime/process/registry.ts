@@ -6,6 +6,7 @@
  * 不 import child_process 与 bash 工具实现，依赖方向为零。
  */
 import { randomBytes } from 'node:crypto'
+import type { ProcessLogView, ProcessSummary } from '../../shared/process'
 import type { WorkspaceSnapshot } from '../checkpoints/snapshot'
 import { SessionOutputJournal } from './journal'
 import {
@@ -47,6 +48,9 @@ interface ProcessRecord {
   destructive: boolean
   state: ProcessSessionState
   exitCode: number | null
+  stoppedByUser: boolean
+  startedAt: number
+  endedAt: number | null
   journal: SessionOutputJournal
   child: RegisterProcessInput['child']
   killTree: () => Promise<void>
@@ -62,6 +66,7 @@ interface ProcessRecord {
 
 export class ProcessRegistry {
   private readonly records = new Map<string, ProcessRecord>()
+  private readonly listeners = new Set<(sessionId: string) => void>()
   private readonly terminateTimeoutMs: number
 
   /** 测试可注入 terminateTimeoutMs 避免真等 */
@@ -98,6 +103,9 @@ export class ProcessRegistry {
       destructive: input.destructive,
       state: 'running',
       exitCode: null,
+      stoppedByUser: false,
+      startedAt: Date.now(),
+      endedAt: null,
       journal,
       child: input.child,
       killTree: input.killTree,
@@ -119,6 +127,7 @@ export class ProcessRegistry {
     if (input.child.exitCode !== null || input.child.signalCode !== null) {
       this.settleRecord(record, input.child.exitCode)
     }
+    this.notify(record.owner.sessionId)
     return {
       ref,
       append: (text) => {
@@ -191,6 +200,71 @@ export class ProcessRegistry {
       source: record.source,
       destructive: record.destructive,
       owner: record.owner
+    }
+  }
+
+  /** 会话总览的后台任务列表：running 在前（新登记在前），exited 在后（新结束在前）。 */
+  listForSession(sessionId: string): readonly ProcessSummary[] {
+    const rows: ProcessSummary[] = []
+    for (const record of this.records.values()) {
+      if (record.owner.sessionId !== sessionId) continue
+      rows.push({
+        ref: record.ref,
+        command: record.command.slice(0, 2000),
+        state: record.state,
+        exitCode: record.exitCode,
+        stoppedByUser: record.stoppedByUser,
+        destructive: record.destructive,
+        startedAt: record.startedAt,
+        endedAt: record.endedAt
+      })
+    }
+    rows.sort((a, b) => {
+      if (a.state !== b.state) return a.state === 'running' ? -1 : 1
+      return a.state === 'running'
+        ? b.startedAt - a.startedAt
+        : (b.endedAt ?? 0) - (a.endedAt ?? 0)
+    })
+    return rows
+  }
+
+  /** 状态变更订阅（登记/退出/记录移除）；回调异常只记日志，不影响登记表。 */
+  subscribe(listener: (sessionId: string) => void): () => void {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  /** 只读日志快照：不推进游标、不清未读、不触发释放。 */
+  peek(ref: string, sessionId: string): ProcessLogView {
+    const record = this.resolve(ref, sessionId)
+    return { state: record.state, exitCode: record.exitCode, stoppedByUser: record.stoppedByUser, ...record.journal.peekWindow() }
+  }
+
+  /** 仅终止并保留记录与输出；终止失败按现有 ProcessSessionError 抛出。 */
+  async terminate(ref: string, sessionId: string): Promise<{ state: ProcessSessionState; exitCode: number | null }> {
+    const record = this.resolve(ref, sessionId)
+    if (record.state === 'exited' && record.treeCleanup !== 'unconfirmed') {
+      return { state: record.state, exitCode: record.exitCode }
+    }
+    const wasRunning = record.state === 'running'
+    // 运行中收到用户终止先标记，避免 close 通知先一步按非零退出码误报失败；失败且仍运行则回退。
+    if (wasRunning) record.stoppedByUser = true
+    try {
+      await this.awaitTermination(record)
+    } catch (error) {
+      if (wasRunning && record.state === 'running') record.stoppedByUser = false
+      throw error
+    }
+    return { state: record.state, exitCode: record.exitCode }
+  }
+
+  private notify(sessionId: string): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(sessionId)
+      } catch (error) {
+        console.error('[process-registry] 状态订阅回调出错:', error)
+      }
     }
   }
 
@@ -355,6 +429,7 @@ export class ProcessRegistry {
     await this.awaitTermination(record)
     this.records.delete(record.ref)
     record.journal.dispose()
+    this.notify(record.owner.sessionId)
   }
 
   /** 幂等终态：首个到达的退出通知胜出，后到的不覆盖；终结前先排空缓冲输出 */
@@ -366,7 +441,9 @@ export class ProcessRegistry {
     if (pending.length > 0) record.journal.append(pending)
     record.state = 'exited'
     record.exitCode = exitCode
+    record.endedAt = Date.now()
     record.journal.settle()
+    this.notify(record.owner.sessionId)
   }
 
   private enqueue<T>(record: ProcessRecord, op: () => Promise<T>): Promise<T> {

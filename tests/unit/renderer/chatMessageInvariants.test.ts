@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetAgentStoreForTests } from '../../../src/renderer/stores/useAgentStore'
+import { submitVisualizationMessage } from '../../../src/renderer/features/visualization/visualizationMessages'
 import { resetChatStoreForTests, useChatStore } from '../../../src/renderer/stores/useChatStore'
 import {
   resetWorkspaceStoreForTests,
@@ -32,7 +33,7 @@ describe('chat message invariants baseline', () => {
     vi.restoreAllMocks()
     mockInvoke.mockReset()
     mockInvoke.mockImplementation(async (channel: string) =>
-      channel === 'send-message' ? { accepted: true } : undefined
+      channel === 'send-message' ? { accepted: true } : channel === 'load-session' ? { messages: [] } : undefined
     )
     resetAgentStoreForTests()
     resetChatStoreForTests()
@@ -84,7 +85,7 @@ describe('chat message invariants baseline', () => {
 
     const sent = await useChatStore.getState().sendMessage('hello')
 
-    expect(sent).toBe(true)
+    expect(sent).toEqual({ status: 'sent' })
     expect(useChatStore.getState().messages.at(-1)?.role).toBe('user')
     assertMessageIndexConsistent()
   })
@@ -101,7 +102,7 @@ describe('chat message invariants baseline', () => {
 
     const sent = await useChatStore.getState().sendMessage('new tail')
 
-    expect(sent).toBe(true)
+    expect(sent).toEqual({ status: 'sent' })
     const state = useChatStore.getState()
     expect(state.messages).toHaveLength(240)
     expect(state.messages[0].id).toBe('msg_1')
@@ -109,43 +110,22 @@ describe('chat message invariants baseline', () => {
     assertMessageIndexConsistent()
   })
 
-  it('sendMessage 失败回滚消息树后保持索引一致', async () => {
-    const messages = buildMessages(4)
-    const messageIndexById = Object.fromEntries(messages.map((message, index) => [message.id, index]))
+  it.each([
+    [{ accepted: false, queueError: '会话暂时不可发送' }, { status: 'blocked', notice: '会话暂时不可发送' }],
+    [{ accepted: true, queued: true }, { status: 'queued' }],
+    [{ accepted: true }, { status: 'sent' }],
+    [new Error('IPC 已断开'), { status: 'unknown', notice: '结果未知，请查看对话' }]
+  ])('重画按主进程回执显示状态且只提交一次（%j）', async (receipt, expected) => {
     useWorkspaceStore.setState({ currentProjectPath: '/tmp/project' })
-    vi.spyOn(useWorkspaceStore.getState(), 'bumpMessagesRevision').mockResolvedValue()
-    mockInvoke.mockRejectedValueOnce(new Error('send failed'))
-    useChatStore.setState({
-      currentSessionId: 'sess-1',
-      messages,
-      messageIndexById
-    })
+    useChatStore.setState({ currentSessionId: 'sess-1' })
+    if (receipt instanceof Error) mockInvoke.mockRejectedValueOnce(receipt)
+    else mockInvoke.mockResolvedValueOnce(receipt)
 
-    await useChatStore.getState().sendMessage('replacement', undefined, {
-      rollbackSnapshot: { messages, messageIndexById }
-    })
-
-    expect(useChatStore.getState().messages).toEqual(messages)
-    assertMessageIndexConsistent()
-  })
-
-  it('editResend 截断并重新追加后保持索引一致', async () => {
-    const messages = buildMessages(4)
-    const messageIndexById = Object.fromEntries(messages.map((message, index) => [message.id, index]))
-    useWorkspaceStore.setState({ currentProjectPath: '/tmp/project' })
-    vi.spyOn(useWorkspaceStore.getState(), 'prepareEditResend').mockResolvedValue()
-    useChatStore.setState({
-      currentSessionId: 'sess-1',
-      messages,
-      messageIndexById
-    })
-
-    await useChatStore.getState().editResend('sess-1', 'msg_2', 'updated')
-
-    const state = useChatStore.getState()
-    expect(state.messages).toHaveLength(3)
-    expect(state.messages.slice(0, 2).map((message) => message.id)).toEqual(['msg_0', 'msg_1'])
-    expect(state.messages[2].content).toBe('updated')
+    await expect(submitVisualizationMessage('请重新生成组件', 'repair')).resolves.toEqual(expected)
+    const submissions = mockInvoke.mock.calls.filter(([channel]) =>
+      channel === 'send-message' || channel === 'input-queue:submit')
+    expect(submissions).toHaveLength(1)
+    expect(useChatStore.getState().sendInFlight).toBe(false)
     assertMessageIndexConsistent()
   })
 
@@ -386,7 +366,6 @@ describe('chat message invariants baseline', () => {
         messageCount: large.length
       }],
       messagesRevision: 1,
-      tier1BranchContext: null
     })
 
     await vi.waitFor(() => {
@@ -395,65 +374,4 @@ describe('chat message invariants baseline', () => {
     assertMessageIndexConsistent()
   })
 
-  it('分叉路径（regenerateAssistant 截断）当前行为不过窗口裁剪', async () => {
-    const messages = buildMessages(500)
-    messages[399] = {
-      ...messages[399],
-      role: 'user',
-      blocks: [{ type: 'text', content: 'u399' }]
-    }
-    messages[400] = {
-      ...messages[400],
-      role: 'assistant',
-      id: 'assistant_target'
-    }
-    const index = Object.fromEntries(messages.map((m, i) => [m.id, i]))
-
-    useChatStore.setState({
-      currentSessionId: 'sess-1',
-      messages,
-      messageIndexById: index,
-      isGenerating: false
-    })
-
-    mockInvoke.mockImplementation(async (channel: string) => {
-      if (channel === 'workspace:regenerate') {
-        return {
-          currentProjectPath: '/tmp/project',
-          currentSessionId: 'sess-1',
-          currentMode: 'default',
-          availableSessions: [{
-            id: 'sess-1',
-            workspaceRoot: '/tmp/project',
-            mode: 'default',
-            createdAt: 1,
-            updatedAt: 1,
-            messageCount: 500
-          }],
-          messagesRevision: 1,
-          tier1BranchContext: null
-        }
-      }
-      if (channel === 'load-session') {
-        return {
-          id: 'sess-1',
-          workspaceRoot: '/tmp/project',
-          mode: 'default',
-          createdAt: 1,
-          updatedAt: 1,
-          messageCount: 0,
-          messages: []
-        }
-      }
-      if (channel === 'send-message') return { accepted: true }
-      return undefined
-    })
-
-    await useChatStore.getState().regenerateAssistant('sess-1', 'assistant_target')
-    const state = useChatStore.getState()
-    expect(state.messages.length).toBe(400)
-    expect(state.messages[0].id).toBe('msg_0')
-    expect(state.messages[399].id).toBe('msg_399')
-    assertMessageIndexConsistent()
-  })
 })

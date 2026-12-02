@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Theme } from '@astryxdesign/core/theme'
 import { AppShell } from '@astryxdesign/core/AppShell'
 import { registerIcons } from '@astryxdesign/core/Icon'
@@ -8,24 +8,24 @@ import { useChatStore } from './stores/useChatStore'
 import { useSettingsStore } from './stores/useSettingsStore'
 import { useWorkspaceStore } from './stores/useWorkspaceStore'
 import { startWorkspaceDispatcher } from './stores/workspaceDispatcher'
-import { Sidebar } from './components/Sidebar'
-import { type ChatPanelHandle } from './features/chat/ChatPanel'
-import { SettingsModal } from './features/settings/SettingsModal'
+import { Sidebar, SidebarChrome } from './components/Sidebar'
 import { BrowserGuestLayer } from './features/browser/BrowserGuestLayer'
 import { BrowserWorkspaceBody } from './features/browser/BrowserWorkspaceBody'
 import { startBrowserStore } from './features/browser/useBrowserStore'
 import { ContentTopBar } from './components/ContentTopBar'
+import { WorkspaceInitError } from './components/WorkspaceInitError'
+import { ConfirmDialogHost } from './features/confirm/ConfirmDialogHost'
 import { useTodoStore } from './features/todo/useTodoStore'
-import { useComposeStageStore } from './features/compose/useComposeStageStore'
 import { useRunStore } from './stores/useRunStore'
 import { useSubagentProjectionStore } from './features/subagents/projection'
 import { useCodeIndexStore } from './stores/useCodeIndexStore'
+import { useBackgroundTaskStore } from './features/background-tasks/useBackgroundTaskStore'
 import { createStreamDeltaBuffer } from './lib/streamDeltaBuffer'
 import { installStreamingPerfMonitor } from './lib/streamingPerf'
 import { gateAgentEvent } from './lib/agentEventGate'
 import { isTerminalRunStatus } from '../shared/run/types'
 import type { AppUpdateSnapshot } from '../shared/update'
-import { APP_UPDATE_STATE_CHANGED, GET_APP_UPDATE_STATE } from '../shared/ipc/channels'
+import { APP_UPDATE_STATE_CHANGED, GET_APP_UPDATE_STATE, PROCESS_CHANGED } from '../shared/ipc/channels'
 import './App.css'
 
 // 图标注册：built 主题产物（parchment.js）由 CLI 生成时丢弃 icons 字段
@@ -34,6 +34,10 @@ import './App.css'
 // registerIcons 语义是 app 初始化时调用一次（全局注册表幂等合并），
 // 必须留在模块级；放进组件体会在每次 render 重复执行（StrictMode 下双次）。
 registerIcons(neutralIconRegistry)
+
+const SettingsModal = lazy(() =>
+  import('./features/settings/SettingsModal').then(m => ({ default: m.SettingsModal }))
+)
 
 /**
  * App 根组件
@@ -48,14 +52,14 @@ registerIcons(neutralIconRegistry)
  */
 function App(): React.ReactNode {
   const [updateSnapshot, setUpdateSnapshot] = useState<AppUpdateSnapshot | null>(null)
-  // Inspector 拖拽会话 → ChatPanel 冻结/恢复阅读宽度；App 只做兄弟模块连接，不保存拖拽状态
-  const chatPanelRef = useRef<ChatPanelHandle>(null)
+  const workspaceInitFailed = useWorkspaceStore(state => state.initError !== null)
 
   // settings：仅稳定 action
   const loadModelConfig = useSettingsStore(state => state.loadModelConfig)
   const loadTheme = useSettingsStore(state => state.loadTheme)
+  const loadStreamSmoothness = useSettingsStore(state => state.loadStreamSmoothness)
   const theme = useSettingsStore(state => state.theme)
-  const handleUsage = useSettingsStore(state => state.handleUsage)
+  const applySessionUsage = useSettingsStore(state => state.applySessionUsage)
   const setContextBreakdown = useSettingsStore(state => state.setContextBreakdown)
 
   // chat：低频最终事件 action（不走 buffer）
@@ -70,11 +74,6 @@ function App(): React.ReactNode {
   // todo: 由事件总线独立维护，订阅 IPC 即可
   const applyTodoUpdate = useTodoStore(state => state.applyUpdate)
 
-  // compose 阶段表：阶段条唯一推送源，订阅 IPC 写入独立 store
-  const applyComposeStageUpdate = useComposeStageStore(state => state.applyUpdate)
-  // compose 计划确认门：审阅卡与阶段条共用同一份批准状态缓存
-  const applyComposePlanApprovalUpdate = useComposeStageStore(state => state.applyPlanApprovalUpdate)
-
   // 1. 初始化时加载持久化的配置和会话列表
   //    会话列表改为由 workspace:get 统一拉取（单一事实源），
   //    startWorkspaceDispatcher 订阅 workspace:changed 并分发到 chat/settings/agent。
@@ -82,6 +81,7 @@ function App(): React.ReactNode {
     installStreamingPerfMonitor()
     loadModelConfig()
     void loadTheme()
+    void loadStreamSmoothness()
     // 启动工作区分发器（订阅 workspace:changed）
     const stopDispatcher = startWorkspaceDispatcher()
     const stopBrowser = startBrowserStore()
@@ -95,7 +95,7 @@ function App(): React.ReactNode {
       stopDispatcher()
       stopBrowser()
     }
-  }, [loadModelConfig, loadTheme])
+  }, [loadModelConfig, loadTheme, loadStreamSmoothness])
 
   // 自动更新只在发现版本后等待用户决定，不在后台静默下载。
   useEffect(() => {
@@ -125,6 +125,13 @@ function App(): React.ReactNode {
       if (store.currentSessionId !== sessionId) void store.selectSession(sessionId)
     })
     return unsubscribe
+  }, [])
+
+  // 后台任务登记/退出/移除：重拉对应会话快照；列表不轮询
+  useEffect(() => {
+    return window.api.on(PROCESS_CHANGED, ({ sessionId }) => {
+      void useBackgroundTaskStore.getState().refresh(sessionId)
+    })
   }, [])
 
   // 2. 注册并清理主进程中 AgentLoop 跑出来的各种流式状态推送事件
@@ -157,6 +164,11 @@ function App(): React.ReactNode {
     }))
 
     // 监听：Agent 流式工具调用开始（low-freq 元数据，直接 store）
+    const unsubUserSteering = window.api.on('agent:user-steering', gateAgentEvent('user-steering', data => {
+      buffer.flushNow()
+      useChatStore.getState().handleUserSteering(data)
+    }))
+
     const unsubToolCallStart = window.api.on('agent:tool-call-start', gateAgentEvent('tool-call-start', (data) => {
       // 与 tool-call 最终事件同理：text_delta 走 16ms 缓冲而 start 直达 store。
       // 若不先 flush，本应落在 tool 块之前的正文会被追加到 tool 之后的 text 块，
@@ -183,7 +195,7 @@ function App(): React.ReactNode {
 
     // 监听：Agent 工具执行完毕拿到结果
     const unsubToolResult = window.api.on('agent:tool-result', gateAgentEvent('tool-result', (data) => {
-      handleToolResult(data.messageId, data.toolCallId, data.toolName, data.result, data.parentToolCallId, data.failed, data.processHandle)
+      handleToolResult(data.messageId, data.toolCallId, data.toolName, data.result, data.parentToolCallId, data.failed, data.processHandle, data.evidence)
     }))
 
     // 监听：Agent 执行中实时 diff 更新
@@ -219,33 +231,18 @@ function App(): React.ReactNode {
       applyTodoUpdate({ sessionId: data.sessionId, todos: data.todos, view: data.view })
     })
 
-    // 监听：compose 阶段表更新（工具与手动兜底共用同一事件，阶段条据此刷新）
-    const unsubComposeStagesUpdated = window.api.on('agent:compose-stages-updated', (data) => {
-      applyComposeStageUpdate({
-        sessionId: data.sessionId,
-        stages: data.stages,
-        reviewLoops: data.reviewLoops
-      })
-    })
-
-    // 监听：计划确认门批准状态更新（手动批准 IPC 与 auto 模式自动放行共用同一事件）
-    const unsubComposePlanApprovalUpdated = window.api.on('agent:compose-plan-approval-updated', (data) => {
-      applyComposePlanApprovalUpdate({ sessionId: data.sessionId, approval: data.approval })
-    })
-
     // 监听：Agent 本轮思考和应答全部完成 → 强制 flush
     const unsubMessageEnd = window.api.on('agent:message-end', gateAgentEvent('message-end', (data) => {
       buffer.flushNow()
-      // await dispatchNextPending 的潜在异常，catch 后避免静默吞掉导致 UI 卡死
       Promise.resolve(handleMessageEnd(data.messageId, data.interrupted)).catch((err) => {
         console.error('[message-end] handleMessageEnd 异常:', err)
       })
     }))
 
-    // 监听：Token 用量统计（按实际 provider 的 cacheProfileId 分桶）
-    const unsubUsage = window.api.on('agent:usage', gateAgentEvent('usage', (data) => {
-      handleUsage(data.usage, data.cacheProfileId)
-    }))
+    // 会话用量使用权威累计快照，不依赖消息是否仍在前台生成。
+    const unsubUsage = window.api.on('agent:usage', (data) => {
+      applySessionUsage(data.snapshot)
+    })
 
     // 监听：缓存前缀诊断（展示在 ContextIndicator hover）
     const unsubCacheDiagnostic = window.api.on('agent:cache-diagnostic', gateAgentEvent('cache-diagnostic', (data) => {
@@ -276,11 +273,6 @@ function App(): React.ReactNode {
       useChatStore.getState().handleHookError(data.messageId, data.hookEvent, data.error)
     }))
 
-    // 监听：恢复提示（重试 / 压缩上下文等）
-    const unsubRecoveryHint = window.api.on('agent:recovery-hint', gateAgentEvent('recovery-hint', (data) => {
-      useChatStore.getState().handleRecoveryHint(data.messageId, data.hint, data.attempt)
-    }))
-
     // 监听：恢复状态机切换（retrying / recovering 等）
     const unsubRecoveryState = window.api.on('agent:recovery-state', gateAgentEvent('recovery-state', (data) => {
       useChatStore.getState().handleRecoveryState(data.messageId, data.state)
@@ -305,6 +297,7 @@ function App(): React.ReactNode {
       unsubMessageStart()
       unsubThinkingDelta()
       unsubTextDelta()
+      unsubUserSteering()
       unsubToolCallStart()
       unsubToolCallDelta()
       unsubToolCall()
@@ -315,14 +308,11 @@ function App(): React.ReactNode {
       unsubCodeIndexStatus()
       unsubSubagentLinked()
       unsubTodosUpdated()
-      unsubComposeStagesUpdated()
-      unsubComposePlanApprovalUpdated()
       unsubMessageEnd()
       unsubUsage()
       unsubCacheDiagnostic()
       unsubContextBreakdown()
       unsubHookError()
-      unsubRecoveryHint()
       unsubRecoveryState()
       unsubAttemptFailed()
       buffer.flushNow()
@@ -336,10 +326,8 @@ function App(): React.ReactNode {
     handleDiffUpdate,
     handleError,
     applyTodoUpdate,
-    applyComposeStageUpdate,
-    applyComposePlanApprovalUpdate,
     handleMessageEnd,
-    handleUsage,
+    applySessionUsage,
     setContextBreakdown
   ])
 
@@ -347,7 +335,8 @@ function App(): React.ReactNode {
     <Theme theme={clineTheme} mode={theme}>
       {/*
         壳结构由 AppShell 拥有：sideNav=Sidebar；无贯穿顶栏（topNav 缺省），
-        左右两栏各自通顶——侧栏顶行在 Sidebar 内，内容区顶行是 ContentTopBar。
+        左右两栏各自通顶——侧栏顶行在 Sidebar 内，内容区壳顶栏是 ContentTopBar
+        （纯包裹带：拖拽 + 窗口控制），会话头在玻璃面顶行 GlassSessionHeader。
         content 为「顶行 + 对话/inspector 行」纵向堆叠（AppShell 无右侧槽）。
         height="fill" → 100dvh 内部滚动；contentPadding=0 → 对话区边到边；
         mobileNav=false → Electron 桌面端无移动断点抽屉。
@@ -357,19 +346,29 @@ function App(): React.ReactNode {
       */}
       <AppShell
         variant="surface"
-        sideNav={<Sidebar updateSnapshot={updateSnapshot} />}
+        sideNav={<Sidebar />}
         contentPadding={0}
         height="fill"
         mobileNav={false}
       >
         <div className="app-workspace">
           <ContentTopBar />
-          <BrowserWorkspaceBody chatPanelRef={chatPanelRef} />
+          {workspaceInitFailed ? <WorkspaceInitError /> : <BrowserWorkspaceBody />}
         </div>
         <BrowserGuestLayer />
         {/* 模型参数配置模态窗：须叠在 guest 之上，DOM 合成才能挡住网页 */}
-        <SettingsModal />
+        <Suspense fallback={null}>
+          <SettingsModal />
+        </Suspense>
+        {/* 确认框按需打开，原生 top layer 中后开的叠在设置模态之上 */}
+        <ConfirmDialogHost />
       </AppShell>
+      {/*
+        常驻窗口 chrome：挂在 AppShell 之外（#root 直属、fixed 钉左上），
+        DOM 上不被任何栏位插槽裁切——留在侧栏插槽内时，折叠态插槽 0 宽会把
+        按钮的 app-region 豁免区裁成空，导致看得见却点不到。
+      */}
+      <SidebarChrome updateSnapshot={updateSnapshot} />
     </Theme>
   )
 }

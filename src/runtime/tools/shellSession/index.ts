@@ -8,7 +8,8 @@
 import type { ToolContext, ToolExecutor, ToolResult } from '../types'
 import { processRegistry, ProcessSessionError, type ReadPage } from '../../process'
 import { recordSessionBoundary, claimSpillArtifact } from '../bash'
-import { acquireWriterLeaseOrConflict } from '../../workspace'
+import { assertSideEffectAllowed } from '../types'
+import { acquireWorkspaceWriteLock } from '../../workspace'
 
 /** read 有界等待：输出静默该时长即返回（输出到达后重新计静默） */
 const READ_SILENCE_MS = 2_000
@@ -31,6 +32,8 @@ export const shellSessionTool: ToolExecutor = {
     'Work with the persistent process session bash hands off for long-running commands: read reads new output (advancing the cursor); write writes input to the process stdin (content must carry its own trailing newline); interrupt sends an interrupt signal on a best-effort basis (returns an explicit notice when unsupported on Windows); stop terminates the process and collects the final output.',
   executionMode: 'sequential',
   maxResultSizeChars: 50_000,
+  // 只有 read 是「取后台进程的新输出」；write/interrupt/stop 都是实质动作
+  isProgressNeutral: args => args.action === 'read',
   parameters: {
     type: 'object',
     properties: {
@@ -157,26 +160,20 @@ async function executeWrite(
   context: ToolContext
 ): Promise<ToolResult> {
   const sessionId = context.sessionId!
-  // 破坏性命令的会话写输入等同改工作区：write 前瞬时抢写者租约。
-  // 租约按 run 幂等、由既有 run 收尾释放，持久会话不持长租约——每次 write 前抢约即此含义。
-  if (processRegistry.describe(ref, sessionId).destructive) {
-    const conflict = await acquireWriterLeaseOrConflict({
-      runId: context.resourceOwnerRunId ?? context.runId,
-      workspaceRoot: context.workspaceRoot ?? context.workingDir,
-      abortSignal: context.abortSignal
-    })
-    if (conflict) return conflict
-  }
-  const input = typeof rawInput === 'string' ? rawInput : ''
-  const { state } = await processRegistry.writeInput(ref, sessionId, input)
-  await recordBoundaryQuietly(ref, context)
-  return {
-    success: true,
-    output: `已写入 ${input.length} 字节；进程当前${
-      state === 'running' ? '仍在运行' : '已退出'
-    }。后续输出用 read 读取`,
-    processOutcome: state === 'exited' ? { state, exitCode: null } : { state },
-    processHandle: { ref, state }
+  const lock = processRegistry.describe(ref, sessionId).destructive
+    ? await acquireWorkspaceWriteLock(context) : undefined
+  if (lock?.conflict) return lock.conflict
+  try {
+    assertSideEffectAllowed(context, 'shell_session')
+    const input = typeof rawInput === 'string' ? rawInput : ''
+    const { state } = await processRegistry.writeInput(ref, sessionId, input)
+    await recordBoundaryQuietly(ref, context)
+    return {
+      success: true,
+      output: `已写入 ${input.length} 字节；进程当前${state === 'running' ? '仍在运行' : '已退出'}`
+    }
+  } finally {
+    lock?.release?.()
   }
 }
 

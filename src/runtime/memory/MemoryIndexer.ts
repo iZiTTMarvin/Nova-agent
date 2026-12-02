@@ -4,6 +4,8 @@
 import type { MemoryDb } from './MemoryDb'
 import type { MemorySearchHit, ScannedMemoryFile } from './types'
 import { negateBm25 } from './FtsQueryBuilder'
+import { isManagedMemoryFile } from './MemoryPaths'
+import { buildIndexTerms, buildMemoryIndexQuery, mergeLexicalHits, type LexicalHit } from './index/indexTerms'
 
 const UPSERT_SQL = `
 INSERT INTO memory_files (scope_id, rel_path, fingerprint, body, mtime_ms, size)
@@ -39,6 +41,11 @@ export function upsertIndexedFile(
   scopeId: string,
   file: Pick<ScannedMemoryFile, 'relPath' | 'body' | 'fingerprint' | 'mtimeMs' | 'size'>
 ): void {
+  if (isManagedMemoryFile(file.relPath, scopeId === 'user' ? 'global' : 'project')) return
+  const previous = db.prepare('SELECT id, body FROM memory_files WHERE scope_id=? AND rel_path=?').get<{ id: number; body: string }>(scopeId, file.relPath)
+  db.exec('BEGIN IMMEDIATE')
+  try {
+  if (previous) db.prepare("INSERT INTO memory_files_terms(memory_files_terms,rowid,terms) VALUES ('delete',?,?)").run(previous.id, buildIndexTerms(previous.body))
   db.prepare(UPSERT_SQL).run(
     scopeId,
     file.relPath,
@@ -47,11 +54,60 @@ export function upsertIndexedFile(
     file.mtimeMs,
     file.size
   )
+  const current = db.prepare('SELECT id FROM memory_files WHERE scope_id=? AND rel_path=?').get<{ id: number }>(scopeId, file.relPath)
+  if (!current) throw new Error('Memory document index insert did not produce a row')
+  db.prepare('INSERT INTO memory_files_terms(rowid,terms) VALUES (?,?)').run(current.id, buildIndexTerms(file.body))
+  db.exec('COMMIT')
+  } catch (error) { db.exec('ROLLBACK'); throw error }
 }
 
 /** 删除单条索引 */
 export function deleteIndexedFile(db: MemoryDb, scopeId: string, relPath: string): void {
+  const previous = db.prepare('SELECT id, body FROM memory_files WHERE scope_id=? AND rel_path=?').get<{ id: number; body: string }>(scopeId, relPath)
+  db.exec('BEGIN IMMEDIATE')
+  try {
+  if (previous) db.prepare("INSERT INTO memory_files_terms(memory_files_terms,rowid,terms) VALUES ('delete',?,?)").run(previous.id, buildIndexTerms(previous.body))
   db.prepare(`DELETE FROM memory_files WHERE scope_id = ? AND rel_path = ?`).run(scopeId, relPath)
+  db.exec('COMMIT')
+  } catch (error) { db.exec('ROLLBACK'); throw error }
+}
+
+/** 检索范围：两条路径（索引 / 全量扫描）必须一致，否则降级检索会漏掉操作摘要 */
+export function isSearchableMemoryFile(relPath: string, scopeKind: 'project' | 'global'): boolean {
+  return !isManagedMemoryFile(relPath, scopeKind)
+}
+
+/**
+ * 索引错误是否为结构性错误：表/列缺失、库损坏这类再试也是同样的错，
+ * 才值得把整条检索路径永久降级。锁竞争、瞬时 IO 错误只影响这一次查询。
+ */
+export function isStructuralIndexError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return STRUCTURAL_INDEX_ERROR_PATTERNS.some(pattern => pattern.test(message))
+}
+
+const STRUCTURAL_INDEX_ERROR_PATTERNS = [
+  /no such table/i,
+  /no such column/i,
+  /no such index/i,
+  /no such function/i,
+  /not a database/i,
+  /malformed/i,
+  /fts5/i,
+  /syntax error/i
+]
+
+export function searchIndexedDocuments(db: MemoryDb, scopeId: string, query: string, fetchLimit: number): MemorySearchHit[] {
+  const built = buildMemoryIndexQuery(query)
+  const rows = new Map<string, MemorySearchHit>()
+  const fetch = (table: 'memory_files_terms' | 'memory_fts', match: string | null): LexicalHit[] => {
+    if (!match) return []
+    return db.prepare(`SELECT mf.rel_path AS relPath,mf.body,-bm25(${table}) AS score FROM ${table} JOIN memory_files mf ON mf.id=${table}.rowid WHERE ${table} MATCH ? AND mf.scope_id=? ORDER BY bm25(${table}) LIMIT ?`).all<{ relPath: string; body: string; score: number }>(match,scopeId,fetchLimit).filter(row => !isManagedMemoryFile(row.relPath, scopeId === 'user' ? 'global' : 'project')).map(row => {
+      rows.set(row.relPath, { scopeId, ...row })
+      return { id: row.relPath, score: row.score }
+    })
+  }
+  return mergeLexicalHits(fetch('memory_files_terms',built.terms),fetch('memory_fts',built.literal)).map(hit => ({ ...rows.get(hit.id)!, score: hit.score }))
 }
 
 /**

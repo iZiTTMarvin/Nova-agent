@@ -1,19 +1,24 @@
-import React, { useState } from 'react'
+import React, { useCallback, useMemo, useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import { IconButton } from '@astryxdesign/core/IconButton'
-import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
+import { Popover } from '@astryxdesign/core/Popover'
+import type {
+  ChatComposerTrigger,
+  ChatComposerTriggerItem
+} from '@astryxdesign/core/Chat'
 import {
   HandIcon,
   PlanIcon,
-  CodeIcon,
   CheckSmallIcon,
   CloseIcon,
+  FileIcon,
   ImageIcon,
   PlusIcon,
   SparklesIcon
 } from '../../components/Icons'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import type { Mode } from '../../../shared/session/types'
+import { ComposerTriggerPicker } from '../chat/ComposerTriggerPicker'
 import './ModeSwitch.css'
 
 interface ModeOption {
@@ -25,190 +30,247 @@ interface ModeOption {
 
 interface ModeSwitchProps {
   supportsVision?: boolean
+  fileTrigger?: ChatComposerTrigger
+  skillTrigger?: ChatComposerTrigger
   onSelectImage?: () => void
-  onSelectSkills?: () => void
-  /** 技能目录不可用时禁用「技能与命令」项，原因由调用方按快照给出 */
-  skillsDisabled?: boolean
-  skillsDisabledReason?: string
+  onSelectTriggerItem?: (trigger: ChatComposerTrigger, item: ChatComposerTriggerItem) => void
 }
 
-interface ModeMenuItemProps {
-  label: string
-  description?: string
-  icon: React.ReactNode
-  isActive?: boolean
-  isDisabled?: boolean
-  onClick: () => void
+type AddItem = ChatComposerTriggerItem & {
+  auxiliaryData: {
+    group: '添加' | '工作模式'
+    description?: string
+    icon: React.ReactNode
+    active?: boolean
+    activate: () => void
+  }
 }
 
-/** Button-backed menu row keeps the menu item in the same Astryx focus path. */
-const ModeMenuItem: React.FC<ModeMenuItemProps> = ({
-  label,
-  description,
-  icon,
-  isActive = false,
-  isDisabled = false,
-  onClick
-}) => (
-  <Button
-    label={label}
-    variant={isActive ? 'primary' : 'ghost'}
-    size="sm"
-    width="100%"
-    role="menuitem"
-    tabIndex={-1}
-    icon={icon}
-    isDisabled={isDisabled}
-    endContent={isActive ? <CheckSmallIcon size={16} /> : undefined}
-    className={`mode-switch__menu-item${isActive ? ' mode-switch__menu-item--active' : ''}`}
-    onClick={onClick}
-  >
-    <span className="mode-switch__menu-item-content">
-      <span className="mode-switch__menu-item-label">{label}</span>
-      {description ? <span className="mode-switch__menu-item-desc">{description}</span> : null}
-    </span>
-  </Button>
-)
+type PickerView = 'root' | 'files' | 'skills'
+
+const MODE_OPTIONS: ModeOption[] = [
+  {
+    id: 'default',
+    name: '默认模式',
+    desc: '按当前权限执行任务',
+    icon: <HandIcon size={14} />
+  },
+  {
+    id: 'plan',
+    name: '计划模式',
+    desc: '分析项目并拟定计划，确认后执行',
+    icon: <PlanIcon size={14} />
+  },
+  {
+    id: 'pilot',
+    name: '领航模式',
+    desc: '先拆解复杂任务，再分步推进',
+    icon: <SparklesIcon size={14} />
+  }
+]
 
 export const ModeSwitch: React.FC<ModeSwitchProps> = ({
   supportsVision = false,
+  fileTrigger,
+  skillTrigger,
   onSelectImage,
-  onSelectSkills,
-  skillsDisabled = false,
-  skillsDisabledReason
+  onSelectTriggerItem
 }) => {
   const currentMode = useSettingsStore(state => state.currentMode)
   const setMode = useSettingsStore(state => state.setMode)
+  const dismissPilotEntryGuide = useSettingsStore(state => state.dismissPilotEntryGuide)
   const [isOpen, setIsOpen] = useState(false)
+  const [view, setView] = useState<PickerView>('root')
   const [switchError, setSwitchError] = useState<string | null>(null)
 
-  const modeOptions: ModeOption[] = [
-    {
-      id: 'default',
-      name: '默认模式',
-      desc: '模型自主循环协作；工具批准策略见设置',
-      icon: <HandIcon size={14} />
-    },
-    {
-      id: 'plan',
-      name: '计划模式',
-      desc: '分析仓库并保存到项目 .nova/plans，确认后衔接默认模式',
-      icon: <PlanIcon size={14} />
-    },
-    {
-      id: 'compose',
-      name: 'XForge 锻造',
-      desc: '你说想法，它先帮你砍，再帮你做，最后当着你面验一遍',
-      icon: <CodeIcon size={14} />
-    }
-  ]
-
-  const activeOption = modeOptions.find(option => option.id === currentMode) ?? modeOptions[0]
+  const activeOption = MODE_OPTIONS.find(option => option.id === currentMode) ?? MODE_OPTIONS[0]
   const activeChip = currentMode === 'plan'
-    ? { label: 'Plan', className: 'mode-switch__chip--plan' }
-    : currentMode === 'compose'
-      ? { label: 'XForge 锻造', className: 'mode-switch__chip--compose' }
+    ? { label: '计划', className: 'mode-switch__chip--plan' }
+    : currentMode === 'pilot'
+      ? { label: '领航', className: 'mode-switch__chip--pilot' }
       : null
 
-  const openMenu = () => {
-    setSwitchError(null)
-    setIsOpen(true)
-  }
+  const changeMode = useCallback(async (mode: Mode): Promise<void> => {
+    const leavingPilot = currentMode === 'pilot' && mode === 'default'
+    await setMode(mode)
+    if (leavingPilot) dismissPilotEntryGuide()
+  }, [currentMode, dismissPilotEntryGuide, setMode])
 
-  const handleModeSelect = async (option: ModeOption): Promise<void> => {
+  const handleModeSelect = useCallback(async (option: ModeOption): Promise<void> => {
     if (currentMode === option.id) {
       setIsOpen(false)
       return
     }
     setSwitchError(null)
     try {
-      await setMode(option.id)
+      await changeMode(option.id)
       setIsOpen(false)
     } catch (error) {
       setSwitchError(error instanceof Error ? error.message : '切换模式失败')
       setIsOpen(true)
     }
-  }
+  }, [changeMode, currentMode])
 
-  const handleExitMode = async (): Promise<void> => {
+  const openMenu = useCallback(() => {
+    setSwitchError(null)
+    setView('root')
+    setIsOpen(true)
+  }, [])
+
+  const handleExitMode = useCallback(async (): Promise<void> => {
     setSwitchError(null)
     try {
-      await setMode('default')
+      await changeMode('default')
       setIsOpen(false)
     } catch (error) {
       setSwitchError(error instanceof Error ? error.message : '退出模式失败')
       setIsOpen(true)
     }
+  }, [changeMode])
+
+  const rootTrigger = useMemo<ChatComposerTrigger>(() => {
+    const additions: AddItem[] = []
+    if (fileTrigger) {
+      additions.push({
+        id: 'add:files',
+        label: '引用文件',
+        auxiliaryData: {
+          group: '添加',
+          description: '搜索并引用当前工作区文件',
+          icon: <FileIcon size={14} />,
+          activate: () => setView('files')
+        }
+      })
+    }
+    if (supportsVision && onSelectImage) {
+      additions.push({
+        id: 'add:image',
+        label: '添加图片',
+        auxiliaryData: {
+          group: '添加',
+          description: '将图片加入当前消息',
+          icon: <ImageIcon size={14} />,
+          activate: () => {
+            setIsOpen(false)
+            onSelectImage()
+          }
+        }
+      })
+    }
+    if (skillTrigger && onSelectTriggerItem) {
+      additions.push({
+        id: 'add:skills',
+        label: '技能与命令',
+        auxiliaryData: {
+          group: '添加',
+          description: '搜索技能与原生命令',
+          icon: <SparklesIcon size={14} />,
+          activate: () => setView('skills')
+        }
+      })
+    }
+    const items: AddItem[] = [
+      ...additions,
+      ...MODE_OPTIONS.map(option => ({
+        id: `mode:${option.id}`,
+        label: option.name,
+        auxiliaryData: {
+          group: '工作模式' as const,
+          description: option.desc,
+          icon: option.icon,
+          active: option.id === currentMode,
+          activate: () => { void handleModeSelect(option) }
+        }
+      }))
+    ]
+    const search = (query: string): AddItem[] => {
+      const normalized = query.trim().toLowerCase()
+      if (!normalized) return items
+      return items.filter(item => `${item.id} ${item.label} ${item.auxiliaryData.description ?? ''}`.toLowerCase().includes(normalized))
+    }
+    return {
+      character: '+',
+      searchSource: { bootstrap: () => search(''), search },
+      menuLabel: '添加',
+      emptySearchResultsText: '没有匹配的添加项',
+      renderItem: item => {
+        const data = (item as AddItem).auxiliaryData
+        return (
+          <span className="composer-add-item">
+            <span className="composer-add-item__icon" aria-hidden="true">{data.icon}</span>
+            <span className="composer-add-item__body">
+              <span className="composer-add-item__label">{item.label}</span>
+              {data.description && <span className="composer-add-item__desc">{data.description}</span>}
+            </span>
+            {data.active && <CheckSmallIcon size={16} aria-hidden="true" />}
+          </span>
+        )
+      },
+      onSelect: item => {
+        const activate = (item as AddItem).auxiliaryData.activate
+        activate()
+        return ''
+      }
+    }
+  }, [currentMode, fileTrigger, handleModeSelect, onSelectImage, onSelectTriggerItem, skillTrigger, supportsVision])
+
+  const activeTrigger = view === 'files' ? fileTrigger : view === 'skills' ? skillTrigger : rootTrigger
+
+  const handlePickerSelect = (item: ChatComposerTriggerItem): void => {
+    if (view === 'root') {
+      rootTrigger.onSelect(item)
+      return
+    }
+    const trigger = view === 'files' ? fileTrigger : skillTrigger
+    if (!trigger || !onSelectTriggerItem) return
+    onSelectTriggerItem(trigger, item)
+    setIsOpen(false)
+    setView('root')
   }
 
   return (
     <div className="mode-switch">
-      <DropdownMenu
-        className="mode-switch__menu"
-        placement="above"
-        menuWidth={320}
-        isMenuOpen={isOpen}
-        onOpenChange={setIsOpen}
-        button={{
-          label: '添加工作流、上下文与工具',
-          variant: 'ghost',
-          size: 'sm',
-          isIconOnly: true,
-          icon: <PlusIcon size={16} />,
-          tooltip: '添加工作流、上下文与工具'
-        }}
-      >
-        <div className="mode-switch__menu-title">添加工作流、上下文与工具</div>
-        {switchError && (
-          <div className="mode-switch__error" role="status">
-            {switchError}
-          </div>
-        )}
-        {modeOptions.map(option => {
-          const isActive = currentMode === option.id
-          return (
-            <ModeMenuItem
-              key={option.id}
-              icon={option.icon}
-              label={option.name}
-              description={option.desc}
-              isActive={isActive}
-              onClick={() => void handleModeSelect(option)}
-            />
-          )
-        })}
-        {(supportsVision || onSelectSkills) && (
-          <div className="mode-switch__menu-section">
-            {supportsVision && onSelectImage && (
-              <ModeMenuItem
-                icon={<ImageIcon size={14} />}
-                label="添加图片"
-                onClick={() => {
-                  setIsOpen(false)
-                  onSelectImage()
-                }}
+      <div className="mode-switch__add">
+        <Popover
+          className="composer-action-popover"
+          data-testid="composer-add-menu"
+          label="添加"
+          placement="above"
+          alignment="start"
+          isOpen={isOpen}
+          onOpenChange={open => {
+            setIsOpen(open)
+            setView('root')
+            if (open) setSwitchError(null)
+          }}
+          hasCloseButton={false}
+          content={isOpen && activeTrigger ? (
+            <div className="astryx-trigger-menu composer-add-menu">
+              <ComposerTriggerPicker
+                key={view}
+                trigger={activeTrigger}
+                onSelect={handlePickerSelect}
+                onBack={view === 'root' ? undefined : () => setView('root')}
               />
-            )}
-            {onSelectSkills && (
-              <ModeMenuItem
-                icon={<SparklesIcon size={14} />}
-                label="技能与命令"
-                description={skillsDisabled ? skillsDisabledReason : undefined}
-                isDisabled={skillsDisabled}
-                onClick={() => {
-                  setIsOpen(false)
-                  onSelectSkills()
-                }}
-              />
-            )}
-          </div>
-        )}
-      </DropdownMenu>
+              {switchError && <div className="mode-switch__error" role="alert">{switchError}</div>}
+            </div>
+          ) : null}
+        >
+          <Button
+            label="添加"
+            variant="ghost"
+            size="sm"
+            isIconOnly
+            icon={<PlusIcon size={16} />}
+            tooltip="添加"
+          />
+        </Popover>
+      </div>
 
       {activeChip && (
         <div data-testid="active-mode-chip" className={`mode-switch__chip ${activeChip.className}`}>
           <Button
-            label="切换工作模式"
+            label={`当前为${activeChip.label}，切换工作模式`}
             variant="ghost"
             size="sm"
             icon={activeOption.icon}
@@ -216,7 +278,7 @@ export const ModeSwitch: React.FC<ModeSwitchProps> = ({
             className="mode-switch__chip-main"
             onClick={openMenu}
           >
-            {activeChip.label}
+            <span className="mode-switch__chip-label">{activeChip.label}</span>
           </Button>
           <IconButton
             label={`退出 ${activeChip.label}`}

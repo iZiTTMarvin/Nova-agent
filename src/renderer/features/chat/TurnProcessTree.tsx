@@ -1,11 +1,13 @@
 /**
  * TurnProcessTree — 回合工作区折叠容器
  *
- * 单层结构：「已工作 X 分 X 秒」折叠头 + 过程时间线。
- * 最终结论文案不在此容器内，由 MessageItem 以正文样式单独渲染。
+ * 两层折叠：「已工作 X 分 X 秒」折叠头收起整段过程；过程内两段说话之间的思考与工具调用
+ * 再收成活动组。最终结论文案不在折叠区内，始终外露。
  */
+import { isBackgroundSubagentExecution } from '../../../shared/run/types'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronIcon } from '../../components/Icons'
+import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion'
 import { TurnProcessCollapsible } from './TurnProcessCollapsible'
 import { ProcessTraceList } from './ProcessTraceList'
 import { formatWorkedHeader, MISSING_ANSWER_TEXT } from './turnSummaryDisplay'
@@ -20,6 +22,7 @@ export interface TurnProcessTreeProps {
   messageId: string
   isLive: boolean
   interrupted?: boolean
+  interruption?: string
   isCurrentAssistantGenerating: boolean
   onRenderPoolTick?: () => void
   isTurnActiveForThisMsg: boolean
@@ -29,21 +32,6 @@ export interface TurnProcessTreeProps {
   pendingPlanReview?: PendingPlanReview | null
   persistedUserOpen?: boolean
   onUserOpenChange?: (open: boolean) => void
-}
-
-function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false)
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return
-    }
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
-    setReduced(mq.matches)
-    const handler = () => setReduced(mq.matches)
-    mq.addEventListener('change', handler)
-    return () => mq.removeEventListener('change', handler)
-  }, [])
-  return reduced
 }
 
 function groupTimeline(timeline: TurnTimelineSegment[]): Array<{
@@ -67,6 +55,7 @@ export const TurnProcessTree: React.FC<TurnProcessTreeProps> = React.memo(functi
   messageId,
   isLive,
   interrupted = false,
+  interruption,
   isCurrentAssistantGenerating,
   onRenderPoolTick,
   isTurnActiveForThisMsg,
@@ -116,7 +105,7 @@ export const TurnProcessTree: React.FC<TurnProcessTreeProps> = React.memo(functi
         const childRunId = state.childRunIdByParentToolCallId[block.toolCallId]
         if (childRunId) {
           const projection = state.byChildRunId[childRunId]
-          if (projection && projection.execution === 'background_read_only' && isSubagentActive(projection.status)) {
+          if (projection && (isBackgroundSubagentExecution(projection.execution) || projection.detached) && isSubagentActive(projection.status)) {
             count++
           }
         }
@@ -125,14 +114,10 @@ export const TurnProcessTree: React.FC<TurnProcessTreeProps> = React.memo(functi
     return count
   })
 
-  const baseHeaderTitle = formatWorkedHeader({
+  const headerTitle = formatWorkedHeader({
     phase: model.phase,
     durationMs: model.durationMs
   })
-  const headerTitle =
-    activeSubagentsInTurn > 0
-      ? `${baseHeaderTitle} · ${activeSubagentsInTurn} 个后台任务进行中`
-      : baseHeaderTitle
 
   const groups = groupTimeline(model.timeline)
   const trace = (segments: TurnTimelineSegment[]) => (
@@ -145,6 +130,7 @@ export const TurnProcessTree: React.FC<TurnProcessTreeProps> = React.memo(functi
       isTurnActiveForThisMsg={isTurnActiveForThisMsg}
       isPausedForInput={isPausedForInput}
       isCurrentAssistantGenerating={isCurrentAssistantGenerating}
+      keepLastActivityOpen={isLive || interrupted}
       onRenderPoolTick={onRenderPoolTick}
     />
   )
@@ -161,6 +147,11 @@ export const TurnProcessTree: React.FC<TurnProcessTreeProps> = React.memo(functi
           data-testid="turn-process-header"
         >
           <span className="turn-process-tree__header-title">{headerTitle}</span>
+          {activeSubagentsInTurn > 0 && (
+            <span className="turn-process-tree__header-meta">
+              {activeSubagentsInTurn} 个后台任务进行中
+            </span>
+          )}
           <ChevronIcon
             size={12}
             direction={open ? 'down' : 'right'}
@@ -182,6 +173,8 @@ export const TurnProcessTree: React.FC<TurnProcessTreeProps> = React.memo(functi
           {trace(group.segments)}
         </TurnProcessCollapsible>
       ))}
+
+      {interruption && <div className="turn-process-tree__interruption" role="status">{interruption}</div>}
 
       {model.missingAnswer && !interrupted && (
         <div className="turn-process-tree__no-summary" data-testid="turn-no-summary">

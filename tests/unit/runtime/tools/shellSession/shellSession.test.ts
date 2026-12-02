@@ -299,7 +299,7 @@ describe('shellSessionTool', () => {
   })
 
   it('destructive 会话 write 前抢写者租约；非 destructive 会话不抢', async () => {
-    await writerLeaseRegistry.acquire(tempDir, 'run-other')
+    await writerLeaseRegistry.acquire({ scope: { kind: 'workspace', workspaceRoot: tempDir }, ownerRunId: 'run-other', treeRootRunId: 'run-other' })
 
     const destructive = registerSession({ destructive: true })
     vi.useFakeTimers()

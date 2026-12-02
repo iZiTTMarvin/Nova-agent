@@ -20,7 +20,7 @@ test('核验者自动执行目录查询，拒绝脚本后父子任务停止且�
   const listCommand = 'Get-ChildItem -Path . -Filter *.html | Select-Object Name'
   const scriptCommand = '. ./approval-check.ps1'
   nova.provider.enqueue(
-    { kind: 'tool', name: 'task', arguments: { subagent_type: 'inspector', task: '核验工作区' }, callId: 'inspector_task' },
+    { kind: 'tool', name: 'task', arguments: { subagent_type: 'inspector', task: '核验工作区', background: false }, callId: 'inspector_task' },
     { kind: 'tool', name: 'bash', arguments: { command: listCommand }, callId: 'inspector_list' },
     { kind: 'tool', name: 'bash', arguments: { command: 'Write-Output "first`nsecond`nthird"' }, callId: 'inspector_escape' },
     { kind: 'tool', name: 'bash', arguments: { command: scriptCommand }, callId: 'inspector_script' },
@@ -28,18 +28,66 @@ test('核验者自动执行目录查询，拒绝脚本后父子任务停止且�
     { kind: 'text', text: 'INSPECTOR_PERMISSION_DONE' }
   )
   await nova.sendPrompt('派核验者检查工作区')
-  const permission = nova.page.locator('.subagent-activity-row__permission')
-  await expect(permission.getByLabel('待授权命令')).toHaveText(scriptCommand)
-  await expect(permission.getByLabel('待授权命令')).not.toContainText(listCommand)
-  await nova.page.locator('.subagent-activity-row__trigger').click()
-  await expect(nova.page.locator('.subagent-detail-popover')).toContainText('Get-ChildItem')
-  await nova.page.getByRole('button', { name: '关闭详情' }).click()
+  const permission = nova.page.locator('.subagent-roster-group__permission')
+  await expect(permission.getByLabel('本次授权命令')).toHaveText(scriptCommand)
+  await expect(permission.getByLabel('本次授权命令')).not.toContainText(listCommand)
+  await nova.page.locator('.chat-panel .subagent-roster-row').first().click()
+  const inspector = nova.page.getByRole('region', { name: '子代理详情' })
+  await expect(inspector).toContainText('Get-ChildItem')
+  await inspector.getByRole('button', { name: '返回', exact: true }).click()
   const requestsBeforeDeny = nova.provider.requests.length
   await permission.getByRole('button', { name: '拒绝', exact: true }).click()
   await nova.waitUntilIdle()
   await expect(permission).toHaveCount(0)
   expect(nova.provider.requests).toHaveLength(requestsBeforeDeny)
   expect(existsSync(path.join(nova.workspacePath, 'bypass.txt'))).toBe(false)
+  expect(nova.pageErrors).toEqual([])
+})
+
+test('1200 × 800 左右栏同时展开时，模式出现不改变加号与权限的位置', async ({ nova }, testInfo) => {
+  await nova.invoke('workspace:set-mode', { mode: 'default' })
+  await nova.invoke('workspace:set-permission-mode', { permissionMode: 'full_access' })
+  await nova.page.getByRole('button', { name: '审阅、文件与浏览面板', exact: true }).click()
+  const add = nova.page.getByRole('button', { name: '添加', exact: true })
+  const shield = nova.page.locator('.permission-mode__trigger')
+  await expect(shield).toContainText('完全访问')
+  await expect(nova.page.getByTestId('active-mode-chip')).toHaveCount(0)
+  const initialAddBox = await add.boundingBox()
+  const initialShieldBox = await shield.boundingBox()
+  if (!initialAddBox || !initialShieldBox) throw new Error('Composer controls must be visible')
+
+  await nova.invoke('workspace:set-mode', { mode: 'pilot' })
+  const size = await shield.evaluate(element => ({
+    clientWidth: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+    height: element.getBoundingClientRect().height
+  }))
+  expect(size.scrollWidth).toBeLessThanOrEqual(size.clientWidth + 1)
+  expect(size.clientWidth).toBeGreaterThan(80)
+  expect(size.height).toBeGreaterThanOrEqual(28)
+
+  const chip = nova.page.getByTestId('active-mode-chip')
+  await expect(chip).toContainText('领航')
+  await expect(chip).toHaveCSS('border-top-width', '0px')
+  const addBox = await add.boundingBox()
+  const shieldBox = await shield.boundingBox()
+  const chipBox = await chip.boundingBox()
+  expect(addBox?.x).toBe(initialAddBox.x)
+  expect(addBox?.width).toBe(initialAddBox.width)
+  expect(shieldBox?.x).toBe(initialShieldBox.x)
+  expect(shieldBox?.width).toBe(initialShieldBox.width)
+  expect(addBox!.x + addBox!.width).toBeLessThanOrEqual(shieldBox!.x + 1)
+  expect(shieldBox!.x + shieldBox!.width).toBeLessThanOrEqual(chipBox!.x + 1)
+  const exit = nova.page.getByRole('button', { name: '退出 领航', exact: true })
+  await expect(exit).toHaveCSS('opacity', '0')
+  await chip.hover()
+  await expect(exit).toHaveCSS('opacity', '1')
+  await shield.hover()
+  await expect(exit).toHaveCSS('opacity', '0')
+
+  const screenshot = testInfo.outputPath('permission-compact.png')
+  await nova.page.screenshot({ path: screenshot, animations: 'disabled' })
+  await testInfo.attach('permission-compact', { path: screenshot, contentType: 'image/png' })
   expect(nova.pageErrors).toEqual([])
 })
 
@@ -134,8 +182,8 @@ test('权限模式闭环：自动询问 → 完全访问放行 → 回自动再�
   await nova.waitUntilIdle()
 
   // Plan 模式收窄：write 与 bash 均不可执行（文件不落盘），且不产生权限条
-  await nova.page.getByRole('button', { name: '添加工作流、上下文与工具' }).click()
-  await nova.page.getByRole('menuitem', { name: '计划模式' }).click()
+  await nova.page.getByRole('button', { name: '添加', exact: true }).click()
+  await nova.page.getByRole('option', { name: /计划模式/ }).click()
   nova.provider.enqueue(
     {
       kind: 'tool',

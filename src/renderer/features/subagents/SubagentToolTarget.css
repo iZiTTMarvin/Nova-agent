@@ -1,0 +1,22 @@
+/* task_wait / subagent_read 行目标位：文本穿透到底层展开按钮，名字胶囊可独立点击。 */
+.subagent-tool-target {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.subagent-tool-target__chip {
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
+}
+
+.subagent-tool-target__sep {
+  color: var(--text-muted);
+}

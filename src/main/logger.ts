@@ -6,12 +6,95 @@
 import log from 'electron-log'
 import { app } from 'electron'
 import path from 'path'
-import { readFileSync } from 'fs'
+import { readFileSync, readdirSync, statSync, unlinkSync } from 'fs'
 import { createHash } from 'crypto'
 import { initLaunchIdentity } from '../shared/diagnostics/launchIdentity'
 import { registerMetricSink } from '../shared/diagnostics/metrics'
 
 const MAX_LOG_BYTES = 20 * 1024 * 1024
+const MAX_TOTAL_LOG_BYTES = 100 * 1024 * 1024
+const LOG_RETENTION_DAYS = 14
+const DAY_MS = 24 * 60 * 60 * 1000
+const MAIN_LOG_PATTERN = /^main-(\d{4}-\d{2}-\d{2})\.log$/
+
+export interface MainLogRetentionOptions {
+  now?: Date
+  retentionDays?: number
+  maxTotalBytes?: number
+}
+
+interface MainLogFile {
+  name: string
+  path: string
+  day: string
+  dateMs: number
+  size: number
+  deleted: boolean
+}
+
+export interface MainLogRetentionResult {
+  deletedFiles: string[]
+  freedBytes: number
+  remainingBytes: number
+}
+
+export function pruneMainLogs(
+  logsDir: string,
+  options: MainLogRetentionOptions = {}
+): MainLogRetentionResult {
+  const now = options.now ?? new Date()
+  const today = now.toISOString().slice(0, 10)
+  const cutoff = now.getTime() - (options.retentionDays ?? LOG_RETENTION_DAYS) * DAY_MS
+  const maxTotalBytes = options.maxTotalBytes ?? MAX_TOTAL_LOG_BYTES
+  const result: MainLogRetentionResult = { deletedFiles: [], freedBytes: 0, remainingBytes: 0 }
+
+  let names: string[]
+  try {
+    names = readdirSync(logsDir)
+  } catch {
+    return result
+  }
+
+  const files: MainLogFile[] = []
+  for (const name of names) {
+    const match = MAIN_LOG_PATTERN.exec(name)
+    if (!match) continue
+    const filePath = path.join(logsDir, name)
+    try {
+      const stats = statSync(filePath)
+      if (!stats.isFile()) continue
+      const dateMs = Date.parse(`${match[1]}T00:00:00.000Z`)
+      if (!Number.isFinite(dateMs)) continue
+      files.push({ name, path: filePath, day: match[1]!, dateMs, size: stats.size, deleted: false })
+    } catch {
+      continue
+    }
+  }
+  files.sort((a, b) => a.day.localeCompare(b.day))
+  result.remainingBytes = files.reduce((total, file) => total + file.size, 0)
+
+  const remove = (file: MainLogFile): void => {
+    if (file.deleted || file.day === today) return
+    try {
+      unlinkSync(file.path)
+      file.deleted = true
+      result.deletedFiles.push(file.name)
+      result.freedBytes += file.size
+      result.remainingBytes -= file.size
+    } catch {
+      // 文件可能正在轮换或已被其他清理流程移除，下次启动再处理。
+    }
+  }
+
+  for (const file of files) {
+    if (file.dateMs < cutoff) remove(file)
+  }
+  for (const file of files) {
+    if (result.remainingBytes <= maxTotalBytes) break
+    remove(file)
+  }
+  return result
+}
 
 /** 初始化文件日志与全局异常钩子（主进程入口最早调用） */
 export function initMainLogger(): typeof log {
@@ -32,6 +115,13 @@ export function initMainLogger(): typeof log {
   }
   log.transports.file.maxSize = MAX_LOG_BYTES
   log.transports.file.format = '[{y}-{m}-{d} {h}:{i}:{s}.{ms}] [{level}] {text}'
+  const retention = pruneMainLogs(logsDir)
+  if (retention.deletedFiles.length > 0) {
+    log.info('主进程历史日志已回收', {
+      deletedFiles: retention.deletedFiles.length,
+      freedBytes: retention.freedBytes
+    })
+  }
 
   // 开发态仍输出到控制台，生产态以文件为主
   log.transports.console.level = process.env.NODE_ENV === 'development' ? 'debug' : 'info'

@@ -50,6 +50,8 @@ export interface AgentContext {
   runId: string | null
   /** writer lease 的 root ownership group；delegated run 与父级共享。 */
   resourceOwnerRunId: string | null
+  treeRootRunId?: string
+  writeScope?: readonly string[]
   /** 工作区根，与 workingDir 同义；专门给写者租约按工作区分桶用。 */
   workspaceRoot: string | null
   /** 会话信息 */
@@ -121,6 +123,21 @@ export function projectEffectiveToolDefinitions(
   return applyToolPresentation(presentation, availabilityVisible)
 }
 
+/** 稳定基线工具投影：供 system prompt 使用，不含运行中激活的 deferred 组。 */
+export function projectBaselineToolDefinitions(
+  mode: Mode,
+  definitions: readonly ToolDefinition[],
+  availability: ToolAvailability | null | undefined,
+  presentation: ToolPresentationMode = 'direct',
+  capabilityCeiling: PermissionCapabilityCeiling | null = null
+): ToolDefinition[] {
+  const runtimeVisible = getRuntimeVisibleTools(mode, definitions, capabilityCeiling)
+  const availabilityVisible = availability
+    ? availability.filterBaselineDefinitions(runtimeVisible)
+    : runtimeVisible
+  return applyToolPresentation(presentation, availabilityVisible)
+}
+
 /** 账本为空时从工具面拿掉 history_read；装配 toolSummary 必须走同一函数。 */
 export function applyLedgerToolVisibility(
   definitions: ToolDefinition[],
@@ -135,6 +152,19 @@ export function getEffectiveToolDefinitions(context: AgentContext, entryCount = 
   const definitions =
     context.effectiveToolDefinitions?.() ?? context.toolRegistry?.getToolDefinitions() ?? []
   const projected = projectEffectiveToolDefinitions(
+    context.mode,
+    definitions,
+    context.toolAvailability,
+    context.toolPresentation,
+    context.permissionCeiling
+  )
+  return applyLedgerToolVisibility(projected, entryCount)
+}
+
+export function getBaselineToolDefinitions(context: AgentContext, entryCount = context.compactionState?.entries.length ?? 0): ToolDefinition[] {
+  const definitions =
+    context.effectiveToolDefinitions?.() ?? context.toolRegistry?.getToolDefinitions() ?? []
+  const projected = projectBaselineToolDefinitions(
     context.mode,
     definitions,
     context.toolAvailability,

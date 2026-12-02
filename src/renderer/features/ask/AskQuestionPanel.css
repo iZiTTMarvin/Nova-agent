@@ -81,9 +81,14 @@
 }
 
 .ask-question-recommended-tag {
-  font-size: 0.7rem;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-brand) 12%, transparent);
+  font-size: 0.72rem;
   color: var(--color-brand);
   font-weight: 600;
+  line-height: 1.5;
 }
 
 .ask-question-custom-row {

@@ -57,6 +57,7 @@ function resetStore(messages: ExtendedMessage[] = []) {
 describe('聊天体验回归', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockOn.mockReturnValue(() => {})
     resetChatStoreForTests()
     useRunStore.getState().resetForTests()
     // MessageItem mount 时会调 get-message-diffs，需要提供默认 mock
@@ -68,6 +69,8 @@ describe('聊天体验回归', () => {
     })
     vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
     vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    // 阅读宽度手柄用 ResizeObserver 跟随容器宽度；jsdom 未实现
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     Object.defineProperty(document, 'visibilityState', {
       configurable: true,
       value: 'visible'
@@ -128,10 +131,10 @@ describe('聊天体验回归', () => {
 
     renderer.render(React.createElement(ThinkingBlock, { thinking: '先分析调用链', active: false }))
 
-    // 结束后仍默认折叠，只显示 Think 与首行摘要
+    // 结束后仍默认折叠，只显示「已思考」与耗时
     expect(renderer.container.querySelector('.thinking-block__summary')?.getAttribute('aria-expanded')).toBe('false')
-    expect(renderer.container.querySelector('.thinking-block__title')?.textContent).toBe('Think')
-    expect(renderer.container.querySelector('.thinking-block__line-text')?.textContent).toBe('先分析调用链')
+    expect(renderer.container.querySelector('.thinking-block__title')?.textContent).toBe('已思考')
+    expect(renderer.container.querySelector('.thinking-block__line-text')?.textContent).toMatch(/^\d+ 秒$/)
 
     renderer.unmount()
   })
@@ -224,7 +227,7 @@ describe('聊天体验回归', () => {
 
     // 展开折叠头 → 挂载过程时间线等宽行
     act(() => header?.click())
-    expect(renderer.container.querySelector('.tool-trace-row__action')?.textContent).toBe('已写入')
+    expect(renderer.container.querySelector('.tool-trace-row__action')?.textContent).toBe('写入')
     expect(renderer.container.querySelector('.tool-trace-row__filename')?.textContent ?? '').toContain('index.html')
     expect(renderer.container.querySelectorAll('.tool-trace-row__detail')).toHaveLength(0)
 

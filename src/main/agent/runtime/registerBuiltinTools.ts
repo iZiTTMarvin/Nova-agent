@@ -11,6 +11,7 @@ import { webSearchTool } from '../../../runtime/tools/webSearch'
 import { webFetchTool } from '../../../runtime/tools/webFetch'
 import { createMemorySearchTool } from '../../../runtime/tools/memorySearch'
 import { createMemoryManageTool } from '../../../runtime/tools/memoryManage'
+import { createMemoryReadTool } from '../../../runtime/tools/memoryRead'
 import { createCodeContextTool } from '../../../runtime/tools/codeContext'
 import { editTool } from '../../../runtime/tools/editTool'
 import { writeTool } from '../../../runtime/tools/writeTool'
@@ -21,8 +22,9 @@ import { askQuestionTool } from '../../../runtime/tools/askQuestionTool'
 import { createInvokeSkillTool } from '../../../runtime/tools/invokeSkillTool'
 import { createTaskTool } from '../../../runtime/tools/task'
 import { createTaskFollowupTool } from '../../../runtime/tools/task_followup'
+import { createTaskSteerTool } from '../../../runtime/tools/task_steer'
 import { createTaskWaitTool } from '../../../runtime/tools/task_wait'
-import { subagentReadTool } from '../../../runtime/tools/subagentRead'
+import { createSubagentReadTool } from '../../../runtime/tools/subagentRead'
 import { createBatchTaskTool } from '../../../runtime/tools/batch_task'
 import { createAgentListTool } from '../../../runtime/tools/agent_list'
 import { createModelListTool } from '../../../runtime/tools/model_list'
@@ -30,8 +32,6 @@ import { getModelDirectory } from '../../../shared/config'
 import { loadLlmRegistry } from '../../../runtime/model/config'
 import { savePlanTool } from '../../../runtime/tools/savePlan'
 import { switchModeTool } from '../../../runtime/tools/switchMode'
-import { createStageTransitionTool } from '../../../runtime/tools/stageTransition'
-import type { ComposeStageFacts } from '../../../shared/composeLifecycle'
 import { archiveReadTool } from '../../../runtime/tools/archiveRead'
 import { historyReadTool } from '../../../runtime/tools/historyRead'
 import { createLoadToolsTool } from '../../../runtime/tools/loadTools'
@@ -40,7 +40,8 @@ import { createBrowserOpenTool } from '../../../runtime/tools/browser_open'
 import { createBrowserObserveTool } from '../../../runtime/tools/browser_observe'
 import { createBrowserActTool } from '../../../runtime/tools/browser_act'
 import { createBrowserCloseTool } from '../../../runtime/tools/browser_close'
-import { createBrowserCaptureTool } from '../../../runtime/tools/browser_capture'
+import { createBrowserCaptureTool, type BrowserCaptureToolDeps } from '../../../runtime/tools/browser_capture'
+import { createPresentEvidenceTool, type PresentEvidenceDeps } from '../../../runtime/tools/present_evidence'
 import { validateRegistryAgainstCatalog } from '../../../runtime/tools/catalog'
 import type { BrowserPort } from '../../../runtime/browser'
 import {
@@ -49,8 +50,13 @@ import {
   getSharedQuickJsCodeRuntime
 } from '../../../runtime/code-mode'
 import type { ToolAvailability } from '../../../runtime/tools/availability'
-import type { AgentLoop } from '../../../runtime/agent'
+import {
+  projectEffectiveToolDefinitions,
+  renderXmlToolContracts,
+  type AgentLoop
+} from '../../../runtime/agent'
 import type { SkillRegistry } from '../../../runtime/skills/SkillRegistry'
+import type { Mode } from '../../../shared/session/types'
 import type { MemoryRetrievalService } from '../../../runtime/memory/retrieval/MemoryRetrievalService'
 import type { CodeContextQueryPort } from '../../../runtime/code-graph'
 import type { NovaSettings } from '../../../runtime/settings/novaSettings'
@@ -59,6 +65,8 @@ import type { RunCoordinator } from '../../../runtime/run'
 import type { SubagentCatalogEntry } from '../../../shared/subagents'
 
 export interface BuiltinToolRegistrationDeps {
+  evidence?: PresentEvidenceDeps
+  mode: Mode
   skillRegistry: SkillRegistry
   /** invoke_skill 执行时惰性读取；工具创建可早于 AgentLoop */
   getAgentLoop: () => AgentLoop | null
@@ -76,8 +84,9 @@ export interface BuiltinToolRegistrationDeps {
   /** run_code 的沙箱 Code Runtime 构建产物路径；缺省仅用于测试的进程内执行 */
   codeModeWorkerPath?: string
   /**
-   * 是否注册 memory_search / memory_manage。由装配方按本轮设置快照决定（与 memoryContext /
-   * prefetch 接线同源）；每轮装配重新注册，开关变化下一轮即生效。
+   * 是否注册 memory_search / memory_manage。由装配方按本轮设置快照与会话模式决定
+   * （learn 会话不进入通用记忆；与 memoryContext 接线同源）；每轮装配重新注册，
+   * 开关变化下一轮即生效。
    */
   memoryEnabled: boolean
   /** 会话创建时的功能快照；会话存续期间不得重读设置。 */
@@ -87,16 +96,7 @@ export interface BuiltinToolRegistrationDeps {
   /** 内置浏览器端口；缺省时浏览器工具返回 unavailable。 */
   getBrowserPort?: () => BrowserPort | null
   /** 截图本地证据落盘；缺省则只返回文字说明。 */
-  saveBrowserCaptureEvidence?: (input: {
-    readonly sessionId: string
-    readonly mimeType: string
-    readonly base64: string
-  }) => Promise<string | null>
-  /**
-   * compose 阶段完成的运行时事实。缺省视为两项均未满足（拒绝完成「图」「验」）；
-   * 测试注册工具时不必接投影服务。
-   */
-  getStageFacts?: (sessionId: string) => ComposeStageFacts
+  saveBrowserCaptureEvidence?: BrowserCaptureToolDeps['saveEvidence']
 }
 
 /**
@@ -117,6 +117,13 @@ export function registerBuiltinTools(
   toolRegistry.register(webSearchTool)
   toolRegistry.register(webFetchTool)
   if (deps.memoryEnabled) {
+    toolRegistry.register(createMemoryReadTool({
+      loadSettings: deps.loadSettings,
+      getMemoryService: async () => {
+        const { getMemoryService } = await import('../../services/MemoryServiceHost')
+        return getMemoryService()
+      }
+    }))
     toolRegistry.register(
       createMemorySearchTool({
         getMemoryRetrievalService: deps.getMemoryRetrievalService,
@@ -145,17 +152,14 @@ export function registerBuiltinTools(
   toolRegistry.register(shellSessionTool)
   toolRegistry.register(archiveReadTool)
   toolRegistry.register(historyReadTool)
+  toolRegistry.register(createPresentEvidenceTool(deps.evidence ?? {
+    getReferences: () => [],
+    getImageStore: () => { throw new Error('图片存储不可用') }
+  }))
   toolRegistry.register(todoWriteTool)
   toolRegistry.register(askQuestionTool)
   toolRegistry.register(savePlanTool)
   toolRegistry.register(switchModeTool)
-  toolRegistry.register(
-    createStageTransitionTool({
-      getStageFacts:
-        deps.getStageFacts ??
-        (() => ({ criticCompleted: false, inspectorPassed: false }))
-    })
-  )
   toolRegistry.register(
     createInvokeSkillTool({
       skillRegistry: deps.skillRegistry,
@@ -175,6 +179,7 @@ export function registerBuiltinTools(
       getSpawnSubagentPort: deps.getSpawnSubagentPort ?? (() => undefined)
     })
   )
+  toolRegistry.register(createTaskSteerTool(deps.getSpawnSubagentPort ?? (() => undefined)))
   toolRegistry.register(
     createTaskWaitTool({
       getRunCoordinator: () => {
@@ -184,7 +189,11 @@ export function registerBuiltinTools(
       }
     })
   )
-  toolRegistry.register(subagentReadTool)
+  toolRegistry.register(
+    createSubagentReadTool({
+      getRunCoordinator: () => deps.getRunCoordinator?.()
+    })
+  )
   toolRegistry.register(
     createBatchTaskTool({
       getSpawnSubagentPort: deps.getSpawnSubagentPort ?? (() => undefined),
@@ -223,7 +232,19 @@ export function registerBuiltinTools(
   toolRegistry.register(
     createLoadToolsTool({
       getAvailability: deps.getToolAvailability ?? (() => null),
-      registeredToolNames: toolRegistry.getToolDefinitions().map(def => def.name)
+      registeredToolNames: toolRegistry.getToolDefinitions().map(def => def.name),
+      renderActivatedContract: memberNames => {
+        if (deps.getAgentLoop()?.getToolDialect() !== 'xml') return ''
+        const wanted = new Set(memberNames)
+        return renderXmlToolContracts(
+          projectEffectiveToolDefinitions(
+            deps.getAgentLoop()?.getMode() ?? deps.mode,
+            toolRegistry.getToolDefinitions(),
+            deps.getToolAvailability?.() ?? null,
+            getProcessToolPresentationMode()
+          ).filter(def => wanted.has(def.name))
+        )
+      }
     })
   )
   toolRegistry.register(

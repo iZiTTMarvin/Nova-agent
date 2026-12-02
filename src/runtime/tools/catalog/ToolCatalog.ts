@@ -13,8 +13,8 @@ const ENTRIES: readonly ToolCatalogEntry[] = [
   { name: 'write', capability: 'filesystem-write', exposure: 'always', codeMode: 'direct-only' },
   { name: 'bash', capability: 'shell', exposure: 'always', codeMode: 'direct-only' },
   { name: 'shell_session', capability: 'shell', exposure: 'always', codeMode: 'direct-only' },
-  { name: 'web_search', capability: 'web', exposure: 'always', codeMode: 'direct-only' },
-  { name: 'web_fetch', capability: 'web', exposure: 'always', codeMode: 'direct-only' },
+  { name: 'web_search', capability: 'web', exposure: 'always', codeMode: 'nestable-readonly' },
+  { name: 'web_fetch', capability: 'web', exposure: 'always', codeMode: 'nestable-readonly' },
   { name: 'browser_open', capability: 'web', exposure: 'deferred', groupId: 'browser', codeMode: 'direct-only' },
   { name: 'browser_observe', capability: 'web', exposure: 'deferred', groupId: 'browser', codeMode: 'direct-only' },
   { name: 'browser_act', capability: 'web', exposure: 'deferred', groupId: 'browser', codeMode: 'direct-only' },
@@ -22,6 +22,13 @@ const ENTRIES: readonly ToolCatalogEntry[] = [
   { name: 'browser_capture', capability: 'web', exposure: 'deferred', groupId: 'browser', codeMode: 'direct-only' },
   {
     name: 'memory_search',
+    capability: 'memory',
+    exposure: 'always',
+    codeMode: 'direct-only',
+    registration: 'conditional'
+  },
+  {
+    name: 'memory_read',
     capability: 'memory',
     exposure: 'always',
     codeMode: 'direct-only',
@@ -50,6 +57,7 @@ const ENTRIES: readonly ToolCatalogEntry[] = [
     codeMode: 'direct-only',
     registration: 'conditional'
   },
+  { name: 'present_evidence', capability: 'interaction', exposure: 'always', codeMode: 'direct-only' },
   { name: 'todo_write', capability: 'plan', exposure: 'always', codeMode: 'direct-only' },
   { name: 'askQuestion', capability: 'interaction', exposure: 'always', codeMode: 'direct-only' },
   { name: 'invoke_skill', capability: 'skill', exposure: 'always', codeMode: 'direct-only' },
@@ -57,14 +65,34 @@ const ENTRIES: readonly ToolCatalogEntry[] = [
   { name: 'model_list', capability: 'agent', exposure: 'always', codeMode: 'direct-only' },
   { name: 'task', capability: 'agent', exposure: 'deferred', groupId: 'agent', codeMode: 'direct-only' },
   { name: 'task_followup', capability: 'agent', exposure: 'deferred', groupId: 'agent', codeMode: 'direct-only' },
+  { name: 'task_steer', capability: 'agent', exposure: 'deferred', groupId: 'agent', codeMode: 'direct-only' },
   { name: 'task_wait', capability: 'agent', exposure: 'deferred', groupId: 'agent', codeMode: 'direct-only' },
   { name: 'subagent_read', capability: 'agent', exposure: 'deferred', groupId: 'agent', codeMode: 'direct-only' },
   { name: 'batch_task', capability: 'agent', exposure: 'deferred', groupId: 'agent', codeMode: 'direct-only' },
   { name: 'save_plan', capability: 'plan', exposure: 'mode-bound', codeMode: 'direct-only' },
   { name: 'switch_mode', capability: 'mode', exposure: 'mode-bound', codeMode: 'direct-only' },
-  { name: 'stage_transition', capability: 'compose', exposure: 'mode-bound', codeMode: 'direct-only' },
-  { name: 'inspection_report', capability: 'compose', exposure: 'always', codeMode: 'direct-only', registration: 'conditional' },
-  { name: 'load_tools', capability: 'internal', exposure: 'internal', codeMode: 'direct-only' }
+  { name: 'load_tools', capability: 'internal', exposure: 'internal', codeMode: 'direct-only' },
+  {
+    name: 'learning_context',
+    capability: 'learning',
+    exposure: 'mode-bound',
+    codeMode: 'direct-only',
+    registration: 'conditional'
+  },
+  {
+    name: 'learning_checkpoint',
+    capability: 'learning',
+    exposure: 'mode-bound',
+    codeMode: 'direct-only',
+    registration: 'conditional'
+  },
+  {
+    name: 'learning_assess',
+    capability: 'learning',
+    exposure: 'mode-bound',
+    codeMode: 'direct-only',
+    registration: 'conditional'
+  }
 ]
 
 const GROUPS: readonly DeferredToolGroupMeta[] = [

@@ -1,0 +1,960 @@
+/*
+ * 学习表面特有样式：主题分隔线、题目行、停靠面板内部布局、空状态建议、大纲列表与详情。
+ * 输入区外壳与消息版式复用 composerShell.css / ChatPanel.css，这里不重复定义。
+ * 颜色约束：状态色只用 --color-success / --color-warning；当前主题与眉题图标用 --accent-primary；
+ * 等宽字体只用于代码片段与文件路径。
+ */
+
+.learning-surface {
+  container-type: inline-size;
+}
+
+/* 输入区上方的横幅（读取失败 / 命令被拒） */
+.learning-banners {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+/* ── 对话流：主题分隔线与回合状态 ─────────────────────── */
+
+.learning-topic-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 10px 0;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  user-select: none;
+}
+
+.learning-topic-divider::before,
+.learning-topic-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+.learning-topic-divider__label {
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.learning-msg__state {
+  margin-top: 6px;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+}
+
+.learning-msg__state--error {
+  color: var(--color-warning);
+}
+
+/*
+ * 最后一条回复下方的追问建议：左对齐、竖排、无边框，像正文的延续而不是一排按钮。
+ * 负外边距让图标与正文左缘光学对齐；悬停只提亮文字和一层很淡的底色。
+ */
+.learning-suggestions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin: 2px 0 16px -8px;
+}
+
+.learning-suggestions__item.astryx-button {
+  height: auto;
+  min-height: 32px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  justify-content: flex-start;
+  color: var(--text-secondary);
+  font-size: var(--font-size-base);
+  font-weight: 400;
+}
+
+.learning-suggestions__item.astryx-button:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.learning-suggestions__content {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  text-align: left;
+}
+
+.learning-suggestions__icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.learning-suggestions__text {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* ── 题目行 ────────────────────────────────────────────── */
+
+.learning-question {
+  margin: 2px 0 6px;
+}
+
+.learning-question__line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.learning-question__main {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.learning-question__content {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.learning-question__status {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.learning-question__icon {
+  flex-shrink: 0;
+}
+
+.learning-question__icon--success {
+  color: var(--color-success);
+}
+
+.learning-question__icon--warning {
+  color: var(--color-warning);
+}
+
+.learning-question__icon--muted {
+  color: var(--text-muted);
+}
+
+.learning-question__icon--spin {
+  animation: learning-spin 1s linear infinite;
+}
+
+@keyframes learning-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .learning-question__icon--spin,
+  .learning-outline__stage-spin {
+    animation: none;
+  }
+}
+
+.learning-question__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.learning-question__pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+}
+
+/* 「不认同」悬停出现，键盘聚焦时同样可达 */
+.learning-question__dispute {
+  flex-shrink: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--transition-fast) ease;
+}
+
+.learning-question:hover .learning-question__dispute,
+.learning-question:focus-within .learning-question__dispute {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.learning-question__review {
+  margin: 2px 0 4px 21px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.learning-question__dispute-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 4px 21px;
+}
+
+.learning-question__dispute-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ── 停靠问题面板（外壳复用 chat-composer-box） ────────── */
+
+.learning-dock {
+  gap: 8px;
+}
+
+.learning-dock__eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.learning-dock__eyebrow-icon {
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+.learning-dock__question {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.6;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* 最小窗口叠加面板展开时输入区只剩一百多像素，按钮必须换行，否则会互相叠压 */
+.learning-dock__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.learning-dock__actions-secondary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.learning-dock__submit {
+  margin-left: auto;
+}
+
+/* ── 空状态 ────────────────────────────────────────────── */
+
+.learning-empty {
+  gap: 14px;
+  pointer-events: none;
+}
+
+.learning-empty__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text-primary);
+  text-align: center;
+  text-wrap: balance;
+}
+
+.learning-recent-changes {
+  width: 100%;
+  max-height: 240px;
+  overflow-y: auto;
+  pointer-events: auto;
+  text-align: left;
+}
+
+.learning-recent-changes--compact {
+  max-height: 264px;
+}
+
+.learning-recent-changes__heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.learning-recent-changes__heading h3 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+}
+
+.learning-recent-changes__empty {
+  margin: 0;
+  padding: 8px;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.learning-recent-changes__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.learning-recent-changes__item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.learning-recent-changes__item:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.learning-recent-changes__item:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+.learning-recent-changes__item:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: default;
+}
+
+.learning-recent-changes__title {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.learning-recent-changes__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  line-height: 1.35;
+}
+
+.learning-recent-changes__source {
+  color: var(--text-secondary);
+}
+
+.learning-recent-changes__stat {
+  font-variant-numeric: tabular-nums;
+}
+
+.learning-recent-changes__warn {
+  color: var(--color-warning-text);
+}
+
+.learning-empty__suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 8px;
+  margin-top: 2px;
+  pointer-events: auto;
+  transition: opacity var(--transition-fast);
+}
+
+.learning-empty__suggestions[data-hidden='true'] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.learning-empty__suggestion.astryx-button {
+  height: auto;
+  min-height: 28px;
+  padding: 4px 10px;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 400;
+  border-radius: 999px;
+}
+
+.learning-empty__suggestion.astryx-button:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+/* ── 大纲页（Inspector） ───────────────────────────────── */
+
+.learning-outline {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+  padding: 10px 12px 14px;
+  overflow: hidden;
+}
+
+.learning-outline__header {
+  display: flex;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+.learning-outline__banner {
+  flex-shrink: 0;
+}
+
+.learning-outline__state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.learning-outline__state-text {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+}
+
+.learning-outline__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 32px 12px;
+  text-align: center;
+}
+
+.learning-outline__empty-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.learning-outline__empty-hint {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.learning-outline__stages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.learning-outline__stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.learning-outline__stage--active {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.learning-outline__stage-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  opacity: 0.5;
+  flex-shrink: 0;
+}
+
+.learning-outline__stage-spin {
+  animation: learning-spin 1s linear infinite;
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+.learning-outline__changes {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.learning-outline__changes-footer {
+  margin-top: auto;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.learning-outline__changes-footer .learning-outline__changes {
+  border-bottom: 0;
+}
+
+.learning-outline__changes > summary {
+  padding: 8px 6px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.learning-outline__changes .learning-recent-changes {
+  max-height: 200px;
+  margin: 0 0 8px;
+  padding: 0 2px;
+  overflow-y: auto;
+}
+
+.learning-outline__review {
+  flex-shrink: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.learning-outline__review h3 {
+  margin: 4px 6px 6px;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+
+.learning-outline__review h3 span {
+  margin-left: 4px;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.learning-outline__review ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.learning-outline__review button {
+  width: 100%;
+  height: auto;
+  justify-content: flex-start;
+  padding: 6px 8px;
+  text-align: left;
+}
+
+.learning-outline__review button > span {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.learning-outline__review small {
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 400;
+}
+
+/* 大纲列表 */
+.learning-outline__list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.learning-outline__group {
+  margin-bottom: 14px;
+}
+
+.learning-outline__group-title {
+  margin: 0 6px 4px;
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+.learning-outline__list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.learning-outline__list ul ul {
+  padding-left: 10px;
+  margin-left: 7px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.learning-outline__row {
+  display: flex;
+  align-items: center;
+}
+
+.learning-outline__expand {
+  flex-shrink: 0;
+}
+
+.learning-outline__expand-spacer {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.learning-outline__item {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.learning-outline__item-content {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  width: 100%;
+}
+
+.learning-outline__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.learning-outline__dot--none {
+  background: transparent;
+  border: 1px solid var(--text-muted);
+  opacity: 0.7;
+}
+
+.learning-outline__dot--explained {
+  background: var(--text-secondary);
+}
+
+.learning-outline__dot--understanding_observed {
+  background: var(--color-success);
+}
+
+.learning-outline__dot--needs_clarification,
+.learning-outline__dot--pending_review {
+  background: var(--color-warning);
+}
+
+.learning-outline__item-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  color: var(--text-secondary);
+}
+
+.learning-outline__row--current .learning-outline__item-title {
+  color: var(--accent-primary);
+  font-weight: 500;
+}
+
+.learning-outline__mark {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+.learning-outline__mark--partial {
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.learning-outline__mark--stale {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-warning);
+}
+
+/* ── 主题详情 ──────────────────────────────────────────── */
+
+.learning-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+  padding: 10px 12px 14px;
+  overflow: hidden;
+}
+
+.learning-detail__header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.learning-detail__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.learning-detail__state {
+  margin: 0;
+  padding: 8px 2px;
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.learning-detail__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.learning-detail__goal {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.7;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.learning-detail__summary {
+  margin: 0 0 12px;
+  font-size: var(--font-size-sm);
+  line-height: 1.75;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.learning-detail__claims {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.learning-detail__claim {
+  padding: 8px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.learning-detail__claim-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.learning-detail__claim--inferred .learning-detail__claim-text {
+  color: var(--text-muted);
+}
+
+.learning-detail__claim-mark {
+  margin-right: 4px;
+  color: var(--text-muted);
+}
+
+.learning-detail__sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.learning-detail__source-chip {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-xs);
+}
+
+.learning-detail__snippet {
+  margin-top: 8px;
+}
+
+.learning-detail__snippet-changed {
+  margin: 0 0 4px;
+  font-size: var(--font-size-xs);
+  color: var(--color-warning);
+}
+
+.learning-detail__snippet-error {
+  margin: 4px 0 0;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.learning-detail__code {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 280px;
+  overflow: auto;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-xs);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--code-block-bg);
+  color: var(--code-block-text);
+  border: 1px solid var(--code-block-border);
+  border-radius: var(--radius-sm);
+}
+
+.learning-detail__footer {
+  flex-shrink: 0;
+  padding-top: 4px;
+}
+
+.learning-detail__start {
+  width: 100%;
+}
+
+.learning-empty__profile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  pointer-events: auto;
+}
+
+.learning-outline__next,
+.learning-outline__prerequisite {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.learning-outline__next {
+  color: var(--accent-primary);
+}
+
+.learning-outline__prerequisite {
+  color: var(--color-warning);
+}
+
+.learning-profile {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+  padding: 10px 12px 14px;
+  overflow-y: auto;
+}
+
+.learning-profile__header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.learning-profile__header h3,
+.learning-profile__project h4 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.learning-profile__hint,
+.learning-profile__project p,
+.learning-profile__misconception {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  line-height: 1.6;
+}
+
+.learning-profile__field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.learning-profile__field input,
+.learning-profile__field textarea,
+.learning-profile__field select {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 7px 8px;
+  resize: vertical;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.learning-profile__project {
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.learning-profile__project ul {
+  padding-left: 18px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  line-height: 1.7;
+}
+
+.learning-profile__error {
+  margin: 0;
+  color: var(--color-error);
+  font-size: var(--font-size-xs);
+}
+
+.learning-profile__clear {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}

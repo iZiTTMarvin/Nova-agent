@@ -7,10 +7,20 @@
 import React, { useEffect, useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import { NumberInput } from '@astryxdesign/core/NumberInput'
-import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
-import { Selector } from '@astryxdesign/core/Selector'
 import { Switch } from '@astryxdesign/core/Switch'
 import { TextInput } from '@astryxdesign/core/TextInput'
+import {
+  BellIcon,
+  ClockIcon,
+  CompassIcon,
+  ContrastIcon,
+  DownloadIcon,
+  EyeOffIcon,
+  FolderIcon,
+  ShieldIcon,
+  SlidersIcon,
+  TerminalIcon
+} from '../../components/Icons'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import {
   APP_UPDATE_STATE_CHANGED,
@@ -19,15 +29,19 @@ import {
   GET_APP_UPDATE_STATE,
   INSTALL_APP_UPDATE,
 } from '../../../shared/ipc/channels'
-import { SettingsField, SettingsPage, SettingsRow, SettingsSection } from './settingsKit'
+import { SettingsCard, SettingsCardRow, SettingsGlassPanel, SettingsPage, SettingsSegmented, SettingsSelect } from './settingsKit'
+import { isInputQueueMode } from '../../../shared/session/inputQueue'
 import type { NovaSettingsDto } from '../../../shared/settings/types'
 import type { Mode } from '../../../shared/session/types'
 import type { AppUpdateSnapshot } from '../../../shared/update'
 import { FullAccessConfirmDialog } from '../permissions/FullAccessConfirmDialog'
+import { UpdateReleaseNotes } from '../update/UpdateIndicator'
+import { formatSettingsTime } from './formatDateTime'
 
-const MODE_OPTIONS: { value: Mode; label: string }[] = [
-  { value: 'default', label: '默认模式（模型自主循环）' },
-  { value: 'plan', label: '计划模式（只读分析）' }
+const MODE_OPTIONS: { value: Mode; label: string; description: string }[] = [
+  { value: 'pilot', label: '领航模式', description: '按任务自适应引导与实证' },
+  { value: 'default', label: '默认模式', description: '模型自主循环执行' },
+  { value: 'plan', label: '计划模式', description: '只读分析与规划' }
 ]
 
 const PERMISSION_OPTIONS: Array<{
@@ -47,7 +61,7 @@ function displayVersion(version: string): string {
 function formatCheckedAt(checkedAt: string): string {
   const date = new Date(checkedAt)
   if (Number.isNaN(date.getTime())) return ''
-  return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(date)
+  return formatSettingsTime(date.getTime())
 }
 
 function describeUpdateState(snapshot: AppUpdateSnapshot | null): string {
@@ -90,7 +104,10 @@ function getUpdateAction(
 export const GeneralSettingsPanel: React.FC = () => {
   const theme = useSettingsStore(state => state.theme)
   const setTheme = useSettingsStore(state => state.setTheme)
+  const streamSmoothness = useSettingsStore(state => state.streamSmoothness)
+  const setStreamSmoothness = useSettingsStore(state => state.setStreamSmoothness)
   const [settings, setSettings] = useState<NovaSettingsDto | null>(null)
+  const [shellDraft, setShellDraft] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
@@ -123,6 +140,7 @@ export const GeneralSettingsPanel: React.FC = () => {
     try {
       const s = await window.api.invoke('settings:get')
       setSettings(s)
+      setShellDraft(s.defaultShell)
       setError(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载设置失败')
@@ -138,6 +156,7 @@ export const GeneralSettingsPanel: React.FC = () => {
     try {
       const next = await window.api.invoke('settings:set', { [key]: value } as Partial<NovaSettingsDto>)
       setSettings(next)
+      if (key === 'runningEnterAction') useSettingsStore.getState().setRunningEnterAction(next.runningEnterAction)
       setSaved(true)
       window.setTimeout(() => setSaved(false), 1500)
     } catch (err) {
@@ -163,6 +182,30 @@ export const GeneralSettingsPanel: React.FC = () => {
     }
   }
 
+  const updateStreamSmoothness = async (next: NovaSettingsDto['streamSmoothness']): Promise<void> => {
+    setSaving(true)
+    setError(null)
+    setSaved(false)
+    try {
+      await setStreamSmoothness(next)
+      setSettings(current => (current ? { ...current, streamSmoothness: next } : current))
+      setSaved(true)
+      window.setTimeout(() => setSaved(false), 1500)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存设置失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // Shell 是自由文本：本地草稿，失焦或回车才落盘，避免每敲一个字符就写一次 settings.json
+  const commitShell = (): void => {
+    if (!settings) return
+    const next = shellDraft.trim()
+    if (next === settings.defaultShell) return
+    void update('defaultShell', next)
+  }
+
   const selectDefaultPermissionMode = (value: NovaSettingsDto['defaultPermissionMode']): void => {
     if (!settings) return
     if (value === 'full_access' && settings.defaultPermissionMode !== 'full_access') {
@@ -170,6 +213,17 @@ export const GeneralSettingsPanel: React.FC = () => {
       return
     }
     void update('defaultPermissionMode', value)
+  }
+
+  /** 默认工作区目录选择：纯取路径，选择后立即持久化 */
+  const pickDefaultWorkspace = async (): Promise<void> => {
+    setError(null)
+    try {
+      const picked = await window.api.invoke('settings:pick-directory')
+      if (picked) await update('defaultWorkspacePath', picked)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '选择文件夹失败')
+    }
   }
 
   /** 手动检查 / 下载 / 安装共用入口；状态变化经 APP_UPDATE_STATE_CHANGED 回流 */
@@ -192,22 +246,23 @@ export const GeneralSettingsPanel: React.FC = () => {
     )
   }
 
-  const defaultMode = settings.defaultMode === 'compose' ? 'default' : settings.defaultMode
+  const defaultMode = settings.defaultMode
   const updateAction = getUpdateAction(updateSnapshot)
 
   return (
-    <div className="settings-panel">
+    <SettingsGlassPanel className="general-settings-panel">
       <div className="settings-panel__scroll">
         <SettingsPage>
-          <SettingsSection title="行为">
-            <SettingsRow
+          <SettingsCard title="运行与权限">
+            <SettingsCardRow
               label="默认运行模式"
-              description="新建会话时使用的默认行为模式。"
-              end={
-                <Selector
+              description={MODE_OPTIONS.find(option => option.value === defaultMode)?.description}
+              helpTip="领航：按任务自适应引导与实证；默认：模型自主循环；计划：只读分析与规划。"
+              control={
+                <SettingsSelect
                   label="默认运行模式"
                   isLabelHidden
-                  options={MODE_OPTIONS}
+                  options={MODE_OPTIONS.map(({ value, label }) => ({ value, label }))}
                   value={defaultMode}
                   onChange={value => void update('defaultMode', value as Mode)}
                   isDisabled={saving}
@@ -215,11 +270,10 @@ export const GeneralSettingsPanel: React.FC = () => {
                 />
               }
             />
-            <SettingsRow
+            <SettingsCardRow
               label="默认权限模式"
-              description="新建会话使用；已有会话保留自己的权限模式。"
-              end={
-                <Selector
+              control={
+                <SettingsSelect
                   label="默认权限模式"
                   isLabelHidden
                   options={PERMISSION_OPTIONS}
@@ -230,15 +284,47 @@ export const GeneralSettingsPanel: React.FC = () => {
                 />
               }
             />
-            <SettingsRow
-              label="最大工具调用轮数"
-              description="单条消息内 Agent 连续调用工具的上限，达到后会停下并提示。默认 100，范围 1~1000，长任务可调大。"
-              end={
+            <SettingsCardRow
+              label="默认工作区"
+              description="未指定项目时的默认目录"
+              control={
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span className="glass-chip" title={settings.defaultWorkspacePath ?? '~/.nova/workspace'}>
+                    {settings.defaultWorkspacePath ?? '默认 (~/.nova/workspace)'}
+                  </span>
+                  <Button
+                    label="选择文件夹"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void pickDefaultWorkspace()}
+                    isDisabled={saving}
+                  >
+                    选择文件夹…
+                  </Button>
+                  {settings.defaultWorkspacePath ? (
+                    <Button
+                      label="恢复默认工作区"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void update('defaultWorkspacePath', null)}
+                      isDisabled={saving}
+                    >
+                      恢复默认
+                    </Button>
+                  ) : null}
+                </div>
+              }
+            />
+            <SettingsCardRow
+              label="单次任务工具轮数上限"
+              description="留空表示不设限制。"
+              control={
                 <NumberInput
-                  label="最大工具调用轮数"
+                  label="单次任务工具轮数上限"
                   isLabelHidden
+                  hasClear
                   value={settings.maxToolRounds}
-                  onChange={value => void update('maxToolRounds', value)}
+                  onChange={value => void update('maxToolRounds', value ?? null)}
                   min={1}
                   max={1000}
                   step={10}
@@ -247,43 +333,80 @@ export const GeneralSettingsPanel: React.FC = () => {
                 />
               }
             />
-          </SettingsSection>
+          </SettingsCard>
 
-          <SettingsSection title="外观">
-            <SettingsRow
-              label="主题"
-              description="界面主题外观。"
-              end={
-                <SegmentedControl
-                  label="主题"
+          <SettingsCard title="界面与交互">
+            <SettingsCardRow
+              label="运行中按 Enter"
+              description="Ctrl / ⌘ + Enter 使用另一种发送方式。"
+              control={(
+                <SettingsSegmented
+                  label="运行中按 Enter"
+                  value={settings.runningEnterAction}
+                  onChange={value => { if (!saving && isInputQueueMode(value)) void update('runningEnterAction', value) }}
+                  options={[
+                    { value: 'steer', label: '同轮引导', isDisabled: saving },
+                    { value: 'queue', label: '加入排队', isDisabled: saving }
+                  ]}
+                />
+              )}
+            />
+            <SettingsCardRow
+              label="主题外观"
+              control={
+                <SettingsSegmented
+                  label="主题外观"
                   value={theme}
                   onChange={value => void updateTheme(value as NovaSettingsDto['theme'])}
-                  isDisabled={saving}
-                >
-                  <SegmentedControlItem value="system" label="跟随系统" />
-                  <SegmentedControlItem value="light" label="浅色" />
-                  <SegmentedControlItem value="dark" label="深色" />
-                </SegmentedControl>
+                  options={[
+                    { value: 'system', label: '跟随系统' },
+                    { value: 'light', label: '浅色' },
+                    { value: 'dark', label: '深色' }
+                  ]}
+                />
               }
             />
-          </SettingsSection>
+            <SettingsCardRow
+              label="流式输出节奏"
+              helpTip="平滑：按打字机节奏均匀输出；即时：随网络分块直接显示。"
+              control={
+                <SettingsSegmented
+                  label="流式输出节奏"
+                  value={streamSmoothness}
+                  onChange={value => void updateStreamSmoothness(value as NovaSettingsDto['streamSmoothness'])}
+                  options={[
+                    { value: 'smooth', label: '平滑' },
+                    { value: 'instant', label: '即时' }
+                  ]}
+                />
+              }
+            />
+          </SettingsCard>
 
-          <SettingsSection title="Shell">
-            <SettingsField>
-              <TextInput
-                label="默认 Shell（bash 工具）"
-                description="为空时使用系统默认 shell。"
-                value={settings.defaultShell}
-                onChange={value => void update('defaultShell', value)}
-                placeholder="留空使用系统默认（如 cmd / bash / zsh）"
-                isDisabled={saving}
-                width="100%"
-              />
-            </SettingsField>
-            <SettingsRow
+          <SettingsCard title="终端环境">
+            <SettingsCardRow
+              label="默认 Shell"
+              helpTip="留空使用系统默认终端（cmd / bash / zsh）。"
+              control={
+                <TextInput
+                  label="默认 Shell"
+                  isLabelHidden
+                  value={shellDraft}
+                  onChange={value => setShellDraft(value)}
+                  onBlur={() => commitShell()}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') commitShell()
+                  }}
+                  placeholder="系统默认"
+                  isDisabled={saving}
+                  width={260}
+                />
+              }
+            />
+            <SettingsCardRow
               label="持久终端会话"
-              description="开启后，长时间运行的命令超时不再被强制终止，而是转为可继续交互的终端会话；关闭后退回超时即终止的行为。"
-              end={
+              description="长命令保持会话存活以支持交互"
+              control={
                 <Switch
                   label="持久终端会话"
                   isLabelHidden
@@ -293,13 +416,13 @@ export const GeneralSettingsPanel: React.FC = () => {
                 />
               }
             />
-          </SettingsSection>
+          </SettingsCard>
 
-          <SettingsSection title="系统通知">
-            <SettingsRow
+          <SettingsCard title="桌面通知">
+            <SettingsCardRow
               label="任务完成时通知我"
-              description="任务到达完成或失败、以及等待你批准（授权/提问/计划）时弹系统通知。"
-              end={
+              description="完成或等待批准时推送系统通知"
+              control={
                 <Switch
                   label="任务完成时通知我"
                   isLabelHidden
@@ -309,10 +432,9 @@ export const GeneralSettingsPanel: React.FC = () => {
                 />
               }
             />
-            <SettingsRow
+            <SettingsCardRow
               label="仅在窗口失焦时通知"
-              description="你正看着窗口时不打扰；切到别的应用后才弹通知。"
-              end={
+              control={
                 <Switch
                   label="仅在窗口失焦时通知"
                   isLabelHidden
@@ -322,90 +444,65 @@ export const GeneralSettingsPanel: React.FC = () => {
                 />
               }
             />
-          </SettingsSection>
+          </SettingsCard>
 
-          <SettingsSection title="编辑器">
-            <SettingsRow
-              label="编辑器字号（px）"
-              description="范围 8~32。"
-              end={
-                <NumberInput
-                  label="编辑器字号（px）"
-                  isLabelHidden
-                  value={settings.editorFontSize}
-                  onChange={value => void update('editorFontSize', value)}
-                  min={8}
-                  max={32}
-                  isDisabled={saving}
-                  width={110}
-                />
-              }
-            />
-            <SettingsField>
-              <TextInput
-                label="编辑器字体家族"
-                description="CSS font-family 值，多个用逗号分隔。"
-                value={settings.editorFontFamily}
-                onChange={value => void update('editorFontFamily', value)}
-                isDisabled={saving}
-                width="100%"
-              />
-            </SettingsField>
-            <SettingsRow
-              label="Diff 自动展开"
-              description="默认展开文件变更审查区域。"
-              end={
-                <Switch
-                  label="Diff 自动展开"
-                  isLabelHidden
-                  value={settings.diffAutoExpand}
-                  onChange={checked => void update('diffAutoExpand', checked)}
-                  isDisabled={saving}
-                />
-              }
-            />
-          </SettingsSection>
-
-          <SettingsSection title="应用更新">
-            <SettingsRow
-              label="应用版本"
-              description={describeUpdateState(updateSnapshot)}
-              end={
-                <>
-                  {updateAction && (
-                    <Button
-                      label={updateAction.label}
-                      size="sm"
-                      onClick={() => void runUpdateAction(updateAction.channel)}
-                    >
-                      {updateAction.label}
-                    </Button>
-                  )}
+          <SettingsCard
+            title="应用与更新"
+            description={describeUpdateState(updateSnapshot)}
+            aside={
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {updateAction && (
                   <Button
-                    label="检查更新"
-                    variant="secondary"
+                    label={updateAction.label}
                     size="sm"
-                    onClick={() => void runUpdateAction(CHECK_APP_UPDATE)}
-                    isDisabled={
-                      updateSnapshot?.status === 'checking' || updateSnapshot?.status === 'downloading'
-                    }
+                    variant="primary"
+                    onClick={() => void runUpdateAction(updateAction.channel)}
                   >
-                    {updateSnapshot?.status === 'checking' ? '正在检查…' : '检查更新'}
+                    {updateAction.label}
                   </Button>
-                </>
-              }
-            />
+                )}
+                <Button
+                  label="检查更新"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void runUpdateAction(CHECK_APP_UPDATE)}
+                  isDisabled={
+                    updateSnapshot?.status === 'checking' || updateSnapshot?.status === 'downloading'
+                  }
+                >
+                  {updateSnapshot?.status === 'checking' ? '正在检查…' : '检查更新'}
+                </Button>
+              </div>
+            }
+          >
             {updateActionError && (
-              <SettingsField>
-                <span className="settings-status settings-status--error">{updateActionError}</span>
-              </SettingsField>
+              <span className="settings-status settings-status--error">{updateActionError}</span>
             )}
-          </SettingsSection>
-
-          {error && <div className="settings-status settings-status--gap settings-status--error">{error}</div>}
-          {saved && <div className="settings-status settings-status--gap settings-status--ok">已保存</div>}
+            {(updateSnapshot?.status === 'available' ||
+              updateSnapshot?.status === 'downloading' ||
+              updateSnapshot?.status === 'ready' ||
+              (updateSnapshot?.status === 'error' && updateSnapshot.operation === 'download')) &&
+              updateSnapshot.update.releaseNotes.length > 0 && (
+                <details className="app-update-notes-disclosure">
+                  <summary className="app-update-notes-disclosure__summary">
+                    查看 {displayVersion(updateSnapshot.update.version)} 更新内容
+                  </summary>
+                  <div className="app-update-notes-disclosure__body">
+                    <UpdateReleaseNotes update={updateSnapshot.update} />
+                  </div>
+                </details>
+              )}
+          </SettingsCard>
         </SettingsPage>
       </div>
+      {(error || saved) && (
+        <div
+          className={`settings-toast ${error ? 'settings-toast--error' : 'settings-toast--ok'}`}
+          role={error ? 'alert' : 'status'}
+        >
+          {error ?? '已保存'}
+        </div>
+      )}
       <FullAccessConfirmDialog
         isOpen={confirmFullAccess}
         isSubmitting={saving}
@@ -415,6 +512,6 @@ export const GeneralSettingsPanel: React.FC = () => {
           void update('defaultPermissionMode', 'full_access')
         }}
       />
-    </div>
+    </SettingsGlassPanel>
   )
 }

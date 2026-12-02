@@ -2,7 +2,6 @@ import type {
   SubagentActivityProjection,
   SubagentSessionListMetadata
 } from '../subagents'
-import type { ComposePlanApproval, ComposeStageEntry } from '../composeLifecycle'
 import type { TodoItem } from '../todo/types'
 import type { ToolTruncationMeta } from '../tools/types'
 
@@ -13,6 +12,8 @@ export interface UserDeliveryFacts {
   modeInstruction: string
   /** 缺省表示旧会话或未变换输入；不得用当前技能正文补写历史。 */
   skillInput?: { assistantPrelude: string; userContent: string }
+  /** 本轮实际任务文本与落盘原文不同时记录；重建必须用它，否则前后请求不一致并打断前缀缓存。 */
+  deliveredInput?: string
 }
 
 /** 工具结果的当前投递表示：提交时为 original 全文，首次投影归档后改写为 archive；全文仍由 result 拥有。 */
@@ -20,15 +21,22 @@ export type ToolDelivery =
   | { version: 1; kind: 'original'; bodySha256: string }
   | { version: 1; kind: 'archive'; bodySha256: string; placeholder: string }
 
+export interface ToolDeliveryTarget {
+  readonly messageId: string
+  readonly step: number
+  readonly toolCallId: string
+  readonly delivery: Extract<ToolDelivery, { kind: 'archive' }>
+}
+
 /** 运行模式：plan 只读分析、default 协作模式、auto 高自动化 */
 /**
  * 行为模式（ModeSwitch）：
  * - default：模型自主循环（协作聊天）
  * - plan：只读规划
- * - compose：编排脚本强制推进（阶段 C1）
+ * - pilot：领航，用内置方法组织开发，复用普通 Run 与工具面
  * 权限档位由 PermissionMode 独立表达，不再用 Mode 表达 auto。
  */
-export type Mode = 'plan' | 'default' | 'compose'
+export type Mode = 'plan' | 'default' | 'pilot' | 'learn'
 
 /** 当前会话的工具执行权限档位。 */
 export type PermissionMode = 'request_approval' | 'auto' | 'full_access'
@@ -74,6 +82,7 @@ export interface TextBlock {
 export interface ToolBlock {
   type: 'tool'
   resultImages?: import('../tools/types').ImageContent[]
+  evidence?: import('../evidence').EvidenceReference[]
   delivery?: ToolDelivery
   responseStep?: number
   toolCallId: string
@@ -97,53 +106,136 @@ export interface ImageBlock {
   mimeType: string
 }
 
-export const RUNTIME_INPUT_VERSION = 1
+export const RUNTIME_INPUT_VERSION = 2
 
-/** 已被父回合持久接收的运行时输入；正文与位置首次提交后不得重算。 */
-export interface RuntimeInputBlock {
-  type: 'runtime_input'
-  version: 1
-  inputKind: 'subagent_notification'
-  notificationId: string
-  sourceRunId: string
-  /** -1 表示首次请求前；其余值表示插入在该完整 assistant/tool 子轮之后。 */
-  afterStep: number
-  /** 同一接收位置内的冻结顺序。 */
-  order: number
-  content: string
+export type PersistedQueueImageRef = Pick<ImageBlock, 'fileName' | 'dataUrl' | 'mimeType'>
+
+interface RuntimeInputPosition {
+  readonly type: 'runtime_input'
+  readonly afterStep: number
+  readonly order: number
+  readonly content: string
 }
 
-/** 持久化边界的失败关闭 decoder。 */
+export type SubagentNotificationSubject = 'user_steer'
+
+export interface SubagentNotificationInput extends RuntimeInputPosition {
+  // v1 历史会话与 v2 使用相同字段；待历史会话迁移完成后可移除 v1。
+  readonly version: 1 | 2
+  readonly inputKind: 'subagent_notification'
+  readonly notificationId: string
+  readonly sourceRunId: string
+  /** 缺省表示子代理终态完成通知；'user_steer' 表示用户直连子代理补充后的轻提示。 */
+  readonly subject?: SubagentNotificationSubject
+  /** subject === 'user_steer' 时的结构化展示事实，供渲染层直接显示轻提示而无需反解正文。 */
+  readonly childSessionId?: string
+  readonly nickname?: string
+  readonly userMessage?: string
+}
+
+export type RuntimeInputBlock =
+  | SubagentNotificationInput
+  | (RuntimeInputPosition & {
+      readonly version: 2
+      readonly inputKind: 'user_steering'
+      readonly submissionId: string
+      readonly actor: 'user' | 'parent_agent'
+      readonly imageRefs?: readonly PersistedQueueImageRef[]
+    })
+  | (RuntimeInputPosition & {
+      readonly version: 2
+      readonly inputKind: 'turn_aborted' | 'interrupted_subagents' | 'goal_steering'
+      readonly entryId: string
+    })
+
+export function runtimeInputId(block: RuntimeInputBlock): string {
+  if (block.inputKind === 'subagent_notification') return block.notificationId
+  if (block.inputKind === 'user_steering') return block.submissionId
+  return block.entryId
+}
+
+function requireInputString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(`runtime_input: "${field}" must be a non-empty string`)
+  }
+  return value
+}
+
 export function decodeRuntimeInputBlock(raw: unknown): RuntimeInputBlock {
   if (!raw || typeof raw !== 'object') throw new Error('runtime_input: not an object')
-  const value = raw as Record<string, unknown>
-  if (value.type !== 'runtime_input') throw new Error('runtime_input: invalid type')
-  if (value.version !== RUNTIME_INPUT_VERSION) {
-    throw new Error(`runtime_input: unsupported version ${String(value.version)}`)
+  const { type, version, inputKind, afterStep, order, content, ...fields } = raw as Record<string, unknown>
+  if (type !== 'runtime_input') throw new Error('runtime_input: invalid type')
+  if (version !== 1 && version !== RUNTIME_INPUT_VERSION) {
+    throw new Error(`runtime_input: unsupported version ${String(version)}`)
   }
-  if (value.inputKind !== 'subagent_notification') {
-    throw new Error(`runtime_input: invalid inputKind ${String(value.inputKind)}`)
-  }
-  for (const key of ['notificationId', 'sourceRunId', 'content'] as const) {
-    if (typeof value[key] !== 'string' || value[key].trim() === '') {
-      throw new Error(`runtime_input: "${key}" must be a non-empty string`)
-    }
-  }
-  if (!Number.isSafeInteger(value.afterStep) || Number(value.afterStep) < -1) {
+  if (typeof afterStep !== 'number' || !Number.isSafeInteger(afterStep) || afterStep < -1) {
     throw new Error('runtime_input: "afterStep" must be an integer greater than or equal to -1')
   }
-  if (!Number.isSafeInteger(value.order) || Number(value.order) < 0) {
+  if (typeof order !== 'number' || !Number.isSafeInteger(order) || order < 0) {
     throw new Error('runtime_input: "order" must be a non-negative integer')
   }
+  if (typeof content !== 'string') throw new Error('runtime_input: invalid content')
+  const position = { type, afterStep, order, content } as const
+  if (inputKind === 'subagent_notification') {
+    const { subject, childSessionId, nickname, userMessage } = fields
+    if (subject !== undefined && subject !== 'user_steer') {
+      throw new Error(`runtime_input: invalid notification subject ${String(subject)}`)
+    }
+    if (
+      subject === undefined &&
+      (childSessionId !== undefined || nickname !== undefined || userMessage !== undefined)
+    ) {
+      throw new Error('runtime_input: user_steer metadata requires subject="user_steer"')
+    }
+    if (subject === 'user_steer' && version !== RUNTIME_INPUT_VERSION) {
+      throw new Error(`runtime_input: unsupported version ${String(version)} for user_steer`)
+    }
+    return {
+      ...position,
+      version,
+      inputKind,
+      content: requireInputString(content, 'content'),
+      notificationId: requireInputString(fields.notificationId, 'notificationId'),
+      sourceRunId: requireInputString(fields.sourceRunId, 'sourceRunId'),
+      ...(subject ? { subject } : {}),
+      ...(childSessionId !== undefined
+        ? { childSessionId: requireInputString(childSessionId, 'childSessionId') }
+        : {}),
+      ...(nickname !== undefined ? { nickname: requireInputString(nickname, 'nickname') } : {}),
+      ...(userMessage !== undefined
+        ? { userMessage: requireInputString(userMessage, 'userMessage') }
+        : {})
+    }
+  }
+  if (version === 2) {
+    if (inputKind === 'turn_aborted' || inputKind === 'interrupted_subagents' || inputKind === 'goal_steering') {
+      return { ...position, version, inputKind, content: requireInputString(content, 'content'), entryId: requireInputString(fields.entryId, 'entryId') }
+    }
+    if (inputKind === 'user_steering') {
+      const { actor, imageRefs } = fields
+      if (actor !== 'user' && actor !== 'parent_agent') throw new Error('runtime_input: invalid actor')
+      if (imageRefs !== undefined && !Array.isArray(imageRefs)) throw new Error('runtime_input: invalid imageRefs')
+      if (!content.trim() && !imageRefs?.length) throw new Error('runtime_input: empty user steering')
+      return {
+        ...position, version, inputKind, actor,
+        submissionId: requireInputString(fields.submissionId, 'submissionId'),
+        ...(imageRefs ? { imageRefs: imageRefs.map(decodeQueueImageRef) } : {})
+      }
+    }
+  }
+  throw new Error(`runtime_input: invalid inputKind ${String(inputKind)}`)
+}
+
+function decodeQueueImageRef(raw: unknown): PersistedQueueImageRef {
+  if (!raw || typeof raw !== 'object') throw new Error('runtime_input: invalid image reference')
+  const { dataUrl, fileName, mimeType } = raw as Record<string, unknown>
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('nova-image://')) {
+    throw new Error('runtime_input: invalid image reference URL')
+  }
   return {
-    type: 'runtime_input',
-    version: 1,
-    inputKind: 'subagent_notification',
-    notificationId: value.notificationId as string,
-    sourceRunId: value.sourceRunId as string,
-    afterStep: value.afterStep as number,
-    order: value.order as number,
-    content: value.content as string
+    dataUrl,
+    fileName: requireInputString(fileName, 'fileName'),
+    mimeType: requireInputString(mimeType, 'mimeType')
   }
 }
 
@@ -211,11 +303,17 @@ interface SessionBase {
   title?: string
   /** 置顶标记：置顶会话在侧边栏独立分区展示；旧会话缺省视为未置顶 */
   pinned?: boolean
+  memoryOptOut?: boolean
+  memorySnapshot?: import('../memory/types').MemorySnapshotSummary
+  /** 存在即表示这条会话读不出来，只能查看原因或删除，不能打开 */
+  loadError?: import('./loadError').SessionLoadErrorCategory
 }
 
 /** 普通会话摘要不携带 child lineage。 */
 export interface PrimarySession extends SessionBase {
   kind: 'primary'
+  /** 尚未提交的内存草稿；不属于历史列表，也不写入持久化格式。 */
+  isDraft?: true
   subagent?: never
 }
 
@@ -230,6 +328,8 @@ export type Session = PrimarySession | SubagentSession
 
 /** 会话详情（含完整消息列表，用于加载历史对话） */
 export type SessionDetail = Session & {
+  /** 累计用量独立于消息分页恢复；旧会话可能没有记录。 */
+  usage?: import('./usage').SessionUsageSnapshot | null
   contextBreakdown?: import('../agent/contextBreakdown').ContextBreakdown
   messages: Message[]
   /** 当前会话直接拥有的 Child Session 投影，可由 durable owners 重新构建。 */
@@ -244,22 +344,7 @@ export type SessionDetail = Session & {
   /** 当前激活叶子 id；正常 UI 不依赖，调试与 Tier 1 上下文用 */
   currentLeafId?: string | null
   /**
-   * compose 生命周期五阶段表。仅 compose 会话由 stage_transition 工具写入；
-   * 旧会话缺省，renderer 按初始表投影纯显示，不回填落盘。
-   */
-  composeStages?: ComposeStageEntry[]
-  /**
-   * 从「验」回退的循环计数（代码兜底上限 2）。
-   * 随详情水合阶段条，用于预禁用已达上限的回退入口；旧会话缺省视为 0。
-   */
-  composeReviewLoops?: number
-  /**
-   * 「图」阶段确认门状态。仅 compose 会话由 save_plan / stage_transition / 批准 IPC 写入；
-   * 旧会话缺省，renderer 视为 pending。
-   */
-  composePlanApproval?: ComposePlanApproval
-  /**
-   * 会话级待办清单随详情透出，renderer 水合 TodoPanel 与 compose 阶段条进度；
+   * 会话级待办清单随详情透出，renderer 水合 TodoPanel；
    * 旧会话或从未写过待办的会话缺省。
    */
   todos?: TodoItem[]

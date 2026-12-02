@@ -95,7 +95,8 @@ export function buildCompactionPrompt(): string {
     'facts 为事实数组。每项包含 id、category、owner、value、origin{messageId,step}、quote、required。',
     '必需事实及归属由程序原样保留。facts 可输出 []；只引用有来源的原始 user 原句，不得虚构已完成或已验证结论。',
     '{"schemaVersion":1,"goal":"目标","nextActions":"下一步","keyContext":"关键上下文","progress":"进展","decisions":"关键决策","facts":[]}',
-    '丢弃重复工具正文、冗余思考；保留必要 artifact:// 指针。工作区和文件清单由系统提供。'
+    '丢弃重复工具正文、冗余思考与历史 ```openui 可视化脚本源码（仅保留其表达的教学结论与关键数据）；保留必要 artifact:// 指针。工作区和文件清单由系统提供。',
+    'keyContext 中必须保留所有仍相关子代理的名字、会话 id、标题与状态（格式：名字=会话id,标题,状态），避免压缩后无法继续 task_steer 或 task_followup。'
   ].join('\n')
 }
 

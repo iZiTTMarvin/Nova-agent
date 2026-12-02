@@ -1,3 +1,5 @@
+import { SubagentReportRow } from '../subagents/SubagentCommunicationRow'
+import { useRunStore } from '../../stores/useRunStore'
 /**
  * MessageItem — 单条消息渲染组件
  *
@@ -5,7 +7,7 @@
  * - 只有 _revision 变化的当前流式消息才真正重渲染
  * - 历史消息在 React.memo(areEqual) 中直接跳过 reconciliation
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat'
 import { IconButton } from '@astryxdesign/core/IconButton'
@@ -13,7 +15,6 @@ import { TextArea } from '@astryxdesign/core/TextArea'
 import { Thumbnail } from '@astryxdesign/core/Thumbnail'
 import { ThinkingBlock } from './ThinkingBlock'
 import { StreamingTextBlock } from './StreamingTextBlock'
-import { DiffViewer } from '../diff/DiffViewer'
 import { isActiveThinkingBlock } from './renderingPolicy'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ToolCallGroup } from './ToolCallGroup'
@@ -21,16 +22,22 @@ import { buildBlockRenderUnits, type RenderUnit } from './toolCallGrouping'
 import { shouldEnableTextBlockTypewriter } from './textBlockTypewriterPolicy'
 import { renderToolBlock } from './renderToolBlock'
 import { useEffectiveMessage } from './useEffectiveMessage'
+import { TerminalErrorNotice } from './TerminalErrorNotice'
 import { useChatStore } from '../../stores/useChatStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
+import { useCopyFeedback } from '../../hooks/useCopyFeedback'
 import { RegenerateIcon, EditIcon, CopyIcon, CheckIcon } from '../../components/Icons'
+import {
+  extractTerminalErrorNotice,
+  isTerminalErrorNoticeText,
+  resolveTerminalErrorActionsForNotice
+} from '../../../shared/session/terminalErrorBlocks'
+import { formatFullTimestamp } from '../../lib/time'
 import { TurnProcessTree } from './TurnProcessTree'
 import { buildTurnRenderModel, resolveTurnPhase, type TurnBuildCache } from './turnProcessModel'
 import type { PendingPlanReview } from '../../../shared/planReview'
 import type { Mode } from '../../../shared/session/types'
-import type { ExtendedMessage, MessageDiffCache, RendererMessageBlock } from '../../stores/types'
-import type { TerminalErrorAction } from '../../../shared/session/terminalErrorBlocks'
-import type { DiffEntry } from '../../../shared/diff/types'
+import type { ExtendedMessage, RendererMessageBlock } from '../../stores/types'
 import type { MessageRenderMode } from './messageRenderTier'
 
 export interface MessageItemProps {
@@ -53,8 +60,7 @@ export interface MessageItemProps {
   currentGeneratingMessageId: string | null
   currentMode: Mode
   currentSessionId: string | null
-  /** Tier 1：工作区未重放此分支文件改动，diff 仅作历史展示 */
-  tier1DiffStale?: boolean
+  onResume?: () => void
   onRegenerate: (messageId: string) => void
   /** 该消息操作失败时的错误提示；存在时操作按钮应置灰并展示 Tooltip */
   rollbackError?: string
@@ -63,21 +69,10 @@ export interface MessageItemProps {
   /** 切换到兄弟分支（翻页器） */
   onSwitchBranch?: (targetMessageId: string) => void
   /** 编辑用户消息并重发：分叉出新分支（保留旧分支），随后流式生成新回答 */
-  onEditResend?: (messageId: string, newContent: string) => void
-  onAcceptFile: (sessionId: string, messageId: string, filePath: string) => Promise<void>
-  onRejectFile: (sessionId: string, messageId: string, filePath: string) => Promise<void>
-  /** PRD §5.3：批量接受 */
-  onAcceptAllFiles?: (sessionId: string, messageId: string, filePaths: string[]) => Promise<void>
-  /** PRD §5.3：批量拒绝，返回恢复成功与失败的文件 */
-  onRejectAllFiles?: (sessionId: string, messageId: string, filePaths: string[]) => Promise<{ restored: string[]; failed: Array<{ filePath: string; error: string }> }>
+  onEditResend?: (messageId: string, newContent: string) => Promise<boolean>
   onRenderPoolTick: () => void
   turnProcessOpen?: boolean
   onTurnProcessOpenChange?: (messageId: string, open: boolean) => void
-  diffCache?: MessageDiffCache
-  isDiffLoading: boolean
-  diffPlaceholders?: Array<{ filePath: string; status: DiffEntry['status'] }>
-  /** 按需加载 diff 的回调，MessageItem 挂载时调用 */
-  onLoadDiffs?: (sessionId: string, messageId: string) => void
   pendingPlanReview?: PendingPlanReview | null
 }
 
@@ -125,6 +120,7 @@ function renderMessageUnit(
     streamingActive: boolean
     currentGeneratingMessageId: string | null
     handleRenderPoolTick?: () => void
+    streamStyle: 'agile' | 'elegant'
   }
 ): React.ReactNode {
   const {
@@ -134,7 +130,8 @@ function renderMessageUnit(
     isCurrentAssistantGenerating,
     streamingActive,
     currentGeneratingMessageId,
-    handleRenderPoolTick
+    handleRenderPoolTick,
+    streamStyle
   } = ctx
 
   if (unit.kind === 'block') {
@@ -163,6 +160,7 @@ function renderMessageUnit(
             key={`text-${index}-${msg.id}`}
             fullContent={block.content}
             isStreaming={isTurnActiveForThisMsg}
+            style={streamStyle}
             enableTypewriter={shouldEnableTextBlockTypewriter({
               isTurnActive: isTurnActiveForThisMsg,
               blockIndex: index >= 0 ? index : -1,
@@ -180,12 +178,11 @@ function renderMessageUnit(
   }
 
   if (unit.kind === 'toolGroup') {
-    const groupKey = unit.blocks.map(b => b.toolCallId).join('-')
     return (
       <ToolCallGroup
-        key={`group-${groupKey}`}
-        toolName={unit.toolName}
-        blocks={unit.blocks}
+        key={`group-${unit.blocks[0].toolCallId}`}
+        items={unit.blocks.map(block => ({ kind: 'tool' as const, block }))}
+        groupId={unit.blocks[0].toolCallId}
       />
     )
   }
@@ -206,27 +203,22 @@ function MessageItemInner({
   currentMode,
   currentSessionId,
   onRegenerate,
+  onResume,
   regenerateBlocked = false,
-  tier1DiffStale = false,
   rollbackError,
   onSwitchBranch,
   onEditResend,
-  onAcceptFile,
-  onRejectFile,
-  onAcceptAllFiles,
-  onRejectAllFiles,
   onRenderPoolTick,
   turnProcessOpen,
   onTurnProcessOpenChange,
-  diffCache,
-  isDiffLoading,
-  diffPlaceholders,
-  onLoadDiffs,
   pendingPlanReview
 }: MessageItemProps) {
   // 流式期间的活跃尾部文本/思考由 liveTurn 单独订阅并叠加为 effective 消息，
   // 使该行可独立重渲染而不牵动 ChatPanel 的 messages 订阅。
   const msg = useEffectiveMessage(msgProp)
+  // 流式节奏（smooth=打字机平滑 / instant=即时显示）：设置直读，全消息生效
+  const streamSmoothness = useSettingsStore(state => state.streamSmoothness)
+  const streamStyle: 'agile' | 'elegant' = streamSmoothness === 'instant' ? 'agile' : 'elegant'
   const isInternalInput = msg.role === 'user' && msg.internalSource === 'runtime_input'
   const isAssistant = msg.role === 'assistant'
   const isUser = msg.role === 'user' && !isInternalInput
@@ -235,29 +227,54 @@ function MessageItemInner({
   // 用户消息编辑态（编辑重发）：本地受控，确认后调用 onEditResend 走分叉重发
   const [isEditing, setIsEditing] = useState(false)
   const [editText, setEditText] = useState('')
+  const editBoxRef = useRef<HTMLDivElement>(null)
 
-  // 分叉准备窗口（prepare → send 两段 IPC 之间）：隐藏/禁用全部分支操作，
-  // 防止并发点击产生视图与持久化错位。经 store 直接订阅，避免向 ChatPanel
-  // 增加一层透传 prop。
+  // 按实际换行后的 scrollHeight 自动撑高，避免无换行中文长句被 rows=2 压成窄缝
+  useLayoutEffect(() => {
+    if (!isEditing) return
+    const textarea = editBoxRef.current?.querySelector('textarea')
+    if (!textarea) return
+    textarea.style.height = 'auto'
+    const nextHeight = Math.min(320, Math.max(72, textarea.scrollHeight))
+    textarea.style.height = `${nextHeight}px`
+  }, [isEditing, editText])
+
+  useLayoutEffect(() => {
+    if (!isEditing) return
+    const textarea = editBoxRef.current?.querySelector('textarea')
+    if (!textarea) return
+    const end = textarea.value.length
+    textarea.setSelectionRange(end, end)
+  }, [isEditing])
+
   const branchForkInProgress = useChatStore(state => state.branchForkInProgress)
 
   // 流式动画的有效开关：轮次进行中且未因等待用户输入而暂停；static 行强制关闭。
   const streamingActive = isGenerating && !isPausedForInput && !isStaticRow
 
-  // assistant 消息挂载时按需加载 diff 数据（替代 selectSession 全量预加载）
-  useEffect(() => {
-    if (isAssistant && currentSessionId && onLoadDiffs && !diffCache && !isDiffLoading) {
-      onLoadDiffs(currentSessionId, msg.id)
-    }
-  }, [msg.id, isAssistant, currentSessionId, onLoadDiffs, diffCache, isDiffLoading])
+  // 落盘的终态提示从正文里拆出来：正文保持正常配色，提示单独成卡。
+  // 未命中时 extractTerminalErrorNotice 返回 null，blocks 引用不变，流式增量缓存照旧生效。
+  const terminalNotice = useMemo(
+    () => (isAssistant ? extractTerminalErrorNotice(msg.blocks ?? []) : null),
+    [isAssistant, msg.blocks]
+  )
+  const renderBlocks = terminalNotice ? terminalNotice.blocks : msg.blocks
 
   // blocks 渲染路径：按流式事件顺序展示 thinking → text → tool → text → ...
-  const hasBlocks = isAssistant && msg.blocks && msg.blocks.length > 0
+  const hasBlocks = isAssistant && !!renderBlocks && renderBlocks.length > 0
 
   // 旧路径兼容：无 blocks 时走 parseThinking 正则兜底
   const { thinkingContent, textContent, isThinkingActive } = isAssistant && !hasBlocks
     ? parseThinking(msg, streamingActive, currentGeneratingMessageId)
     : { thinkingContent: '', textContent: msg.content, isThinkingActive: false }
+  // 整条正文就是提示（无 blocks 的终态错误）时不再当回答渲染，避免与提示卡重复
+  const noticeFromContent =
+    isAssistant && !terminalNotice && !hasBlocks && isTerminalErrorNoticeText(msg.content)
+  const noticeText = terminalNotice?.notice ?? (noticeFromContent ? msg.content.trim() : null)
+  // 提示卡承载了这段文案：没有剩余正文块时不再把同一段当回答渲染一遍
+  const bodyText = noticeText && !hasBlocks ? '' : textContent
+  // 动作从落盘文案取回：重载历史后按钮仍在，不依赖只存在于运行期的字段
+  const noticeActions = noticeText ? resolveTerminalErrorActionsForNotice(noticeText) : undefined
   const isCurrentAssistantGenerating = isAssistant && streamingActive && msg.id === currentGeneratingMessageId
   // 「轮次是否进行中」：与 streamingActive 不同，它**不**受 isPausedForInput 影响。
   // 专门用于控制 StreamingTextBlock 的终态高亮时机——等待 bash 权限 / askQuestion
@@ -285,28 +302,28 @@ function MessageItemInner({
     () =>
       isAssistant
         ? buildTurnRenderModel({
-            blocks: hasBlocks ? msg.blocks : undefined,
+            blocks: hasBlocks ? renderBlocks : undefined,
             toolCalls: msg.toolCalls,
             mode: currentMode,
             phase: turnPhase,
             turnStartedAt: msg.turnStartedAt,
             turnEndedAt: msg.turnEndedAt,
             thinking: thinkingContent || undefined,
-            content: textContent || undefined,
+            content: bodyText || undefined,
             cache: turnBuildCacheRef.current
           })
         : null,
     [
       isAssistant,
       hasBlocks,
-      msg.blocks,
+      renderBlocks,
       msg.toolCalls,
       msg.turnStartedAt,
       msg.turnEndedAt,
       currentMode,
       turnPhase,
       thinkingContent,
-      textContent
+      bodyText
     ]
   )
 
@@ -317,20 +334,31 @@ function MessageItemInner({
     isCurrentAssistantGenerating,
     streamingActive,
     currentGeneratingMessageId,
-    handleRenderPoolTick
+    handleRenderPoolTick,
+    streamStyle
   }
 
+  const interruption = useRunStore(state => {
+    if (!msg.interrupted) return undefined
+    const run = Object.values(state.snapshotsByRunId).find(snapshot =>
+      snapshot.sessionId === currentSessionId && snapshot.messageId === msg.id)
+    const stopped = run?.status === 'cancelled' ||
+      run?.terminalReason?.startsWith('cancel_execution') ||
+      run?.terminalReason?.startsWith('force_terminate')
+    return stopped ? '你已停止本轮' : '上次运行已中断'
+  })
   const turnTree = isAssistant && turnModel ? (
     <TurnProcessTree
       model={turnModel}
       messageId={msg.id}
       isLive={turnPhase === 'live'}
       interrupted={msg.interrupted}
+      interruption={interruption}
       isCurrentAssistantGenerating={isCurrentAssistantGenerating}
       onRenderPoolTick={handleRenderPoolTick}
       isTurnActiveForThisMsg={isTurnActiveForThisMsg}
       isPausedForInput={isPausedForInput}
-      blocks={msg.blocks ?? []}
+      blocks={renderBlocks ?? []}
       sessionId={currentSessionId}
       pendingPlanReview={pendingPlanReview ?? null}
       persistedUserOpen={turnProcessOpen}
@@ -343,20 +371,24 @@ function MessageItemInner({
     ? msg.blocks?.filter((b): b is { type: 'image'; fileName: string; dataUrl: string; mimeType: string } => b.type === 'image') ?? []
     : []
 
-  const [copied, setCopied] = useState(false)
+  const { copied, isDecaying, copy } = useCopyFeedback()
   const handleCopyMessage = useCallback(() => {
-    if (typeof navigator === 'undefined' || !navigator.clipboard) return
     const text = typeof textContent === 'string' ? textContent : msg.content || ''
-    navigator.clipboard.writeText(text).then(() => {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
-    }, () => {})
-  }, [textContent, msg.content])
+    copy(text)
+  }, [textContent, msg.content, copy])
 
   const copyButton = (
     <IconButton
       label={copied ? '已复制' : '复制此消息'}
-      icon={copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+      icon={
+        copied ? (
+          <span className={isDecaying ? 'copy-feedback-icon copy-feedback-icon--decaying' : 'copy-feedback-icon'}>
+            <CheckIcon size={13} />
+          </span>
+        ) : (
+          <CopyIcon size={13} />
+        )
+      }
       variant="ghost"
       size="sm"
       onClick={handleCopyMessage}
@@ -365,83 +397,46 @@ function MessageItemInner({
   )
 
   if (isInternalInput) {
-    const runtimeInputBlocks = (msg.blocks ?? []).filter(
-      (b): b is Extract<RendererMessageBlock, { type: 'runtime_input' }> => b.type === 'runtime_input'
-    )
-    const count = runtimeInputBlocks.length
-    const label =
-      count > 1
-        ? `后台子任务已完成（共 ${count} 项）· 结果已自动同步到上下文`
-        : '后台子任务已完成 · 结果已自动同步到上下文'
-
     return (
       <ChatMessage sender="system">
-        <div className="chat-msg chat-msg--relay-event" role="status" aria-label={label}>
-          <span className="chat-msg__relay-event-pill">
-            <span className="chat-msg__relay-event-dot" aria-hidden="true" />
-            <span className="chat-msg__relay-event-text">{label}</span>
-          </span>
-        </div>
+        {(msg.blocks ?? []).map(block => block.type === 'runtime_input' && block.inputKind === 'subagent_notification'
+          ? <SubagentReportRow key={block.notificationId} block={block} sessionId={msg.sessionId} />
+          : null)}
       </ChatMessage>
     )
   }
 
-  /* 悬浮操作栏：须在 static-body 之外，避免 content-visibility 的 contain:paint 裁切 top:-12px 溢出。
-     按钮几何全部交给 Astryx（IconButton size/variant），不再有 .astryx-* 几何覆盖。 */
-  const actionsBar =
-    isAssistant && !isGenerating && !branchForkInProgress ? (
-      <div className="chat-msg__actions">
-        <IconButton
-          label="重新生成此回答"
-          icon={<RegenerateIcon size={13} />}
-          variant="ghost"
-          size="sm"
-          onClick={() => onRegenerate(msg.id)}
-          isDisabled={!!rollbackError || regenerateBlocked}
-          tooltip={
-            rollbackError
-              ? `无法重新生成：${rollbackError}`
-              : regenerateBlocked
-                ? '重新生成暂不支持含图片的消息'
-                : '重新生成此回答（保留原分支）'
-          }
-        />
-        {copyButton}
-      </div>
-    ) : isUser && !isGenerating && !branchForkInProgress && !isEditing && onEditResend && userImageBlocks.length === 0 ? (
-      /* 用户消息编辑入口：仅纯文本消息可编辑重发（含图片的消息本期不支持，避免重发丢图） */
-      <div className="chat-msg__actions">
-        <IconButton
-          label="编辑并重发"
-          icon={<EditIcon size={13} />}
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setEditText(typeof textContent === 'string' ? textContent : '')
-            setIsEditing(true)
-          }}
-          isDisabled={!!rollbackError}
-          tooltip={rollbackError ? `无法编辑：${rollbackError}` : '编辑并重发（保留原分支）'}
-        />
-        {copyButton}
-      </div>
-    ) : isUser && !isGenerating && !branchForkInProgress && !isEditing && (userImageBlocks.length > 0 || !onEditResend) ? (
-      /* 含图片或不可编辑的用户消息：只给复制 */
-      <div className="chat-msg__actions">{copyButton}</div>
-    ) : null
+  /*
+   * 修改历史的操作（重新生成、编辑重发、切分支、学懂改动）在任务运行或分叉准备期间禁用，
+   * 但 footer 本身保持挂载：卸载会让每条历史消息高度跳变，并让复制在 Agent 工作时不可用。
+   */
+  const historyLockReason = isGenerating
+    ? '任务运行中，完成后可用'
+    : branchForkInProgress
+      ? '正在创建分支，完成后可用'
+      : null
+  const historyLocked = historyLockReason !== null
 
-  /* 兄弟分支翻页器：‹ k/n › */
+  // 发送接口要等整轮结束才返回：提交后立即收起编辑框，被拒时再展开并保留草稿以显示原因。
+  const submitEdit = () => {
+    const text = editText.trim()
+    if (!text || historyLocked) return
+    setIsEditing(false)
+    void onEditResend?.(msg.id, text).then(accepted => { if (!accepted) setIsEditing(true) })
+  }
+
+  /* 兄弟分支翻页器：‹ k/n ›，随操作按钮一起落在消息末尾的 footer 里 */
   const branchFlipper =
-    msg.branch && msg.branch.total > 1 && onSwitchBranch && !isGenerating && !branchForkInProgress ? (
+    msg.branch && msg.branch.total > 1 && onSwitchBranch ? (
       <div className="chat-msg__branch-flipper">
         <IconButton
           label="上一条分支"
           icon={<span aria-hidden="true">‹</span>}
           variant="ghost"
           size="sm"
-          isDisabled={msg.branch.index <= 1 || !!rollbackError}
+          isDisabled={msg.branch.index <= 1 || historyLocked}
           onClick={() => onSwitchBranch(msg.branch!.siblingIds[msg.branch!.index - 2]!)}
-          tooltip="上一条分支"
+          tooltip={historyLockReason ?? '上一条分支'}
         />
         <span className="chat-msg__branch-label">
           {msg.branch.index} / {msg.branch.total}
@@ -451,12 +446,72 @@ function MessageItemInner({
           icon={<span aria-hidden="true">›</span>}
           variant="ghost"
           size="sm"
-          isDisabled={msg.branch.index >= msg.branch.total || !!rollbackError}
+          isDisabled={msg.branch.index >= msg.branch.total || historyLocked}
           onClick={() => onSwitchBranch(msg.branch!.siblingIds[msg.branch!.index]!)}
-          tooltip="下一条分支"
+          tooltip={historyLockReason ?? '下一条分支'}
         />
       </div>
     ) : null
+
+  /* 消息 footer：落在消息末尾的 metadata 槽（ChatMessage/ChatMessageBubble 的
+     metadata prop），不再悬浮覆盖正文。assistant 常显操作按钮、hover 才浮出时间戳；
+     user 整条 footer 默认隐藏，hover 消息行才浮现。
+     按钮几何全部交给 Astryx（IconButton size/variant），无 .astryx-* 几何覆盖。 */
+  const timestampEl = (
+    <span className="chat-msg__timestamp">{formatFullTimestamp(msg.timestamp)}</span>
+  )
+  // 只有正在流式生成的那条回答不显示 footer，保持流尾布局；其余历史消息常驻
+  const isGeneratingThisRow = isAssistant && isGenerating && msg.id === currentGeneratingMessageId
+  const showMessageFooter = (isAssistant || isUser) && !isGeneratingThisRow && !isEditing
+  const messageFooter = showMessageFooter ? (
+    <div className={`chat-msg__footer ${isUser ? 'chat-msg__footer--user' : 'chat-msg__footer--assistant'}`}>
+      {isUser && timestampEl}
+      {isAssistant && (
+        <>
+          <IconButton
+            label="重新生成此回答"
+            icon={<RegenerateIcon size={13} />}
+            variant="ghost"
+            size="sm"
+            onClick={() => onRegenerate(msg.id)}
+            isDisabled={regenerateBlocked || historyLocked}
+            tooltip={
+              rollbackError
+                ? `无法重新生成：${rollbackError}`
+                : historyLockReason
+                  ? historyLockReason
+                  : regenerateBlocked
+                    ? '重新生成暂不支持含图片的消息'
+                    : '重新生成'
+            }
+          />
+          {copyButton}
+        </>
+      )}
+      {isUser && onEditResend && userImageBlocks.length === 0 && (
+        /* 用户消息编辑入口：仅纯文本消息可编辑重发（含图片的消息本期不支持，避免重发丢图） */
+        <IconButton
+          label="编辑并重发"
+          icon={<EditIcon size={13} />}
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setEditText(typeof textContent === 'string' ? textContent : '')
+            setIsEditing(true)
+          }}
+          isDisabled={historyLocked}
+          tooltip={
+            rollbackError
+              ? `无法编辑：${rollbackError}`
+              : historyLockReason ?? '编辑并重发'
+          }
+        />
+      )}
+      {isUser && copyButton}
+      {branchFlipper}
+      {isAssistant && timestampEl}
+    </div>
+  ) : null
 
   const messageBody = (
     <>
@@ -482,21 +537,22 @@ function MessageItemInner({
                     blockIndex={0}
                   />
                 )}
-                {textContent && !(isUser && isEditing) && (
-                  <MarkdownRenderer content={textContent} isStreaming={isTurnActiveForThisMsg} />
+                {bodyText && !(isUser && isEditing) && (
+                  <MarkdownRenderer content={bodyText} isStreaming={isTurnActiveForThisMsg} />
                 )}
               </>
             )}
             {isUser && isEditing && (
-              <div className="chat-msg__edit">
+              <div ref={editBoxRef} className="chat-msg__edit">
                 <TextArea
                   label="编辑消息"
                   isLabelHidden
                   className="chat-msg__edit-input"
+                  width="100%"
                   value={editText}
                   onChange={value => setEditText(value)}
                   hasAutoFocus
-                  rows={Math.min(10, Math.max(2, editText.split('\n').length))}
+                  rows={3}
                   onKeyDown={e => {
                     // Esc 取消；Ctrl/⌘+Enter 确认重发
                     if (e.key === 'Escape') {
@@ -504,14 +560,11 @@ function MessageItemInner({
                       setIsEditing(false)
                     } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                       e.preventDefault()
-                      const t = editText.trim()
-                      if (t) {
-                        setIsEditing(false)
-                        onEditResend?.(msg.id, t)
-                      }
+                      submitEdit()
                     }
                   }}
                 />
+                {rollbackError && <p role="alert">{rollbackError}</p>}
                 <div className="chat-msg__edit-actions">
                   <Button
                     label="取消"
@@ -523,14 +576,8 @@ function MessageItemInner({
                     label="重发"
                     variant="primary"
                     size="sm"
-                    isDisabled={!editText.trim() || branchForkInProgress}
-                    onClick={() => {
-                      const t = editText.trim()
-                      if (t && !branchForkInProgress) {
-                        setIsEditing(false)
-                        onEditResend?.(msg.id, t)
-                      }
-                    }}
+                    isDisabled={!editText.trim() || historyLocked}
+                    onClick={submitEdit}
                   />
                 </div>
               </div>
@@ -553,123 +600,56 @@ function MessageItemInner({
             ))}
           </div>
         )}
-
-        {/* diff 区域：loading 时优先展示骨架 */}
-        {isAssistant && currentSessionId && isDiffLoading && (
-          <DiffViewer
-            diffs={[]}
-            reviews={{}}
-            sessionId={currentSessionId}
-            messageId={msg.id}
-            isLoading={true}
-            loadingPlaceholders={diffPlaceholders}
-            tier1Stale={tier1DiffStale}
-          />
-        )}
-
-        {/* diff 最终数据 */}
-        {isAssistant && currentSessionId && !isDiffLoading && diffCache && (
-          diffCache.diffs.length > 0 || (diffCache.skippedFiles && diffCache.skippedFiles.length > 0)
-        ) && (
-          <DiffViewer
-            diffs={diffCache.diffs}
-            reviews={diffCache.reviews}
-            skippedFiles={diffCache.skippedFiles}
-            sessionId={currentSessionId}
-            messageId={msg.id}
-            tier1Stale={tier1DiffStale}
-            onRejectFile={tier1DiffStale ? undefined : (filePath) => onRejectFile(currentSessionId, msg.id, filePath)}
-            onAcceptFile={tier1DiffStale ? undefined : (filePath) => onAcceptFile(currentSessionId, msg.id, filePath)}
-            {...(onAcceptAllFiles && !tier1DiffStale ? { onAcceptAll: (filePaths: string[]) => onAcceptAllFiles(currentSessionId, msg.id, filePaths) } : {})}
-            {...(onRejectAllFiles && !tier1DiffStale ? { onRejectAll: (filePaths: string[]) => onRejectAllFiles(currentSessionId, msg.id, filePaths) } : {})}
-          />
-        )}
     </>
   )
 
   /* 消息结构交回 Astryx：ChatMessage 负责 sender 对齐/头像 slot，
      用户气泡几何（radius/padding/max-width/背景）交给 ChatMessageBubble + theme hook，
      assistant 平铺正文保留为 Nova 自有 body 区域（定位上下文 + 全宽）。
-     约定：Nova 当前不渲染逐条消息的时间/模型/用量元数据行；未来若新增，
-     必须走 ChatMessage/ChatMessageBubble 的 metadata 槽，禁止手写 flex 元数据行。 */
-  const bodyWithChrome = (
+     消息级 chrome（操作按钮/时间戳/分支翻页）统一走 metadata 槽：
+     user 挂在气泡的 metadata（落在气泡下方右侧），assistant 挂在消息的 metadata（平铺正文之后）。 */
+  const messageContent = (
     <>
-      {actionsBar}
-      {branchFlipper}
       <div className={isStaticRow ? 'chat-msg__static-body' : undefined}>{messageBody}</div>
-      {msg.isError && msg.errorActions && msg.errorActions.length > 0 ? (
-        <ErrorActionRow message={msg} onRegenerate={onRegenerate} />
+      {noticeText ? (
+        <TerminalErrorNotice
+          notice={noticeText}
+          actions={noticeActions}
+          onResume={onResume}
+          hasPartialOutput={renderBlocks?.some(block =>
+            (block.type === 'text' && !!block.content.trim()) ||
+            (block.type === 'tool' && block.status === 'success')
+          )}
+          messageId={msg.id}
+          onRegenerate={onRegenerate}
+        />
       ) : null}
     </>
   )
 
   return (
-    /* 产品决策：assistant 不渲染头像（平铺正文即身份），仅保留 sender 对齐语义 */
-    <ChatMessage sender={isUser ? 'user' : 'assistant'}>
+    /* 产品决策：assistant 不渲染头像（平铺正文即身份），仅保留 sender 对齐语义。
+       chat-msg-row 是 footer hover 显隐的作用域钩子。 */
+    <ChatMessage
+      sender={isUser ? 'user' : 'assistant'}
+      className="chat-msg-row"
+      metadata={isAssistant ? messageFooter : undefined}
+    >
       {isUser ? (
         <ChatMessageBubble
           variant="filled"
-          className={`chat-msg chat-msg--user${msg.isError ? ' chat-msg--error' : ''}`}
+          className={isEditing ? 'chat-msg chat-msg--user chat-msg--editing' : 'chat-msg chat-msg--user'}
+          style={isEditing ? { width: 'min(100%, 640px)', maxWidth: 'min(92%, 640px)' } : undefined}
+          metadata={messageFooter}
         >
-          {bodyWithChrome}
+          {messageContent}
         </ChatMessageBubble>
       ) : (
-        <div className={`chat-msg chat-msg--assistant${msg.isError ? ' chat-msg--error' : ''}`}>
-          {bodyWithChrome}
+        <div className="chat-msg chat-msg--assistant">
+          {messageContent}
         </div>
       )}
     </ChatMessage>
-  )
-}
-
-// ── 终态错误动作按钮：把分类错误翻译成用户能点的下一步 ──────────────────
-
-const ERROR_ACTION_LABELS: Record<TerminalErrorAction, string> = {
-  'open-settings': '去设置检查',
-  'switch-model': '换模型',
-  retry: '重试',
-  'new-session': '开新会话',
-  'export-diagnostics': '导出诊断包'
-}
-
-function ErrorActionRow({
-  message,
-  onRegenerate
-}: {
-  message: ExtendedMessage
-  onRegenerate: (messageId: string) => void
-}) {
-  const handleAction = (action: TerminalErrorAction) => {
-    switch (action) {
-      case 'retry':
-        onRegenerate(message.id)
-        break
-      case 'open-settings':
-      case 'switch-model':
-        useSettingsStore.getState().setConfigModalOpen(true)
-        break
-      case 'new-session':
-        void useChatStore.getState().createNewSession(useSettingsStore.getState().currentProject ?? undefined)
-        break
-      case 'export-diagnostics':
-        void window.api.invoke('diagnostics:export')
-        break
-    }
-  }
-  return (
-    <div className="chat-msg__error-actions">
-      {message.errorActions!.map(action => (
-        <Button
-          key={action}
-          label={ERROR_ACTION_LABELS[action]}
-          size="sm"
-          variant="secondary"
-          onClick={() => handleAction(action)}
-        >
-          {ERROR_ACTION_LABELS[action]}
-        </Button>
-      ))}
-    </div>
   )
 }
 
@@ -686,24 +666,16 @@ export function areEqual(prev: MessageItemProps, next: MessageItemProps): boolea
     prev.currentMode === next.currentMode &&
     prev.currentSessionId === next.currentSessionId &&
     prev.onRegenerate === next.onRegenerate &&
+    prev.onResume === next.onResume &&
     prev.regenerateBlocked === next.regenerateBlocked &&
-    prev.tier1DiffStale === next.tier1DiffStale &&
     prev.rollbackError === next.rollbackError &&
     prev.onSwitchBranch === next.onSwitchBranch &&
     prev.msg.branch?.index === next.msg.branch?.index &&
     prev.msg.branch?.total === next.msg.branch?.total &&
     prev.onEditResend === next.onEditResend &&
-    prev.onAcceptFile === next.onAcceptFile &&
-    prev.onRejectFile === next.onRejectFile &&
-    prev.onAcceptAllFiles === next.onAcceptAllFiles &&
-    prev.onRejectAllFiles === next.onRejectAllFiles &&
     prev.onRenderPoolTick === next.onRenderPoolTick &&
     prev.turnProcessOpen === next.turnProcessOpen &&
     prev.onTurnProcessOpenChange === next.onTurnProcessOpenChange &&
-    prev.diffCache === next.diffCache &&
-    prev.isDiffLoading === next.isDiffLoading &&
-    prev.diffPlaceholders === next.diffPlaceholders &&
-    prev.onLoadDiffs === next.onLoadDiffs &&
     prev.pendingPlanReview === next.pendingPlanReview
   )
 }

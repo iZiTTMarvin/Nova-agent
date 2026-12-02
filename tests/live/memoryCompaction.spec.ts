@@ -61,7 +61,8 @@ describe.skipIf(!apiKey)('真实模型记忆上下文压缩', () => {
           getSystemPrompt: () => '遵循用户要求继续编程任务。\nhistory_read' })
         const beforeTokens = estimateContextTokens(context.messages)
         try {
-          const adopted = await service.runThresholdCompaction(identitySummaryProjection)
+          const permit = await service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)
+          const adopted = permit.status === 'compacted'
           const reopened = new SessionStore(root)
           const ledger = reopened.loadContextSnapshot(session.id)
           const restored = ledger ? restoreFromLedger(reopened.load(session.id)!, ledger, context.systemPrompt) : null

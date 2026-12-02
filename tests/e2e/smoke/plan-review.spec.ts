@@ -1,6 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, test } from '../fixtures/nova'
+import { BROWSER_OPEN } from '../../../src/shared/ipc/channels'
 
 async function readPlanMarkdown(workspacePath: string): Promise<string> {
   const planDir = path.join(workspacePath, '.nova', 'plans')
@@ -53,11 +54,17 @@ test('批准计划后在同一 run 继续实施，计划与审批按源顺序显
   await expect(nova.page.locator('.turn-process-tree__chevron')).toHaveCount(0)
   expect(await readPlanMarkdown(nova.workspacePath)).toContain('实现 25 分钟计时')
 
+  const opened = await nova.invoke(BROWSER_OPEN, { sessionId: null, url: nova.provider.baseUrl })
+  expect(opened.status).toBe('applied')
+  const guest = nova.page.locator('webview[data-browser-id]')
+  await expect(guest).toBeVisible()
   await planCard.getByRole('button', { name: '查看完整计划 →' }).click()
   await expect(nova.page.locator('.inspector-plan')).toBeVisible()
+  await expect(guest).toBeHidden()
   await expect(nova.page.locator('.inspector-plan__document')).toContainText('验证倒计时')
   await nova.page.getByRole('button', { name: '关闭计划' }).click()
-  await expect(nova.page.locator('.inspector-panel')).toHaveAttribute('aria-hidden', 'true')
+  await expect(nova.page.getByTestId('inspector-tab-browser')).toHaveAttribute('aria-selected', 'true')
+  await expect(guest).toBeVisible()
 
   await approvalCard.getByRole('button', { name: '批准', exact: true }).click()
   await nova.provider.waitForRequestCount(3)
@@ -111,7 +118,7 @@ test('修改意见回灌同一 run，再次保存时原位更新唯一计划卡'
   await nova.page.getByLabel('实施计划审批').getByRole('button', { name: '忽略' }).click()
   await nova.waitUntilIdle()
   expect((await nova.getRunSnapshot(sessionId))?.status).toBe('completed')
-  await expect(nova.page.getByTestId('active-mode-chip')).toContainText('Plan')
+  await expect(nova.page.getByTestId('active-mode-chip')).toContainText('计划')
   expect(nova.pageErrors).toEqual([])
 })
 
@@ -137,7 +144,7 @@ test('忽略计划正常完成当前 run，并保留 Plan 模式和 active plan'
   expect(completed?.runId).toBe(waiting?.runId)
   expect(completed?.status).toBe('completed')
   expect(completed?.terminalReason).toBeUndefined()
-  await expect(nova.page.getByTestId('active-mode-chip')).toContainText('Plan')
+  await expect(nova.page.getByTestId('active-mode-chip')).toContainText('计划')
   // 忽略决定持久记录在审批卡上：完成后随工作过程折叠，展开可见灰态「已忽略」
   await nova.page.getByTestId('turn-process-header').click()
   await expect(nova.page.getByLabel('实施计划审批')).toContainText('已忽略')

@@ -451,6 +451,31 @@ describe('projectRequestMessages supersession 集成', () => {
     expect(messages[3].content).toBe(big)
   })
 
+  it('同一主题同一页的大 learning_context 旧结果归档，新结果保留全文', async () => {
+    const context = JSON.stringify({
+      status: 'ok',
+      nodeId: 'node-a',
+      outlineNodes: [],
+      material: { bodyPage: 0, bodySlice: multilineBig() }
+    })
+    const messages: ChatMessage[] = [
+      asst('lc1', 'learning_context', JSON.stringify({})),
+      { role: 'tool', content: context, toolCallId: 'lc1' },
+      asst('lc2', 'learning_context', JSON.stringify({ nodeId: 'node-a', page: 0 })),
+      { role: 'tool', content: context, toolCallId: 'lc2' }
+    ]
+    const result = await projectRequestMessages({
+      messages,
+      policy: { enabled: true },
+      archiveCache: createRequestProjectionArchiveCache(),
+      archive: async () => ({ artifactId: 'learning-context' })
+    })
+    expect(isArchivedPlaceholder(result.messages[1].content as string)).toBe(true)
+    expect(result.messages[3].content).toBe(context)
+    expect(result.frozenDeliveries.map(f => f.toolCallId)).toEqual(['lc1'])
+    expect(messages[1].content).toBe(context)
+  })
+
   it('supersession 候选但原文不足阈值时不归档（占位符可能更大）', async () => {
     const small = 'x'.repeat(SUPERSEDED_MIN_ESTIMATED_TOKENS * CHARS_PER_TOKEN - 4)
     expect(small.length).toBeLessThan(SUPERSEDED_MIN_ESTIMATED_TOKENS * CHARS_PER_TOKEN)

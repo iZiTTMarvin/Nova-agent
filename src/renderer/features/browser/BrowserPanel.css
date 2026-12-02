@@ -1,40 +1,12 @@
 .browser-panel {
   position: relative;
-  flex-shrink: 0;
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background-color: var(--surface-sidebar);
-  border-left: 1px solid var(--border-subtle);
+  background-color: transparent;
   box-sizing: border-box;
-}
-
-.browser-panel--expanded {
-  flex: 1;
-  flex-shrink: 1;
-  border-left: none;
-}
-
-.browser-panel--dragging {
-  transition: none;
-}
-
-.browser-panel__resize {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 5px;
-  z-index: 2;
-  cursor: col-resize;
-  background: transparent;
-}
-
-.browser-panel__resize:hover,
-.browser-panel--dragging .browser-panel__resize {
-  background-color: var(--color-brand-dim);
-  opacity: 0.45;
 }
 
 .browser-panel__chrome {
@@ -65,7 +37,50 @@
 }
 
 .browser-panel__address:focus {
-  border-color: var(--color-brand);
+  border-color: var(--text-secondary);
+  box-shadow: 0 0 0 1px var(--text-secondary);
+}
+
+.browser-panel__go {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--surface-canvas);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.browser-panel__go:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.browser-panel__go:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.browser-panel__go:focus-visible,
+.browser-panel__tab-close:focus-visible {
+  outline: 2px solid var(--text-secondary);
+  outline-offset: 2px;
+}
+
+/* tab 本体在 overflow:hidden 的外层里，焦点环画在外层内侧才不会被裁掉 */
+.browser-panel__tab:has(.browser-panel__tab-main:focus-visible) {
+  box-shadow: inset 0 0 0 2px var(--text-secondary);
+}
+
+.browser-panel__tab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  outline: none;
 }
 
 .browser-panel__tabs {
@@ -105,7 +120,7 @@
 }
 
 .browser-panel__tab.is-active {
-  background: var(--color-brand-dim);
+  background: var(--surface-hover);
   color: var(--text-primary);
 }
 
@@ -161,11 +176,23 @@
   to { background-position: 140% 0; }
 }
 
+/* 减少动态效果时改为静止的整条细线，仍能看出正在加载 */
+@media (prefers-reduced-motion: reduce) {
+  .browser-panel__loading {
+    animation: none;
+    background: color-mix(in srgb, var(--color-brand) 55%, transparent);
+  }
+}
+
 .browser-panel__error {
-  padding: 4px 10px;
+  margin: 0 8px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-danger);
+  border-radius: 8px;
   font-size: 12px;
-  color: var(--nova-status-error, #b42318);
-  background: color-mix(in srgb, var(--nova-status-error, #b42318) 8%, var(--bg-card));
+  line-height: 1.5;
+  color: var(--color-error);
+  background: var(--surface-danger-subtle);
   flex-shrink: 0;
 }
 
@@ -173,9 +200,12 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  margin: 0 8px 8px;
   padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--nova-status-warning, #b54708) 26%, transparent);
+  border-radius: 8px;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.5;
   color: var(--text-primary);
   background: color-mix(in srgb, var(--nova-status-warning, #b54708) 10%, var(--bg-card));
   flex-shrink: 0;
@@ -208,8 +238,23 @@
   background: var(--surface-canvas);
 }
 
-.browser-panel__failed,
 .browser-panel__empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--text-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.browser-panel__empty p {
+  margin: 0;
+}
+
+.browser-panel__failed {
   position: absolute;
   inset: 0;
   display: flex;
@@ -256,6 +301,21 @@
 .browser-panel__failed-external {
   color: var(--color-brand);
   font-size: 12px;
+}
+
+.browser-panel__failed-details {
+  max-width: 100%;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.browser-panel__failed-details summary {
+  cursor: pointer;
+}
+
+.browser-panel__failed-details p {
+  margin: 4px 0 0;
 }
 
 .browser-panel__failed-close {
