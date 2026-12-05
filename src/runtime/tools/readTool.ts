@@ -747,8 +747,10 @@ export const readTool: ToolExecutor = {
       const allLines = normalized.split('\n')
       const lineCount = countEffectiveLines(allLines)
 
+      const skipSummaryForLearn = context.mode === 'learn'
+
       // ── 结构化摘要路径 ──
-      if (!full && shouldUseStructureSummary(ext, paramOffset, paramLimit, fileStat.size, lineCount)) {
+      if (!full && !skipSummaryForLearn && shouldUseStructureSummary(ext, paramOffset, paramLimit, fileStat.size, lineCount)) {
         const summaryResult = await processStructureSummary(
           normalized,
           absolutePath,
@@ -772,7 +774,7 @@ export const readTool: ToolExecutor = {
         }
       }
 
-      if (!full && !('offset' in args) && !('limit' in args) && fileStat.size >= PREVIEW_MIN_BYTES) {
+      if (!full && !skipSummaryForLearn && !('offset' in args) && !('limit' in args) && fileStat.size >= PREVIEW_MIN_BYTES) {
         return processPreview(allLines, normalized, absolutePath, fileStat.size, fileStat.mtimeMs, diskSha256, context)
       }
 

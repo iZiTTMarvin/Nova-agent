@@ -501,6 +501,8 @@ export interface EditSpecInput {
 export interface ResolveEditsOptions {
   /** 限定失败候选检索的已读区间；缺省检索全文 */
   allowedRanges?: readonly LineRange[]
+  /** 批量编辑中自动跳过的无变化编辑序号（1-based）；由调用方按需传入以向模型回传提示 */
+  skippedNoOpIndices?: number[]
 }
 
 const LINE_NUMBER_PREFIX_RE = /^\s*\d+\|\s?/
@@ -612,13 +614,48 @@ function buildNotUniqueMessage(
   path: string,
   occurrences: number,
   source: string,
-  target: string
+  target: string,
+  allowedRanges?: readonly LineRange[]
 ): string {
   const { lines, total } = findExactMatchLineNumbers(source, target)
+  const sourceLines = source.split('\n')
   const lineSummary = lines.length > 0
     ? ` 匹配行号: ${lines.map(n => `L${n}`).join(', ')}${total > lines.length ? ` 等共 ${total} 处` : ''}`
     : ''
-  return `Edit #${editIndex + 1}: oldText appears ${occurrences} times in "${path}". Include more context to make it unique (or set replaceAll: true).${lineSummary}`
+  const snippets = lines.slice(0, 5).map(lineNo => {
+    const text = (sourceLines[lineNo - 1] ?? '').trim()
+    const clipped = text.length > 80 ? `${text.slice(0, 77)}...` : text
+    const readTag = allowedRanges ? (isLineSpanCovered(allowedRanges, lineNo, lineNo) ? ' [已读]' : ' [未读]') : ''
+    return `  L${lineNo}${readTag}: ${clipped}`
+  })
+  const detail = snippets.length > 0 ? `\n${snippets.join('\n')}` : ''
+  return `Edit #${editIndex + 1}: oldText appears ${occurrences} times in "${path}". Include more context to make it unique (or set replaceAll: true).${lineSummary}${detail}`
+}
+
+function buildExternalModifiedSnippet(previous: string | undefined, current: string): string {
+  const currentLines = current.split('\n')
+  const totalLines = currentLines.length
+  if (previous === undefined) {
+    return ` 当前文件共 ${totalLines} 行。`
+  }
+  const prevLines = previous.split('\n')
+  let firstDiff = 0
+  const maxCommon = Math.min(prevLines.length, currentLines.length)
+  while (firstDiff < maxCommon && prevLines[firstDiff] === currentLines[firstDiff]) {
+    firstDiff++
+  }
+  const start = Math.max(0, firstDiff - 1)
+  const end = Math.min(totalLines, firstDiff + 5)
+  const excerpt = currentLines
+    .slice(start, end)
+    .map((line, i) => `${start + i + 1}| ${line.length > 120 ? `${line.slice(0, 117)}...` : line}`)
+    .join('\n')
+  return ` 当前文件共 ${totalLines} 行，首个差异约在 L${firstDiff + 1}：\n${excerpt}`
+}
+
+function formatReadRangesSummary(ranges: readonly LineRange[]): string {
+  if (ranges.length === 0) return '无'
+  return ranges.map(r => `L${r.startLine}-L${r.endLine}`).join(', ')
 }
 
 export function resolveEdits(
@@ -628,10 +665,16 @@ export function resolveEdits(
   options?: ResolveEditsOptions,
 ): ResolvedEdit[] {
   const resolved: ResolvedEdit[] = []
+  const isBatch = edits.length > 1
+  const skippedNoOp = options?.skippedNoOpIndices ?? []
 
   for (let i = 0; i < edits.length; i++) {
     const edit = edits[i]!
     if (edit.oldText === edit.newText) {
+      if (isBatch) {
+        skippedNoOp.push(i + 1)
+        continue
+      }
       throw new Error(
         `Edit #${i + 1}: No changes to apply in "${path}": oldText and newText are identical`
       )
@@ -693,7 +736,7 @@ export function resolveEdits(
       if (!(err instanceof EditMatchError)) throw err
       if (err.code === 'not_unique') {
         const count = countOccurrences(original, edit.oldText)
-        throw new Error(buildNotUniqueMessage(i, path, count, original, edit.oldText))
+        throw new Error(buildNotUniqueMessage(i, path, count, original, edit.oldText, options?.allowedRanges))
       }
       // 兼容对象：弯引号归一化与 XML 反序列化（Nova 既有 exact-after-transform）。
       // 原因：模糊门控只约束 fuzzy cascade，不得切断上述路径。
@@ -726,7 +769,17 @@ export function resolveEdits(
 
     const occurrences = countOccurrences(original, actualOldText)
     if (occurrences > 1) {
-      throw new Error(buildNotUniqueMessage(i, path, occurrences, original, actualOldText))
+      throw new Error(buildNotUniqueMessage(i, path, occurrences, original, actualOldText, options?.allowedRanges))
+    }
+
+    if (actualOldText === actualNewText) {
+      if (isBatch) {
+        skippedNoOp.push(i + 1)
+        continue
+      }
+      throw new Error(
+        `Edit #${i + 1}: No changes to apply in "${path}": oldText and newText are identical`
+      )
     }
 
     resolved.push({
@@ -737,6 +790,12 @@ export function resolveEdits(
       startOffset: original.indexOf(actualOldText),
       matchedVia,
     })
+  }
+
+  if (resolved.length === 0 && skippedNoOp.length > 0) {
+    throw new Error(
+      `No changes to apply in "${path}": all ${skippedNoOp.length} edits had identical oldText and newText`
+    )
   }
 
   checkNoOverlapping(resolved)
@@ -802,8 +861,9 @@ async function safetyGate(
   if (lastRead.diskSha256 !== undefined) {
     const currentSha = sha256Hex(readResult.originalBuffer)
     if (currentSha !== lastRead.diskSha256) {
+      const hint = buildExternalModifiedSnippet(lastRead.content, readResult.normalized)
       throw new Error(
-        `${WORKSPACE_CONFLICT_PREFIX}: File "${path}" was modified externally after your last read. Read it again before editing.`
+        `${WORKSPACE_CONFLICT_PREFIX}: File "${path}" was modified externally after your last read. Read it again before editing.${hint}`
       )
     }
   } else {
@@ -1056,10 +1116,13 @@ export function createEditTool(operations?: EditOperations): ToolExecutor {
         )
         throwIfAborted()
 
+        const skippedNoOpIndices: number[] = []
         const resolved = resolveEdits(readResult.normalized, input.edits, absolutePath, {
-          allowedRanges: lastRead.readRanges
+          allowedRanges: lastRead.readRanges,
+          skippedNoOpIndices
         })
 
+        const totalLines = countEffectiveLineCount(readResult.normalized)
         if (lastRead.readRanges !== undefined) {
           for (const edit of resolved) {
             const span = offsetSpanToLineRange(
@@ -1068,18 +1131,30 @@ export function createEditTool(operations?: EditOperations): ToolExecutor {
               edit.actualOldText.length
             )
             if (!isLineSpanCovered(lastRead.readRanges, span.startLine, span.endLine)) {
+              const suggestedOffset = Math.max(1, span.startLine - 5)
+              const suggestedLimit = Math.min(120, Math.max(40, span.endLine - span.startLine + 20))
               throw new Error(
-                `编辑位置（L${span.startLine}-L${span.endLine}）不在已读范围内。请先用 read（offset/limit）读取目标行。`
+                `编辑位置（L${span.startLine}-L${span.endLine}）不在已读范围内（当前已读：${formatReadRangesSummary(lastRead.readRanges)}，文件共 ${totalLines} 行）。请先调用 read(path, offset=${suggestedOffset}, limit=${suggestedLimit}) 读取目标行。`
               )
             }
           }
         } else if (lastRead.visibleRange) {
           const visibleRange = lastRead.visibleRange
-          if (resolved.some((edit) =>
+          const uncovered = resolved.find((edit) =>
             edit.startOffset < visibleRange.start
             || edit.startOffset + edit.actualOldText.length > visibleRange.end
-          )) {
-            throw new Error('编辑位置不在最近一次 read 展示的正文范围内。请先用 offset/limit 读取目标行。')
+          )
+          if (uncovered) {
+            const span = offsetSpanToLineRange(
+              readResult.normalized,
+              uncovered.startOffset,
+              uncovered.actualOldText.length
+            )
+            const suggestedOffset = Math.max(1, span.startLine - 5)
+            const suggestedLimit = Math.min(120, Math.max(40, span.endLine - span.startLine + 20))
+            throw new Error(
+              `编辑位置（L${span.startLine}-L${span.endLine}）不在最近一次 read 展示的正文范围内（文件共 ${totalLines} 行）。请先调用 read(path, offset=${suggestedOffset}, limit=${suggestedLimit}) 读取目标行。`
+            )
           }
         }
         throwIfAborted()
@@ -1162,6 +1237,9 @@ export function createEditTool(operations?: EditOperations): ToolExecutor {
           `已修改 "${input.filePath}"，替换了 ${resolved.length} 处。首个变更行: ${firstChangedLine}`,
           `matchedVia: ${viaSummary}`,
         ]
+        if (skippedNoOpIndices.length > 0) {
+          parts.push(`提示：已跳过 ${skippedNoOpIndices.length} 项无变化编辑（#${skippedNoOpIndices.join(', #')}，oldText 与 newText 相同）。`)
+        }
         if (patch) {
           parts.push('', '--- patch ---', patch)
         } else {

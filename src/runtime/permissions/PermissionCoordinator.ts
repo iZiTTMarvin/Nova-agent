@@ -173,7 +173,7 @@ export class PermissionCoordinator {
       for (const canonicalRoot of request.protectedPaths) {
         grants.push({
           canonicalRoot,
-          access: 'write',
+          access: request.pathAccess ?? 'write',
           match: 'exact' as const,
           origin: 'user' as const
         })

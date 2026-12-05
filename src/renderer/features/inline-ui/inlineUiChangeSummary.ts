@@ -13,7 +13,7 @@ import {
   type InlineUiNode,
   type InlineUiProgram,
   type InlineUiVars
-} from './inlineUiLanguage'
+} from '../../../shared/inline-ui/inlineUiLanguage'
 
 const FALLBACK_TITLE = '交互组件'
 

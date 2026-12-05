@@ -13,7 +13,9 @@ export {
   type CanonicalResult
 } from './canonicalPath'
 export {
+  classifyCredentialPath,
   classifyProtectedConfigPath,
+  type CredentialPathCheck,
   type ProtectedConfigPathCheck
 } from './protectedPaths'
 export { resolvePathAccess, isPathAccessible, type PathAccessResolution } from './pathAccessPolicy'
@@ -24,6 +26,7 @@ export {
   getExecutionPathGrants,
   getSessionPathGrants,
   listPathGrantsForAccess,
+  matchExactGrant,
   matchExactWriteGrant,
   matchPathGrant,
   replaceSkillPathGrants,

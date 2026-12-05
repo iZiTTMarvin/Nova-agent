@@ -159,12 +159,27 @@
   line-height: 1.35;
 }
 
+.mode-switch__menu {
+  width: 248px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .mode-switch__chip {
   order: 3;
   display: inline-flex;
   align-items: center;
   height: 28px;
   color: var(--text-secondary);
+}
+
+.mode-switch__chip--default {
+  color: var(--text-muted);
+}
+
+.mode-switch__chip--default:hover {
+  color: var(--text-primary);
 }
 
 .mode-switch__chip--plan {

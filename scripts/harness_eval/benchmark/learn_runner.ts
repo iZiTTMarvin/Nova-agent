@@ -1,7 +1,7 @@
 /**
  * 离线学习基准真实链路运行器（由 run_offline_benchmark.mjs 经 esbuild 实时打包当前仓库源码后执行）。
  * 10 道学习题全部直接调用 Nova 生产模块，禁止以正则或预写样本自检替代真实链路：
- * - chart (learn-01 ~ learn-04): src/renderer/features/inline-ui/inlineUiLanguage.ts
+ * - chart (learn-01 ~ learn-04): src/shared/inline-ui/inlineUiLanguage.ts
  * - evidence (learn-05 ~ learn-08): WorkspaceEvidencePort + SkeletonKnowledgeBuild + PermissionManager + isToolVisibleInMode
  * - diff_explain (learn-09 ~ learn-10): SessionStoreHost + checkpoints manifest + LearningChangeHost.loadNovaLearningChange
  */
@@ -13,7 +13,7 @@ import {
   initialInlineUiVars,
   parseInlineUiWithDiagnostics,
   renderInlineUi
-} from '../../../src/renderer/features/inline-ui/inlineUiLanguage'
+} from '../../../src/shared/inline-ui/inlineUiLanguage'
 import {
   WorkspaceEvidencePort,
   verifyFragmentAgainstDisk
@@ -83,7 +83,7 @@ function extractOpenUiFence(markdown: string): { code: string | null; outsideTex
 
 function runChartTask(task: LearnTaskInput): { failures: string[]; productionModules: string[] } {
   const failures: string[] = []
-  const productionModules = ['src/renderer/features/inline-ui/inlineUiLanguage.ts']
+  const productionModules = ['src/shared/inline-ui/inlineUiLanguage.ts']
   const expectCfg = task.expect ?? {}
   const { code, outsideText } = extractOpenUiFence(task.inputMarkdown ?? '')
   if (expectCfg.hasOpenUiBlock && code === null) {

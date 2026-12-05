@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react'
-import { type InlineUiNode, type InlineUiTableCell } from './inlineUiLanguage'
+import { type InlineUiNode, type InlineUiTableCell } from '../../../shared/inline-ui/inlineUiLanguage'
 import { chartSeriesColor } from './inlineUiCharts'
 import { renderRichText } from './inlineUiRichText'
 import { useHandlers, useSharedViewState } from './inlineUiViewState'

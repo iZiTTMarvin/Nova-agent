@@ -12,7 +12,8 @@ import { Button } from '@astryxdesign/core/Button'
 import { Switch } from '@astryxdesign/core/Switch'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Selector } from '@astryxdesign/core/Selector'
-import { walkAskLabel, type InlineUiAsk, type InlineUiNode, type InlineUiWalkStep } from './inlineUiLanguage'
+import { walkAskLabel, type InlineUiAsk, type InlineUiNode, type InlineUiWalkStep } from '../../../shared/inline-ui/inlineUiLanguage'
+import { InlineUiSourcePreviewBody, useWorkspaceSourceSlice } from './InlineUiFileSource'
 import { HandlersContext, PathContext, useHandlers, useSharedViewState, type InlineUiHandlers } from './inlineUiViewState'
 import { BarsView, ChartView, PieView } from './inlineUiCharts'
 import { PlotView } from './inlineUiPlot'
@@ -712,8 +713,19 @@ function WalkDetail({ step, interactive, onAsk, askLabel = '深入讲讲这一�
     false,
     (v): v is boolean => typeof v === 'boolean'
   )
+  const handlers = useHandlers()
   const sourceId = useId()
   const ask = step.ask
+  const hasInlineCode = step.code !== null
+  const canLoadFileSlice = !hasInlineCode && step.file !== null && Boolean(handlers.onLoadSourceSlice)
+  const sourceState = useWorkspaceSourceSlice(
+    canLoadFileSlice ? step.file : null,
+    sourceOpen,
+    interactive,
+    handlers.onLoadSourceSlice
+  )
+  const showSourceBlock = hasInlineCode || step.file !== null
+  const canToggleSource = interactive && (hasInlineCode || canLoadFileSlice)
   return (
     // 只在可交互时播报：生成中每写完一步都会换内容，播报会刷屏
     <div className="inline-ui__walk-detail" aria-live={interactive ? 'polite' : undefined}>
@@ -730,22 +742,26 @@ function WalkDetail({ step, interactive, onAsk, askLabel = '深入讲讲这一�
           ))}
         </dl>
       )}
-      {step.code !== null && (
+      {showSourceBlock && (
         <div className={`inline-ui__walk-source${sourceOpen ? ' is-open' : ''}`}>
           <button
             type="button"
             className="inline-ui__walk-source-head"
-            disabled={!interactive}
+            disabled={!canToggleSource}
             aria-expanded={sourceOpen}
             aria-controls={sourceId}
             onClick={() => {
-              if (interactive) setSourceOpen(value => !value)
+              if (canToggleSource) setSourceOpen(value => !value)
             }}
           >
             <span className="inline-ui__chevron" aria-hidden="true" />
             <span>{step.file ?? '查看源码'}</span>
           </button>
-          {sourceOpen && <pre id={sourceId}><code>{step.code}</code></pre>}
+          {sourceOpen && (
+            hasInlineCode
+              ? <pre id={sourceId}><code>{step.code}</code></pre>
+              : <InlineUiSourcePreviewBody id={sourceId} state={sourceState} />
+          )}
         </div>
       )}
       {ask !== null && (

@@ -129,6 +129,62 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
     })
   },
 
+  handleCompactionStatus: (data) => {
+    set(state => {
+      if (data.sessionId && state.currentSessionId && data.sessionId !== state.currentSessionId) return state
+      const idx = state.messageIndexById[data.messageId]
+      if (idx === undefined) return state
+      const msg = state.messages[idx]
+      if (!msg) return state
+      const live = state.liveTurn[data.messageId]
+      const base = live ? appendLiveBlock(msg, live) : msg
+      const blocks = base.blocks ? [...base.blocks] : []
+      const existingIdx = blocks.findIndex(
+        b => b.type === 'compaction' && b.compactionId === data.compactionId
+      )
+
+      if (data.phase === 'aborted') {
+        if (existingIdx === -1) return state
+        const existing = blocks[existingIdx]
+        if (existing.type === 'compaction' && existing.status === 'completed') return state
+        blocks.splice(existingIdx, 1)
+      } else {
+        if (data.phase === 'started' && existingIdx >= 0) {
+          const existing = blocks[existingIdx]
+          if (existing.type === 'compaction' && existing.status === 'completed') return state
+        }
+        const nextBlock = {
+          type: 'compaction' as const,
+          compactionId: data.compactionId,
+          trigger: data.trigger,
+          status: data.phase === 'completed' ? 'completed' as const : 'running' as const,
+          ...(data.beforePercent !== undefined ? { beforePercent: data.beforePercent } : {}),
+          ...(data.afterPercent !== undefined ? { afterPercent: data.afterPercent } : {}),
+          ...(data.beforeTokens !== undefined ? { beforeTokens: data.beforeTokens } : {}),
+          ...(data.afterTokens !== undefined ? { afterTokens: data.afterTokens } : {}),
+          ...(data.contextWindow !== undefined ? { contextWindow: data.contextWindow } : {}),
+          createdAt: data.createdAt
+        }
+        if (existingIdx >= 0) {
+          blocks[existingIdx] = nextBlock
+        } else {
+          markThinkingEndedForMessage(data.messageId)
+          blocks.push(nextBlock)
+        }
+      }
+
+      const nextMessages = state.messages.slice()
+      nextMessages[idx] = bumpRevision({ ...base, blocks })
+      const patch: Partial<ChatState> = commitMessageList(state, {
+        nextMessages,
+        nextIndex: state.messageIndexById,
+        skipWindowTrim: true
+      })
+      if (live) patch.liveTurn = removeLiveTurnEntry(state.liveTurn, data.messageId)
+      return patch
+    })
+  },
+
   handleAttemptFailed: (messageId: string, _attemptId: string) => {
     set(state => {
       const idx = state.messageIndexById[messageId]

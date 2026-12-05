@@ -243,7 +243,10 @@ function buildTimelineUnits(
       kind: 'block',
       block,
       index,
-      display: index === answerIndex || block.type === 'runtime_input' ? 'persistent' : 'process'
+      display:
+        index === answerIndex || block.type === 'runtime_input' || block.type === 'compaction'
+          ? 'persistent'
+          : 'process'
     })
     segmentEndBlockIndex.push(index)
   }
@@ -544,7 +547,9 @@ export function buildTurnRenderModel(
   if (cache && blocks && blocks.length > 0) cache.segments = timeline
 
   const hasProcess = timeline.some(segment => segment.display === 'process')
-  const hasAnswer = timeline.some(segment => segment.display === 'persistent')
+  const hasAnswer = timeline.some(
+    segment => segment.display === 'persistent' && !(segment.kind === 'block' && segment.block.type === 'compaction')
+  )
 
   return {
     phase,

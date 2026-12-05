@@ -20,6 +20,12 @@ export const LARGE_CHANGE_FILE_THRESHOLD = 15
 const MAX_OVERVIEW_GROUPS = 12
 const MAX_OVERVIEW_SAMPLES = 4
 
+export interface LearningChangeRunOutput {
+  readonly command: string
+  readonly output: string
+  readonly failed?: boolean
+}
+
 export interface LearningChangeContext {
   readonly source: LearningChangeSource
   readonly title: string
@@ -33,6 +39,8 @@ export interface LearningChangeContext {
   /** 大改动只提供按目录聚合的变更概览，由模型先讲主线再按需读核心文件。 */
   readonly summaryOnly?: boolean
   readonly totalFileCount?: number
+  /** 开发阶段已落盘的命令运行输出摘录（只读历史记录，学习态不执行命令）。 */
+  readonly runOutputs?: readonly LearningChangeRunOutput[]
 }
 
 /** 将大改动的文件列表按模块目录聚合，避免在主进程计算大体积 diff 或按字母序误裁核心文件。 */

@@ -130,10 +130,13 @@ export const createTurnLifecycleSlice: ChatSliceCreator<TurnLifecycleSliceState>
             break
           }
         }
+        const settledBlocks = base.blocks?.filter(
+          b => !(b.type === 'compaction' && b.status !== 'completed')
+        )
         if (interrupted) {
           // 取消中断结束时，把该消息的 running tool 块标记为 error
           // 并清空 argumentsRaw、附上 "用户取消执行" 结果。同时标记消息 interrupted。
-          const blocks = base.blocks?.map(b => {
+          const blocks = settledBlocks?.map(b => {
             return b.type === 'tool' ? cancelToolBlock(b as RendererToolBlock) : b
           })
           const toolCalls = base.toolCalls?.map(tc => {
@@ -154,6 +157,7 @@ export const createTurnLifecycleSlice: ChatSliceCreator<TurnLifecycleSliceState>
         } else {
           nextMessages[idx] = bumpRevision({
             ...base,
+            ...(settledBlocks !== undefined ? { blocks: settledBlocks } : {}),
             turnEndedAt: Date.now()
           })
         }
@@ -229,10 +233,13 @@ export const createTurnLifecycleSlice: ChatSliceCreator<TurnLifecycleSliceState>
         // 禁止清空 blocks（否则用户看到「保护把正常回复弄没了」）。
         const prev0 = state.messages[idx]!
         const prev = live ? appendLiveBlock(prev0, live) : prev0
-        const hasBlocks = !!(prev.blocks && prev.blocks.length > 0)
+        const settledBlocks = prev.blocks?.filter(
+          block => !(block.type === 'compaction' && block.status !== 'completed')
+        )
+        const hasBlocks = !!(settledBlocks && settledBlocks.length > 0)
         const nextBlocks = hasBlocks
-          ? appendTerminalErrorToBlocks(prev.blocks!, error)
-          : prev.blocks
+          ? appendTerminalErrorToBlocks(settledBlocks!, error)
+          : settledBlocks
         const nextMessages = state.messages.slice()
         nextMessages[idx] = bumpRevision({
           ...prev,

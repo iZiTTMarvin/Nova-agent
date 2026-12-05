@@ -47,7 +47,7 @@ export function useSessionNetChanges(sessionId: string, active: boolean): Sessio
     [messages, sessionId, caches, placeholders]
   )
   const signature = useMemo(
-    () => JSON.stringify(turns.map(turn => [turn.messageId, turn.added, turn.removed])),
+    () => JSON.stringify(turns.map(turn => [turn.messageId, turn.files.length, turn.added, turn.removed])),
     [turns]
   )
 

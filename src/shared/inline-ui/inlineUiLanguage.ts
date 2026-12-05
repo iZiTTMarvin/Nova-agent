@@ -229,11 +229,6 @@ export interface InlineUiProgram {
   readonly definitions: ReadonlyMap<string, Expr>
 }
 
-export interface InlineUiProgram {
-  readonly declarations: ReadonlyMap<string, InlineUiPrimitive>
-  readonly definitions: ReadonlyMap<string, Expr>
-}
-
 export type InlineUiRecoveryKind =
   | 'smart_quotes'
   | 'fullwidth_punctuation'
@@ -566,6 +561,26 @@ class ExprParser {
     }
   }
 
+  private componentArgs(componentName: string): Expr[] {
+    const entries: Array<{ name?: string; expr: Expr; lineOffset: number }> = []
+    if (this.op(')')) return []
+    for (;;) {
+      const tok = this.peek()
+      const next = this.tokens[this.pos + 1]
+      if (tok && tok.t === 'id' && next && next.t === 'op' && next.v === ':') {
+        this.pos += 2
+        entries.push({ name: tok.v, expr: this.ternary(), lineOffset: tok.lineOffset })
+      } else {
+        entries.push({ expr: this.ternary(), lineOffset: this.currentLineOffset() })
+      }
+      if (this.op(')')) break
+      if (!this.peek()) throw new ExprParseFailure(this.currentLineOffset(), '括号或字符串没有闭合')
+      this.expectOp(',')
+      if (this.op(')')) break
+    }
+    return normalizeComponentCallArgs(componentName, entries)
+  }
+
   private primary(): Expr {
     const tok = this.peek()
     if (!tok) throw new ExprParseFailure(this.currentLineOffset(), '表达式不完整')
@@ -588,7 +603,7 @@ class ExprParser {
           throw new ExprParseFailure(tok.lineOffset, `组件名「${name}」首字母必须大写`)
         }
         this.pos += 1
-        return { kind: 'component', name, args: this.list(')') }
+        return { kind: 'component', name, args: this.componentArgs(name) }
       }
       return { kind: 'ref', name }
     }
@@ -1649,6 +1664,119 @@ function evalCompareComponent(args: Expr[], ctx: EvalCtx): InlineUiNode | null {
 }
 
 /** 常见生成别名静默归一化（不进入正式组件列表，避免提示词说明膨胀） */
+const COMPONENT_PARAM_SLOTS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
+  Col: { children: 0, items: 0 },
+  Row: { children: 0, items: 0 },
+  Grid: { children: 0, items: 0, columns: 1, cols: 1 },
+  Card: { children: 0, items: 0, body: 0, title: 1, tone: 2, variant: 2 },
+  Tabs: { tabs: 0, items: 0, active: 1, tab: 1, value: 1, selected: 1 },
+  Collapsible: { title: 0, label: 0, children: 1, items: 1, open: 2, defaultOpen: 2 },
+  Text: { text: 0, content: 0, value: 0, style: 1, variant: 1 },
+  Callout: { text: 0, body: 0, content: 0, tone: 1, variant: 1, title: 2 },
+  Badge: { text: 0, label: 0, tone: 1, variant: 1 },
+  List: { items: 0, ordered: 1 },
+  KV: { items: 0, entries: 0, data: 0 },
+  Code: { code: 0, content: 0, text: 0, lang: 1, language: 1 },
+  Divider: {},
+  Stat: { label: 0, title: 0, value: 1, tone: 2, variant: 2, hint: 3, delta: 3, size: 4 },
+  Progress: { label: 0, title: 0, value: 1, max: 2, tone: 3 },
+  Table: { headers: 0, columns: 0, rows: 1, data: 1, options: 2 },
+  Bars: { items: 0, data: 0, unit: 1 },
+  Chart: { kind: 0, type: 0, data: 1, items: 1, unit: 2, options: 3 },
+  BarChart: { data: 0, items: 0, unit: 1, options: 2 },
+  HBarChart: { data: 0, items: 0, unit: 1, options: 2 },
+  LineChart: { data: 0, items: 0, unit: 1, options: 2 },
+  AreaChart: { data: 0, items: 0, unit: 1, options: 2 },
+  PieChart: { data: 0, items: 0, unit: 1, options: 2 },
+  DonutChart: { data: 0, items: 0, unit: 1, options: 2 },
+  Plot: { series: 0, data: 0, xRange: 1, x: 1, domain: 1, yRange: 2, y: 2, unit: 3 },
+  Flow: { items: 0, steps: 0, step: 1, active: 1, direction: 2, layout: 2, orient: 2 },
+  Architecture: { layers: 0, module: 1, active: 1, selected: 1, node: 1 },
+  Diagram: { spec: 0, active: 1, node: 1, selected: 1 },
+  Steps: { items: 0, steps: 0, step: 1, active: 1 },
+  Walkthrough: { phases: 0, steps: 0, step: 1, active: 1 },
+  Flashcard: { front: 0, question: 0, back: 1, answer: 1 },
+  Compare: { left: 0, right: 1, title: 2 },
+  Slider: { value: 0, var: 0, bind: 0, target: 0, label: 1, min: 2, max: 3, step: 4, unit: 5 },
+  Choice: { value: 0, var: 0, bind: 0, options: 1, items: 1, label: 2 },
+  Select: { value: 0, var: 0, bind: 0, options: 1, items: 1, label: 2 },
+  Switch: { value: 0, var: 0, bind: 0, checked: 0, label: 1 },
+  Input: { value: 0, var: 0, bind: 0, label: 1, placeholder: 2 },
+  Button: { label: 0, text: 0, action: 1, actions: 1, onClick: 1, tone: 2, variant: 2 }
+}
+
+const CHART_ALIAS_NAMES = new Set(['BarChart', 'HBarChart', 'LineChart', 'AreaChart', 'PieChart', 'DonutChart'])
+
+/** 在 AST 层面将组件调用的「参数名: 值」确定性映射到对应位置，保留 $var 与 @action 未求值形态 */
+function normalizeComponentCallArgs(
+  componentName: string,
+  entries: ReadonlyArray<{ name?: string; expr: Expr; lineOffset: number }>
+): Expr[] {
+  if (!entries.some(entry => entry.name !== undefined)) {
+    return entries.map(entry => entry.expr)
+  }
+
+  const slotMap = COMPONENT_PARAM_SLOTS[componentName]
+  if (!slotMap) {
+    const firstNamed = entries.find(entry => entry.name !== undefined)!
+    throw new ExprParseFailure(firstNamed.lineOffset, `组件「${componentName}」不支持命名参数「${firstNamed.name}」`)
+  }
+
+  const slots: Array<Expr | undefined> = []
+  let nextPositional = 0
+  const tableOptionEntries: Array<{ key: string; value: Expr }> = []
+  const chartOptionEntries: Array<{ key: string; value: Expr }> = []
+  const diagramSpecEntries: Array<{ key: string; value: Expr }> = []
+
+  for (const entry of entries) {
+    if (entry.name === undefined) {
+      while (slots[nextPositional] !== undefined) nextPositional += 1
+      slots[nextPositional] = entry.expr
+      nextPositional += 1
+      continue
+    }
+
+    const key = entry.name
+    if (componentName === 'Table' && (key === 'highlightRow' || key === 'highlight' || key === 'filter' || key === 'sortable')) {
+      tableOptionEntries.push({ key: key === 'highlightRow' ? 'highlight' : key, value: entry.expr })
+      continue
+    }
+    if ((componentName === 'Chart' || CHART_ALIAS_NAMES.has(componentName)) && key === 'stacked') {
+      chartOptionEntries.push({ key: 'stacked', value: entry.expr })
+      continue
+    }
+    if (componentName === 'Diagram' && (key === 'nodes' || key === 'edges' || key === 'zones')) {
+      diagramSpecEntries.push({ key, value: entry.expr })
+      continue
+    }
+
+    const idx = slotMap[key]
+    if (idx === undefined) {
+      throw new ExprParseFailure(entry.lineOffset, `组件「${componentName}」不支持参数名「${key}」`)
+    }
+    slots[idx] = entry.expr
+  }
+
+  if (tableOptionEntries.length > 0 && slots[2] === undefined) {
+    slots[2] = { kind: 'object', entries: tableOptionEntries }
+  }
+  if (chartOptionEntries.length > 0) {
+    const optIdx = componentName === 'Chart' ? 3 : 2
+    if (slots[optIdx] === undefined) {
+      slots[optIdx] = { kind: 'object', entries: chartOptionEntries }
+    }
+  }
+  if (diagramSpecEntries.length > 0 && slots[0] === undefined) {
+    slots[0] = { kind: 'object', entries: diagramSpecEntries }
+  }
+
+  const out: Expr[] = []
+  for (let i = 0; i < slots.length; i++) {
+    out.push(slots[i] ?? { kind: 'lit', value: null })
+  }
+  return out
+}
+
 const COMPONENT_ALIASES: Readonly<Record<string, { name: ComponentName; injectArgs?: Expr[] }>> = {
   BarChart: { name: 'Chart', injectArgs: [{ kind: 'lit', value: 'bar' }] },
   HBarChart: { name: 'Chart', injectArgs: [{ kind: 'lit', value: 'hbar' }] },

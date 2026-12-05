@@ -32,7 +32,7 @@ export interface TurnExecutors {
   skillForkRunner?: (
     request: SkillForkExecutionRequest
   ) => Promise<SkillForkResult>
-  compactRunner?: (abortSignal?: AbortSignal, focus?: string) => Promise<{ summary: string }>
+  compactRunner?: (abortSignal?: AbortSignal, focus?: string) => Promise<{ summary: string; suppressTextReply?: boolean }>
 }
 
 /** 分派时由 AgentLoop 提供的本轮执行环境（dispatcher 不持有这些状态） */
@@ -52,7 +52,7 @@ export interface TurnDispatchContext {
  *   并写入 AgentContext.messages。
  */
 export type TurnDispatchOutcome =
-  | { kind: 'handled'; assistantSummary: string; outcome: AgentTurnOutcome }
+  | { kind: 'handled'; assistantSummary: string; outcome: AgentTurnOutcome; suppressTextReply?: boolean }
   | {
       kind: 'continue'
       userContent: string | ContentBlock[]
@@ -126,7 +126,12 @@ export class TurnDispatcher {
       case 'compact': {
         this.assertRouteExecutable(route)
         const result = await this.executors.compactRunner!(ctx.abortSignal, route.focus)
-        return { kind: 'handled', assistantSummary: result.summary, outcome: { status: 'completed' } }
+        return {
+          kind: 'handled',
+          assistantSummary: result.summary,
+          outcome: { status: 'completed' },
+          ...(result.suppressTextReply ? { suppressTextReply: true } : {})
+        }
       }
 
       case 'agent': {

@@ -16,6 +16,7 @@ export type EffectResolution =
       protectedPaths: string[]
       pathAccess?: PathAccessKind
       riskLevel: RiskLevel
+      credentialProbe?: boolean
       reasons: string[]
     }
   | { ok: false; reason: string; kind?: 'unknown_action' }
@@ -60,6 +61,7 @@ function resolveShellSession(query: PermissionQuery): EffectResolution {
       externalPaths: [],
       protectedPaths: [],
       riskLevel: risk.riskLevel,
+      ...(risk.credentialProbe ? { credentialProbe: true } : {}),
       reasons: risk.isDangerous ? [risk.reason] : []
     }
   }
@@ -77,6 +79,7 @@ export function resolvePermissionEffects(query: PermissionQuery): EffectResoluti
   }
 
   let riskLevel: RiskLevel = 'low'
+  let credentialProbe = false
   const reasons: string[] = []
   if (descriptor.risk === 'dynamic' && query.toolName === 'bash') {
     const command = resolveToolArg(query.args, 'command') ?? ''
@@ -88,6 +91,7 @@ export function resolvePermissionEffects(query: PermissionQuery): EffectResoluti
     }
     const risk = assessCommandRisk(command, shellName)
     riskLevel = risk.riskLevel
+    if (risk.credentialProbe) credentialProbe = true
     if (risk.isDangerous) reasons.push(risk.reason)
   }
 
@@ -123,6 +127,7 @@ export function resolvePermissionEffects(query: PermissionQuery): EffectResoluti
       if (access.scope === 'protected') {
         protectedPaths.push(access.canonical)
         riskLevel = 'high'
+        if (access.credentialProbe) credentialProbe = true
         if (access.protectedReason) {
           reasons.push(access.protectedReason)
         }
@@ -132,5 +137,14 @@ export function resolvePermissionEffects(query: PermissionQuery): EffectResoluti
     }
   }
 
-  return { ok: true, effects, externalPaths, protectedPaths, pathAccess, riskLevel, reasons }
+  return {
+    ok: true,
+    effects,
+    externalPaths,
+    protectedPaths,
+    pathAccess,
+    riskLevel,
+    ...(credentialProbe ? { credentialProbe: true } : {}),
+    reasons
+  }
 }

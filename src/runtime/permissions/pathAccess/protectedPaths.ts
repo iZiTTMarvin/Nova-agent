@@ -1,3 +1,5 @@
+import { homedir } from 'os'
+import { basename } from 'path'
 import { getNovaHomeDir } from '../../settings/novaSettings'
 import {
   type CanonicalPathCache,
@@ -8,6 +10,48 @@ import {
 export type ProtectedConfigPathCheck =
   | { protected: true; label: string; reason: string }
   | { protected: false }
+
+export type CredentialPathCheck =
+  | { credential: true; label: string; reason: string }
+  | { credential: false }
+
+const SAFE_ENV_TEMPLATES = new Set([
+  '.env.example',
+  '.env.sample',
+  '.env.template',
+  '.env.dist',
+  '.env.defaults',
+  '.env.schema'
+])
+
+const CREDENTIAL_EXACT_BASENAMES = new Map<string, string>([
+  ['.npmrc', 'NPM 认证配置 (.npmrc)'],
+  ['.netrc', '网络认证文件 (.netrc)'],
+  ['.git-credentials', 'Git 凭据文件 (.git-credentials)'],
+  ['.pypirc', 'PyPI 认证配置 (.pypirc)']
+])
+
+const USER_HOME_CREDENTIAL_EXACT = new Map<string, string>([
+  ['.aws/credentials', 'AWS 凭据文件 (~/.aws/credentials)'],
+  ['.aws/config', 'AWS 配置文件 (~/.aws/config)'],
+  ['.kube/config', 'Kubernetes 配置文件 (~/.kube/config)'],
+  ['.docker/config.json', 'Docker 认证配置 (~/.docker/config.json)'],
+  ['.codex/auth.json', 'Codex 认证文件 (~/.codex/auth.json)'],
+  ['.opencode/auth.json', 'OpenCode 认证文件 (~/.opencode/auth.json)']
+])
+
+const USER_HOME_CREDENTIAL_PREFIXES: Array<{ prefix: string; label: string }> = [
+  { prefix: '.ssh/', label: 'SSH 密钥与配置目录 (~/.ssh/**)' },
+  { prefix: '.openai/', label: 'OpenAI 凭据目录 (~/.openai/**)' },
+  { prefix: '.anthropic/', label: 'Anthropic 凭据目录 (~/.anthropic/**)' },
+  { prefix: '.config/opencode/', label: 'OpenCode 配置目录 (~/.config/opencode/**)' }
+]
+
+const NOVA_HOME_CREDENTIAL_FILES = new Map<string, string>([
+  ['config.json', 'Nova 配置文件 (~/.nova/config.json)'],
+  ['settings.json', 'Nova 设置文件 (~/.nova/settings.json)'],
+  ['api-keys.json', 'Nova 密钥文件 (~/.nova/api-keys.json)']
+])
 
 const WORKSPACE_EXACT_PROTECTED_FILES = new Map<string, string>([
   ['.nova/permissions.json', '工作区权限配置 (.nova/permissions.json)'],
@@ -109,4 +153,88 @@ export function classifyProtectedConfigPath(
   }
 
   return { protected: false }
+}
+
+/**
+ * 判定读取目标是否命中常见凭据/密钥文件（豁免 .env.example 等模板文件）。
+ * 属于尽力提醒拦截，不冒充操作系统级隔离边界。
+ */
+export function classifyCredentialPath(
+  canonicalTargetPath: string,
+  options?: { novaHomeDir?: string; userHomeDir?: string; cache?: CanonicalPathCache }
+): CredentialPathCheck {
+  const base = basename(canonicalTargetPath).toLowerCase()
+  if ((base === '.env' || base.startsWith('.env.')) && !SAFE_ENV_TEMPLATES.has(base)) {
+    const label = `环境变量密钥文件 (${basename(canonicalTargetPath)})`
+    return {
+      credential: true,
+      label,
+      reason: `读取本地凭据文件需要明确确认: ${label}`
+    }
+  }
+  const exactBase = CREDENTIAL_EXACT_BASENAMES.get(base)
+  if (exactBase) {
+    return {
+      credential: true,
+      label: exactBase,
+      reason: `读取本地凭据文件需要明确确认: ${exactBase}`
+    }
+  }
+
+  const normalizedFull = canonicalTargetPath.replace(/\\/g, '/').toLowerCase()
+  if (
+    /(?:^|\/)(?:openai|opencode|anthropic|codex)\/auth\.json$/.test(normalizedFull) ||
+    /\/appdata\/roaming\/openai\//.test(normalizedFull)
+  ) {
+    return {
+      credential: true,
+      label: '第三方 AI 客户端认证文件',
+      reason: '读取本地凭据文件需要明确确认: 第三方 AI 客户端认证文件'
+    }
+  }
+
+  const novaHome = options?.novaHomeDir ?? getNovaHomeDir()
+  const novaHomeCanon = canonicalizeTargetPath(novaHome, options?.cache)
+  if (novaHomeCanon.ok) {
+    const novaRel = toWorkspaceRelativePath(novaHomeCanon.path, canonicalTargetPath, options?.cache)
+    if (novaRel && novaRel !== '.') {
+      const normNovaRel = normalizeRelativeSegments(novaRel)
+      const novaCred = NOVA_HOME_CREDENTIAL_FILES.get(normNovaRel)
+      if (novaCred) {
+        return {
+          credential: true,
+          label: novaCred,
+          reason: `读取本地凭据文件需要明确确认: ${novaCred}`
+        }
+      }
+    }
+  }
+
+  const userHome = options?.userHomeDir ?? homedir()
+  const userHomeCanon = canonicalizeTargetPath(userHome, options?.cache)
+  if (userHomeCanon.ok) {
+    const homeRel = toWorkspaceRelativePath(userHomeCanon.path, canonicalTargetPath, options?.cache)
+    if (homeRel && homeRel !== '.') {
+      const normHomeRel = normalizeRelativeSegments(homeRel)
+      const exactHome = USER_HOME_CREDENTIAL_EXACT.get(normHomeRel)
+      if (exactHome) {
+        return {
+          credential: true,
+          label: exactHome,
+          reason: `读取本地凭据文件需要明确确认: ${exactHome}`
+        }
+      }
+      for (const entry of USER_HOME_CREDENTIAL_PREFIXES) {
+        if (normHomeRel === entry.prefix.slice(0, -1) || normHomeRel.startsWith(entry.prefix)) {
+          return {
+            credential: true,
+            label: entry.label,
+            reason: `读取本地凭据文件需要明确确认: ${entry.label}`
+          }
+        }
+      }
+    }
+  }
+
+  return { credential: false }
 }

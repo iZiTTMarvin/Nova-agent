@@ -259,6 +259,10 @@ export interface IpcCommands {
     params: { sessionId: string; nodeId: string; receiptId: string }
     result: import('../learning/surface').LearningSourceResult
   }
+  'learning:get-workspace-slice': {
+    params: { sessionId: string; fileRef: string }
+    result: import('../learning/surface').LearningSourceResult
+  }
   'learning:command': {
     params: {
       sessionId: string
@@ -952,7 +956,13 @@ export interface IpcEvents {
      * phase === 'live' 时 hunks 字段保证为空数组；
      * phase === 'final' 时携带完整 hunks。
      */
-    diffs: Array<{ filePath: string; status: DiffEntry['status']; hunks?: DiffEntry['hunks'] }>
+    diffs: Array<{
+      filePath: string
+      status: DiffEntry['status']
+      added?: number
+      removed?: number
+      hunks?: DiffEntry['hunks']
+    }>
     reviews: Record<string, DiffReviewStatus>
   }
   'agent:ask-question-request': {
@@ -996,6 +1006,7 @@ export interface IpcEvents {
     sessionId: string
     todos: TodoItem[]
     view: TodoViewInfo
+    meta?: import('../todo/types').TodoListMeta
   }
   'agent:error': {
     messageId: string
@@ -1070,6 +1081,19 @@ export interface IpcEvents {
     capturedAt: number
     /** 计算时使用的上下文窗口上限(部分场景需要覆盖 store 默认值) */
     contextLimit?: number
+  }
+  'agent:compaction-status': {
+    sessionId?: string
+    messageId: string
+    compactionId: string
+    phase: 'started' | 'completed' | 'aborted'
+    trigger: import('../session/types').CompactionDividerTrigger
+    beforePercent?: number
+    afterPercent?: number
+    beforeTokens?: number
+    afterTokens?: number
+    contextWindow?: number
+    createdAt: number
   }
   'agent:hook-error': {
     messageId: string

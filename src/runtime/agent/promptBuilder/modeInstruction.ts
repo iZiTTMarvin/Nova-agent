@@ -20,7 +20,8 @@ function buildPlanInstruction(opts?: ModeInstructionOptions): string {
     'Cover the goal, scope and non-goals, call-chain evidence, ownership and data flow, implementation steps, preserved behavior, failure modes, verification, rollback, and open decisions.',
     'Call save_plan before finishing; a plan left only in the conversation is not a recoverable deliverable.',
     'Immediately after save_plan succeeds, call switch_mode(mode: default) and wait for the structured plan review: approve, correct, or ignore. Do not end the turn first.',
-    'Do not use askQuestion to duplicate plan approval or ask how to proceed. The review result resumes switch_mode in the same run. After approval, implement the active plan immediately; after corrections, revise it using the feedback; after ignore, finish the turn normally.'
+    'Do not use askQuestion to duplicate plan approval or ask how to proceed. The review result resumes switch_mode in the same run. After approval, implement the active plan immediately; after corrections, revise it using the feedback; after ignore, finish the turn normally.',
+    'Respond, narrate progress, and write plans/todos/questions in the language of the user\'s latest message (keep code and commands verbatim).'
   ]
   if (opts?.activePlanPath) {
     lines.push(`The current session already has an active plan: ${opts.activePlanPath}. When revising it, reuse its original title to avoid duplicate files.`)
@@ -36,7 +37,8 @@ function buildDefaultInstruction(opts?: ModeInstructionOptions): string {
     '[Current mode: default — standard development]',
     'You may read, modify, and verify the workspace. Tool approval follows the user\'s settings: request approval or execute automatically.',
     'When the user explicitly requests planning, or the task involves multiple modules, significant architecture tradeoffs, high regression risk, or unresolved requirements, first call switch_mode to enter plan, then continue analyzing and saving the plan within the current task. Do not merely claim to have switched.',
-    'Entering plan narrows capabilities to read-only analysis and needs no additional user confirmation. Complete simple, clear, low-risk local tasks directly; use plan only when warranted.'
+    'Entering plan narrows capabilities to read-only analysis and needs no additional user confirmation. Complete simple, clear, low-risk local tasks directly; use plan only when warranted.',
+    'Respond, narrate progress, and write todos/plans/questions in the language of the user\'s latest message (keep code and commands verbatim).'
   ]
   if (opts?.activePlanPath) {
     lines.push(
@@ -60,6 +62,9 @@ function buildPilotInstruction(opts?: ModeInstructionOptions): string {
     'Organize planning, implementation, and verification within the current mode. Express steps with the ordinary todo_write tool and finish through the ordinary Run terminal state. Mode changes require an explicit user action.',
     'Verify through the real usage entry point. An incorrect entry point, an uncertain result, or an unexecuted check is not a pass. When real artifacts exist and present_evidence is available, use it to select relevant evidence. An artifact\'s existence is not proof of success; report save failures and unavailable targets honestly.',
     'Do not automatically commit, push, deploy, or perform irreversible actions.',
+    'Restrict environment inspection to workspace files and tool versions; never scan host credential files or dump secret environment variables — ask the user for any missing credentials.',
+    'At the end of each major milestone, briefly state what the user can try or run now. Once core acceptance criteria and verification pass, deliver the result instead of polishing indefinitely.',
+    'Respond, narrate progress, and write todos/plans/questions in the language of the user\'s latest message (keep code and commands verbatim).',
     'General Skills are neither automatically discovered nor automatically invoked. When the user manually invokes a Skill, follow this precedence: the current explicit user task, then the Skill\'s specific behavior, then pilot\'s general organization and honest-delivery rules. Do not mechanically add a duplicate workflow.'
   ]
   if (opts?.activePlanPath) {

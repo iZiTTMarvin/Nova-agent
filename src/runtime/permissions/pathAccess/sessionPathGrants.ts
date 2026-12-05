@@ -16,15 +16,24 @@ function pathsEqual(left: string, right: string): boolean {
   return canonicalWorkspaceKey(left) === canonicalWorkspaceKey(right)
 }
 
+export function matchExactGrant(
+  grants: readonly SessionPathGrant[],
+  canonicalPath: string,
+  access: PathAccessKind
+): SessionPathGrant | undefined {
+  for (const grant of grants) {
+    if (grant.match !== 'exact') continue
+    if (access === 'write' && grant.access !== 'write') continue
+    if (pathsEqual(grant.canonicalRoot, canonicalPath)) return grant
+  }
+  return undefined
+}
+
 export function matchExactWriteGrant(
   grants: readonly SessionPathGrant[],
   canonicalPath: string
 ): SessionPathGrant | undefined {
-  for (const grant of grants) {
-    if (grant.access !== 'write' || grant.match !== 'exact') continue
-    if (pathsEqual(grant.canonicalRoot, canonicalPath)) return grant
-  }
-  return undefined
+  return matchExactGrant(grants, canonicalPath, 'write')
 }
 
 export function matchPathGrant(

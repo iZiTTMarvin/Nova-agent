@@ -23,8 +23,10 @@ import {
   REJECT_ALL_FILES
 } from '../../shared/ipc/channels'
 import { initSessionStoreHost } from '../services/SessionStoreHost'
-import { buildMessageDiffState } from '../../runtime/checkpoints/diffState'
-import { buildSessionDiffState } from '../../runtime/checkpoints/sessionDiffState'
+import {
+  computeMessageDiffsAsync,
+  computeSessionDiffsAsync
+} from '../services/DiffWorkerHost'
 import type { MessageDiffsState } from '../../shared/diff/types'
 import type { SessionDetail, Message, BranchMeta } from '../../shared/session'
 import type { Mode } from '../../shared/session'
@@ -93,6 +95,7 @@ function toSessionDetail(
     currentLeafId,
     // 会话级待办随详情水合，renderer 恢复 TodoPanel；旧会话为 undefined
     todos: data.todos,
+    ...(data.todoMeta ? { todoMeta: data.todoMeta } : {}),
     messages: withBranch.map(msg => ({
       ...toMessage(msg),
       sessionId: data.id
@@ -291,7 +294,7 @@ export function registerSessionHandler(): void {
       throw new Error(`会话 ${params.sessionId} 不存在`)
     }
 
-    return buildMessageDiffState(
+    return computeMessageDiffsAsync(
       sessionStore.getSessionsDir(),
       session.workspaceRoot,
       params.sessionId,
@@ -308,7 +311,7 @@ export function registerSessionHandler(): void {
       throw new Error(`会话 ${params.sessionId} 不存在`)
     }
 
-    return buildSessionDiffState(
+    return computeSessionDiffsAsync(
       sessionStore.getSessionsDir(),
       session.workspaceRoot,
       params.sessionId

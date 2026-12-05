@@ -184,7 +184,9 @@ test('/compact 提交真实压缩账本，后续模型请求使用摘要而非�
   )
 
   await nova.sendPrompt('/compact')
-  await expect(nova.page.getByText('当前会话上下文已压缩。', { exact: true })).toBeVisible()
+  const compactionDivider = nova.page.locator('[data-testid="compaction-divider"][data-status="completed"]').last()
+  await expect(compactionDivider).toBeVisible()
+  await expect(compactionDivider).toContainText('上下文已压缩')
   await nova.waitUntilIdle()
   expect((await nova.getRunSnapshot())?.status).toBe('completed')
   // 合并 stub 与 state 为单次摘要请求：10 轮历史 + 1 次手动压缩

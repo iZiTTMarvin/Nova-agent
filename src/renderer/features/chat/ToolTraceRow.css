@@ -143,6 +143,24 @@
   font-size: 13px;
 }
 
+.tool-trace-row__filename-skeleton {
+  display: inline-block;
+  width: 96px;
+  height: 11px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+
+.tool-trace-row__file-target:disabled {
+  cursor: default;
+}
+
+.tool-trace-row__file-target:disabled:hover .tool-trace-row__filename {
+  text-decoration: none;
+}
+
 .tool-trace-row__diff-stat {
   display: inline-flex;
   align-items: center;

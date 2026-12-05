@@ -1,15 +1,24 @@
 import React, { useMemo, useState } from 'react'
 import { CheckIcon, ChevronIcon } from '../../components/Icons'
+import type { TodoArchiveReason } from '../../../shared/todo/types'
 import type { TodoSessionState } from '../todo/useTodoStore'
 import { OverviewSection } from './OverviewSection'
 
+const ARCHIVE_REASON_LABELS: Record<TodoArchiveReason, string> = {
+  interrupted: '上一轮未完成（已中断）',
+  cancelled: '上一轮未完成（已取消）',
+  failed: '上一轮未完成（已停止）'
+}
+
 /**
  * 任务清单分区：展示主代理自己用 todo_write 维护的待办（与子代理、后台任务无关），标题带已完成/总数。
- * live=false 表示本会话已没有进行中的回合，此时「进行中」条目不再转圈，避免回合结束后仍像在加载。
+ * live=false 表示本会话已没有归属此清单的活跃回合，此时「进行中」条目不再转圈，避免跨轮误示进行中。
  */
 export function ProgressSection({ todoState, live }: { todoState: TodoSessionState; live: boolean }) {
   const [allTasks, setAllTasks] = useState(false)
-  const { total, completed } = todoState
+  const { total, completed, archivedReason } = todoState
+  const hasOpenTasks = todoState.todos.some(item => item.status === 'in_progress' || item.status === 'pending')
+  const archivedLabel = !live && archivedReason && hasOpenTasks ? ARCHIVE_REASON_LABELS[archivedReason] : null
 
   const { foldedDoneCount, visibleTasks, indexOffset } = useMemo(() => {
     const list = todoState.todos
@@ -45,6 +54,11 @@ export function ProgressSection({ todoState, live }: { todoState: TodoSessionSta
 
   return (
     <OverviewSection title="任务清单" count={`${completed}/${total}`} ariaLabel="任务清单">
+      {archivedLabel && (
+        <div className="session-status__archived-note" data-testid="todo-archived-note">
+          {archivedLabel}
+        </div>
+      )}
       {foldedDoneCount > 0 && (
         <button
           type="button"

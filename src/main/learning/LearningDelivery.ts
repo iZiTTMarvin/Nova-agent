@@ -31,6 +31,8 @@ export interface LearningDeliveryPorts {
   readonly loadChange: (source: LearningChangeSource) => Promise<LearningChangeResult>
   /** 读取当前应投递的学情；哈希不变时不附完整内容。 */
   readonly loadSnapshot: () => Promise<LearningSnapshotView | null>
+  /** 首轮学习会话附带的轻量项目目录与已有大纲速览，减少盲搜；已有回复后返回 null。 */
+  readonly loadInitialProjectMap?: () => Promise<string | null>
   /** 仅记录重复选择次数；诊断失败不影响学习投递。 */
   readonly recordTopicSelection?: (nodeId: string, commandId: string) => Promise<void>
 }
@@ -95,22 +97,31 @@ async function describeAction(
       const context = change.context
       const isOverview = context.summaryOnly === true
       const totalFiles = context.totalFileCount ?? context.files.length
+      const runOutputsSection = context.runOutputs && context.runOutputs.length > 0
+        ? [
+            '开发阶段实测运行记录（只读历史结果；讲到实际数据流或运行效果时可结合关键片段说明，不要把测试清单当流水账复述）:',
+            ...context.runOutputs.map(item =>
+              `- 命令: ${item.command}${item.failed ? '（失败）' : ''}\n  输出摘录: ${item.output}`
+            )
+          ].join('\n')
+        : ''
       return {
         displayText: `帮我搞懂「${context.title}」里的这次改动`,
         modelInput: isOverview
           ? [
               '[学习改动] 用户想搞懂一次较大规模的改动。',
               '【新课骨架】1. 定位：说清这次改动解决的核心问题与整体主线。2. 接旧知：从快照或用户原话接过去，说明原来哪里不够。3. 讲：先按模块分工讲清整体改动，再提示用户可以选择哪一块深入。4. 带走一句：留一句怎样确认它生效的话。',
-              '下面提供的是按目录聚合的改动概览（未附完整原始 diff）。先理清整体结构，必要时只按需读取 1–3 个最核心的当前文件核对；按快照里的档案深度控制密度；不要复述测试或验证过程。默认不展示代码位置，用户追问实现或证据时再给最少必要的位置。',
+              '下面提供的是按目录聚合的改动概览（未附完整原始 diff）。先理清整体结构，必要时只按需读取 1–3 个最核心的当前文件核对；按快照里的档案深度控制密度；不要把测试清单当流水账复述，讲运行效果时可引用已有运行输出的关键片段。默认不展示代码位置，用户追问实现或证据时再给最少必要的位置。',
               `改动原因（用户原始请求或提交说明）:\n${context.reason || '（无）'}`,
               `开发回复摘录（可能已过时）:\n${context.assistantExcerpt || '（无）'}`,
               `涉及文件总数: ${totalFiles} 个`,
-              `改动目录概览:\n${context.diffText || '（无目录概览）'}`
+              `改动目录概览:\n${context.diffText || '（无目录概览）'}`,
+              runOutputsSection
             ].filter(Boolean).join('\n')
           : [
               '[学习改动] 用户想搞懂这次改动。',
               '【新课骨架】1. 定位：说清这次改动要弄懂什么，以及原来是什么行为。2. 接旧知：从快照或用户原话接过去，说清原来为什么不够。3. 讲：按【讲解节奏】讲改成了什么。4. 带走一句：留一句怎样确认它生效的话。',
-              '先使用下面有界的请求与差异，再按需读当前代码核对；按快照里的档案深度控制密度；不要复述测试或验证过程。默认不展示代码位置，用户追问实现或证据时再给最少必要的位置。',
+              '先使用下面有界的请求与差异，再按需读当前代码核对；按快照里的档案深度控制密度；不要把测试清单当流水账复述，讲运行效果时可引用已有运行输出的关键片段。默认不展示代码位置，用户追问实现或证据时再给最少必要的位置。',
               `改动原因（用户原始请求或提交说明）:\n${context.reason || '（无）'}`,
               `开发回复摘录（可能已过时）:\n${context.assistantExcerpt || '（无）'}`,
               `改动文件:\n${context.files.length > 0 ? context.files.map(file => `- ${file}`).join('\n') : '（无）'}`,
@@ -120,7 +131,8 @@ async function describeAction(
               context.diffText || '（没有可展示的文本差异）',
               context.omittedFileCount > 0 || context.omittedLineCount > 0
                 ? `差异已截断：还有 ${context.omittedFileCount} 个文件、${context.omittedLineCount} 行未展示。`
-                : ''
+                : '',
+              runOutputsSection
             ].filter(Boolean).join('\n')
       }
     }
@@ -141,12 +153,18 @@ async function withSnapshot(
   text: LearningDeliveryBase,
   ports: LearningDeliveryPorts
 ): Promise<LearningDeliveryText> {
-  const snapshot = await ports.loadSnapshot()
-  if (!snapshot?.shouldAttach) return { ...text, snapshotHash: null }
+  const [snapshot, projectMap] = await Promise.all([
+    ports.loadSnapshot(),
+    ports.loadInitialProjectMap ? ports.loadInitialProjectMap().catch(() => null) : Promise.resolve(null)
+  ])
+  const suffixParts: string[] = []
+  if (projectMap?.trim()) suffixParts.push(projectMap.trim())
+  if (snapshot?.shouldAttach) suffixParts.push(snapshot.text)
+  if (suffixParts.length === 0) return { ...text, snapshotHash: null }
   return {
     ...text,
-    modelInput: `${text.modelInput}\n\n${snapshot.text}`,
-    snapshotHash: snapshot.hash
+    modelInput: `${text.modelInput}\n\n${suffixParts.join('\n\n')}`,
+    snapshotHash: snapshot?.shouldAttach ? snapshot.hash : null
   }
 }
 

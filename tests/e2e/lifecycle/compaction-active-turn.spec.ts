@@ -225,7 +225,9 @@ test('/compact 支持关注点参数，非法参数返回回执且不额外发 s
 
     const beforeRequests = nova.provider.requests.length
     await nova.sendPrompt('/compact 重点保留 API v2 兼容约定')
-    await expect(nova.page.getByText('当前会话上下文已压缩。', { exact: true })).toBeVisible({ timeout: 15_000 })
+    const compactionDivider = nova.page.locator('[data-testid="compaction-divider"][data-status="completed"]').last()
+    await expect(compactionDivider).toBeVisible({ timeout: 15_000 })
+    await expect(compactionDivider).toContainText('上下文已压缩')
     await nova.waitUntilIdle()
 
     const compactRequests = nova.provider.requests.slice(beforeRequests)

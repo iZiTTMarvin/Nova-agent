@@ -42,6 +42,9 @@ export {
   composeAssistantCompletionPolicies,
   createPostWriteVerificationTracker,
   createPostWriteVerificationPolicy,
+  createAcceptanceClosurePolicy,
+  createInlineUiRepairPolicy,
+  inspectInlineUiFences,
   detectProjectVerificationCommand,
   isDocOnlyFilePath,
   isVerificationBashCommand,
@@ -50,7 +53,10 @@ export {
   type PostWriteVerifyOutcome,
   type PostWriteVerificationSnapshot,
   type PostWriteVerificationTracker,
-  type PostWriteVerificationPolicyDeps
+  type PostWriteVerificationPolicyDeps,
+  type PostTurnAdvisoryPolicy,
+  type ClosureAdjudicationChoice,
+  type AcceptanceClosurePolicyDeps
 } from './assistantCompletionPolicy'
 export {
   resolveTaskPolicy,

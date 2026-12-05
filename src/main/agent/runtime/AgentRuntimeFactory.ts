@@ -17,7 +17,9 @@ import {
   getSubAgentSpec,
   listSubAgents,
   composeAssistantCompletionPolicies,
+  createAcceptanceClosurePolicy,
   createAssistantCompletionPolicy,
+  createInlineUiRepairPolicy,
   createPostWriteVerificationPolicy,
   createPostWriteVerificationTracker,
   normalizeFrozenSystemPrompt
@@ -543,7 +545,25 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
     })
   }
   const postWriteVerificationTracker = createPostWriteVerificationTracker()
-  eventBus.on(event => postWriteVerificationTracker.recordEvent(event))
+  let observedTodoState: {
+    todos: readonly import('../../../shared/todo/types').TodoItem[]
+    runId?: string | null
+    archivedReason?: import('../../../shared/todo/types').TodoArchiveReason
+  } = {
+    todos: session.todos ?? [],
+    runId: session.todoMeta?.runId ?? null,
+    archivedReason: session.todoMeta?.archivedReason
+  }
+  eventBus.on(event => {
+    postWriteVerificationTracker.recordEvent(event)
+    if (event.type === 'todos_updated' && event.sessionId === sessionId) {
+      observedTodoState = {
+        todos: event.todos,
+        runId: event.meta?.runId,
+        archivedReason: event.meta?.archivedReason
+      }
+    }
+  })
   agentLoop.setAssistantCompletionPolicy(
     composeAssistantCompletionPolicies(
       createAssistantCompletionPolicy(),
@@ -552,8 +572,20 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
         getWorkspaceRoot: () => projectPath,
         isWorkspaceTrusted: () => isWorkspaceTrusted(projectPath),
         getMode: () => agentLoop.getMode()
+      }),
+      createInlineUiRepairPolicy({
+        getMode: () => agentLoop.getMode()
       })
     )
+  )
+  agentLoop.setPostTurnAdvisoryPolicy(
+    createAcceptanceClosurePolicy({
+      tracker: postWriteVerificationTracker,
+      getMode: () => agentLoop.getMode(),
+      getCurrentRunId: () => runRefs.runId,
+      getTodoState: () => observedTodoState,
+      adjudicateClosure: rounds => agentLoop.adjudicateAcceptanceClosure(rounds)
+    })
   )
 
   agentLoop.setWorkingDir(projectPath)

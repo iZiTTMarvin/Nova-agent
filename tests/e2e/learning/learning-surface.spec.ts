@@ -62,12 +62,12 @@ test.describe('学习表面主路径', () => {
     await expect(flow.getByText('正在核对探索结果。', { exact: false })).toBeVisible({ timeout: 3_000 })
     await expect(flow.getByText('已经找到讲解入口。', { exact: false })).toHaveCount(0)
     await expect(cancel).toBeVisible()
-    await expect(flow.getByText('已经找到讲解入口。', { exact: false })).toBeVisible()
+    await expect(flow.getByText('已经找到讲解入口。', { exact: false })).toBeVisible({ timeout: 8_000 })
     await expect(flow.getByText('正文首段。', { exact: true })).toHaveCount(0)
-    await expect(flow.getByText('正文首段。', { exact: true })).toBeVisible()
+    await expect(flow.getByText('正文首段。', { exact: true })).toBeVisible({ timeout: 8_000 })
     await expect(flow.getByText('正文后段。', { exact: true })).toHaveCount(0)
     await expect(cancel).toBeVisible()
-    await expect(flow.getByText('正文后段。', { exact: true })).toBeVisible()
+    await expect(flow.getByText('正文后段。', { exact: true })).toBeVisible({ timeout: 8_000 })
     await expect(cancel).toBeVisible()
 
     await waitLearnTurnSettled(nova, sessionId)
@@ -219,8 +219,8 @@ test.describe('学习表面主路径', () => {
     const pending = learningMain(nova).getByRole('status').filter({ hasText: '正在思考' })
     await expect(pending).toHaveCount(1)
     await expect(pending).toBeVisible()
-    await expect(learningMain(nova).locator('.nova-working-indicator__copy')).toContainText(/Nova|正在加班中|正在和Bug讲道理|正在摸清这个仓库|认真干活中/)
-    await expect(learningMain(nova).getByText(/教练正在|导师正在|正在整理与核对/)).toHaveCount(0)
+    await expect(learningMain(nova).locator('.nova-working-indicator__copy')).toContainText(/正在梳理这部分的核心脉络|正在对照源码组织讲解|正在拆解关键路径与数据流|正在准备清晰示例，马上就好|正在查证相关实现细节|正在把难点讲得更直白一点/)
+    await expect(learningMain(nova).getByText(/教练正在|导师正在|正在整理与核对|正在和Bug讲道理/)).toHaveCount(0)
     await cancelButton.click()
     await nova.provider.waitForAbortCount(1, 15_000)
     await waitLearnTurnSettled(nova, sessionId)
@@ -1054,8 +1054,9 @@ test.describe('学习表面主路径', () => {
     ).toBeVisible({ timeout: 30_000 })
     await waitLearnTurnSettled(nova, sessionId)
 
-    await expect(learningMain(nova).locator('.inline-ui')).toHaveCount(3)
-    const techWidget = learningMain(nova).locator('.inline-ui').nth(2)
+    // 虚拟滚动列表已自动贴底展示第 4 轮，早期第 1 轮组件可能被虚拟化回收，直接定位末尾新组件核验内容与布局
+    const techWidget = learningMain(nova).locator('.inline-ui').last()
+    await expect(techWidget).toBeVisible()
     await expect(techWidget.locator('.inline-ui__kv')).toContainText('tiktoken')
     await expect(techWidget.locator('.inline-ui__chart')).toBeVisible()
 

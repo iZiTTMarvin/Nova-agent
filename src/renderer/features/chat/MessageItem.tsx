@@ -14,6 +14,7 @@ import { IconButton } from '@astryxdesign/core/IconButton'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { Thumbnail } from '@astryxdesign/core/Thumbnail'
 import { ThinkingBlock } from './ThinkingBlock'
+import { CompactionDivider } from './CompactionDivider'
 import { StreamingTextBlock } from './StreamingTextBlock'
 import { isActiveThinkingBlock } from './renderingPolicy'
 import { MarkdownRenderer } from './MarkdownRenderer'
@@ -172,6 +173,8 @@ function renderMessageUnit(
             onRenderPoolTick={handleRenderPoolTick}
           />
         )
+      case 'compaction':
+        return <CompactionDivider key={block.compactionId} block={block} />
       case 'image':
         return null
       default:
@@ -477,9 +480,16 @@ function MessageItemInner({
   const timestampEl = (
     <span className="chat-msg__timestamp">{formatFullTimestamp(msg.timestamp)}</span>
   )
-  // 只有正在流式生成的那条回答不显示 footer，保持流尾布局；其余历史消息常驻
+  // 只有正在流式生成的那条回答不显示 footer，保持流尾布局；纯压缩分隔线消息也不显示操作栏
   const isGeneratingThisRow = isAssistant && isGenerating && msg.id === currentGeneratingMessageId
-  const showMessageFooter = (isAssistant || isUser) && !isGeneratingThisRow && !isEditing
+  const isPureCompactionRow =
+    isAssistant &&
+    (renderBlocks?.length ?? 0) > 0 &&
+    renderBlocks!.every(block => block.type === 'compaction') &&
+    !msg.content.trim() &&
+    !msg.isError &&
+    !noticeText
+  const showMessageFooter = (isAssistant || isUser) && !isGeneratingThisRow && !isEditing && !isPureCompactionRow
   const messageFooter = showMessageFooter ? (
     <div className={`chat-msg__footer ${isUser ? 'chat-msg__footer--user' : 'chat-msg__footer--assistant'}`}>
       {isUser && timestampEl}

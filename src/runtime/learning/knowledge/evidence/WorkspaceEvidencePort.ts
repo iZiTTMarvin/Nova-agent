@@ -13,8 +13,10 @@ import {
 } from '../../../../shared/learning/buildLimits'
 import {
   canonicalizeExistingPath,
+  classifyCredentialPath,
   createCanonicalPathCache,
-  isPathWithinRoot
+  isPathWithinRoot,
+  toWorkspaceRelativePath
 } from '../../../permissions/pathAccess'
 import { isPathSkipped, loadIgnoreMatcher, type IgnoreMatcher } from '../../../workspace'
 import type { EvidenceFragment, EvidencePackage } from './evidenceTypes'
@@ -384,6 +386,173 @@ export async function verifyFragmentAgainstDisk(
     return slice !== null && hashText(slice.text) === fragment.snippetHash
   } catch {
     return false
+  }
+}
+
+const WORKSPACE_SLICE_DEFAULT_LINES = 80
+const WORKSPACE_SLICE_MAX_LINES = 120
+const WORKSPACE_LAYOUT_MAX_ROOT_FILES = 12
+const WORKSPACE_LAYOUT_MAX_DIRS = 16
+
+/** 解析 openui 节点里的 file 引用（支持 path、path:start、path:start-end、path#Lstart-Lend）。 */
+export function parseWorkspaceFileRef(rawRef: string): {
+  relativePath: string
+  startLine: number
+  endLine: number
+} | null {
+  const trimmed = rawRef.trim()
+  if (!trimmed || trimmed.length > 300) return null
+  let pathPart = trimmed
+  let startLine = 1
+  let endLine = WORKSPACE_SLICE_DEFAULT_LINES
+
+  const hashMatch = /^(.*)#L(\d+)(?:-L?(\d+))?$/i.exec(trimmed)
+  const colonMatch = !hashMatch ? /^(.*):(\d+)(?:-(\d+))?$/.exec(trimmed) : null
+  const rangeMatch = hashMatch ?? colonMatch
+  if (rangeMatch) {
+    pathPart = rangeMatch[1]!.trim()
+    const parsedStart = Number.parseInt(rangeMatch[2]!, 10)
+    const parsedEnd = rangeMatch[3] ? Number.parseInt(rangeMatch[3], 10) : parsedStart + 60
+    if (!Number.isFinite(parsedStart) || parsedStart < 1) return null
+    startLine = parsedStart
+    endLine = Math.max(startLine, Math.min(parsedEnd, startLine + WORKSPACE_SLICE_MAX_LINES - 1))
+  }
+
+  const normalized = pathPart.replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!normalized || normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) return null
+  const segments = normalized.split('/')
+  if (segments.some(seg => seg === '' || seg === '.' || seg === '..')) return null
+  return { relativePath: normalized, startLine, endLine }
+}
+
+/** 轻量级工作区前两层结构速览（供学习首轮减少盲搜，不扫描深层子树、不读文件内容）。 */
+export async function summarizeWorkspaceLayout(workspaceRoot: string): Promise<{
+  rootFiles: string[]
+  directories: Array<{ dir: string; childCount: number }>
+}> {
+  const cache = createCanonicalPathCache()
+  const rootCanon = canonicalizeExistingPath(resolve(workspaceRoot), cache)
+  if (!rootCanon.ok) return { rootFiles: [], directories: [] }
+  const ignore = await loadIgnoreMatcher(workspaceRoot)
+
+  let rootEntries: import('node:fs').Dirent[]
+  try {
+    rootEntries = await readdir(rootCanon.path, { withFileTypes: true })
+  } catch {
+    return { rootFiles: [], directories: [] }
+  }
+
+  const rootFiles: string[] = []
+  const topDirs: string[] = []
+  for (const entry of rootEntries) {
+    const name = entry.name
+    if (isPathSkipped(name)) continue
+    if (entry.isDirectory()) {
+      if (!ignore(name, true)) topDirs.push(name)
+    } else if (entry.isFile()) {
+      if (!ignore(name, false) && !isSensitiveRelativePath(name)) rootFiles.push(name)
+    }
+  }
+  rootFiles.sort()
+  topDirs.sort()
+
+  const directories: Array<{ dir: string; childCount: number }> = []
+  for (const top of topDirs.slice(0, WORKSPACE_LAYOUT_MAX_DIRS)) {
+    let subEntries: import('node:fs').Dirent[]
+    try {
+      subEntries = await readdir(join(rootCanon.path, top), { withFileTypes: true })
+    } catch {
+      continue
+    }
+    let visibleCount = 0
+    const subDirs: string[] = []
+    for (const sub of subEntries) {
+      if (isPathSkipped(sub.name)) continue
+      const rel = `${top}/${sub.name}`
+      if (sub.isDirectory()) {
+        if (!ignore(rel, true)) {
+          visibleCount += 1
+          subDirs.push(sub.name)
+        }
+      } else if (sub.isFile()) {
+        if (!ignore(rel, false) && !isSensitiveRelativePath(rel)) visibleCount += 1
+      }
+    }
+    if (visibleCount === 0) continue
+    subDirs.sort()
+    const previewSubs = subDirs.slice(0, 4)
+    const dirLabel = previewSubs.length > 0 ? `${top}/ (${previewSubs.join(', ')})` : `${top}/`
+    directories.push({ dir: dirLabel, childCount: visibleCount })
+  }
+
+  return {
+    rootFiles: rootFiles.slice(0, WORKSPACE_LAYOUT_MAX_ROOT_FILES),
+    directories
+  }
+}
+
+function hasSkippedPathSegment(relPath: string): boolean {
+  return relPath.split('/').some(segment => segment.length > 0 && isPathSkipped(segment))
+}
+
+/** 供学习界面 openui 节点按需查看工作区源码片段；先完成规范化解析再对词法路径与真实目标双侧执行跳过目录、敏感路径、凭据与 gitignore 拦截。 */
+export async function readWorkspaceSourceSlice(
+  workspaceRoot: string,
+  fileRef: string
+): Promise<import('../../../../shared/learning/surface').LearningSourceResult> {
+  const parsed = parseWorkspaceFileRef(fileRef)
+  if (!parsed) {
+    return { ok: false, reason: 'missing', message: '文件路径格式无效' }
+  }
+  try {
+    const cache = createCanonicalPathCache()
+    const rootCanon = canonicalizeExistingPath(resolve(workspaceRoot), cache)
+    if (!rootCanon.ok) {
+      return { ok: false, reason: 'missing', message: '工作区路径无效' }
+    }
+    const targetCanon = canonicalizeExistingPath(
+      join(rootCanon.path, parsed.relativePath.split('/').join(sep)),
+      cache
+    )
+    if (!targetCanon.ok) {
+      return { ok: false, reason: 'missing', message: '找不到这段代码了' }
+    }
+    if (!isPathWithinRoot(rootCanon.path, targetCanon.path)) {
+      return { ok: false, reason: 'denied', message: '这个文件不允许读取' }
+    }
+    const canonicalRelRaw = toWorkspaceRelativePath(rootCanon.path, targetCanon.path, cache)
+    if (!canonicalRelRaw || canonicalRelRaw === '.') {
+      return { ok: false, reason: 'denied', message: '这个文件不允许读取' }
+    }
+    const canonicalRel = canonicalRelRaw.replace(/\\/g, '/')
+    const ignored = await loadIgnoreMatcher(workspaceRoot)
+    const candidates = canonicalRel === parsed.relativePath
+      ? [parsed.relativePath]
+      : [parsed.relativePath, canonicalRel]
+
+    if (
+      classifyCredentialPath(targetCanon.path, { cache }).credential ||
+      candidates.some(rel =>
+        hasSkippedPathSegment(rel) ||
+        isSensitiveRelativePath(rel) ||
+        ignored(rel, false)
+      )
+    ) {
+      return { ok: false, reason: 'denied', message: '这个文件不允许读取' }
+    }
+
+    const capped = await readCappedText(targetCanon.path, LEARNING_EVIDENCE_PER_FILE_MAX_BYTES)
+    if (!capped) return { ok: false, reason: 'missing', message: '找不到这段代码了' }
+    const slice = sliceLines(capped.text, parsed.startLine, parsed.endLine)
+    return {
+      ok: true,
+      filePath: parsed.relativePath,
+      startLine: slice.startLine,
+      text: slice.text,
+      changed: false
+    }
+  } catch (error) {
+    return { ok: false, reason: 'missing', message: error instanceof Error ? error.message : String(error) }
   }
 }
 

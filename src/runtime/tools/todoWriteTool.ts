@@ -78,9 +78,13 @@ export const todoWriteTool: ToolExecutor = {
     }
 
     const todos = normalizeTodos(args.todos)
+    const runId = context.runId ?? context.invocationRef?.runId ?? null
+    const meta = runId ? { runId } : undefined
     // 一次 update 同时拿到写入前快照（previousTodos）与写入后持久化结果，
     // 避免之前 getTodos + updateTodos 造成的双次读盘。
-    const result = sessionStore.updateTodos(sessionId, todos)
+    const result = meta
+      ? sessionStore.updateTodos(sessionId, todos, meta)
+      : sessionStore.updateTodos(sessionId, todos)
     if (!result) {
       return {
         success: true,
@@ -95,7 +99,8 @@ export const todoWriteTool: ToolExecutor = {
       type: 'todos_updated',
       sessionId,
       todos,
-      view
+      view,
+      ...(meta ? { meta } : {})
     })
 
     return {

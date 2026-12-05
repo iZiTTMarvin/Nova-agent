@@ -12,9 +12,9 @@ export const useChatStore = createChatStore({
     if (detail.usage) useSettingsStore.getState().applySessionUsage(detail.usage)
     if (detail.contextBreakdown) useSettingsStore.getState().setContextBreakdown(detail.contextBreakdown)
     useSubagentProjectionStore.getState().hydrateSessionDetail(detail)
-    // 待办随详情恢复，不等下一次更新；空清单不制造无数据投影。
-    if (detail.todos && detail.todos.length > 0) {
-      useTodoStore.getState().setSessionTodos(detail.id, detail.todos)
+    // 待办随详情恢复；已有缓存时若后端变空也要覆盖，避免旧缓存残留。
+    if ((detail.todos && detail.todos.length > 0) || useTodoStore.getState().bySession[detail.id]) {
+      useTodoStore.getState().setSessionTodos(detail.id, detail.todos ?? [], detail.todoMeta)
     }
   }
 })

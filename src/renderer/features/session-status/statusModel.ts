@@ -35,20 +35,31 @@ export function buildStatusDiffTurns(
   messages: readonly ExtendedMessage[],
   sessionId: string,
   caches: Record<string, MessageDiffCache>,
-  placeholders: Record<string, Array<Pick<DiffEntry, 'filePath' | 'status'>>>
+  placeholders: Record<
+    string,
+    Array<Pick<DiffEntry, 'filePath' | 'status'> & { added?: number; removed?: number }>
+  >
 ): StatusDiffTurn[] {
   const turns: StatusDiffTurn[] = []
   for (const message of messages) {
     if (message.sessionId !== sessionId || message.role !== 'assistant') continue
     const cache = caches[message.id]
-    const files = cache?.diffs ?? placeholders[message.id] ?? []
+    const liveFiles = placeholders[message.id] ?? []
+    const files = cache?.diffs ?? liveFiles
     if (files.length === 0 && !cache?.skippedFiles?.length) continue
     let added = 0
     let removed = 0
-    for (const diff of cache?.diffs ?? []) {
-      const counts = countEntryChanges(diff)
-      added += counts.additions
-      removed += counts.deletions
+    if (cache?.diffs) {
+      for (const diff of cache.diffs) {
+        const counts = countEntryChanges(diff)
+        added += counts.additions
+        removed += counts.deletions
+      }
+    } else {
+      for (const item of liveFiles) {
+        added += item.added ?? 0
+        removed += item.removed ?? 0
+      }
     }
     const time = new Date(message.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
     turns.push({ messageId: message.id, label: `${time}，${files.length} 个文件`, cache, files, added, removed })

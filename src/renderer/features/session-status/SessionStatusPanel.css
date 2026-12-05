@@ -19,6 +19,7 @@
 
 /* ── 顶部栏常驻入口：固定 28px 图标方块，不随内容变形 ────────────────── */
 .session-status__topbar-capsule {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -56,6 +57,17 @@
 .session-status__topbar-capsule:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: -2px;
+}
+
+.session-status__topbar-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-brand);
+  pointer-events: none;
 }
 
 /* ── 聊天区右上角悬浮毛玻璃卡片（纯 GPU 合成器开合，0 布局重排） ──────── */
@@ -442,6 +454,12 @@
 .session-status__link:hover {
   background: var(--surface-hover);
   color: var(--text-primary);
+}
+
+.session-status__archived-note {
+  padding: 2px 6px 4px;
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 .session-status__tasks {

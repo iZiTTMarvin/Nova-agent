@@ -1547,6 +1547,38 @@ button.inline-ui__flow-node:not(:disabled):hover { border-color: var(--iu-accent
   color: var(--text-muted);
 }
 
+.inline-ui__diagram-file-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 0.5px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.inline-ui__diagram-file-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-default, var(--border-subtle));
+}
+
+.inline-ui__diagram-file-btn.is-open .inline-ui__chevron {
+  transform: rotate(45deg);
+}
+
+.inline-ui__source-status {
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.inline-ui__source-status--error {
+  color: var(--text-danger, var(--text-secondary));
+}
+
 .inline-ui__diagram-inspector-detail {
   margin: 0;
   font-size: 13px;

@@ -277,8 +277,10 @@ export class StopPolicyExtension {
       instruction:
         `[Runtime check] You have made ${toolRound} tool rounds on this task. Before continuing, ` +
         `briefly compare your completed work against the user's original request: list what is ` +
-        `done and what remains. If you notice yourself repeating an approach that is not ` +
-        `producing results, switch to a different one. Then continue working — do not stop.`
+        `done and what remains. If the user's core request is already satisfied and verified, ` +
+        `stop calling tools and deliver your final response now (listing optional polish as follow-ups). ` +
+        `If essential work remains and you notice yourself repeating an approach that is not ` +
+        `producing results, switch to a different one.`
     }
   }
 

@@ -435,3 +435,26 @@ html[data-pane-dragging="true"] .browser-guest-layer {
   border-radius: var(--vt-image-preview-target-radius, var(--vt-image-preview-source-radius, 8px));
   overflow: hidden;
 }
+
+/* 覆盖 @astryxdesign/core @layer astryx-base 的 :focus 展示：仅键盘 :focus-visible 时显示跳过链接 */
+a[data-testid="skip-to-content"]:focus:not(:focus-visible) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 行内富文本代码片断样式（大纲详情与 inline-ui 共用，不依赖懒加载 chunk） */
+.inline-ui__inline-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-sand, var(--surface-muted));
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}

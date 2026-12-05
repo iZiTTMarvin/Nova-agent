@@ -183,7 +183,7 @@ test('权限模式闭环：自动询问 → 完全访问放行 → 回自动再�
   await nova.waitUntilIdle()
 
   // Plan 模式收窄：write 与 bash 均不可执行（文件不落盘），且不产生权限条
-  await nova.page.getByRole('button', { name: '添加', exact: true }).click()
+  await nova.page.getByTestId('mode-switch-trigger').click()
   await nova.page.getByRole('option', { name: /计划模式/ }).click()
   nova.provider.enqueue(
     {

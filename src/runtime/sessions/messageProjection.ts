@@ -236,6 +236,19 @@ function validateMessageFacts(message: SessionMessage): void {
   for (const block of message.blocks ?? []) {
     if (!block || typeof block !== 'object') throw new Error('Invalid message block')
     if (block.type === 'image') continue
+    if (block.type === 'compaction') {
+      if (
+        typeof block.compactionId !== 'string' ||
+        !block.compactionId ||
+        (block.trigger !== 'manual' && block.trigger !== 'threshold' && block.trigger !== 'overflow') ||
+        block.status !== 'completed' ||
+        typeof block.createdAt !== 'number' ||
+        !Number.isFinite(block.createdAt)
+      ) {
+        throw new Error('Invalid compaction block')
+      }
+      continue
+    }
     if (!['thinking', 'text', 'tool', 'runtime_input'].includes(block.type)) throw new Error('Invalid message block type')
     if (block.type !== 'runtime_input' && block.responseStep !== undefined) {
       if (!Number.isInteger(block.responseStep) || block.responseStep < 0 || block.responseStep < previousStep) {

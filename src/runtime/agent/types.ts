@@ -53,7 +53,7 @@ export type AgentEvent =
        *        emitLiveDiffUpdate 不会再发 final，保留枚举值供未来扩展。
        */
       phase: 'live' | 'final'
-      diffs: Array<{ filePath: string; status: 'added' | 'modified' | 'deleted' }>
+      diffs: Array<{ filePath: string; status: 'added' | 'modified' | 'deleted'; added?: number; removed?: number }>
       reviews: Record<string, DiffReviewStatus>
     }
   | { type: 'usage'; messageId: string; usage: NormalizedUsage; cacheProfileId: string; sessionId?: string }
@@ -67,6 +67,20 @@ export type AgentEvent =
       sessionId?: string
     }
   | ({ type: 'context_breakdown' } & import('../../shared/agent/contextBreakdown').ContextBreakdown)
+  | {
+      type: 'compaction_status'
+      messageId: string
+      compactionId: string
+      phase: 'started' | 'completed' | 'aborted'
+      trigger: import('../../shared/session/types').CompactionDividerTrigger
+      beforePercent?: number
+      afterPercent?: number
+      beforeTokens?: number
+      afterTokens?: number
+      contextWindow?: number
+      createdAt: number
+      sessionId?: string
+    }
   | { type: 'cache_diagnostic'; messageId: string; diagnostic: CacheDiagnosticResult; sessionId?: string }
   | { type: 'error'; messageId: string; error: string; sessionId?: string }
   | { type: 'hook_error'; messageId: string; hookEvent: HookEvent; error: string; sessionId?: string }
@@ -98,6 +112,7 @@ export type AgentEvent =
       sessionId: string
       todos: TodoItem[]
       view: TodoViewInfo
+      meta?: import('../../shared/todo/types').TodoListMeta
     }
   | {
       /** askQuestion 工具请求事件，转发到 renderer 展示提问 UI */

@@ -5,7 +5,7 @@
  * 始终用初始值渲染、控件全部禁用，不涉及任何读写——流式期间的重渲染因此不碰用户状态。
  * 由流式切到可交互时原地换用已保存的变量，不重挂、不重播入场动画。
  */
-import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ErrorBoundary } from '../../components/ErrorBoundary'
 import { Button } from '@astryxdesign/core/Button'
 import { Dialog } from '@astryxdesign/core/Dialog'
@@ -24,14 +24,14 @@ import {
   type InlineUiParseError,
   type InlineUiPrimitive,
   type InlineUiVars
-} from './inlineUiLanguage'
+} from '../../../shared/inline-ui/inlineUiLanguage'
 import { clearInlineUiState, inlineUiStateKey, readInlineUiState, writeInlineUiState } from './inlineUiState'
 import { recordInterfaceState } from '../../lib/interfaceStateOutbox'
 import { summarizeInlineUiChanges } from './inlineUiChangeSummary'
 import { InlineUiTree } from './InlineUiComponents'
 import type { InlineUiHandlers } from './inlineUiViewState'
 import { recordInlineUiFailure, recordInlineUiShown } from './inlineUiDiagnostics'
-import type { InlineUiScopeValue } from './InlineUiScope'
+import { useInlineUiHost, type InlineUiScopeValue } from './InlineUiScope'
 import { LEARNING_MAX_TEXT_LENGTH } from '../../../shared/learning/limits'
 import './InlineUiBlock.css'
 
@@ -181,6 +181,16 @@ const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interac
   const lastAskAtRef = useRef(0)
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const submitter = useVisualizationMessageSubmitter()
+  const isLearningHost = useInlineUiHost()
+  const loadSourceSlice = useCallback(async (fileRef: string) => {
+    if (typeof window === 'undefined' || !window.api?.invoke) {
+      return { ok: false as const, reason: 'unavailable' as const, message: '当前环境不支持读取源码' }
+    }
+    return window.api.invoke('learning:get-workspace-slice', {
+      sessionId: scope.sessionId,
+      fileRef
+    })
+  }, [scope.sessionId])
 
   const vars = useMemo<InlineUiVars>(() => {
     if (!program) return EMPTY_VARS
@@ -260,6 +270,7 @@ const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interac
     onAsk: (request: InlineUiAsk) => {
       if (interactive) ask(request)
     },
+    ...(isLearningHost ? { onLoadSourceSlice: loadSourceSlice } : {}),
     readViewState: key => (interactive ? viewState[key] : undefined),
     writeViewState: (key, value) => {
       if (!interactive) return

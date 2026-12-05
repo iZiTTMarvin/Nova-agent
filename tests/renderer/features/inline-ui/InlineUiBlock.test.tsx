@@ -5,7 +5,7 @@ import { act, renderDom, waitFor, type DomRenderResult } from '../../../unit/ren
 import { InlineUiBlock } from '../../../../src/renderer/features/inline-ui/InlineUiBlock'
 import { splitStatDisplay } from '../../../../src/renderer/features/inline-ui/InlineUiComponents'
 import { readInlineUiUsage, recordInlineUiShown } from '../../../../src/renderer/features/inline-ui/inlineUiDiagnostics'
-import type { InlineUiNode } from '../../../../src/renderer/features/inline-ui/inlineUiLanguage'
+import type { InlineUiNode } from '../../../../src/shared/inline-ui/inlineUiLanguage'
 import { InlineUiScope, type InlineUiScopeValue } from '../../../../src/renderer/features/inline-ui/InlineUiScope'
 import { claimInterfaceState } from '../../../../src/renderer/lib/interfaceStateOutbox'
 import { MarkdownRenderer } from '../../../../src/renderer/features/chat/MarkdownRenderer'

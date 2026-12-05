@@ -36,7 +36,8 @@ export type { StopPolicyReason as StopReason } from '../../../shared/run/types'
 export type StopDecision =
   | {
       stop: true
-      reason: StopReason
+      /** 缺省表示用户确认后的正常收尾（终态 completed），非异常截断。 */
+      reason?: StopReason
       notice: string
       instruction?: never
     }

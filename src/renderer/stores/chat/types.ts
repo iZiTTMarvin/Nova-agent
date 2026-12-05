@@ -80,6 +80,7 @@ export interface StreamSliceState {
    */
   handleAttemptFailed: (messageId: string, attemptId: string) => void
   handleUserSteering: (data: IpcEvents['agent:user-steering']) => void
+  handleCompactionStatus: (data: IpcEvents['agent:compaction-status']) => void
   /**
    * @deprecated 自引入 streamDeltaBuffer + applyStreamDeltas 批量路径后，
    * 生产代码已不再直接调用此 handler。保留仅为向后兼容与单元测试。
@@ -224,7 +225,10 @@ export interface DiffSliceState {
    * live 阶段的占位文件列表，仅在等待最终 diff 数据时使用。
    * 让 DiffViewer 在 skeleton 状态下也能展示文件名。
    */
-  loadingDiffPlaceholders: Record<string, Array<{ filePath: string; status: DiffEntry['status'] }>>
+  loadingDiffPlaceholders: Record<
+    string,
+    Array<{ filePath: string; status: DiffEntry['status']; added?: number; removed?: number }>
+  >
   /** 每条消息回滚失败的错误提示（key 为 messageId） */
   rollbackErrors: Record<string, string>
 
@@ -243,7 +247,13 @@ export interface DiffSliceState {
   handleDiffUpdate: (
     messageId: string,
     phase: 'live' | 'final',
-    diffs: Array<{ filePath: string; status: DiffEntry['status']; hunks?: DiffEntry['hunks'] }>,
+    diffs: Array<{
+      filePath: string
+      status: DiffEntry['status']
+      added?: number
+      removed?: number
+      hunks?: DiffEntry['hunks']
+    }>,
     reviews: Record<string, DiffReviewStatus>
   ) => void
 }

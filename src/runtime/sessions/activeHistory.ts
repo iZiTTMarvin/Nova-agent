@@ -31,7 +31,12 @@ function settledStepCount(blocks: readonly MessageBlock[]): number {
   const complete = new Set<number>()
   const running = new Set<number>()
   for (const block of blocks) {
-    if (block.type === 'image' || block.type === 'runtime_input' || block.responseStep === undefined) continue
+    if (
+      block.type === 'image' ||
+      block.type === 'runtime_input' ||
+      block.type === 'compaction' ||
+      block.responseStep === undefined
+    ) continue
     if (block.type === 'text') complete.add(block.responseStep)
     if (block.type === 'tool' && block.status === 'running') running.add(block.responseStep)
   }
@@ -58,7 +63,7 @@ export function buildActiveHistory(session: SessionData, active?: ActiveTurnDraf
   const steps = settledStepCount(draft.blocks)
   const blocks = draft.blocks.filter(block => {
     if (block.type === 'runtime_input') return block.afterStep < steps
-    if (block.type === 'image') return false
+    if (block.type === 'image' || block.type === 'compaction') return false
     return block.responseStep !== undefined && block.responseStep < steps
   })
   const message: SessionMessage = { id: draft.messageId, parentId, role: 'assistant', content: '', blocks,

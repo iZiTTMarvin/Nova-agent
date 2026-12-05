@@ -15,8 +15,13 @@ import { isTerminalRunStatus } from '../../../shared/run/types'
 import type { LearningDepth } from '../../../shared/learning/profile'
 import {
   AUTO_SCROLL_BOTTOM_THRESHOLD_PX,
+  browserFrameScheduler,
+  createStreamAutoScrollController,
+  createStreamingScrollPoller,
   getDistanceFromBottom,
+  isWithinProgrammaticScrollGuard,
   isWithinUserScrollCooldown,
+  markProgrammaticScroll,
   markUserScrollInput,
   scrollContainerToBottom
 } from '../chat/autoScroll'
@@ -48,6 +53,7 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
   const projection = useLearningStore(state => (state.sessionId === sessionId ? state.projection : null))
   const status = useLearningStore(state => state.status)
   const commandPending = useLearningStore(state => state.sessionId === sessionId && state.commandPending)
+  const commandSeq = useLearningStore(state => state.commandSeq)
   const commandError = useLearningStore(state => (state.sessionId === sessionId ? state.commandError : null))
   const hasDraft = useLearningStore(state => Boolean(state.drafts[sessionId]?.message.trim()))
   const refresh = useLearningStore(state => state.refresh)
@@ -74,8 +80,37 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
   const userScrolledUpRef = useRef(false)
   const userScrollCooldownUntilRef = useRef(0)
+  const programmaticScrollUntilRef = useRef(0)
   const lastScrollTopRef = useRef(0)
   const onboardingDismissedForSessionRef = useRef<string | null>(null)
+  const streamScrollControllerRef = useRef<ReturnType<typeof createStreamAutoScrollController> | null>(null)
+  const streamScrollPollerRef = useRef<ReturnType<typeof createStreamingScrollPoller> | null>(null)
+
+  const performProgrammaticScrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const el = scrollContainerRef.current
+    if (!el) return
+    markProgrammaticScroll(programmaticScrollUntilRef)
+    scrollContainerToBottom(el, behavior)
+    lastScrollTopRef.current = el.scrollTop
+  }, [])
+
+  if (!streamScrollControllerRef.current) {
+    streamScrollControllerRef.current = createStreamAutoScrollController(
+      () => performProgrammaticScrollToBottom('auto'),
+      () => userScrolledUpRef.current || isWithinUserScrollCooldown(userScrollCooldownUntilRef.current),
+      browserFrameScheduler
+    )
+  }
+  const scheduleStreamAutoScroll = useCallback(() => {
+    streamScrollControllerRef.current?.schedule()
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      streamScrollControllerRef.current?.cancel()
+      streamScrollPollerRef.current?.stop()
+    }
+  }, [])
 
   const hasMessages = messages.length > 0
   // 切会话水合期间消息尚未到达：显示加载态，不能误判为空会话而露出开场引导
@@ -101,9 +136,41 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
     scrollHeightBeforePrependRef.current = null
     userScrolledUpRef.current = false
     userScrollCooldownUntilRef.current = 0
+    programmaticScrollUntilRef.current = 0
     lastScrollTopRef.current = 0
     setShowScrollToBottom(false)
   }, [sessionId])
+
+  // 唯一跟底复位规则：只要用户通过任意入口（输入框、大纲「从这里开始学」、建议气泡、答题、改动解释等）
+  // 主动发起新一轮命令，立刻清除上滚锁定并滚到底部。
+  const prevCommandSeqRef = useRef(commandSeq)
+  useEffect(() => {
+    if (prevCommandSeqRef.current === commandSeq) return
+    prevCommandSeqRef.current = commandSeq
+    userScrollCooldownUntilRef.current = 0
+    userScrolledUpRef.current = false
+    setShowScrollToBottom(false)
+    performProgrammaticScrollToBottom('smooth')
+    scheduleStreamAutoScroll()
+  }, [commandSeq, performProgrammaticScrollToBottom, scheduleStreamAutoScroll])
+
+  // 流式输出期间启动周期性轻跟底，覆盖虚拟列表异步高度重测
+  const isGeneratingRef = useRef(isGenerating)
+  isGeneratingRef.current = isGenerating
+  useEffect(() => {
+    if (!streamScrollPollerRef.current) {
+      streamScrollPollerRef.current = createStreamingScrollPoller({
+        shouldPoll: () => isGeneratingRef.current,
+        shouldScroll: () => !userScrolledUpRef.current && !isWithinUserScrollCooldown(userScrollCooldownUntilRef.current),
+        scrollToBottom: () => performProgrammaticScrollToBottom('auto')
+      })
+    }
+    if (isGenerating) {
+      streamScrollPollerRef.current.start()
+    } else {
+      streamScrollPollerRef.current.stop()
+    }
+  }, [isGenerating, performProgrammaticScrollToBottom])
 
   useLayoutEffect(() => {
     const container = scrollContainerRef.current
@@ -145,6 +212,10 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
   const handleScroll = useCallback(() => {
     const el = scrollContainerRef.current
     if (!el) return
+    if (isWithinProgrammaticScrollGuard(programmaticScrollUntilRef.current)) {
+      lastScrollTopRef.current = el.scrollTop
+      return
+    }
     const scrolledUp = el.scrollTop < lastScrollTopRef.current - 1
     lastScrollTopRef.current = el.scrollTop
     const isUp = getDistanceFromBottom(el) > AUTO_SCROLL_BOTTOM_THRESHOLD_PX
@@ -178,28 +249,26 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
       ) {
         return
       }
-      const el = scrollContainerRef.current
-      if (el) scrollContainerToBottom(el)
+      performProgrammaticScrollToBottom('auto')
     })
     observer.observe(content)
     return () => observer.disconnect()
-  }, [showConversation])
+  }, [showConversation, performProgrammaticScrollToBottom])
 
   // 出题或收题时若用户在底部附近且未主动上滚，平滑跟随一次
   useEffect(() => {
     const el = scrollContainerRef.current
     if (!el || isWithinUserScrollCooldown(userScrollCooldownUntilRef.current)) return
-    if (getDistanceFromBottom(el) <= 120) scrollContainerToBottom(el, 'smooth')
-  }, [projection?.currentCheckpointId, projection?.questions.length])
+    if (getDistanceFromBottom(el) <= 120) performProgrammaticScrollToBottom('smooth')
+  }, [projection?.currentCheckpointId, projection?.questions.length, performProgrammaticScrollToBottom])
 
   const handleScrollToBottomClick = useCallback(() => {
-    const el = scrollContainerRef.current
-    if (!el) return
+    if (!scrollContainerRef.current) return
     userScrollCooldownUntilRef.current = 0
     userScrolledUpRef.current = false
     setShowScrollToBottom(false)
-    scrollContainerToBottom(el, 'smooth')
-  }, [])
+    performProgrammaticScrollToBottom('smooth')
+  }, [performProgrammaticScrollToBottom])
 
   const handleSelectTopic = useCallback(
     (nodeId: string) => {
@@ -271,6 +340,7 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
                   projection={projection}
                   actionsDisabled={busy}
                   onSendMessage={handleSuggestionMessage}
+                  onRenderPoolTick={scheduleStreamAutoScroll}
                 />
               </InlineUiHostProvider>
             </VisualizationMessageContext.Provider>

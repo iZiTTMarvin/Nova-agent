@@ -644,6 +644,18 @@ describe('readTool', () => {
       expect(result.output).not.toContain('[read mode: structure-summary]')
     })
 
+    it('learn 模式下跳过结构摘要与预览截断，直接读真实源码行', async () => {
+      writeLargeTs('summary-learn.ts', 80, 20)
+      const result = await readTool.execute(
+        { path: 'summary-learn.ts' },
+        { ...createContext(), mode: 'learn' }
+      )
+      expect(result.success).toBe(true)
+      expect(result.output).not.toContain('[read mode: structure-summary]')
+      expect(result.output).not.toContain('[read mode: preview]')
+      expect(result.output).toContain('export function fn0(')
+    })
+
     it('摘要模式下 readState 仍保存真实全文', async () => {
       const original = writeLargeTs('summary-state.ts', 90)
       await readTool.execute({ path: 'summary-state.ts' }, createContext())

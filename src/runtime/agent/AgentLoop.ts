@@ -179,6 +179,8 @@ export class AgentLoop {
    */
   private turnDispatcher = new TurnDispatcher({})
   private modeInstructionProvider: (() => string) | null = null
+  private postTurnAdvisoryPolicy: import('./assistantCompletionPolicy').PostTurnAdvisoryPolicy | null = null
+  private acceptanceClosurePromptSeq = 0
 
   /**
    * 执行 generation fencing：副作用前校验（由 agentHandler 注入）。
@@ -295,6 +297,15 @@ export class AgentLoop {
       cacheDiagnostics: this.cacheDiagnostics,
       contextWindow: this.config.contextWindow ?? 200_000,
       onCompaction: this.config.onCompaction,
+      onCompactionLifecycle: event => {
+        const messageId = this.currentMessageId
+        if (!messageId) return
+        this.eventBus.emit({
+          type: 'compaction_status',
+          messageId,
+          ...event
+        })
+      },
       onIdleSettled: this.config.onIdleSettled,
       getSystemPrompt: entryCount => this.buildFrozenSystemPrompt(entryCount),
       canWrite: () => !this.cancelled && (this.assertExecutionCurrent?.() ?? true),
@@ -525,6 +536,36 @@ export class AgentLoop {
     this.assistantCompletionPolicy = policy
   }
 
+  /** 挂载宿主侧工具轮后建议策略（执行于 StopPolicyExtension 之后，kernel 不感知产品语义）。 */
+  setPostTurnAdvisoryPolicy(policy: import('./assistantCompletionPolicy').PostTurnAdvisoryPolicy | null): void {
+    this.postTurnAdvisoryPolicy = policy
+  }
+
+  /** 验收已达成但仍在继续打磨时，复用 askQuestion 通道交由用户裁决；关闭弹窗不替用户结束任务。 */
+  async adjudicateAcceptanceClosure(
+    roundsSinceReady: number
+  ): Promise<import('./assistantCompletionPolicy').ClosureAdjudicationChoice> {
+    const handler = this.askQuestionHandler
+    if (!handler) return 'deliver'
+    const promptSeq = ++this.acceptanceClosurePromptSeq
+    const answers = await handler(`acceptance-closure-${this.currentMessageId ?? 'turn'}-${promptSeq}`, [
+      {
+        question: `核心验收项与验证均已通过，之后又持续执行了 ${roundsSinceReady} 轮工具调用。要怎么继续？`,
+        header: '收口确认',
+        options: [
+          { label: '先交付结果', description: '停止继续打磨，直接总结当前成果与可选下一步', recommended: true },
+          { label: '继续打磨，本轮不再提醒', description: '允许继续优化，本轮不再打断' }
+        ],
+        custom: false
+      }
+    ])
+    const selected = answers[0]?.selectedLabels[0]
+    if (selected === '先交付结果') return 'deliver'
+    if (selected === '继续打磨，本轮不再提醒') return 'silence'
+    // 直接关闭弹窗或未明确选择时按不终止处理，与循环检测裁决语义一致
+    return 'dismissed'
+  }
+
   /** 挂载任务树请求预算守卫（由宿主在 run 启动时注入，主/子代理共享根任务树额度）。 */
   setRequestBudgetGuard(guard: RunRequestBudgetGuard | null): void {
     this.requestBudgetGuard = guard
@@ -706,7 +747,10 @@ export class AgentLoop {
       abortSignal ?? this.abortController?.signal,
       focus
     )
-    if (result.status === 'compacted') this.emitContextBreakdown('', 0)
+    if (result.status === 'compacted') {
+      this.emitContextBreakdown('', 0)
+      return { ...result, suppressTextReply: Boolean(this.currentMessageId) }
+    }
     return result
   }
 
@@ -953,9 +997,11 @@ export class AgentLoop {
     })
 
     if (dispatched.kind === 'handled') {
-      // 执行器已完成产品路径：摘要写入上下文并推给 UI，不进入 Agent kernel
+      // 执行器已完成产品路径：摘要写入上下文，仅未由结构化块替代时再推文本流
       this.ctx.messages.push({ role: 'assistant', content: dispatched.assistantSummary })
-      this.eventBus.emit({ type: 'text_delta', messageId, delta: dispatched.assistantSummary })
+      if (!dispatched.suppressTextReply) {
+        this.eventBus.emit({ type: 'text_delta', messageId, delta: dispatched.assistantSummary })
+      }
       if (this.cancelled) return { status: 'cancelled' }
       if (dispatched.outcome.status === 'failed') await this.notifyErrorHook(messageId, dispatched.outcome.error.message)
       return dispatched.outcome
@@ -1029,7 +1075,11 @@ export class AgentLoop {
       toolExecution: this.config.toolExecution ?? 'parallel',
       maxParallelToolCalls: this.config.maxParallelToolCalls ?? 4,
       supportsVision: this.config.supportsVision ?? true,
-      shouldStopAfterTurn: (args) => this.stopPolicy.shouldStopAfterTurn(args),
+      shouldStopAfterTurn: async (args) => {
+        const stopDecision = await this.stopPolicy.shouldStopAfterTurn(args)
+        if (stopDecision) return stopDecision
+        return (await this.postTurnAdvisoryPolicy?.(args)) ?? undefined
+      },
       ...(this.assistantCompletionPolicy
         ? { assistantCompletionPolicy: this.assistantCompletionPolicy }
         : {}),

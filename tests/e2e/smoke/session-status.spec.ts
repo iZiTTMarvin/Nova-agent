@@ -40,6 +40,7 @@ test('会话状态浮层：右上角玻璃卡片、双主题、平滑避让释�
       { content: '整理显示入口', status: 'in_progress', priority: 'medium' },
       { content: '检查联动', status: 'pending', priority: 'medium' }
     ] } },
+    { kind: 'tool', name: 'read', arguments: { path: 'e2e-marker.txt' } },
     { kind: 'tool', name: 'write', arguments: { path: 'e2e-marker.txt', content: 'Updated by status test\n' } },
     { kind: 'tool', name: 'todo_write', arguments: { todos: [
       { content: '整理显示入口', status: 'completed', priority: 'medium' },
@@ -126,8 +127,8 @@ test('会话状态浮层：右上角玻璃卡片、双主题、平滑避让释�
   await expect(user.getByLabel('编辑消息', { exact: true })).toHaveValue('整理入口并检查联动')
   await user.getByRole('button', { name: '取消', exact: true }).click()
 
-  // 中屏（1120×800）：验证收起与展开全程存在平滑左/右移过渡、宽度不变，且收起落定后撤掉 transform 释放合成层
-  await nova.page.setViewportSize({ width: 1120, height: 800 })
+  // 中屏（1420×800，聊天区宽 > 1128px）：验证收起与展开全程存在平滑左/右移过渡、宽度不变，且收起落定后撤掉 transform 释放合成层
+  await nova.page.setViewportSize({ width: 1420, height: 800 })
   await expect(nova.page.locator(floatingCard)).toHaveAttribute('data-expanded', 'true')
   const shiftMotion = await nova.page.evaluate(async () => {
     const flow = document.querySelector<HTMLElement>('.chat-messages__flow-inner')!
@@ -303,5 +304,62 @@ test('会话总览子代理分区复用列表行且不含提及入口与旧状�
   nova.provider.enqueue({ kind: 'text', text: 'STATUS_SUBAGENT_RELAY' })
   nova.provider.release('status-subagent-hold')
   await nova.waitUntilIdle()
+  expect(nova.pageErrors).toEqual([])
+})
+
+test('默认 1200×800 窗口下浮窗不压字、工具栏单行且无 Skip 误显', async ({ nova }) => {
+  await nova.page.setViewportSize({ width: 1200, height: 800 })
+
+  // 1. 无 Skip to content 白框误显
+  const skipBox = await nova.page.locator('a[data-testid="skip-to-content"]').boundingBox()
+  if (skipBox) {
+    expect(skipBox.width).toBeLessThanOrEqual(2)
+  }
+
+  // 2. 展开总览浮窗（有 todo）后，正文/输入框右缘与浮窗左缘不重叠
+  nova.provider.enqueue(
+    {
+      kind: 'tool',
+      name: 'todo_write',
+      arguments: {
+        todos: [{ content: '默认窗口几何核对', status: 'in_progress', priority: 'high' }]
+      },
+      callId: 'call_todo_1200'
+    },
+    { kind: 'text', text: 'DEFAULT_1200_GEOMETRY_OK' }
+  )
+  await nova.sendPrompt('检查 1200x800 默认窗口布局')
+  await expect(nova.page.getByText('DEFAULT_1200_GEOMETRY_OK', { exact: true })).toBeVisible()
+  await nova.waitUntilIdle()
+
+  const floatingCard = '.session-status-rail:not(.session-status-rail--inspector) .session-status'
+  await expect(nova.page.locator(floatingCard)).toHaveAttribute('data-expanded', 'true')
+  const cardBox = await nova.page.locator(floatingCard).boundingBox()
+  const composerBox = await nova.page.locator('.chat-panel__composer-inner').boundingBox()
+  expect(cardBox).not.toBeNull()
+  expect(composerBox).not.toBeNull()
+  expect(cardBox!.x).toBeGreaterThanOrEqual(composerBox!.x + composerBox!.width + 4)
+
+  // 3. 输入框工具栏严格单行（审阅关闭与打开两种状态）
+  const assertSingleRowFooter = async () => {
+    const metrics = await nova.page.locator('.chat-composer__footer').evaluate(el => {
+      const start = el.querySelector('.chat-composer__footer-start')?.getBoundingClientRect()
+      const end = el.querySelector('.chat-composer__footer-end')?.getBoundingClientRect()
+      return {
+        footerHeight: el.getBoundingClientRect().height,
+        startTop: start?.top ?? 0,
+        endTop: end?.top ?? 0
+      }
+    })
+    expect(Math.abs(metrics.startTop - metrics.endTop)).toBeLessThanOrEqual(8)
+    expect(metrics.footerHeight).toBeLessThanOrEqual(48)
+  }
+  await assertSingleRowFooter()
+
+  // 打开审阅面板（420px），验证窄态下工具栏仍保持单行
+  await nova.page.getByRole('button', { name: /打开.*检查|审阅|文件/ }).first().click().catch(async () => {
+    await nova.page.keyboard.press('Control+Shift+E')
+  })
+  await assertSingleRowFooter()
   expect(nova.pageErrors).toEqual([])
 })

@@ -1,12 +1,13 @@
-import React, { useId, useMemo } from 'react'
+import React, { useEffect, useId, useMemo, useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import {
   type InlineUiDiagramEdge,
   type InlineUiDiagramNode,
   type InlineUiNode
-} from './inlineUiLanguage'
+} from '../../../shared/inline-ui/inlineUiLanguage'
 import { useSharedViewState, type InlineUiHandlers } from './inlineUiViewState'
 import { renderRichText } from './inlineUiRichText'
+import { InlineUiSourcePreviewBody, useWorkspaceSourceSlice } from './InlineUiFileSource'
 
 interface PlacedNode {
   node: InlineUiDiagramNode
@@ -752,28 +753,72 @@ export const DiagramView: React.FC<{
       </div>
 
       {activeNode && (activeNode.detail || activeNode.meta || activeNode.file || activeNode.ask) && (
-        <div className="inline-ui__diagram-inspector" role="region" aria-label={activeNode.label}>
-          <div className="inline-ui__diagram-inspector-head">
-            <div className="inline-ui__diagram-inspector-title">
-              <strong>{activeNode.label}</strong>
-              {activeNode.tag && <span className="inline-ui__badge inline-ui__badge--neutral">{activeNode.tag}</span>}
-              {activeNode.meta && <span className="inline-ui__walk-meta">{activeNode.meta}</span>}
-            </div>
-            {activeNode.file && <code className="inline-ui__diagram-file">{activeNode.file}</code>}
-          </div>
-          {activeNode.detail && (
-            <p className="inline-ui__diagram-inspector-detail">{renderRichText(activeNode.detail)}</p>
-          )}
-          {handlers.interactive && activeNode.ask && (
-            <div className="inline-ui__diagram-inspector-actions">
-              <Button
-                label="深入讲讲这个节点"
-                variant="secondary"
-                size="sm"
-                onClick={() => handlers.onAsk({ label: `节点：${activeNode.label}`, prompt: activeNode.ask! })}
-              />
-            </div>
-          )}
+        <DiagramNodeInspector activeNode={activeNode} handlers={handlers} />
+      )}
+    </div>
+  )
+}
+
+const DiagramNodeInspector: React.FC<{
+  activeNode: InlineUiDiagramNode
+  handlers: InlineUiHandlers
+}> = ({ activeNode, handlers }) => {
+  const [sourceOpen, setSourceOpen] = useState(false)
+  const sourceId = useId()
+  useEffect(() => {
+    setSourceOpen(false)
+  }, [activeNode.id, activeNode.file])
+
+  const canLoadSource = Boolean(activeNode.file && handlers.interactive && handlers.onLoadSourceSlice)
+  const sourceState = useWorkspaceSourceSlice(
+    activeNode.file,
+    sourceOpen,
+    handlers.interactive,
+    handlers.onLoadSourceSlice
+  )
+
+  return (
+    <div className="inline-ui__diagram-inspector" role="region" aria-label={activeNode.label}>
+      <div className="inline-ui__diagram-inspector-head">
+        <div className="inline-ui__diagram-inspector-title">
+          <strong>{activeNode.label}</strong>
+          {activeNode.tag && <span className="inline-ui__badge inline-ui__badge--neutral">{activeNode.tag}</span>}
+          {activeNode.meta && <span className="inline-ui__walk-meta">{activeNode.meta}</span>}
+        </div>
+        {activeNode.file && (
+          canLoadSource ? (
+            <button
+              type="button"
+              className={`inline-ui__diagram-file inline-ui__diagram-file-btn${sourceOpen ? ' is-open' : ''}`}
+              aria-expanded={sourceOpen}
+              aria-controls={sourceId}
+              title="点击查看源码片段"
+              onClick={() => setSourceOpen(prev => !prev)}
+            >
+              <span className="inline-ui__chevron" aria-hidden="true" />
+              <code>{activeNode.file}</code>
+            </button>
+          ) : (
+            <code className="inline-ui__diagram-file">{activeNode.file}</code>
+          )
+        )}
+      </div>
+      {activeNode.detail && (
+        <p className="inline-ui__diagram-inspector-detail">{renderRichText(activeNode.detail)}</p>
+      )}
+      {canLoadSource && sourceOpen && (
+        <div className="inline-ui__walk-source is-open">
+          <InlineUiSourcePreviewBody id={sourceId} state={sourceState} />
+        </div>
+      )}
+      {handlers.interactive && activeNode.ask && (
+        <div className="inline-ui__diagram-inspector-actions">
+          <Button
+            label="深入讲讲这个节点"
+            variant="secondary"
+            size="sm"
+            onClick={() => handlers.onAsk({ label: `节点：${activeNode.label}`, prompt: activeNode.ask! })}
+          />
         </div>
       )}
     </div>

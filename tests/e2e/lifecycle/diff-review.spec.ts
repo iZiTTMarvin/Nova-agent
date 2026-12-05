@@ -13,6 +13,7 @@ test('旧分支的回退保留另一条分支写入的文件', async ({ nova }) 
     ['NEWER_BRANCH\n', 'NEWER_BRANCH_RESPONSE']
   ] as const) {
     nova.provider.enqueue(
+      { kind: 'tool', name: 'read', arguments: { path: relPath } },
       { kind: 'tool', name: 'write', arguments: { path: relPath, content } },
       { kind: 'text', text: answer }
     )
@@ -53,6 +54,7 @@ test('查看 diff 后文件又被修改时拒绝被拦下，刷新后可正常�
   await writeFile(target, 'ORIGINAL_CONTENT\n', 'utf8')
 
   nova.provider.enqueue(
+    { kind: 'tool', name: 'read', arguments: { path: relPath } },
     {
       kind: 'tool',
       name: 'write',
@@ -63,7 +65,7 @@ test('查看 diff 后文件又被修改时拒绝被拦下，刷新后可正常�
   )
 
   await nova.sendPrompt('把 reject-me.txt 改写一下')
-  await nova.provider.waitForRequestCount(2)
+  await nova.provider.waitForRequestCount(3)
   await expect(nova.page.getByText('NOVA_E2E_REJECT_DONE', { exact: false })).toBeVisible()
   await nova.waitUntilIdle()
   expect(await readFile(target, 'utf8')).toBe('AGENT_EDITED\n')

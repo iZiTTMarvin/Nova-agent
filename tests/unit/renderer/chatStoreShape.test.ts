@@ -13,7 +13,7 @@ const CHAT_STATE_KEYS = [
   'sendMessage', 'regenerateAssistant', 'switchBranch', 'editResend', 'acceptFile',
   'rejectFile', 'acceptAllFiles', 'rejectAllFiles', 'loadMessageDiffs', 'clearMessageDiffs',
   'loadOlderMessages', 'applyStreamDeltas',
-  'handleMessageStart', 'handleAttemptFailed', 'handleUserSteering', 'handleThinkingDelta', 'handleTextDelta',
+  'handleMessageStart', 'handleAttemptFailed', 'handleUserSteering', 'handleCompactionStatus', 'handleThinkingDelta', 'handleTextDelta',
   'handleToolCallStart', 'handleToolCallDelta', 'handleToolCall', 'handleToolResult',
   'handleRunTerminal', 'handleRunActive', 'handleDiffUpdate', 'handleMessageEnd', 'handleError', 'handleRecoveryState',
   'handleHookError',

@@ -44,6 +44,7 @@ export function forwardEventToRenderer(
     event.type === 'message_start' ||
     event.type === 'tool_call_start' ||
     event.type === 'tool_call' ||
+    event.type === 'compaction_status' ||
     event.type === 'message_end' ||
     event.type === 'error' ||
     event.type === 'attempt_failed'
@@ -132,7 +133,8 @@ export function forwardEventToRenderer(
       webContents.send('agent:todos-updated', {
         sessionId: event.sessionId,
         todos: event.todos,
-        view: event.view
+        view: event.view,
+        ...(event.meta ? { meta: event.meta } : {})
       })
       break
     case 'ask_question_request':
@@ -174,6 +176,21 @@ export function forwardEventToRenderer(
         ...(event.budget ? { budget: event.budget } : {}),
         capturedAt: event.capturedAt,
         contextLimit: event.contextLimit
+      })
+      break
+    case 'compaction_status':
+      webContents.send('agent:compaction-status', {
+        sessionId: event.sessionId,
+        messageId: event.messageId,
+        compactionId: event.compactionId,
+        phase: event.phase,
+        trigger: event.trigger,
+        ...(event.beforePercent !== undefined ? { beforePercent: event.beforePercent } : {}),
+        ...(event.afterPercent !== undefined ? { afterPercent: event.afterPercent } : {}),
+        ...(event.beforeTokens !== undefined ? { beforeTokens: event.beforeTokens } : {}),
+        ...(event.afterTokens !== undefined ? { afterTokens: event.afterTokens } : {}),
+        ...(event.contextWindow !== undefined ? { contextWindow: event.contextWindow } : {}),
+        createdAt: event.createdAt
       })
       break
     case 'cache_diagnostic':

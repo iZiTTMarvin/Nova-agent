@@ -25,7 +25,7 @@ describe('ModeSwitch 工作流菜单', () => {
     vi.clearAllMocks()
   })
 
-  it('默认模式不占用 Composer 状态标签，选择计划后显示中文标签', async () => {
+  it('默认模式显示常驻模式入口且不挂载 active-mode-chip；从模式菜单选择计划后显示中文标签', async () => {
     const originalSetMode = useSettingsStore.getState().setMode
     const setMode = vi.fn(async () => {
       useSettingsStore.setState({ currentMode: 'plan' })
@@ -35,12 +35,15 @@ describe('ModeSwitch 工作流菜单', () => {
     try {
       const renderer = renderDom(<ModeSwitch />)
       expect(renderer.container.querySelector('[data-testid="active-mode-chip"]')).toBeNull()
+      const modeTrigger = renderer.container.querySelector<HTMLButtonElement>('[data-testid="mode-switch-trigger"]')
+      expect(modeTrigger).not.toBeNull()
+      expect(modeTrigger?.textContent).toContain('默认')
       act(() => {
-        renderer.container.querySelector<HTMLButtonElement>('[aria-label="添加"]')?.click()
+        modeTrigger?.click()
       })
-      await waitFor(() => Array.from(renderer.container.querySelectorAll('button')).some(button => button.textContent?.includes('计划模式') ?? false))
+      await waitFor(() => Array.from(renderer.container.querySelectorAll('[role="option"]')).some(button => button.textContent?.includes('计划模式') ?? false))
       await act(async () => {
-        findButton(renderer.container, '计划模式').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+        findButton(renderer.container, '计划模式').click()
         await Promise.resolve()
       })
 

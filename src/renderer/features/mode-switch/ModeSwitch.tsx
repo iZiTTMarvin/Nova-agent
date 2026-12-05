@@ -23,6 +23,7 @@ import './ModeSwitch.css'
 
 interface ModeOption {
   id: Mode
+  shortLabel: string
   name: string
   desc: string
   icon: React.ReactNode
@@ -38,10 +39,9 @@ interface ModeSwitchProps {
 
 type AddItem = ChatComposerTriggerItem & {
   auxiliaryData: {
-    group: '添加' | '工作模式'
+    group: '添加'
     description?: string
     icon: React.ReactNode
-    active?: boolean
     activate: () => void
   }
 }
@@ -51,18 +51,21 @@ type PickerView = 'root' | 'files' | 'skills'
 const MODE_OPTIONS: ModeOption[] = [
   {
     id: 'default',
+    shortLabel: '默认',
     name: '默认模式',
     desc: '按当前权限执行任务',
     icon: <HandIcon size={14} />
   },
   {
     id: 'plan',
+    shortLabel: '计划',
     name: '计划模式',
     desc: '分析项目并拟定计划，确认后执行',
     icon: <PlanIcon size={14} />
   },
   {
     id: 'pilot',
+    shortLabel: '领航',
     name: '领航模式',
     desc: '先拆解复杂任务，再分步推进',
     icon: <SparklesIcon size={14} />
@@ -79,16 +82,18 @@ export const ModeSwitch: React.FC<ModeSwitchProps> = ({
   const currentMode = useSettingsStore(state => state.currentMode)
   const setMode = useSettingsStore(state => state.setMode)
   const dismissPilotEntryGuide = useSettingsStore(state => state.dismissPilotEntryGuide)
-  const [isOpen, setIsOpen] = useState(false)
+  const [addMenuOpen, setAddMenuOpen] = useState(false)
+  const [modeMenuOpen, setModeMenuOpen] = useState(false)
   const [view, setView] = useState<PickerView>('root')
   const [switchError, setSwitchError] = useState<string | null>(null)
 
   const activeOption = MODE_OPTIONS.find(option => option.id === currentMode) ?? MODE_OPTIONS[0]
-  const activeChip = currentMode === 'plan'
-    ? { label: '计划', className: 'mode-switch__chip--plan' }
+  const isNonDefaultMode = currentMode === 'plan' || currentMode === 'pilot'
+  const chipClassName = currentMode === 'plan'
+    ? 'mode-switch__chip--plan'
     : currentMode === 'pilot'
-      ? { label: '领航', className: 'mode-switch__chip--pilot' }
-      : null
+      ? 'mode-switch__chip--pilot'
+      : 'mode-switch__chip--default'
 
   const changeMode = useCallback(async (mode: Mode): Promise<void> => {
     const leavingPilot = currentMode === 'pilot' && mode === 'default'
@@ -98,33 +103,27 @@ export const ModeSwitch: React.FC<ModeSwitchProps> = ({
 
   const handleModeSelect = useCallback(async (option: ModeOption): Promise<void> => {
     if (currentMode === option.id) {
-      setIsOpen(false)
+      setModeMenuOpen(false)
       return
     }
     setSwitchError(null)
     try {
       await changeMode(option.id)
-      setIsOpen(false)
+      setModeMenuOpen(false)
     } catch (error) {
       setSwitchError(error instanceof Error ? error.message : '切换模式失败')
-      setIsOpen(true)
+      setModeMenuOpen(true)
     }
   }, [changeMode, currentMode])
-
-  const openMenu = useCallback(() => {
-    setSwitchError(null)
-    setView('root')
-    setIsOpen(true)
-  }, [])
 
   const handleExitMode = useCallback(async (): Promise<void> => {
     setSwitchError(null)
     try {
       await changeMode('default')
-      setIsOpen(false)
+      setModeMenuOpen(false)
     } catch (error) {
       setSwitchError(error instanceof Error ? error.message : '退出模式失败')
-      setIsOpen(true)
+      setModeMenuOpen(true)
     }
   }, [changeMode])
 
@@ -151,7 +150,7 @@ export const ModeSwitch: React.FC<ModeSwitchProps> = ({
           description: '将图片加入当前消息',
           icon: <ImageIcon size={14} />,
           activate: () => {
-            setIsOpen(false)
+            setAddMenuOpen(false)
             onSelectImage()
           }
         }
@@ -169,24 +168,10 @@ export const ModeSwitch: React.FC<ModeSwitchProps> = ({
         }
       })
     }
-    const items: AddItem[] = [
-      ...additions,
-      ...MODE_OPTIONS.map(option => ({
-        id: `mode:${option.id}`,
-        label: option.name,
-        auxiliaryData: {
-          group: '工作模式' as const,
-          description: option.desc,
-          icon: option.icon,
-          active: option.id === currentMode,
-          activate: () => { void handleModeSelect(option) }
-        }
-      }))
-    ]
     const search = (query: string): AddItem[] => {
       const normalized = query.trim().toLowerCase()
-      if (!normalized) return items
-      return items.filter(item => `${item.id} ${item.label} ${item.auxiliaryData.description ?? ''}`.toLowerCase().includes(normalized))
+      if (!normalized) return additions
+      return additions.filter(item => `${item.id} ${item.label} ${item.auxiliaryData.description ?? ''}`.toLowerCase().includes(normalized))
     }
     return {
       character: '+',
@@ -202,7 +187,6 @@ export const ModeSwitch: React.FC<ModeSwitchProps> = ({
               <span className="composer-add-item__label">{item.label}</span>
               {data.description && <span className="composer-add-item__desc">{data.description}</span>}
             </span>
-            {data.active && <CheckSmallIcon size={16} aria-hidden="true" />}
           </span>
         )
       },
@@ -212,7 +196,7 @@ export const ModeSwitch: React.FC<ModeSwitchProps> = ({
         return ''
       }
     }
-  }, [currentMode, fileTrigger, handleModeSelect, onSelectImage, onSelectTriggerItem, skillTrigger, supportsVision])
+  }, [fileTrigger, onSelectImage, onSelectTriggerItem, skillTrigger, supportsVision])
 
   const activeTrigger = view === 'files' ? fileTrigger : view === 'skills' ? skillTrigger : rootTrigger
 
@@ -224,7 +208,7 @@ export const ModeSwitch: React.FC<ModeSwitchProps> = ({
     const trigger = view === 'files' ? fileTrigger : skillTrigger
     if (!trigger || !onSelectTriggerItem) return
     onSelectTriggerItem(trigger, item)
-    setIsOpen(false)
+    setAddMenuOpen(false)
     setView('root')
   }
 
@@ -237,14 +221,13 @@ export const ModeSwitch: React.FC<ModeSwitchProps> = ({
           label="添加"
           placement="above"
           alignment="start"
-          isOpen={isOpen}
+          isOpen={addMenuOpen}
           onOpenChange={open => {
-            setIsOpen(open)
+            setAddMenuOpen(open)
             setView('root')
-            if (open) setSwitchError(null)
           }}
           hasCloseButton={false}
-          content={isOpen && activeTrigger ? (
+          content={addMenuOpen && activeTrigger ? (
             <div className="astryx-trigger-menu composer-add-menu">
               <ComposerTriggerPicker
                 key={view}
@@ -252,7 +235,6 @@ export const ModeSwitch: React.FC<ModeSwitchProps> = ({
                 onSelect={handlePickerSelect}
                 onBack={view === 'root' ? undefined : () => setView('root')}
               />
-              {switchError && <div className="mode-switch__error" role="alert">{switchError}</div>}
             </div>
           ) : null}
         >
@@ -267,30 +249,79 @@ export const ModeSwitch: React.FC<ModeSwitchProps> = ({
         </Popover>
       </div>
 
-      {activeChip && (
-        <div data-testid="active-mode-chip" className={`mode-switch__chip ${activeChip.className}`}>
+      {/* 常驻工作模式入口：默认/计划/领航均可见，点击只展开 3 项工作模式 */}
+      <div
+        data-testid={isNonDefaultMode ? 'active-mode-chip' : undefined}
+        className={`mode-switch__chip ${chipClassName}`}
+      >
+        <Popover
+          className="composer-action-popover"
+          data-testid="mode-switch-menu"
+          label="工作模式"
+          placement="above"
+          alignment="start"
+          isOpen={modeMenuOpen}
+          onOpenChange={open => {
+            setModeMenuOpen(open)
+            if (open) setSwitchError(null)
+          }}
+          hasCloseButton={false}
+          content={modeMenuOpen ? (
+            <div className="mode-switch__menu" role="listbox" aria-label="工作模式">
+              <div className="composer-picker__group">工作模式</div>
+              {MODE_OPTIONS.map(option => {
+                const selected = option.id === currentMode
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className={`composer-picker__option${selected ? ' composer-picker__option--active' : ''}`}
+                    onMouseDown={event => {
+                      event.preventDefault()
+                    }}
+                    onClick={() => void handleModeSelect(option)}
+                  >
+                    <span className="composer-add-item">
+                      <span className="composer-add-item__icon" aria-hidden="true">{option.icon}</span>
+                      <span className="composer-add-item__body">
+                        <span className="composer-add-item__label">{option.name}</span>
+                        <span className="composer-add-item__desc">{option.desc}</span>
+                      </span>
+                      {selected && <CheckSmallIcon size={16} aria-hidden="true" />}
+                    </span>
+                  </button>
+                )
+              })}
+              {switchError && <div className="mode-switch__error" role="alert">{switchError}</div>}
+            </div>
+          ) : null}
+        >
           <Button
-            label={`当前为${activeChip.label}，切换工作模式`}
+            data-testid="mode-switch-trigger"
+            label={`当前为${activeOption.name}，切换工作模式`}
             variant="ghost"
             size="sm"
             icon={activeOption.icon}
-            tooltip="切换工作模式"
+            tooltip={`${activeOption.name} · 切换工作模式`}
             className="mode-switch__chip-main"
-            onClick={openMenu}
           >
-            <span className="mode-switch__chip-label">{activeChip.label}</span>
+            <span className="mode-switch__chip-label">{activeOption.shortLabel}</span>
           </Button>
+        </Popover>
+        {isNonDefaultMode && (
           <IconButton
-            label={`退出 ${activeChip.label}`}
+            label={`退出 ${activeOption.shortLabel}`}
             variant="ghost"
             size="sm"
             icon={<CloseIcon size={12} />}
             className="mode-switch__chip-close"
-            tooltip={`退出 ${activeChip.label}`}
+            tooltip={`退出 ${activeOption.shortLabel}`}
             onClick={() => void handleExitMode()}
           />
-        </div>
-      )}
+        )}
+      </div>
     </div>
   )
 }

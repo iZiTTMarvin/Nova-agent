@@ -1982,16 +1982,47 @@ export class SessionStore {
    */
   updateTodos(
     sessionId: string,
-    todos: TodoItem[]
+    todos: TodoItem[],
+    meta?: import('../../shared/todo/types').TodoListMeta
   ): { session: SessionData; previousTodos: TodoItem[] } | null {
     const session = this.loadMetadata(sessionId)
     if (!session) return null
 
     const previousTodos = Array.isArray(session.todos) ? session.todos : []
     session.todos = todos
+    if (meta !== undefined) {
+      session.todoMeta = { ...meta }
+    } else if (session.todoMeta?.archivedReason) {
+      // 新写入待办时自动清除上一轮的封存状态
+      session.todoMeta = session.todoMeta.runId ? { runId: session.todoMeta.runId } : undefined
+    }
     session.updatedAt = Date.now()
     this.saveMetadata(session)
     return { session, previousTodos }
+  }
+
+  /**
+   * 轮次以中断/取消/失败结束时，将属于本轮且仍未完成的任务清单封存，
+   * 避免下一轮启动时旧的「进行中」条目重新转圈。
+   */
+  archiveTodosForRun(
+    sessionId: string,
+    runId: string,
+    reason: import('../../shared/todo/types').TodoArchiveReason
+  ): { todos: TodoItem[]; meta: import('../../shared/todo/types').TodoListMeta } | null {
+    const session = this.loadMetadata(sessionId)
+    if (!session || !Array.isArray(session.todos) || session.todos.length === 0) return null
+    if (session.todoMeta?.runId && session.todoMeta.runId !== runId) return null
+    const hasOpen = session.todos.some(item => item.status === 'in_progress' || item.status === 'pending')
+    if (!hasOpen) return null
+    const meta: import('../../shared/todo/types').TodoListMeta = {
+      runId: session.todoMeta?.runId ?? runId,
+      archivedReason: reason
+    }
+    session.todoMeta = meta
+    session.updatedAt = Date.now()
+    this.saveMetadata(session)
+    return { todos: session.todos, meta }
   }
 
   /**

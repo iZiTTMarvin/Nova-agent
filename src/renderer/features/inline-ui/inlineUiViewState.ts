@@ -1,5 +1,6 @@
 import { createContext, useContext, useState } from 'react'
-import type { InlineUiAsk, InlineUiNode, InlineUiPrimitive } from './inlineUiLanguage'
+import type { InlineUiAsk, InlineUiNode, InlineUiPrimitive } from '../../../shared/inline-ui/inlineUiLanguage'
+import type { LearningSourceResult } from '../../../shared/learning/surface'
 
 export interface InlineUiHandlers {
   readonly interactive: boolean
@@ -7,6 +8,8 @@ export interface InlineUiHandlers {
   readonly onButton: (node: Extract<InlineUiNode, { type: 'button' }>) => void
   /** 组件自带的追问入口（如 Walkthrough 的「深入讲讲这一步」） */
   readonly onAsk: (ask: InlineUiAsk) => void
+  /** 按需读取节点关联的工作区源码片段（仅学习会话提供） */
+  readonly onLoadSourceSlice?: (fileRef: string) => Promise<LearningSourceResult>
   readonly readViewState?: (key: string) => unknown
   readonly writeViewState?: (key: string, value: unknown) => void
 }

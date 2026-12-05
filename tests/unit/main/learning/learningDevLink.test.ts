@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import {
@@ -9,6 +9,7 @@ import {
 import { verifyDevLinkReference } from '../../../../src/main/learning/LearningSurfaceHost'
 import { listNovaLearningChanges, verifyNovaLearningChange } from '../../../../src/main/learning/LearningChangeHost'
 import { resolveLearningDelivery } from '../../../../src/main/learning/LearningDelivery'
+import { readWorkspaceSourceSlice } from '../../../../src/runtime/learning/knowledge/evidence/WorkspaceEvidencePort'
 import { getFilesDir, getForwardDir, writeManifest } from '../../../../src/runtime/checkpoints/manifest'
 
 vi.mock('electron', () => ({
@@ -274,5 +275,110 @@ describe('学习侧 Nova 改动来源', () => {
     )
     expect(delivery.modelInput).toContain('updated-timeout')
     expect(delivery.modelInput).toContain('fixed-cleanup')
+  })
+
+  it('从开发轮次已落盘的命令输出提取只读实测摘录，并支持安全读取工作区源码片段', async () => {
+    const store = initSessionStoreHost(sessionsRoot)
+    const session = store.create(workspaceRoot, 'default')
+    store.appendMessage(session.id, {
+      id: 'msg-user-run', parentId: null, role: 'user', content: '补齐检索器并验证输出',
+      messageSchemaVersion: 1
+    })
+    const messageId = 'msg-assistant-run'
+    store.appendMessage(session.id, {
+      id: messageId,
+      parentId: 'msg-user-run',
+      role: 'assistant',
+      content: '已完成检索器实现。',
+      blocks: [
+        {
+          type: 'tool',
+          toolCallId: 'cmd-1',
+          toolName: 'bash',
+          arguments: { command: 'pytest -q tests/test_rag.py' },
+          status: 'success',
+          result: '12 passed in 0.42s\nTop-1 score: 0.91'
+        },
+        { type: 'text', content: '已完成检索器实现。' }
+      ],
+      messageSchemaVersion: 1
+    })
+    writeManifest(join(sessionsRoot, 'sessions'), {
+      sessionId: session.id,
+      messageId,
+      workspaceRoot,
+      createdFiles: ['src/rag.py'],
+      modifiedFiles: [],
+      deletedFiles: [],
+      status: 'active',
+      createdAt: 1_700_000_000_009
+    })
+    const afterPath = join(getForwardDir(join(sessionsRoot, 'sessions'), session.id, messageId), 'src/rag.py')
+    mkdirSync(dirname(afterPath), { recursive: true })
+    writeFileSync(afterPath, 'def retrieve(q):\n    return [q]\n')
+
+    const verified = verifyDevLinkReference(workspaceRoot, session.id, messageId)
+    expect(verified.ok).toBe(true)
+    if (verified.ok) {
+      expect(verified.context.runOutputs).toEqual([
+        expect.objectContaining({
+          command: 'pytest -q tests/test_rag.py',
+          output: expect.stringContaining('12 passed')
+        })
+      ])
+    }
+
+    const delivery = await resolveLearningDelivery(
+      JSON.stringify({
+        kind: 'deliver_command',
+        action: { type: 'explain_change', source: 'nova_turn', devSessionId: session.id, devMessageId: messageId }
+      }),
+      {
+        loadTopicTitle: async () => null,
+        loadChange: async source => source.source === 'nova_turn'
+          ? verifyDevLinkReference(workspaceRoot, source.devSessionId, source.devMessageId)
+          : { ok: false, message: 'unused' },
+        loadSnapshot: async () => null
+      }
+    )
+    expect(delivery.modelInput).toContain('开发阶段实测运行记录')
+    expect(delivery.modelInput).toContain('Top-1 score: 0.91')
+
+    // 工作区源码片段读取：允许合法路径与行范围，拦截路径穿越、跳过目录(.git)、大小写敏感文件与指向敏感文件的符号链接
+    mkdirSync(join(workspaceRoot, 'src'), { recursive: true })
+    mkdirSync(join(workspaceRoot, '.git'), { recursive: true })
+    writeFileSync(join(workspaceRoot, 'src/demo.ts'), 'line1\nline2\nline3\nline4\n')
+    writeFileSync(join(workspaceRoot, '.env'), 'SECRET=1\n')
+    writeFileSync(join(workspaceRoot, '.git/config'), '[core]\n\trepositoryformatversion = 0\n')
+    writeFileSync(join(workspaceRoot, 'Credentials.json'), '{"token":"secret"}\n')
+
+    const okSlice = await readWorkspaceSourceSlice(workspaceRoot, 'src/demo.ts:2-3')
+    expect(okSlice).toEqual({
+      ok: true,
+      filePath: 'src/demo.ts',
+      startLine: 2,
+      text: 'line2\nline3',
+      changed: false
+    })
+    const traversal = await readWorkspaceSourceSlice(workspaceRoot, '../outside.ts:1-5')
+    expect(traversal.ok).toBe(false)
+    const secret = await readWorkspaceSourceSlice(workspaceRoot, '.env:1-5')
+    expect(secret).toEqual(expect.objectContaining({ ok: false, reason: 'denied' }))
+    const gitConfig = await readWorkspaceSourceSlice(workspaceRoot, '.git/config:1-5')
+    expect(gitConfig).toEqual(expect.objectContaining({ ok: false, reason: 'denied' }))
+    const upperCred = await readWorkspaceSourceSlice(workspaceRoot, 'Credentials.json:1-5')
+    expect(upperCred).toEqual(expect.objectContaining({ ok: false, reason: 'denied' }))
+
+    let symlinkCreated = false
+    try {
+      symlinkSync(join(workspaceRoot, '.env'), join(workspaceRoot, 'src/alias.ts'))
+      symlinkCreated = true
+    } catch {
+      // Windows 非管理员/未开开发者模式可能无法建文件符号链接，跳过该子断言
+    }
+    if (symlinkCreated) {
+      const symlinkSecret = await readWorkspaceSourceSlice(workspaceRoot, 'src/alias.ts:1-5')
+      expect(symlinkSecret).toEqual(expect.objectContaining({ ok: false, reason: 'denied' }))
+    }
   })
 })

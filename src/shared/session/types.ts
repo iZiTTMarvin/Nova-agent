@@ -106,6 +106,23 @@ export interface ImageBlock {
   mimeType: string
 }
 
+/** 交互式上下文压缩触发来源（idle 后台压缩静默，不进入消息流） */
+export type CompactionDividerTrigger = 'manual' | 'threshold' | 'overflow'
+
+/** 消息流内的上下文压缩分隔线块；仅 completed 态落盘，running 态只驻留活跃流 */
+export interface CompactionBlock {
+  type: 'compaction'
+  compactionId: string
+  trigger: CompactionDividerTrigger
+  status: 'running' | 'completed'
+  beforePercent?: number
+  afterPercent?: number
+  beforeTokens?: number
+  afterTokens?: number
+  contextWindow?: number
+  createdAt: number
+}
+
 export const RUNTIME_INPUT_VERSION = 2
 
 export type PersistedQueueImageRef = Pick<ImageBlock, 'fileName' | 'dataUrl' | 'mimeType'>
@@ -240,7 +257,7 @@ function decodeQueueImageRef(raw: unknown): PersistedQueueImageRef {
 }
 
 /** 顺序消息块：按流式事件的到达顺序排列 */
-export type MessageBlock = ThinkingBlock | TextBlock | ToolBlock | ImageBlock | RuntimeInputBlock
+export type MessageBlock = ThinkingBlock | TextBlock | ToolBlock | ImageBlock | RuntimeInputBlock | CompactionBlock
 
 // ── 消息类型 ──────────────────────────────────────────────
 
@@ -348,4 +365,6 @@ export type SessionDetail = Session & {
    * 旧会话或从未写过待办的会话缺省。
    */
   todos?: TodoItem[]
+  /** 待办所属轮次与终态封存元信息；旧会话缺省 */
+  todoMeta?: import('../todo/types').TodoListMeta
 }

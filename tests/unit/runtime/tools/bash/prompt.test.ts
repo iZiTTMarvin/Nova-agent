@@ -45,9 +45,9 @@ describe('renderBashDescription', () => {
     expect(text).toContain('50KB')
   })
 
-  it('描述里包含工具偏好（Glob / Grep 替代 find / grep）', () => {
+  it('描述里包含工具偏好（find / Grep 替代 find / grep）', () => {
     const text = renderBashDescription('bash', 'linux')
-    expect(text).toContain('Glob')
+    expect(text).toContain('`find` tool')
     expect(text).toContain('Grep')
   })
 

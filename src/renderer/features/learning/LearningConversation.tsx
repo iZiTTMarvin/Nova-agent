@@ -47,6 +47,7 @@ interface LearningConversationProps {
   projection: LearningSurfaceProjection | null
   actionsDisabled: boolean
   onSendMessage: (text: string) => void
+  onRenderPoolTick?: () => void
 }
 
 function messageText(message: ExtendedMessage): string {
@@ -102,6 +103,7 @@ interface LearningMessageRowProps {
   sessionId: string
   actionsDisabled: boolean
   onSendMessage: (text: string) => void
+  onRenderPoolTick?: () => void
 }
 
 const LearningMessageRow = React.memo(function LearningMessageRow({
@@ -115,7 +117,8 @@ const LearningMessageRow = React.memo(function LearningMessageRow({
   hasAwaitingQuestion,
   sessionId,
   actionsDisabled,
-  onSendMessage
+  onSendMessage,
+  onRenderPoolTick
 }: LearningMessageRowProps): React.ReactElement | null {
   if (message.role === 'user') {
     const text = messageText(message)
@@ -158,6 +161,7 @@ const LearningMessageRow = React.memo(function LearningMessageRow({
             sessionId={sessionId}
             mode={LEARN_MODE}
             isLive={isLive}
+            onRenderPoolTick={onRenderPoolTick}
           />
           {message.interrupted && <div className="learning-msg__state">{LEARNING_TURN_INTERRUPTED}</div>}
           {message.isError && (
@@ -188,7 +192,8 @@ export function LearningConversation({
   sessionId,
   projection,
   actionsDisabled,
-  onSendMessage
+  onSendMessage,
+  onRenderPoolTick
 }: LearningConversationProps): React.ReactElement {
   const [viewport, setViewport] = useState<ViewportState>(() => (scrollElement ? 'pending' : 'none'))
   const viewportReady = viewport === 'ready'
@@ -313,6 +318,7 @@ export function LearningConversation({
         sessionId={sessionId}
         actionsDisabled={actionsDisabled}
         onSendMessage={onSendMessage}
+        onRenderPoolTick={onRenderPoolTick}
       />
     )
   }
@@ -387,7 +393,10 @@ export function LearningConversation({
       ))}
       {isGenerating && (
         <div className="chat-messages__tail-status">
-          <AssistantPendingIndicator turnStartedAt={currentGeneratingTurnStartedAt} />
+          <AssistantPendingIndicator
+            turnStartedAt={currentGeneratingTurnStartedAt}
+            surface="learn"
+          />
         </div>
       )}
     </>

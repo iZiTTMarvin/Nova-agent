@@ -331,6 +331,38 @@ export function verifyNovaLearningChange(
   return verified.ok ? { ok: true } : verified
 }
 
+const MAX_RUN_OUTPUTS = 3
+const MAX_RUN_COMMAND_CHARS = 160
+const MAX_RUN_OUTPUT_CHARS = 500
+const ANSI_ESCAPE_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]/g
+
+function extractPersistedRunOutputs(blocks: readonly import('../../shared/session/types').MessageBlock[] | undefined) {
+  if (!blocks || blocks.length === 0) return []
+  const collected: Array<{ command: string; output: string; failed?: boolean }> = []
+  for (const block of blocks) {
+    if (block.type !== 'tool') continue
+    if (block.toolName !== 'bash' && block.toolName !== 'run_code') continue
+    if (block.status !== 'success' && block.status !== 'error') continue
+    const rawOutput = typeof block.result === 'string' ? block.result.replace(ANSI_ESCAPE_RE, '').trim() : ''
+    if (!rawOutput) continue
+    const rawCommand = block.toolName === 'bash'
+      ? (typeof block.arguments.command === 'string' ? block.arguments.command : '')
+      : (typeof block.arguments.code === 'string'
+        ? `[${typeof block.arguments.language === 'string' ? block.arguments.language : 'code'}] ${block.arguments.code}`
+        : block.toolName)
+    const command = rawCommand.replace(/\s+/g, ' ').trim().slice(0, MAX_RUN_COMMAND_CHARS) || block.toolName
+    const output = rawOutput.length > MAX_RUN_OUTPUT_CHARS
+      ? `${rawOutput.slice(0, MAX_RUN_OUTPUT_CHARS)}…`
+      : rawOutput
+    collected.push({
+      command,
+      output,
+      ...(block.status === 'error' ? { failed: true } : {})
+    })
+  }
+  return collected.slice(-MAX_RUN_OUTPUTS)
+}
+
 export function loadNovaLearningChange(
   workspaceRoot: string,
   devSessionId: string,
@@ -346,6 +378,7 @@ export function loadNovaLearningChange(
     const safe = safeRelativePath(path)
     return safe ? [safe] : []
   })
+  const runOutputs = extractPersistedRunOutputs(message.blocks)
   if (files.length > LARGE_CHANGE_FILE_THRESHOLD) {
     return {
       ok: true,
@@ -360,7 +393,8 @@ export function loadNovaLearningChange(
         omittedFileCount: files.length,
         omittedLineCount: 0,
         summaryOnly: true,
-        totalFileCount: files.length
+        totalFileCount: files.length,
+        ...(runOutputs.length > 0 ? { runOutputs } : {})
       }
     }
   }
@@ -372,7 +406,8 @@ export function loadNovaLearningChange(
       reason,
       assistantExcerpt: extractText(message.content).trim().slice(0, 600),
       files,
-      ...buildDiff(manifest, getSessionStore().getSessionsDir())
+      ...buildDiff(manifest, getSessionStore().getSessionsDir()),
+      ...(runOutputs.length > 0 ? { runOutputs } : {})
     }
   }
 }

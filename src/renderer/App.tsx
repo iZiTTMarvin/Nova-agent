@@ -243,7 +243,12 @@ function App(): React.ReactNode {
 
     // 监听：todo 列表更新（IPC 链路终点）
     const unsubTodosUpdated = window.api.on('agent:todos-updated', (data) => {
-      applyTodoUpdate({ sessionId: data.sessionId, todos: data.todos, view: data.view })
+      applyTodoUpdate({
+        sessionId: data.sessionId,
+        todos: data.todos,
+        view: data.view,
+        ...(data.meta ? { meta: data.meta } : {})
+      })
     })
 
     // 监听：Agent 本轮思考和应答全部完成 → 强制 flush
@@ -296,6 +301,12 @@ function App(): React.ReactNode {
       useChatStore.getState().handleRecoveryState(data.messageId, data.state)
     }))
 
+    // 监听：消息流内上下文压缩状态（started → completed / aborted）
+    const unsubCompactionStatus = window.api.on('agent:compaction-status', gateAgentEvent('compaction-status', (data) => {
+      buffer.flushNow()
+      useChatStore.getState().handleCompactionStatus(data)
+    }))
+
     // 监听：某次模型 attempt 失败 → 丢弃临时流式块，避免与下一次 attempt 文本重复
     const unsubAttemptFailed = window.api.on('agent:attempt-failed', gateAgentEvent('attempt-failed', (data) => {
       buffer.flushNow()
@@ -333,6 +344,7 @@ function App(): React.ReactNode {
       unsubContextBreakdown()
       unsubHookError()
       unsubRecoveryState()
+      unsubCompactionStatus()
       unsubAttemptFailed()
       buffer.flushNow()
       buffer.dispose()
@@ -349,6 +361,30 @@ function App(): React.ReactNode {
     applySessionUsage,
     setContextBreakdown
   ])
+
+  useEffect(() => {
+    // @astryxdesign/core AppShell 内置的 skip-to-content 写死英文文案且无定制 prop；
+    // 仅观察其直接父容器（AppShell 根层），流式输出期间不触发回调，同时防护重挂恢复英文。
+    const syncSkipLink = (blurIfFocused: boolean): HTMLAnchorElement | null => {
+      const skipLink = document.querySelector<HTMLAnchorElement>('a[data-testid="skip-to-content"]')
+      if (!skipLink) return null
+      if (skipLink.textContent !== '跳至正文') {
+        skipLink.textContent = '跳至正文'
+      }
+      if (blurIfFocused && document.activeElement === skipLink) {
+        skipLink.blur()
+      }
+      return skipLink
+    }
+    const initial = syncSkipLink(true)
+    const shellHost = initial?.parentElement
+    if (!shellHost || typeof MutationObserver === 'undefined') return
+    const observer = new MutationObserver(() => {
+      syncSkipLink(false)
+    })
+    observer.observe(shellHost, { childList: true, subtree: false })
+    return () => observer.disconnect()
+  }, [])
 
   return (
     <Theme theme={clineTheme} mode={theme}>

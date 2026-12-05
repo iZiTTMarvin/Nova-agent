@@ -310,6 +310,7 @@ export function projectAssistantWithReasoningReplay(
 
   let responseStep: number | undefined
   for (const block of blocks) {
+    if (block.type === 'compaction') continue
     const explicitStep = block.type === 'image' || block.type === 'runtime_input'
       ? undefined
       : block.responseStep

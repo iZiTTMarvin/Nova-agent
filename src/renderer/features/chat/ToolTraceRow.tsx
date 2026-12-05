@@ -352,8 +352,13 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
     }
   }
 
+  const planTitleFallback = name === 'save_plan'
+    ? (typeof args.title === 'string' && args.title.trim() ? args.title.trim() : '实施计划')
+    : ''
+  const resolvedFilename = fileParts?.filename || planTitleFallback
+  const canOpenFileTarget = isLs || Boolean(rawPath)
   const fileTargetLabel = isFileTool
-    ? `在侧边栏查看 ${fileParts?.filename || rawPath}`
+    ? (resolvedFilename || rawPath ? `在侧边栏查看 ${resolvedFilename || rawPath}` : '正在解析文件路径')
     : `在侧边栏查看目录 ${fileParts?.filename || fileParts?.dir || '.'}`
 
   /*
@@ -384,6 +389,7 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
             type="button"
             className="tool-trace-row__file-target"
             onClick={isLs ? handleOpenDir : handleOpenFile}
+            disabled={!canOpenFileTarget}
             title={fileTargetLabel}
             aria-label={fileTargetLabel}
           >
@@ -396,7 +402,11 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
               </>
             ) : (
               <>
-                <span className="tool-trace-row__filename">{fileParts?.filename || 'file'}</span>
+                {resolvedFilename ? (
+                  <span className="tool-trace-row__filename">{resolvedFilename}</span>
+                ) : (
+                  <span className="tool-trace-row__filename-skeleton" aria-hidden="true" />
+                )}
                 {diffSummary && (
                   <span
                     className="tool-trace-row__diff-stat"

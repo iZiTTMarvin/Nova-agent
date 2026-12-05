@@ -9,7 +9,7 @@ import {
   type InlineUiNode,
   type InlineUiPrimitive,
   type InlineUiVars
-} from '../../../../src/renderer/features/inline-ui/inlineUiLanguage'
+} from '../../../../src/shared/inline-ui/inlineUiLanguage'
 
 const render = (code: string, vars?: InlineUiVars): InlineUiNode | null => {
   const program = parseInlineUi(code)
@@ -400,5 +400,41 @@ describe('inlineUiLanguage', () => {
     // 严格首次渲染率 6/20 (30%) → 容错后成功渲染 14/20 (70%)，6 条真实结构损坏/缺闭括号样本保持不可恢复（不猜测补全）
     expect(strictPass).toBe(6)
     expect(recoveredPass).toBe(14)
+  })
+
+  it('支持命名参数语法（含 $var、高亮行、图表堆叠与 Diagram 字段）', () => {
+    const tableCode = [
+      'root = Table(headers: ["阶段", "耗时"], rows: [["检索", "12ms"], ["重排", "38ms"]], highlightRow: 1)'
+    ].join('\n')
+    const tableProg = parseInlineUi(tableCode)
+    expect(tableProg).not.toBeNull()
+    const tableTree = renderInlineUi(tableProg!, initialInlineUiVars(tableProg!))
+    expect(tableTree).toEqual(expect.objectContaining({
+      type: 'table',
+      headers: ['阶段', '耗时'],
+      highlight: 1
+    }))
+
+    const sliderCode = [
+      '$k = 4',
+      'root = Col(children: [Slider(var: $k, label: "TopK", min: 1, max: 10, step: 1), Stat(label: "已选", value: $k, tone: "info")])'
+    ].join('\n')
+    const sliderProg = parseInlineUi(sliderCode)
+    expect(sliderProg).not.toBeNull()
+    const sliderTree = renderInlineUi(sliderProg!, initialInlineUiVars(sliderProg!))
+    expect(sliderTree?.type).toBe('col')
+
+    const diagramCode = [
+      'root = Diagram(nodes: [{id: "a", label: "入口", file: "src/a.ts:1-10"}, {id: "b", label: "处理"}], edges: [{from: "a", to: "b", label: "调用"}])'
+    ].join('\n')
+    const diagramProg = parseInlineUi(diagramCode)
+    expect(diagramProg).not.toBeNull()
+    const diagramTree = renderInlineUi(diagramProg!, initialInlineUiVars(diagramProg!))
+    expect(diagramTree).toEqual(expect.objectContaining({
+      type: 'diagram',
+      nodes: expect.arrayContaining([
+        expect.objectContaining({ id: 'a', file: 'src/a.ts:1-10' })
+      ])
+    }))
   })
 })

@@ -10,6 +10,7 @@ import {
   LEARNING_BUILD,
   LEARNING_CANCEL_BUILD,
   LEARNING_GET_SOURCE,
+  LEARNING_GET_WORKSPACE_SLICE,
   LEARNING_GET_NODE_MATERIAL,
   LEARNING_GET_SURFACE,
   LEARNING_LIST_CHANGES,
@@ -29,6 +30,7 @@ import { readLearningUsageDiagnostics } from '../learning/LearningUsageDiagnosti
 import {
   loadLearningNodeMaterial,
   loadLearningSource,
+  loadLearningWorkspaceSlice,
   listLearningChanges,
   startLearningBuild,
   stopLearningBuild,
@@ -61,6 +63,8 @@ export function registerLearningHandler(
   handle(LEARNING_CANCEL_BUILD, async (_event, params: { sessionId: string }) => stopLearningBuild(params.sessionId))
   handle(LEARNING_GET_SOURCE, async (_event, params: { sessionId: string; nodeId: string; receiptId: string }) =>
     loadLearningSource(params.sessionId, params.nodeId, params.receiptId))
+  handle(LEARNING_GET_WORKSPACE_SLICE, async (_event, params: { sessionId: string; fileRef: string }) =>
+    loadLearningWorkspaceSlice(params.sessionId, params.fileRef))
 
   handle(LEARNING_GET_SURFACE, async (_event, params: { sessionId: string }) => {
     return loadLearningSurface(params.sessionId)

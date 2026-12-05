@@ -15,7 +15,11 @@ export function retainCommittedBlocksForRetry<T extends RetryRetainableBlock>(
   let lastCommittedBoundary = -1
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i]
-    if ((b.type === 'tool' && b.status !== 'running') || b.type === 'runtime_input') {
+    if (
+      (b.type === 'tool' && b.status !== 'running') ||
+      b.type === 'runtime_input' ||
+      (b.type === 'compaction' && b.status === 'completed')
+    ) {
       lastCommittedBoundary = i
     }
   }

@@ -5,8 +5,8 @@ import {
   canonicalizeTargetPath,
   isPathWithinRoot
 } from './canonicalPath'
-import { classifyProtectedConfigPath } from './protectedPaths'
-import { matchExactWriteGrant, matchPathGrant, listPathGrantsForAccess } from './sessionPathGrants'
+import { classifyCredentialPath, classifyProtectedConfigPath } from './protectedPaths'
+import { matchExactGrant, matchExactWriteGrant, matchPathGrant, listPathGrantsForAccess } from './sessionPathGrants'
 
 export type PathAccessResolution =
   | {
@@ -15,6 +15,7 @@ export type PathAccessResolution =
       scope: 'workspace' | 'granted' | 'external' | 'protected'
       grant?: SessionPathGrant
       protectedReason?: string
+      credentialProbe?: boolean
     }
   | { ok: false; reason: string }
 
@@ -54,6 +55,26 @@ export function resolvePathAccess(input: {
         canonical: targetCanon.path,
         scope: 'protected',
         protectedReason: protectedCheck.reason
+      }
+    }
+  }
+
+  if (input.access === 'read') {
+    const credentialCheck = classifyCredentialPath(targetCanon.path, {
+      novaHomeDir: input.novaHomeDir,
+      cache: input.cache
+    })
+    if (credentialCheck.credential) {
+      const exactGrant = matchExactGrant(input.grants ?? [], targetCanon.path, 'read')
+      if (exactGrant) {
+        return { ok: true, canonical: targetCanon.path, scope: 'granted', grant: exactGrant }
+      }
+      return {
+        ok: true,
+        canonical: targetCanon.path,
+        scope: 'protected',
+        protectedReason: credentialCheck.reason,
+        credentialProbe: true
       }
     }
   }

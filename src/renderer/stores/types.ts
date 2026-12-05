@@ -12,6 +12,7 @@ import type {
   ToolBlock,
   ImageBlock,
   RuntimeInputBlock,
+  CompactionBlock,
   ToolCall,
   BranchMeta
 } from '../../shared/session/types'
@@ -45,6 +46,7 @@ export type RendererMessageBlock =
   | RendererToolBlock
   | ImageBlock
   | RuntimeInputBlock
+  | CompactionBlock
 
 /**
  * 流式「活跃回合」的未封存尾部块：text 或 thinking 之一。只活在 liveTurn 瞬态里，

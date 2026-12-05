@@ -193,6 +193,18 @@
 }
 
 /* 浮层展开或避让过渡期间统一由 GPU 合成器驱动平移；收起落定后撤掉 transform 释放合成层 */
+@container session-workspace (max-width: 1128px) {
+  .chat-workspace[data-status-expanded="true"] :is(
+    .chat-messages,
+    .chat-panel__composer-area,
+    .chat-memory-notice,
+    .chat-width-handle
+  ) {
+    /* 1200×800 默认窗口下聊天区宽约 936px，展开右侧 288px 浮窗时同步收窄正文与输入列让出 312px 净空，防止压字 */
+    --chat-content-max-width: min(48rem, max(320px, calc(100cqi - 360px)));
+  }
+}
+
 .chat-workspace[data-status-expanded="true"] :is(
   .chat-messages__flow-inner,
   .chat-memory-notice,
@@ -1354,16 +1366,19 @@ button.code-index-status-chip:hover {
    Composer 区域 + AskQuestion Dock
    ────────────────────────────────────────────────────────── */
 /*
- * 底栏左右两组各自不换行：放不下时整组落到第二行，不会出现参差折行；
- * 宽度逐级收窄时先收起文字只留图标，发送/停止按钮始终保留完整命中区。
+ * 底栏严格单行不折行：窄窗下按优先级渐进降级（模型名截断 → 思考强度/模式与权限标签收为图标），
+ * 发送/停止按钮始终保留完整命中区。
  */
 .chat-composer__footer {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
   width: 100%;
   min-width: 0;
+  /* clip + 4px 边距：防止宽溢出撑破行，同时保留按钮外 2px 键盘焦点环不被裁切 */
+  overflow: clip;
+  overflow-clip-margin: 4px;
   margin-top: 8px;
   padding-top: 4px;
 }
@@ -1385,7 +1400,6 @@ button.code-index-status-chip:hover {
   flex: 1 1 auto;
   margin-left: auto;
   justify-content: flex-end;
-  /* 撑满行高：底栏左侧控件换行变高时，小耳的定位锚点仍以卡片内容底边为基准 */
   align-self: stretch;
 }
 
@@ -1398,27 +1412,40 @@ button.code-index-status-chip:hover {
   order: 4;
 }
 
-.chat-composer__footer-end > button[aria-label='发送'],
-.chat-composer__footer-end > button[aria-label='中断生成'],
-.chat-composer__footer-end > button[aria-label='正在停止'] {
+.chat-composer__primary-action {
+  display: inline-flex;
+  align-items: center;
   flex: 0 0 auto;
 }
 
-/* 发送钮：深色下唯一纯白圆钮焦点；浅色保持原样。
+.chat-composer__footer-end > button[aria-label='发送'],
+.chat-composer__footer-end > button[aria-label='中断生成'],
+.chat-composer__footer-end > button[aria-label='正在停止'],
+.chat-composer__primary-action > button[aria-label='发送'],
+.chat-composer__primary-action > button[aria-label='中断生成'],
+.chat-composer__primary-action > button[aria-label='正在停止'] {
+  flex: 0 0 auto;
+}
+
+/* 发送钮：深色下唯一纯白圆钮焦点；浅色保持原样，开发与学习双面一致。
    圆角走组件预留的 --_button-radius 钩子；该 Electron 的 border-radius 不支持 light-dark()，按主题分支；
    背景用同级特异性压过 StyleX 的 :not(#\#) 提升，只覆写启用态，禁用态半透明语义保留 */
-.chat-composer__footer-end > button[aria-label='发送'] {
+.chat-composer__footer-end > button[aria-label='发送'],
+.chat-composer__primary-action > button[aria-label='发送'] {
   --_button-radius: var(--radius-md);
 }
-html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送'] {
+html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送'],
+html[data-theme='dark'] .chat-composer__primary-action > button[aria-label='发送'] {
   --_button-radius: 999px;
 }
 @media (prefers-color-scheme: dark) {
-  html:not([data-theme]) .chat-composer__footer-end > button[aria-label='发送'] {
+  html:not([data-theme]) .chat-composer__footer-end > button[aria-label='发送'],
+  html:not([data-theme]) .chat-composer__primary-action > button[aria-label='发送'] {
     --_button-radius: 999px;
   }
 }
-.chat-composer__footer-end > button[aria-label='发送']:not(#\#):not(#\#):not([aria-disabled='true']):not(:disabled) {
+.chat-composer__footer-end > button[aria-label='发送']:not(#\#):not(#\#):not([aria-disabled='true']):not(:disabled),
+.chat-composer__primary-action > button[aria-label='发送']:not(#\#):not(#\#):not([aria-disabled='true']):not(:disabled) {
   background-color: light-dark(var(--color-accent), #ffffff);
   color: light-dark(var(--color-on-accent), #070708);
 }
@@ -1437,14 +1464,15 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
   outline-offset: 2px;
 }
 
-/* 中等宽度：代码索引只留图标，文字转为读屏可读；模型名再收窄 */
+/* 中等宽度：代码索引只留图标，模型名先截断 */
 @container chat-composer (max-width: 560px) {
-  .chat-composer__footer-start {
-    flex: 0 0 auto;
+  .chat-composer__footer {
+    gap: 6px;
   }
 
+  .chat-composer__footer-start,
   .chat-composer__footer-end {
-    flex: 1 0 auto;
+    gap: 4px;
   }
 
   .chat-composer__footer .code-index-status-chip {
@@ -1465,20 +1493,31 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
   }
 }
 
-/* 窄宽度：思考强度后缀与模式标签只留图标，名称由按钮可访问名与 tooltip 提供 */
-@container chat-composer (max-width: 420px) {
-  .chat-composer__footer {
-    gap: 6px;
+/* 窄宽度（含 1200×800 左右栏同时展开）：先隐藏思考强度并截断模型名，保留权限与模式文字单行完整显示 */
+@container chat-composer (max-width: 480px) {
+  .chat-composer__footer-end .model-selector__effort {
+    display: none;
   }
 
-  .chat-composer__footer-start,
-  .chat-composer__footer-end {
-    gap: 4px;
+  .chat-composer__footer-end .model-selector__label {
+    max-width: 84px;
   }
+}
 
-  .chat-composer__footer-end .model-selector__effort,
+/* 更窄宽度：再把模式标签与权限文字收为图标，保持单行不折行 */
+@container chat-composer (max-width: 390px) {
   .chat-composer__footer .mode-switch__chip-label {
     display: none;
+  }
+
+  .chat-composer__footer .permission-mode__trigger {
+    font-size: 0;
+    gap: 0;
+    padding-inline: 6px;
+  }
+
+  .chat-composer__footer .permission-mode__trigger svg {
+    font-size: 16px;
   }
 
   .chat-composer__footer-end .model-selector__label {
@@ -1486,19 +1525,14 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
   }
 }
 
-/* 最窄：左右两组各占一整行，右组两端对齐，发送按钮固定在行尾 */
-@container chat-composer (max-width: 320px) {
-  .chat-composer__footer-start,
-  .chat-composer__footer-end {
-    flex-basis: 100%;
-  }
-
-  .chat-composer__footer-end {
-    justify-content: space-between;
+/* 极窄宽度：进一步压窄模型名，仍保持单行不折行 */
+@container chat-composer (max-width: 360px) {
+  .chat-composer__footer {
+    gap: 4px;
   }
 
   .chat-composer__footer-end .model-selector__label {
-    max-width: 64px;
+    max-width: 56px;
   }
 }
 

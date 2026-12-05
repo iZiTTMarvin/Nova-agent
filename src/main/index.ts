@@ -30,6 +30,7 @@ import { getModelClient, setModelClient } from './services/ModelClientHost'
 import { closeMemoryService } from './services/MemoryServiceHost'
 import { closeAllCodeGraphs } from './services/CodeGraphHost'
 import { closeAllMcpHosts } from './services/McpServiceHost'
+import { closeDiffWorker } from './services/DiffWorkerHost'
 import { flushCurrentSessionOnQuit } from './services/MemoryConsolidationHost'
 import { shutdownMemoryExtractHost } from './services/MemoryExtractHost'
 import { shutdownMemoryMaintenanceHost } from './services/MemoryMaintenanceHost'
@@ -290,7 +291,12 @@ function createMainWindow(): void {
  * 主进程装配入口：仅由持有单实例锁的实例调用
  */
 async function bootstrap(): Promise<void> {
+  const t0 = performance.now()
+  const marks: Array<[string, number]> = []
+  const mark = (stage: string) => marks.push([stage, Math.round(performance.now() - t0)])
+
   await app.whenReady()
+  mark('app.whenReady')
 
   initMainLogger()
   bindRegistryApiKeyCrypto(encryptApiKeyForDisk, decryptApiKeyFromDisk)
@@ -309,6 +315,7 @@ async function bootstrap(): Promise<void> {
   // 2. 尝试从本地加载模型配置以初始化 modelClient
   //    同步毫秒级；保留在 show 前避免「用户极快点击发送时模型未就绪」窗口。
   loadModelConfigOnStartup()
+  mark('modelConfig')
 
   // 3. 注册所有 renderer → main 的 IPC 处理器（含 WorkspaceService.initOnStartup → store.list）
   //    必须在 createMainWindow 之前完成：renderer mount 即发 workspace:get / window-is-maximized 等
@@ -316,6 +323,7 @@ async function bootstrap(): Promise<void> {
   //    返回 ImageStore 实例：nova-image:// 协议 handler 需复用它读盘。
   //    await：控制意图重放与 run 对账须在窗口诞生前收敛。
   const imageStore = await registerIpcHandlers()
+  mark('registerIpcHandlers')
 
   // 后台任务状态通知：按会话合并后广播"集合已变化"，renderer 重拉 process:list
   const processChangeNotifier = new ProcessChangeNotifier(sessionId => {
@@ -337,9 +345,14 @@ async function bootstrap(): Promise<void> {
   // 4.6. 注册 nova-image:// 协议 handler（必须在 createMainWindow 之前；
   //      scheme 属性已在模块顶层通过 registerSchemesAsPrivileged 注册）
   registerNovaImageHandler(imageStore)
+  mark('handlersReady')
 
   // 5. 创建渲染视窗，内容帧完成后显示窗口。
   createMainWindow()
+  mark('createMainWindow')
+  console.info(
+    `[startup-timing] ${marks.map(([stage, ms]) => `${stage}=${ms}ms`).join(' ')}`
+  )
 
   initAutoUpdater(getMainWindow)
 
@@ -392,16 +405,20 @@ async function bootstrap(): Promise<void> {
       await Promise.allSettled([
         closeAllCodeGraphs(),
         closeAllMcpHosts(),
+        closeDiffWorker(),
         processRegistry.terminateAll(),
         shutdownLearningKnowledge().then(shutdownLearningDatabase)
       ])
-        .then(([graphs, mcpHosts, processes, learning]) => {
+        .then(([graphs, mcpHosts, diffWorker, processes, learning]) => {
           if (learning.status === 'rejected') console.error('[LearningDbHost] 退出前释放失败:', learning.reason)
           if (graphs.status === 'rejected') {
             console.error('[CodeGraphHost] 退出前释放失败:', graphs.reason)
           }
           if (mcpHosts.status === 'rejected') {
             console.error('[McpServiceHost] 退出前释放失败:', mcpHosts.reason)
+          }
+          if (diffWorker.status === 'rejected') {
+            console.error('[DiffWorkerHost] 退出前释放失败:', diffWorker.reason)
           }
           if (processes.status === 'rejected') {
             console.error('[ProcessRegistry] 退出前终止持久进程失败:', processes.reason)

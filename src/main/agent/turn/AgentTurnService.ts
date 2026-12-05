@@ -1162,6 +1162,31 @@ export async function sendAgentMessage(
           }
         })()
       : null
+    if (
+      snapshot &&
+      (snapshot.status === 'cancelled' || snapshot.status === 'interrupted' || snapshot.status === 'failed')
+    ) {
+      try {
+        const archived = sessionStore.archiveTodosForRun(params.sessionId, snapshot.runId, snapshot.status)
+        if (archived) {
+          forwardEventToRenderer(getMainWindow(), {
+            type: 'todos_updated',
+            sessionId: params.sessionId,
+            todos: archived.todos,
+            view: {
+              mode: 'full',
+              todos: archived.todos.map(todo => ({ ...todo })),
+              hiddenBefore: 0,
+              hiddenAfter: 0,
+              changed: 0
+            },
+            meta: archived.meta
+          })
+        }
+      } catch (err) {
+        console.error('[AgentTurnService] 封存未完成任务清单失败:', err)
+      }
+    }
     if (snapshot?.status === 'failed') pauseSessionInputQueue(params.sessionId, 'run_failed')
     else if (snapshot?.status === 'interrupted') pauseSessionInputQueue(params.sessionId, 'run_interrupted')
     if (snapshot?.status === 'completed') dispatchNextTurn(params.sessionId, deps)

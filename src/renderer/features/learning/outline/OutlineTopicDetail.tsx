@@ -18,6 +18,7 @@ import { selectSessionIsRunning, useRunStore } from '../../../stores/useRunStore
 import { useSettingsStore } from '../../../stores/useSettingsStore'
 import { useLearningStore } from '../useLearningStore'
 import { switchToDevSurface } from '../learningSurfaceSwitch'
+import { renderRichText } from '../../inline-ui/inlineUiRichText'
 import {
   LEARNING_DETAIL_BACK,
   LEARNING_DETAIL_BODY_INVALID,
@@ -225,8 +226,8 @@ export function OutlineTopicDetail({ sessionId, node, onBack, onUpdate, updatePe
 
       {material && body && (
         <div className="learning-detail__body">
-          {body.learningGoal && <p className="learning-detail__goal">{body.learningGoal}</p>}
-          {body.summary && <p className="learning-detail__summary">{body.summary}</p>}
+          {body.learningGoal && <p className="learning-detail__goal">{renderRichText(body.learningGoal)}</p>}
+          {body.summary && <p className="learning-detail__summary">{renderRichText(body.summary)}</p>}
           <ul className="learning-detail__claims">
             {body.claims.map((claim, index) => {
               // 没有出处的存疑要点不进界面：详情只展示有依据的内容
@@ -241,7 +242,7 @@ export function OutlineTopicDetail({ sessionId, node, onBack, onUpdate, updatePe
                         ≈
                       </span>
                     )}
-                    {claim.text}
+                    {renderRichText(claim.text)}
                   </p>
                   {sourceIds.length > 0 && (
                     <span className="learning-detail__sources">

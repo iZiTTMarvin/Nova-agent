@@ -18,6 +18,15 @@ export interface TodoItem {
   priority: TodoPriority
 }
 
+/** 轮次非正常结束时由轮次管理模块写回的待办封存原因 */
+export type TodoArchiveReason = 'interrupted' | 'cancelled' | 'failed'
+
+/** 会话级 todo 归属与封存元信息（与 todos 同属 SessionStore 唯一写入 Owner） */
+export interface TodoListMeta {
+  runId?: string | null
+  archivedReason?: TodoArchiveReason
+}
+
 /** Todo 单项 + 紧凑视图标记（changed 行在前端高亮） */
 export type TodoViewItem = TodoItem & { changed?: boolean }
 

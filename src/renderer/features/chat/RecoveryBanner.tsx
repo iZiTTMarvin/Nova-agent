@@ -62,6 +62,12 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
   const hookErrors = useChatStore(state =>
     messageId ? state.hookErrors[messageId] : undefined
   )
+  const hasRunningCompactionDivider = useChatStore(state => {
+    if (!messageId) return false
+    const idx = state.messageIndexById[messageId]
+    const blocks = idx !== undefined ? state.messages[idx]?.blocks : undefined
+    return Boolean(blocks?.some(block => block.type === 'compaction' && block.status === 'running'))
+  })
 
   // PRD §5.4：监听模型切换事件（仅展示与当前 messageId 相关的切换）
   const [modelSwitch, setModelSwitch] = useState<ModelSwitchInfo | null>(null)
@@ -94,10 +100,12 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
     }
 
     if (recoveryState.kind === 'recovering') {
+      // 消息流内压缩分隔线出现后由分隔线接管展示；此前（onError hook / 历史图片降级阶段）仍显示轻提示避免静默空白。
+      if (hasRunningCompactionDivider) return null
       return {
         variant: 'recovering' as const,
-        title: '正在压缩上下文',
-        detail: undefined
+        title: '正在恢复上下文',
+        detail: '正在释放历史上下文并准备重试'
       }
     }
 
@@ -110,7 +118,7 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
     }
 
     return null
-  }, [messageId, recoveryState])
+  }, [messageId, recoveryState, hasRunningCompactionDivider])
 
   const hasHookErrors = (hookErrors?.length ?? 0) > 0
   const visible = Boolean(recoveryBanner || hasHookErrors || modelSwitch)

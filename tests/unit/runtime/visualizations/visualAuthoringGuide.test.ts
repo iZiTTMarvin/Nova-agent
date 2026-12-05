@@ -8,7 +8,7 @@ import {
   initialInlineUiVars,
   parseInlineUi,
   renderInlineUi
-} from '../../../../src/renderer/features/inline-ui/inlineUiLanguage'
+} from '../../../../src/shared/inline-ui/inlineUiLanguage'
 
 const openUiBlocks = (text: string): string[] =>
   [...text.matchAll(/```openui\n([\s\S]*?)\n```/g)].map(match => match[1])
@@ -51,7 +51,8 @@ describe('visualAuthoringGuide', () => {
       expect(example).not.toContain('code:')
       expect(example).not.toContain('file:')
     }
-    expect(guide).toContain('code and file only for implementation/source requests')
+    expect(guide).toContain('code only for implementation/source requests')
+    expect(guide).toContain('on-demand source preview')
     expect(guide).not.toContain('present_visualization')
     expect(guide).not.toContain('~~~draft')
     expect(guide.length).toBeLessThan(6000)

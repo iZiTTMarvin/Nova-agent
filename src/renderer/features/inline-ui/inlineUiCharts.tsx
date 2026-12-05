@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { type InlineUiNode } from './inlineUiLanguage'
+import { type InlineUiNode } from '../../../shared/inline-ui/inlineUiLanguage'
 
 const SERIES_PALETTE = [
   'var(--inline-ui-series-1, #2563eb)',

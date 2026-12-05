@@ -71,6 +71,18 @@ export interface ManualCompactionResult {
   summary: string
 }
 
+export interface CompactionLifecycleEvent {
+  compactionId: string
+  phase: 'started' | 'completed' | 'aborted'
+  trigger: import('../../../shared/session/types').CompactionDividerTrigger
+  beforePercent?: number
+  afterPercent?: number
+  beforeTokens?: number
+  afterTokens?: number
+  contextWindow?: number
+  createdAt: number
+}
+
 interface CompactionRunResult {
   adopted: boolean
   reason?: 'cancelled' | 'nothing-to-compact' | 'no-reduction'
@@ -87,6 +99,8 @@ export interface CompactionServiceOptions {
   canWrite?: () => boolean
   getSystemPrompt?: (entryCount: number) => string
   onCompaction?: (context: ChatMessage[], meta: CompactionMeta) => void
+  /** 交互式压缩生命周期事件（manual / threshold / overflow）；idle 后台压缩静默不触发。 */
+  onCompactionLifecycle?: (event: CompactionLifecycleEvent) => void
   /** 当前空闲周期不再持有计时器、摘要请求或重调度时触发。 */
   onIdleSettled?: () => void
   getIdleCacheProfile: () => Pick<CacheProfile, 'idlePolicy'> | null
@@ -118,7 +132,14 @@ interface CompactionParts {
   authority?: { revision: number; routeId: string; envelopeHash: string; messages: string }
 }
 
-type CompactionApplyResult = { adopted: true } | { adopted: false; reason: 'stale-context' | 'no-reduction' | 'commit-rejected' }
+type CompactionApplyResult =
+  | { adopted: true; beforeTokens: number; afterTokens: number; contextWindow: number }
+  | { adopted: false; reason: 'stale-context' | 'no-reduction' | 'commit-rejected' }
+
+function toContextPercent(tokens: number, contextWindow: number): number | undefined {
+  if (!Number.isFinite(tokens) || !Number.isFinite(contextWindow) || contextWindow <= 0) return undefined
+  return Math.max(0, Math.min(100, Math.round((tokens / contextWindow) * 100)))
+}
 
 interface CompactionOutputs { stub: string | null; state: string; handoff: StructuredHandoff }
 
@@ -163,6 +184,7 @@ export class CompactionService {
     return this.hasProviderMeasurement ? this.measureRequest([]).contextWindow : this.fallbackContextWindow
   }
   private readonly onCompaction?: (context: ChatMessage[], meta: CompactionMeta) => void
+  private readonly onCompactionLifecycle?: (event: CompactionLifecycleEvent) => void
   private readonly onIdleSettled?: () => void
   private readonly getIdleCacheProfile: CompactionServiceOptions['getIdleCacheProfile']
   private readonly idleProjection: SummaryProjection
@@ -178,6 +200,7 @@ export class CompactionService {
   private idleCompactionTask: Promise<void> | null = null
   private idleReschedulePending = false
   private idleGeneration = 0
+  private lifecycleSeq = 0
   private disposed = false
   /** 最近一次阈值压缩 fail-open 时的估算 token；估算增长不足窗口 2% 前不再重试摘要 */
   private thresholdFailOpenAt: number | undefined
@@ -192,6 +215,7 @@ export class CompactionService {
     this.cacheDiagnostics = options.cacheDiagnostics
     this.getSystemPrompt = options.getSystemPrompt
     this.onCompaction = options.onCompaction
+    this.onCompactionLifecycle = options.onCompactionLifecycle
     this.onIdleSettled = options.onIdleSettled
     this.getIdleCacheProfile = options.getIdleCacheProfile
     this.idleProjection = options.idleProjection
@@ -443,6 +467,8 @@ export class CompactionService {
     this.compressingForOverflow = true
     const usageSources: UsageSource[] = []
     let adopted = false
+    let activeCompactionId: string | null = null
+    let startedAt = 0
     try {
       const targetTailBudget =
         mode === 'aggressive'
@@ -450,6 +476,10 @@ export class CompactionService {
           : getTailTokenBudget(this.contextWindow)
       const parts = this.splitContextByTailBudget(targetTailBudget)
       if (parts.oldMessages.length === 0) return false
+
+      const started = this.emitCompactionStarted('overflow')
+      activeCompactionId = started.compactionId
+      startedAt = started.createdAt
 
       const outputs = await this.requestCompactionOutputs(parts, 'overflow', projection, abortSignal, usageSources)
       if (!outputs || abortSignal?.aborted) return false
@@ -462,12 +492,17 @@ export class CompactionService {
         () => !abortSignal?.aborted && !this.disposed
       )
       adopted = application.adopted
-      if (!adopted) return false
+      if (!application.adopted) return false
+      this.emitCompactionCompleted(activeCompactionId, 'overflow', startedAt, application)
+      activeCompactionId = null
       this.notifyCompaction('overflow')
       return true
     } catch {
       return adopted
     } finally {
+      if (activeCompactionId) {
+        this.emitCompactionAborted(activeCompactionId, 'overflow', startedAt)
+      }
       for (const source of usageSources) metricUsageAdoption(source, adopted, 'compaction-context')
       this.compressingForOverflow = false
     }
@@ -487,7 +522,15 @@ export class CompactionService {
 
     const usageSources: UsageSource[] = []
     let adopted = false
+    let activeCompactionId: string | null = null
+    let startedAt = 0
     try {
+      if (trigger !== 'idle') {
+        const started = this.emitCompactionStarted(trigger)
+        activeCompactionId = started.compactionId
+        startedAt = started.createdAt
+      }
+
       const outputs = await this.requestCompactionOutputs(parts, trigger, projection, abortSignal, usageSources, focus)
       if (!outputs || abortSignal?.aborted) return { adopted: false, reason: 'cancelled' }
       if (!canApply()) {
@@ -505,6 +548,10 @@ export class CompactionService {
       if (!application.adopted) return application.reason === 'no-reduction'
         ? { adopted: false, reason: 'no-reduction' }
         : { adopted: false, failure: new ContextRecoveryFailedError(application.reason) }
+      if (activeCompactionId && trigger !== 'idle') {
+        this.emitCompactionCompleted(activeCompactionId, trigger, startedAt, application)
+        activeCompactionId = null
+      }
       this.notifyCompaction(trigger)
       return { adopted: true }
     } catch (error) {
@@ -515,6 +562,9 @@ export class CompactionService {
         ? error : new ContextRecoveryFailedError('commit-rejected')
       return { adopted: false, failure }
     } finally {
+      if (activeCompactionId && trigger !== 'idle') {
+        this.emitCompactionAborted(activeCompactionId, trigger, startedAt)
+      }
       for (const source of usageSources) metricUsageAdoption(source, adopted, 'compaction-context')
     }
   }
@@ -1024,7 +1074,7 @@ export class CompactionService {
       routeId: parts.authority!.routeId, envelopeHash: parts.authority!.envelopeHash, trigger,
       durability: this.context.sessionStore ? 'persisted' : 'ephemeral' } })
     this.thresholdFailOpenAt = undefined
-    return { adopted: true }
+    return { adopted: true, beforeTokens: beforeUnits, afterTokens: afterUnits, contextWindow: this.contextWindow }
   }
 
   private buildNextLedger(
@@ -1119,6 +1169,63 @@ export class CompactionService {
       text: text.length > maxChars ? `${text.slice(0, maxChars)}…` : text,
       origin: current.origin
     }
+  }
+
+  private emitCompactionStarted(
+    trigger: import('../../../shared/session/types').CompactionDividerTrigger
+  ): { compactionId: string; createdAt: number } {
+    const compactionId = `compact-${Date.now()}-${++this.lifecycleSeq}`
+    const createdAt = Date.now()
+    const contextWindow = this.contextWindow
+    const tools = this.context.dialect === 'xml' ? undefined : getEffectiveToolDefinitions(this.context)
+    const beforeTokens = this.context.lastEstimatedTokens > 0
+      ? this.context.lastEstimatedTokens
+      : requestBudgetUnits(this.measureRequest(this.context.messages, tools))
+    const beforePercent = toContextPercent(beforeTokens, contextWindow)
+    this.onCompactionLifecycle?.({
+      compactionId,
+      phase: 'started',
+      trigger,
+      beforeTokens,
+      ...(beforePercent !== undefined ? { beforePercent } : {}),
+      contextWindow,
+      createdAt
+    })
+    return { compactionId, createdAt }
+  }
+
+  private emitCompactionCompleted(
+    compactionId: string,
+    trigger: import('../../../shared/session/types').CompactionDividerTrigger,
+    createdAt: number,
+    stats: { beforeTokens: number; afterTokens: number; contextWindow: number }
+  ): void {
+    const beforePercent = toContextPercent(stats.beforeTokens, stats.contextWindow)
+    const afterPercent = toContextPercent(stats.afterTokens, stats.contextWindow)
+    this.onCompactionLifecycle?.({
+      compactionId,
+      phase: 'completed',
+      trigger,
+      beforeTokens: stats.beforeTokens,
+      afterTokens: stats.afterTokens,
+      ...(beforePercent !== undefined ? { beforePercent } : {}),
+      ...(afterPercent !== undefined ? { afterPercent } : {}),
+      contextWindow: stats.contextWindow,
+      createdAt
+    })
+  }
+
+  private emitCompactionAborted(
+    compactionId: string,
+    trigger: import('../../../shared/session/types').CompactionDividerTrigger,
+    createdAt: number
+  ): void {
+    this.onCompactionLifecycle?.({
+      compactionId,
+      phase: 'aborted',
+      trigger,
+      createdAt
+    })
   }
 
   private notifyCompaction(trigger: LedgerTrigger): void {

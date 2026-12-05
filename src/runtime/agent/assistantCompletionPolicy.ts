@@ -1,7 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
-import type { AssistantCompletionPolicy } from './core/loopTypes'
+import type { AssistantCompletionPolicy, ShouldStopArgs, StopDecision } from './core/loopTypes'
 import type { AgentEvent } from './types'
+import type { TodoItem } from '../../shared/todo/types'
+import {
+  initialInlineUiVars,
+  parseInlineUiWithDiagnostics,
+  renderInlineUi
+} from '../../shared/inline-ui/inlineUiLanguage'
 
 export const ASSISTANT_CONTINUATION_INSTRUCTION =
   '[Runtime] The task has not produced a final response or tool action. Continue working on the same task. Use tools to inspect, implement, and verify the solution; only finish after the work is complete.'
@@ -257,6 +263,201 @@ export function createPostWriteVerificationPolicy(
     return {
       instruction:
         `[Runtime] 本轮修改了源码文件（${files}），尚未在最新改动后执行验证。请通过 bash 运行项目验证命令（如 \`${command}\`）并依据真实输出汇报结果；若命令失败、被取消或用户拒绝授权，不要声称通过，直接如实收尾。`,
+      suppressThresholdCompaction: true
+    }
+  }
+}
+
+export type PostTurnAdvisoryPolicy = (
+  args: ShouldStopArgs
+) => Promise<StopDecision | null> | StopDecision | null
+
+export type ClosureAdjudicationChoice = 'deliver' | 'silence' | 'dismissed'
+
+export interface AcceptanceClosureTodoState {
+  readonly todos: readonly TodoItem[]
+  readonly runId?: string | null
+  readonly archivedReason?: import('../../shared/todo/types').TodoArchiveReason
+}
+
+export interface AcceptanceClosurePolicyDeps {
+  readonly tracker: PostWriteVerificationTracker
+  readonly getMode: () => string
+  readonly getCurrentRunId: () => string
+  readonly getTodoState: () => AcceptanceClosureTodoState
+  readonly adjudicateClosure?: (roundsSinceReady: number) => Promise<ClosureAdjudicationChoice>
+  readonly adjudicateAfterRounds?: number
+}
+
+const DEFAULT_POST_CLOSURE_ADJUDICATE_ROUNDS = 5
+
+/**
+ * 领航模式宿主侧收口策略（挂在 shouldStopAfterTurn，避免污染 AgentLoop kernel）：
+ * - 仅消费归属当前 runId 且未归档的任务清单，绝不因上一轮遗留待办误催交付；
+ * - 当全部高优先级验收项已完成（无高优项时看全部非取消项）且最新源码改动已验证通过时，
+ *   注入一次收口提醒，建议立即交付；
+ * - 若提醒后仍继续调用工具达到阈值轮次，通过现有 askQuestion 通道交由用户裁决：
+ *   选「先交付」则要求下轮直接交付，若模型仍继续调工具则以正常 completed 终态收尾；
+ *   选「继续打磨，本轮不再提醒」则本轮静默；关闭弹窗不替用户结束任务。
+ */
+export function createAcceptanceClosurePolicy(
+  deps: AcceptanceClosurePolicyDeps
+): PostTurnAdvisoryPolicy {
+  const adjudicateLimit = deps.adjudicateAfterRounds ?? DEFAULT_POST_CLOSURE_ADJUDICATE_ROUNDS
+  let boundMessageId: string | null = null
+  let closurePromptedAtVerifyStep = 0
+  let roundsAfterClosurePrompt = 0
+  let userSilenced = false
+  let deliverRequested = false
+
+  const resetFor = (messageId: string): void => {
+    if (boundMessageId === messageId) return
+    boundMessageId = messageId
+    closurePromptedAtVerifyStep = 0
+    roundsAfterClosurePrompt = 0
+    userSilenced = false
+    deliverRequested = false
+  }
+
+  const areCurrentRunAcceptanceTodosDone = (): boolean => {
+    const currentRunId = deps.getCurrentRunId()
+    if (!currentRunId) return false
+    const state = deps.getTodoState()
+    if (state.archivedReason || state.runId !== currentRunId) return false
+    const active = state.todos.filter(item => item.status !== 'cancelled')
+    if (active.length === 0) return false
+    const highPriority = active.filter(item => item.priority === 'high')
+    const required = highPriority.length > 0 ? highPriority : active
+    return required.every(item => item.status === 'completed')
+  }
+
+  return async (args: ShouldStopArgs): Promise<StopDecision | null> => {
+    if (deps.getMode() !== 'pilot') return null
+
+    const messageId = args.messageId ?? ''
+    resetFor(messageId)
+    if (userSilenced) return null
+
+    const snapshot = deps.tracker.getSnapshot(messageId)
+    const verifiedAfterLastWrite =
+      snapshot.lastCodeWriteStep > 0 &&
+      snapshot.lastVerifyOutcome === 'passed' &&
+      snapshot.lastVerifyAttemptStep >= snapshot.lastCodeWriteStep
+    const acceptanceDone = areCurrentRunAcceptanceTodosDone()
+
+    if (!verifiedAfterLastWrite || !acceptanceDone) {
+      // 有新的未完成验收项或验证失败时重新武装，不误伤正常迭代
+      if (snapshot.lastVerifyOutcome === 'failed' || !acceptanceDone) {
+        closurePromptedAtVerifyStep = 0
+        roundsAfterClosurePrompt = 0
+        deliverRequested = false
+      }
+      return null
+    }
+
+    if (deliverRequested) {
+      return {
+        stop: true,
+        notice: '核心验收项与验证均已通过，已按你的选择结束继续打磨并保留当前已验证的改动。'
+      }
+    }
+
+    if (closurePromptedAtVerifyStep === 0) {
+      closurePromptedAtVerifyStep = snapshot.lastVerifyAttemptStep
+      roundsAfterClosurePrompt = 0
+      return {
+        stop: false,
+        instruction:
+          '[Runtime] 核心验收待办已全部完成且最新验证已通过。现在请直接向用户交付结果与验证证据，把剩余非必需的细节优化列为可选下一步，不要继续无止境打磨。'
+      }
+    }
+
+    roundsAfterClosurePrompt += 1
+    if (roundsAfterClosurePrompt < adjudicateLimit) return null
+
+    const choice = deps.adjudicateClosure
+      ? await deps.adjudicateClosure(roundsAfterClosurePrompt)
+      : 'deliver'
+    if (choice === 'silence') {
+      userSilenced = true
+      return null
+    }
+    if (choice === 'dismissed') {
+      roundsAfterClosurePrompt = 0
+      return null
+    }
+
+    deliverRequested = true
+    return {
+      stop: false,
+      instruction:
+        '[Runtime] 用户已选择先交付当前成果。请立即停止调用工具，直接汇总改动与验证结果回复用户。'
+    }
+  }
+}
+
+const OPENUI_FENCE_RE = /```openui[^\r\n]*\r?\n([\s\S]*?)```/g
+
+export interface InlineUiBlockIssue {
+  blockIndex: number
+  reasons: string[]
+}
+
+/** 校验助手回复中的全部 openui 交互组件围栏：同时检查语法解析与根组件求值非空。 */
+export function inspectInlineUiFences(assistantContent: string): InlineUiBlockIssue[] {
+  if (!assistantContent.includes('```openui')) return []
+  const issues: InlineUiBlockIssue[] = []
+  let match: RegExpExecArray | null
+  let blockIndex = 0
+  OPENUI_FENCE_RE.lastIndex = 0
+  while ((match = OPENUI_FENCE_RE.exec(assistantContent)) !== null) {
+    blockIndex += 1
+    const code = match[1] ?? ''
+    const parsed = parseInlineUiWithDiagnostics(code)
+    if (!parsed.program) {
+      const reasons = parsed.errors.length > 0
+        ? parsed.errors.slice(0, 4).map(err => `第 ${err.line} 行：${err.reason}`)
+        : ['缺少可渲染的 root 定义']
+      issues.push({ blockIndex, reasons })
+      continue
+    }
+    const rendered = renderInlineUi(parsed.program, initialInlineUiVars(parsed.program))
+    if (!rendered) {
+      issues.push({
+        blockIndex,
+        reasons: ['root 表达式求值结果为空或包含非法组件参数，请核对组件名与必填参数']
+      })
+    }
+  }
+  return issues
+}
+
+export interface InlineUiRepairPolicyDeps {
+  readonly getMode: () => string
+}
+
+/**
+ * 交互组件编译校验与自动补修策略（仅学习模式生效）：流式回复落定后校验 ```openui 代码块；
+ * 若解析或求值失败，单轮至多补修 1 次并携带精确行号与错因，要求输出完整修复稿以接替主展示。
+ */
+export function createInlineUiRepairPolicy(
+  deps: InlineUiRepairPolicyDeps
+): AssistantCompletionPolicy {
+  const repairedMessages = new Set<string>()
+  return ({ messageId, finishReason, assistantContent }) => {
+    if (deps.getMode() !== 'learn') return undefined
+    if (finishReason !== 'stop' || !assistantContent) return undefined
+    if (repairedMessages.has(messageId)) return undefined
+    const issues = inspectInlineUiFences(assistantContent)
+    if (issues.length === 0) return undefined
+    repairedMessages.add(messageId)
+    const detail = issues
+      .map(issue => `- 第 ${issue.blockIndex} 个 openui 块：${issue.reasons.join('；')}`)
+      .join('\n')
+    return {
+      instruction:
+        `[Runtime] 你刚刚输出的 \`\`\`openui 交互组件编译失败，无法渲染给用户：\n${detail}\n` +
+        '请重新输出一份完整、可直接展示给用户的最终回复：保留原有的正文讲解与数据，只替换其中损坏的 ```openui 代码块并确保 root 正常求值，不要提及或解释上面的报错过程。',
       suppressThresholdCompaction: true
     }
   }

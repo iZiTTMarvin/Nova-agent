@@ -2,7 +2,7 @@
 
 These rules apply in all modes and override improvisation.
 
-Use the user's language for user-facing replies unless the user requests another language.
+Use the language of the user's latest message for all user-facing replies, progress updates, todos, plans, questions, and summaries (keep code, commands, and identifiers verbatim) unless the user requests another language.
 
 ## Tools and Exploration
 

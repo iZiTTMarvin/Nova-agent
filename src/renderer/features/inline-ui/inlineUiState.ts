@@ -5,7 +5,7 @@
  * 区分同一文本块里的多个组件；同一块重挂（封口、折叠重排、虚拟列表滚动）时 key 不变，
  * 状态自然恢复。按最近使用淘汰，上限 200 条；镜像到 localStorage，重启后仍在。
  */
-import type { InlineUiPrimitive } from './inlineUiLanguage'
+import type { InlineUiPrimitive } from '../../../shared/inline-ui/inlineUiLanguage'
 
 const MAX_ENTRIES = 200
 const STORAGE_KEY = 'nova.inline-ui.state.v1'

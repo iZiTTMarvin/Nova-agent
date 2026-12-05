@@ -526,7 +526,12 @@ export async function runAgentLoop(p: RunAgentLoopParams): Promise<LoopEndResult
         })
         if (stopDecision?.stop) {
           stopReason = stopDecision.reason
-          emit({ type: 'text_delta', messageId, delta: stopDecision.notice })
+          if (stopReason === undefined) {
+            turnCompletedByControl = true
+          }
+          if (stopDecision.notice) {
+            emit({ type: 'text_delta', messageId, delta: stopDecision.notice })
+          }
           break
         }
         if (stopDecision) {

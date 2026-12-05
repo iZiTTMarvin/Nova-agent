@@ -118,13 +118,26 @@ export function clearMessageDiffPatch(
 export function liveDiffPatch(
   state: DiffStateFields,
   messageId: string,
-  diffs: Array<{ filePath: string; status: DiffEntry['status'] }>
+  diffs: Array<{ filePath: string; status: DiffEntry['status']; added?: number; removed?: number }>
 ): Pick<DiffStateFields, 'loadingDiffs' | 'loadingDiffPlaceholders'> {
+  const prevByPath = new Map(
+    (state.loadingDiffPlaceholders[messageId] ?? []).map(item => [item.filePath, item])
+  )
   return {
     loadingDiffs: new Set([...state.loadingDiffs, messageId]),
     loadingDiffPlaceholders: {
       ...state.loadingDiffPlaceholders,
-      [messageId]: diffs.map(diff => ({ filePath: diff.filePath, status: diff.status }))
+      [messageId]: diffs.map(diff => {
+        const prev = prevByPath.get(diff.filePath)
+        const added = diff.added ?? prev?.added
+        const removed = diff.removed ?? prev?.removed
+        return {
+          filePath: diff.filePath,
+          status: diff.status,
+          ...(added !== undefined ? { added } : {}),
+          ...(removed !== undefined ? { removed } : {})
+        }
+      })
     }
   }
 }
