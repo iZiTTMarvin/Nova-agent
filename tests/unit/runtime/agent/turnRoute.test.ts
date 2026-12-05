@@ -224,7 +224,7 @@ describe('resolveAgentTurnRoute 路由矩阵', () => {
   })
 
   it.each([
-    [{ content: '/compact extra' }, 'invalid_arguments'],
+    [{ content: `/compact ${'焦'.repeat(501)}` }, 'invalid_arguments'],
     [{ content: '/compact', regenerate: true }, 'unsupported_action'],
     [{ content: '/compact', hasImages: true }, 'invalid_arguments'],
     [{ content: '/init', mode: 'plan' as const }, 'mode_not_allowed']

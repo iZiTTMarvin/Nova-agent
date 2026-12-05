@@ -138,4 +138,27 @@ describe('archiveReadTool', () => {
     expect(result.success).toBe(false)
     expect(result.error).toContain('无效')
   })
+
+  it('单行超长输出在 inspect/read/search 中均受上限约束，且不能读取其他会话的归档', async () => {
+    const hugeLine = `NEEDLE_${'x'.repeat(120_000)}`
+    const meta = await store.write(sessionId, hugeLine, { toolName: 'bash' })
+    const ref = `artifact://${meta.id}`
+
+    for (const op of [
+      { ref, operation: 'inspect' },
+      { ref, operation: 'read', offset: 1, limit: 10 },
+      { ref, operation: 'search', keyword: 'NEEDLE_' }
+    ]) {
+      const res = await archiveReadTool.execute(op, toolCtx)
+      expect(res.success).toBe(true)
+      expect(res.output.length).toBeLessThanOrEqual(40_000)
+      expect(res.output).toContain('...[截断]')
+    }
+
+    const crossSession = await archiveReadTool.execute(
+      { ref, operation: 'read' },
+      { ...toolCtx, sessionId: 'other_session_isolated' }
+    )
+    expect(crossSession.success).toBe(false)
+  })
 })

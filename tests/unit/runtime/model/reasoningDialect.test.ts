@@ -154,4 +154,18 @@ describe('buildReasoningParams', () => {
   it('MiniMax + auto：不注入，沿用服务商默认开思考', () => {
     expect(buildReasoningParams('MiniMax-M3', 'https://api.minimaxi.com/v1', 'auto')).toBeNull()
   })
+
+  it('minimal 按模型真实能力选低档或关闭，不支持关闭的可调档模型不再误落 null', () => {
+    expect(buildReasoningParams('o3', 'https://api.openai.com/v1', 'minimal')).toEqual({ reasoning_effort: 'low' })
+    expect(buildReasoningParams('kimi-k3.1-pro', 'https://api.moonshot.ai/v1', 'minimal')).toEqual({ reasoning_effort: 'low' })
+    expect(buildReasoningParams('glm-5.3', 'https://open.bigmodel.cn/api/paas/v4', 'minimal')).toEqual({
+      thinking: { type: 'enabled', clear_thinking: false },
+      reasoning_effort: 'low'
+    })
+    expect(buildReasoningParams('glm-5.2', 'https://open.bigmodel.cn/api/paas/v4', 'minimal')).toEqual({
+      thinking: { type: 'disabled' }
+    })
+    expect(buildReasoningParams('kimi-k2.7-code', 'https://api.moonshot.ai/v1', 'minimal')).toBeNull()
+    expect(buildReasoningParams('unknown-custom-model', 'https://custom.example/v1', 'minimal')).toBeNull()
+  })
 })

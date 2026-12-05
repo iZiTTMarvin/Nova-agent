@@ -37,13 +37,15 @@ export interface ShellConfig {
   name: string
 }
 
-/** bash 工具 JSON Schema 入参（相对 workdir、可选描述）。 */
+/** bash 工具 JSON Schema 入参（相对 workdir、可选描述与显式后台标志）。 */
 export interface BashToolParams {
   command: string
   /** 相对 workingDir 的工作目录（可选），不填则在 workingDir 执行 */
   workdir?: string
   /** 5-10 词的简短描述（可选），帮助 UI 展示 */
   description?: string
+  /** 为 true 时立即登记为持久后台会话并返回 ref，不等待前台结束 */
+  background?: boolean
 }
 
 /** 截断结果详情。 */

@@ -35,7 +35,7 @@ export interface VirtualMessageListProps {
   onResume?: () => void
   onRegenerate: (messageId: string) => void | Promise<void>
   onSwitchBranch: (targetMessageId: string) => void | Promise<void>
-  onEditResend: (messageId: string, newContent: string) => Promise<boolean>
+  onEditResend: (messageId: string, newContent: string, options?: { undoTurnMessageId?: string }) => Promise<boolean>
   rollbackErrors: Record<string, string | undefined>
   onRenderPoolTick: () => void
   /** 该行刚被用户点开/收起：它的高度变化不应反向推动 scrollTop */
@@ -70,6 +70,9 @@ function renderMessageRow(
 
   const renderMode = resolveMessageRenderMode(rowIndex, total, isGenerating)
   const prevMsg = rowIndex > 0 ? messages[rowIndex - 1] : undefined
+  const nextMsg = rowIndex + 1 < messages.length ? messages[rowIndex + 1] : undefined
+  const adjacentAssistantMessageId =
+    msg.role === 'user' && nextMsg?.role === 'assistant' ? nextMsg.id : undefined
   const regenerateBlocked =
     msg.role === 'assistant'
     && prevMsg?.role === 'user'
@@ -95,6 +98,7 @@ function renderMessageRow(
       regenerateBlocked={regenerateBlocked}
       onSwitchBranch={onSwitchBranch}
       onEditResend={onEditResend}
+      adjacentAssistantMessageId={adjacentAssistantMessageId}
       rollbackError={rollbackErrors[msg.id]}
       onRenderPoolTick={onRenderPoolTick}
       turnProcessOpen={turnProcessOpen}

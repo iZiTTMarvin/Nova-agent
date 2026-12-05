@@ -59,6 +59,7 @@ export {
 export { REASONING_EFFORT_VALUES, isReasoningEffort } from './types'
 export {
   resolveReasoningCapability, resolveReasoningSelection, normalizeReasoningEffort,
+  resolveLowestReasoningEffort,
   getReasoningChoices, getReasoningDefault, reasoningSelectionLabel, REASONING_LABELS,
   type ReasoningLevel
 } from './reasoning'

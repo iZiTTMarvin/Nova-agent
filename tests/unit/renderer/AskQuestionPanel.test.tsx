@@ -3,6 +3,8 @@
 import React from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { AskQuestionPanel } from '../../../src/renderer/features/ask/AskQuestionPanel'
+import { interactionToAskRequest } from '../../../src/renderer/stores/useRunStore'
+import type { PendingInteraction } from '../../../src/shared/run/types'
 import { useAgentStore, resetAgentStoreForTests } from '../../../src/renderer/stores/useAgentStore'
 import { act, renderDom, type DomRenderResult } from './renderDom'
 
@@ -444,6 +446,75 @@ describe('AskQuestionPanel 提交反馈', () => {
 
     expect(useAgentStore.getState().pendingAskQuestion?.requestId).toBe('req_2')
     expect(() => findByText(renderer.container, '第二轮')).not.toThrow()
+    renderer.unmount()
+  })
+
+  it('恢复入口拦截空提问载荷，面板对空提问自动清理不崩溃', async () => {
+    const malformedInteraction: PendingInteraction = {
+      interactionId: 'int_empty',
+      runId: 'run_1',
+      sessionId: 'sess_1',
+      messageId: 'msg_1',
+      type: 'askQuestion',
+      status: 'pending',
+      version: 1,
+      createdAt: Date.now(),
+      payload: { requestId: 'req_empty', questions: [] }
+    }
+    expect(interactionToAskRequest(malformedInteraction)).toBeNull()
+
+    // 即使直接落入空 questions 投影，面板也安全返回 null 并触发一次 dismiss 清理等待态
+    useAgentStore.setState({
+      pendingAskQuestion: makeRequest([])
+    })
+    const renderer = renderPanel()
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(renderer.container.innerHTML).toBe('')
+    expect(mockInvoke).toHaveBeenCalledWith(
+      'respond-ask-question',
+      expect.objectContaining({ requestId: 'req_1', answers: [] })
+    )
+    renderer.unmount()
+  })
+
+  it('多题切到题数骤减的新请求时，过渡帧不越界崩溃且可正常提交新题', async () => {
+    useAgentStore.setState({
+      pendingAskQuestion: makeRequest([
+        { question: '旧题 1', options: ['A1', 'A2'] },
+        { question: '旧题 2', options: ['B1', 'B2'] },
+        { question: '旧题 3', options: ['C1', 'C2'] }
+      ])
+    })
+    const renderer = renderPanel()
+    // 推进到第 3 步（currentStep = 2）
+    act(() => findButton(renderer.container, '下一题').click())
+    act(() => findButton(renderer.container, '下一题').click())
+    expect(findByText(renderer.container, '旧题 3')).toBeDefined()
+
+    // 突然换成一个只有 1 题的新请求（过渡帧 currentStep=2 > questions.length-1）
+    const shortReq = {
+      ...makeRequest([{ question: '新单题', options: ['是', '否'] }]),
+      requestId: 'req_short'
+    }
+    act(() => {
+      useAgentStore.getState().handleAskQuestionRequest(shortReq)
+    })
+
+    expect(() => findByText(renderer.container, '新单题')).not.toThrow()
+    act(() => findAllByType(renderer.container, 'input')[0].click())
+    await act(async () => {
+      findButton(renderer.container, '提交答案').click()
+      await Promise.resolve()
+    })
+    expect(mockInvoke).toHaveBeenCalledWith(
+      'respond-ask-question',
+      expect.objectContaining({
+        requestId: 'req_short',
+        answers: [{ selectedLabels: ['是'] }]
+      })
+    )
     renderer.unmount()
   })
 })

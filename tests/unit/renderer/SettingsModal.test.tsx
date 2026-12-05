@@ -306,6 +306,7 @@ describe('SettingsModal 设置导航与视觉样式', () => {
     )!
     await act(async () => {
       skillsButton.click()
+      await vi.dynamicImportSettled()
     })
     // 面板按需加载：等它真正挂载后再断言，避免断言落在加载完成之前
     await waitFor(() => vi.mocked(window.nova.skill.list).mock.calls.length > 0)

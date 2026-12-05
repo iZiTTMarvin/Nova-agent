@@ -4,6 +4,9 @@ import type { ContextBreakdown } from '../../../shared/agent/contextBreakdown'
 import type { ModelClient, ChatOptions } from '../../model/ModelClient'
 import { randomUUID } from 'crypto'
 import type { ChatRequestPurpose, UsageSource } from '../../../shared/model/types'
+import { getTotalInputTokens } from '../../../shared/model/types'
+import type { RunRequestBudgetGuard } from '../stream/streamTypes'
+import { createModelRequestBudget } from '../stream/modelRequestBudget'
 import { recordMetric, metricUsageAdoption } from '../../../shared/diagnostics/metrics'
 import type { ChatMessage, MessageOrigin } from '../../model/types'
 import { extractTextFromContent } from '../../model/types'
@@ -15,7 +18,12 @@ import { ContextBudgetExceededError, ContextRecoveryFailedError, resolveProducti
 import { getEffectiveToolDefinitions, type AgentContext } from '../core/AgentContext'
 import { renderXmlToolContracts } from '../promptBuilder/toolPromptRenderer'
 import { listGroupToolNames } from '../../tools/catalog'
-import { collectRequiredFacts, completeHandoff } from './handoffValidation'
+import {
+  buildFallbackEntryStub,
+  collectRequiredFacts,
+  completeHandoff,
+  extractEntryStubFromCandidate
+} from './handoffValidation'
 import { formatPointerStub } from '../core/renderHandoffPacket'
 import type { SummaryProjection } from '../../request-projection'
 import type { CompactionMeta } from '../types'
@@ -43,9 +51,9 @@ import {
   boundSummaryText,
   buildCompactionRequestTail,
   buildRealityLine,
-  buildStubPrompt,
   buildStateInstruction,
   foldLedgerEntriesToBudget,
+  getAggressiveTailTokenBudget,
   getStateTokenBudget,
   getTailTokenBudget,
   rebuildWithCompression,
@@ -98,6 +106,8 @@ export interface CompactionServiceOptions {
   collectTouchedFiles?: (messageIds: readonly string[]) => TouchedFilesSnapshot
   /** 提交瞬间的工作区 / activePlan 路径 */
   getRealityAnchors?: () => { workspacePath: string | null; activePlanPath: string | null }
+  /** 可选的任务树预算守卫：压缩摘要请求同样受同一预算账本约束 */
+  getRequestBudgetGuard?: () => RunRequestBudgetGuard | null
 }
 
 interface CompactionParts {
@@ -119,9 +129,8 @@ interface PreparedCompactionInput {
   sourceMessages: ChatMessage[]
   required: ReturnType<typeof collectRequiredFacts>
   instruction: string
-  stubContext: ChatMessage[]
   stateContext: ChatMessage[]
-  requestBudgets: [CompactionRequestBudget, CompactionRequestBudget] | null
+  requestBudgets: CompactionRequestBudget[] | null
 }
 
 interface CompactionRequestBudget {
@@ -161,6 +170,7 @@ export class CompactionService {
   private readonly getReasoningEffort: CompactionServiceOptions['getReasoningEffort']
   private readonly collectTouchedFiles: CompactionServiceOptions['collectTouchedFiles']
   private readonly getRealityAnchors?: () => { workspacePath: string | null; activePlanPath: string | null }
+  private readonly getRequestBudgetGuard?: () => RunRequestBudgetGuard | null
   private readonly idleTimer: IdleCompressionTimer
   private compressingForOverflow = false
   private idleAbortController: AbortController | null = null
@@ -189,6 +199,7 @@ export class CompactionService {
     this.getReasoningEffort = options.getReasoningEffort
     this.collectTouchedFiles = options.collectTouchedFiles
     this.getRealityAnchors = options.getRealityAnchors
+    this.getRequestBudgetGuard = options.getRequestBudgetGuard
     this.idleTimer = new IdleCompressionTimer(() => {
       if (this.idleCompactionInProgress) {
         this.idleReschedulePending = true
@@ -261,11 +272,25 @@ export class CompactionService {
 
   restoreBudget(ledger: CompactionLedger): void { this.context.compactionState = ledger }
 
-  async prepareMainRequest(messages: ChatMessage[], tools: ToolDefinition[] | undefined, projection: SummaryProjection, signal?: AbortSignal): Promise<{ status: 'within' | 'compacted'; revision: number }> {
+  async prepareMainRequest(
+    messages: ChatMessage[],
+    tools: ToolDefinition[] | undefined,
+    projection: SummaryProjection,
+    signal?: AbortSignal,
+    options?: { suppressThresholdCompaction?: boolean }
+  ): Promise<{ status: 'within' | 'compacted'; revision: number }> {
     if (!this.canWrite() || signal?.aborted) throw new ContextRecoveryFailedError('authority-expired')
     const request = this.measureRequest(messages, tools)
     const budget = this.assessNextRequest(request)
     if (budget.status === 'within') return { status: 'within', revision: this.context.compactionState?.revision ?? 0 }
+    if (budget.status === 'compact' && options?.suppressThresholdCompaction) {
+      // 续做验证只允许软阈值让路，硬预算与溢出保护持续生效。
+      const hardBudget = this.contextBudgetManager.enforceInline(messages)
+      if (hardBudget.status === 'requires_compaction') {
+        throw new ContextBudgetExceededError(hardBudget.estimatedTokens, hardBudget.serializedBytes, true)
+      }
+      return { status: 'within', revision: this.context.compactionState?.revision ?? 0 }
+    }
     // 恢复历史会使旧 usage 锚点失效；先压缩可归档前缀，再用新请求校验预算。
     if (budget.status === 'blocked' && this.splitThresholdContext().oldMessages.length === 0) {
       throw new ContextBudgetExceededError(budget.estimatedTokens, request.serializedBytes, false)
@@ -312,7 +337,8 @@ export class CompactionService {
   /** 用户显式压缩绕过阈值，但复用同一切分、摘要、持久化和写回 fence。 */
   async runManualCompaction(
     projection: SummaryProjection,
-    abortSignal?: AbortSignal
+    abortSignal?: AbortSignal,
+    focus?: string
   ): Promise<ManualCompactionResult> {
     const assertActive = (): void => {
       if (abortSignal?.aborted || !this.canWrite()) {
@@ -326,7 +352,7 @@ export class CompactionService {
     if (idleTask) await this.waitForIdleCompaction(idleTask, abortSignal)
     assertActive()
 
-    const result = await this.runCompaction('manual', projection, abortSignal, this.canWrite)
+    const result = await this.runCompaction('manual', projection, abortSignal, this.canWrite, focus)
     assertActive()
     if (result.failure) throw result.failure
     if (result.adopted) {
@@ -418,8 +444,11 @@ export class CompactionService {
     const usageSources: UsageSource[] = []
     let adopted = false
     try {
-      const extraTailTokens = mode === 'aggressive' ? getTailTokenBudget(this.contextWindow) : 0
-      const parts = this.splitOverflowContext(extraTailTokens)
+      const targetTailBudget =
+        mode === 'aggressive'
+          ? getAggressiveTailTokenBudget(this.contextWindow)
+          : getTailTokenBudget(this.contextWindow)
+      const parts = this.splitContextByTailBudget(targetTailBudget)
       if (parts.oldMessages.length === 0) return false
 
       const outputs = await this.requestCompactionOutputs(parts, 'overflow', projection, abortSignal, usageSources)
@@ -448,7 +477,8 @@ export class CompactionService {
     trigger: Extract<LedgerTrigger, 'threshold' | 'idle' | 'manual'>,
     projection: SummaryProjection,
     abortSignal?: AbortSignal,
-    canApply: () => boolean = () => true
+    canApply: () => boolean = () => true,
+    focus?: string
   ): Promise<CompactionRunResult> {
     if (abortSignal?.aborted) return { adopted: false, reason: 'cancelled' }
 
@@ -458,7 +488,7 @@ export class CompactionService {
     const usageSources: UsageSource[] = []
     let adopted = false
     try {
-      const outputs = await this.requestCompactionOutputs(parts, trigger, projection, abortSignal, usageSources)
+      const outputs = await this.requestCompactionOutputs(parts, trigger, projection, abortSignal, usageSources, focus)
       if (!outputs || abortSignal?.aborted) return { adopted: false, reason: 'cancelled' }
       if (!canApply()) {
         return { adopted: false, failure: new ContextRecoveryFailedError('stale-context') }
@@ -550,14 +580,14 @@ export class CompactionService {
   }
 
   private splitThresholdContext(): CompactionParts {
-    return this.splitOverflowContext(0)
+    return this.splitContextByTailBudget(getTailTokenBudget(this.contextWindow))
   }
 
-  private splitOverflowContext(extraTailTokens: number): CompactionParts {
+  private splitContextByTailBudget(tailBudget: number): CompactionParts {
+    const effectiveTailBudget = Math.max(1, Math.floor(tailBudget))
     let { oldMessages, recentMessages } = splitForCompactionByTokens(
       this.context.messages,
-      getTailTokenBudget(this.contextWindow),
-      extraTailTokens
+      effectiveTailBudget
     )
     const all = [...oldMessages, ...recentMessages]
     const system = this.context.messages.filter(message => message.role === 'system')
@@ -566,9 +596,8 @@ export class CompactionService {
       return requestBudgetUnits(this.measureRequest(messages, tools))
     }
     const baseUnits = units(system)
-    const tailBudget = getTailTokenBudget(this.contextWindow) + extraTailTokens
-    // 尾部须满足与主请求相同的计量，包含 reasoning 和视觉预留；切点保持完整工具组。
-    if (units([...system, ...recentMessages]) - baseUnits > tailBudget) {
+    // 同一实际尾预算贯穿拆分与 provider 计量收缩，切点保持完整工具组。
+    if (units([...system, ...recentMessages]) - baseUnits > effectiveTailBudget) {
       const boundaries = all.map((_, index) => index)
         .filter(index => index >= oldMessages.length && alignToToolGroupBoundary(all, index) === index)
       let low = 0
@@ -576,7 +605,7 @@ export class CompactionService {
       while (low < high) {
         const mid = Math.floor((low + high) / 2)
         const tailUnits = units([...system, ...all.slice(boundaries[mid])]) - baseUnits
-        if (tailUnits > tailBudget) low = mid + 1
+        if (tailUnits > effectiveTailBudget) low = mid + 1
         else high = mid
       }
       const cut = boundaries[low] ?? oldMessages.length
@@ -625,7 +654,8 @@ export class CompactionService {
     systemMessage: ChatMessage | undefined,
     archivedUsers: ReadonlyMap<string, Pick<SessionMessage, 'content'>>,
     priorState: string | undefined,
-    previousFacts: StructuredHandoff['facts']
+    previousFacts: StructuredHandoff['facts'],
+    focus?: string
   ): PreparedCompactionInput {
     const projectedOld = projectedNonSystem.slice(0, parts.oldMessages.length)
     const lastRole = projectedOld[projectedOld.length - 1]?.role
@@ -636,14 +666,10 @@ export class CompactionService {
     const sourceMessages = projectHandoffFactSources(parts.oldMessages, archivedUsers)
     const required = collectRequiredFacts(sourceMessages, previousFacts)
     const instruction = [
-      buildStateInstruction(priorState),
+      buildStateInstruction(priorState, focus),
       '以下必需事实由程序原样保留，facts 输出 [] 即可，不需要复制。叙述部分必须尊重这些原句；额外事实只能引用原始 user 原句，owner 为该 messageId，value=quote。',
       JSON.stringify(required)
     ].join('\n')
-    const stubContext = [
-      ...prefix,
-      ...buildCompactionRequestTail(lastRole, buildStubPrompt())
-    ]
     const stateContext = [
       ...prefix,
       ...buildCompactionRequestTail(lastRole, instruction)
@@ -654,13 +680,9 @@ export class CompactionService {
       sourceMessages,
       required,
       instruction,
-      stubContext,
       stateContext,
       requestBudgets: this.hasProviderMeasurement
-        ? [
-            this.measureCompactionRequest(stubContext, 'compaction-stub')!,
-            this.measureCompactionRequest(stateContext, 'compaction-state')!
-          ]
+        ? [this.measureCompactionRequest(stateContext, 'compaction-state')!]
         : null
     }
   }
@@ -677,7 +699,8 @@ export class CompactionService {
     systemMessage: ChatMessage | undefined,
     archivedUsers: ReadonlyMap<string, Pick<SessionMessage, 'content'>>,
     priorState: string | undefined,
-    previousFacts: StructuredHandoff['facts']
+    previousFacts: StructuredHandoff['facts'],
+    focus?: string
   ): PreparedCompactionInput {
     const all = [...parts.oldMessages, ...parts.recentMessages]
     const initialCut = parts.oldMessages.length
@@ -687,7 +710,8 @@ export class CompactionService {
       systemMessage,
       archivedUsers,
       priorState,
-      previousFacts
+      previousFacts,
+      focus
     )
     if (!initial.requestBudgets) return initial
     const fits = (prepared: PreparedCompactionInput): boolean =>
@@ -716,7 +740,8 @@ export class CompactionService {
         systemMessage,
         archivedUsers,
         priorState,
-        previousFacts
+        previousFacts,
+        focus
       )
       if (fits(prepared)) {
         admitted = { cut, prepared }
@@ -752,16 +777,16 @@ export class CompactionService {
   }
 
   /**
-   * 并行发出 stub / state 两次压缩请求，都回放主对话前缀——含工具定义与思考强度。
-   * 路由身份（resolveRouteIdentity 含 reasoningEffort）必须与主请求一致，否则服务端前缀缓存从头 miss。
-   * state 失败则整轮放弃；stub 失败则降级为代码指针。
+   * 单次 compaction-state 请求同时生成结构化交接与可选折叠条目简报，回放主对话前缀
+   * （含工具定义与思考强度）以保持服务端前缀缓存命中；缺省 entryStub 走确定性降级。
    */
   private async requestCompactionOutputs(
     parts: CompactionParts,
     trigger: LedgerTrigger,
     projection: SummaryProjection,
     abortSignal: AbortSignal | undefined,
-    usageSources: UsageSource[]
+    usageSources: UsageSource[],
+    focus?: string
   ): Promise<CompactionOutputs | null> {
     if (abortSignal?.aborted) return null
     const measurement = this.measureRequest(this.context.messages, getEffectiveToolDefinitions(this.context))
@@ -781,9 +806,10 @@ export class CompactionService {
       systemMessage,
       archivedUsers,
       priorState,
-      previousFacts
+      previousFacts,
+      focus
     )
-    const { prefix, lastRole, sourceMessages, required, instruction, stubContext, stateContext } = prepared
+    const { prefix, lastRole, sourceMessages, required, instruction, stateContext } = prepared
     const usualBudget = getStateTokenBudget(this.contextWindow)
     const minimum: StructuredHandoff = { schemaVersion: 1, goal: '·', keyContext: '·', progress: '·',
       decisions: '·', nextActions: '·', facts: required }
@@ -808,21 +834,16 @@ export class CompactionService {
       throw new ContextRecoveryFailedError('request-overflow')
     }
 
-    const [stubResult, stateResult] = await Promise.allSettled([
-      this.streamCompactionText(stubContext, 'compaction-stub', usageSources, abortSignal),
-      this.streamCompactionText(stateContext, 'compaction-state', usageSources, abortSignal)
-    ])
+    const rawState = await this.streamCompactionText(stateContext, 'compaction-state', usageSources, abortSignal)
     if (abortSignal?.aborted) return null
-    if (stateResult.status === 'rejected') throw stateResult.reason
-    const stubText = stubResult.status === 'fulfilled' ? stubResult.value : null
-    const rawState = stateResult.value
     if (!rawState) {
       recordMetric('compaction.rejected', {}, { tags: { reason: 'missing-state-text' } })
       throw new ContextRecoveryFailedError('empty-summary')
     }
 
+    let stubText = extractEntryStubFromCandidate(rawState)
     const fitsStateBudget = (handoff: StructuredHandoff, state: string) => estimateTokens(state) <= stateBudget &&
-      (!needsExtraBudget || fitsMainRequest({ stub: stubText, state, handoff }))
+      (!needsExtraBudget || fitsMainRequest({ stub: stubText ?? buildFallbackEntryStub(parts.oldMessages, handoff), state, handoff }))
     let handoff = completeHandoff(rawState, sourceMessages, required, previousFacts)
     if (!handoff || !fitsStateBudget(handoff, renderStructuredHandoff(handoff))) {
       const tightened = await this.streamCompactionText(
@@ -844,12 +865,14 @@ export class CompactionService {
       )
       if (abortSignal?.aborted) return null
       if (!tightened) throw new ContextRecoveryFailedError('empty-summary')
+      stubText = extractEntryStubFromCandidate(tightened) ?? stubText
       handoff = completeHandoff(tightened, sourceMessages, required, previousFacts)
     }
     if (!handoff) {
       recordMetric('compaction.rejected', { requiredFacts: required.length }, { tags: { reason: 'invalid-handoff' } })
       throw new ContextRecoveryFailedError('invalid-summary')
     }
+    const resolvedStub = stubText ?? buildFallbackEntryStub(parts.oldMessages, handoff)
     const state = renderStructuredHandoff(handoff)
     if (!fitsStateBudget(handoff, state)) {
       recordMetric('compaction.rejected', { stateBudget, requiredFacts: required.length }, { tags: { reason: 'state-budget' } })
@@ -857,7 +880,7 @@ export class CompactionService {
     }
 
     return {
-      stub: stubText,
+      stub: resolvedStub,
       state,
       handoff
     }
@@ -873,9 +896,10 @@ export class CompactionService {
     // 不发 tool_choice：实测 CommandCode/DeepSeek 把它计入缓存键，会让摘要请求从头 miss；
     // 模型若仍发 tool_call，下方只收 text_delta → 空文本 → empty-summary，由 fail-open 兜住。
     const tools = this.context.dialect === 'xml' ? undefined : getEffectiveToolDefinitions(this.context)
+    const logicalRequestId = randomUUID()
     const chatOptions: ChatOptions = {
       ...this.compactionChatOptions(purpose, abortSignal),
-      observation: { logicalRequestId: randomUUID(), runId: this.context.runId, sessionId: this.context.sessionId },
+      observation: { logicalRequestId, runId: this.context.runId, sessionId: this.context.sessionId },
     }
 
     const requestBudget = this.measureCompactionRequest(messages, purpose)
@@ -883,12 +907,29 @@ export class CompactionService {
       throw new ContextRecoveryFailedError('request-overflow')
     }
 
+    const budgetGuard = this.getRequestBudgetGuard?.() ?? null
+    const estimatedInputTokens = requestBudget?.units ?? estimateContextTokens(messages)
+    const budget = budgetGuard && createModelRequestBudget(budgetGuard, {
+      runId: this.context.runId,
+      requestId: `compact_${logicalRequestId}`,
+      estimatedTokens: estimatedInputTokens,
+      steps: 0
+    })
+    let sawUsage = false
+    let actualTokens = 0
+    if (budget?.reserve()) {
+      throw new ContextRecoveryFailedError('request-failed')
+    }
+
     let text = ''
     let source: UsageSource | undefined
     let acceptedText = false
     try {
       // 摘要指令已禁止调用工具；模型仍发 tool_call 时下方只收 text_delta → 空文本 → empty-summary，由 fail-open 兜住
-      const stream = this.modelClient.chat(messages, tools, chatOptions)
+      const stream = this.modelClient.chat(messages, tools, {
+        ...chatOptions,
+        ...(budget ? { beforeDispatch: budget.beforeDispatch } : {})
+      })
       for await (const event of stream) {
         if (abortSignal?.aborted) return null
         if (event.type === 'text_delta') {
@@ -898,9 +939,12 @@ export class CompactionService {
           this.cacheDiagnostics.recordWireSnapshot(event.snapshot, {
             purpose
           })
-        } else if (event.type === 'usage' && event.source) {
-          source = event.source
+        } else if (event.type === 'usage') {
+          if (event.source) source = event.source
+          sawUsage = true
+          actualTokens = getTotalInputTokens(event.usage) + event.usage.outputTokens
         } else if (event.type === 'context_overflow') {
+          budget?.finish(0)
           throw new ContextRecoveryFailedError('request-overflow')
         } else if (event.type === 'error') {
           throw new ContextRecoveryFailedError('request-failed')
@@ -916,6 +960,7 @@ export class CompactionService {
       if (abortSignal?.aborted) return null
       throw error instanceof ContextRecoveryFailedError ? error : new ContextRecoveryFailedError('request-failed')
     } finally {
+      budget?.finish(sawUsage ? actualTokens : acceptedText ? estimatedInputTokens + Math.ceil(text.length / 4) : undefined)
       if (!acceptedText && source) metricUsageAdoption(source, false, 'compaction-context')
     }
   }

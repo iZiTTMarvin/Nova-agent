@@ -53,6 +53,7 @@ export interface SubagentProfileFields {
   prompt: string
   allowedTools: string[]
   model?: SubagentProfileModel
+  reasoningPreference?: 'default' | 'low'
   /** 缺省保持缺省；默认值由 snapshot 构造方决定，避免往返时伪造字段。 */
   maxToolRounds?: number
   contextWindow?: number
@@ -106,6 +107,9 @@ export function decodeSubagentPreset(input: unknown): SubAgentSpec {
     allowedTools: fields.allowedTools,
     prompt: fields.prompt,
     ...(fields.model !== undefined ? { model: fields.model } : {}),
+    ...(fields.reasoningPreference !== undefined
+      ? { reasoningPreference: fields.reasoningPreference }
+      : {}),
     ...(fields.maxToolRounds !== undefined
       ? { maxToolRounds: fields.maxToolRounds }
       : {}),
@@ -252,6 +256,18 @@ export function decodeSubagentProfileFields(input: unknown): SubagentProfileFiel
     }
   }
 
+  let reasoningPreference: 'default' | 'low' | undefined
+  if (input.reasoningPreference !== undefined) {
+    if (input.reasoningPreference === 'default' || input.reasoningPreference === 'low') {
+      reasoningPreference = input.reasoningPreference
+    } else {
+      issues.push({
+        field: 'reasoningPreference',
+        message: '子代理 profile.reasoningPreference 只能是 default 或 low'
+      })
+    }
+  }
+
   if (
     issues.length > 0 ||
     id === undefined ||
@@ -274,7 +290,8 @@ export function decodeSubagentProfileFields(input: unknown): SubagentProfileFiel
     ...(maxToolRounds !== undefined ? { maxToolRounds } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(skillRoots ? { skillRoots } : {}),
-    ...(model !== undefined ? { model } : {})
+    ...(model !== undefined ? { model } : {}),
+    ...(reasoningPreference !== undefined ? { reasoningPreference } : {})
   }
 }
 

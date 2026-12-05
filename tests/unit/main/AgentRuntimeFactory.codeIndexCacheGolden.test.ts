@@ -120,9 +120,9 @@ describe('AgentRuntimeFactory feature-off cache golden', () => {
   // 三种开发模式的最终请求字节基线；bash 描述锚定为常量、系统消息行尾统一 LF，
   // 未改变工具契约时，哈希变化应追查装配参数，不能直接更新期望值。
   it.each([
-    ['default', { toolsHash: '16de9b99e3ec057a', systemContentHash: 'ae497eab15777bc8' }],
-    ['plan', { toolsHash: '9057223a1003a11b', systemContentHash: 'ad4361d1456723a6' }],
-    ['pilot', { toolsHash: 'c06b70a6dda3eb8a', systemContentHash: '6775a4ea42e4adc6' }]
+    ['default', { toolsHash: '0914afcb97f871e0', systemContentHash: '878da2d30d722765' }],
+    ['plan', { toolsHash: 'b3924ddd21102500', systemContentHash: '3d9fbf2b9ffdec3b' }],
+    ['pilot', { toolsHash: '6923191c74571ed7', systemContentHash: '5f8f6029eadd26c3' }]
   ] as const)('工具面和首条 system message 符合模式字节基线（%s）', async (mode, expected) => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'nova-code-graph-cache-golden-'))
     roots.push(sessionsDir)

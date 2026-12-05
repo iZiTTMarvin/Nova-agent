@@ -40,6 +40,18 @@
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+  animation: image-preview-item-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes image-preview-item-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.88);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .image-preview-bar__thumb-btn {
@@ -66,6 +78,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .image-preview-bar__item {
+    animation: none;
+  }
+
   .image-preview-bar__thumb-btn:hover,
   .image-preview-bar__thumb-btn:active {
     transform: none;

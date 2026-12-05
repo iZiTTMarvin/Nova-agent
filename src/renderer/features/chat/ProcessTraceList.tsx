@@ -164,6 +164,7 @@ export const ProcessTraceList: React.FC<ProcessTraceListProps> = React.memo(func
               isGenerating={isCurrentAssistantGenerating}
               traceOpen={traceOpen}
               onTraceOpenChange={handleTraceOpenChange}
+              sessionId={sessionId}
             />
           )
         }

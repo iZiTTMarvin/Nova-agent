@@ -14,3 +14,18 @@ export type {
 } from './RunCoordinator'
 export { InteractionInbox } from './InteractionInbox'
 export type { EnqueueInteractionParams } from './InteractionInbox'
+export {
+  RunTreeBudgetLedger,
+  formatBudgetExhaustedReason,
+  resolveRunTreeBudgetLimit
+} from './RunTreeBudgetLedger'
+export type {
+  RunTreeBudgetLimit,
+  RunTreeBudgetSnapshot,
+  RunBudgetUsage,
+  BudgetReserveInput,
+  BudgetReserveResult,
+  BudgetSettleInput,
+  BudgetExhaustedReason,
+  BudgetExhaustedListener
+} from './RunTreeBudgetLedger'

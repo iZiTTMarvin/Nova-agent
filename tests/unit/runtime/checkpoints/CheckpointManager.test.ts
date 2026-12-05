@@ -67,6 +67,17 @@ describe('CheckpointManager', () => {
   // ── 备份已有文件（modifiedFiles） ──────────────────────────
 
   describe('备份已有文件', () => {
+    it('工作区外的文件不进入撤销记录', () => {
+      const mgr = createManager()
+      const external = join(testRoot, 'external.txt')
+      writeFileSync(external, '外部文件')
+      mgr.beginMessage(MESSAGE_ID)
+
+      expect(mgr.backupBeforeWrite(external, false, Buffer.from('外部文件'))).toBeUndefined()
+      expect(readManifest(CHECKPOINT_ROOT, SESSION_ID, MESSAGE_ID)).toBeNull()
+      expect(readFileSync(external, 'utf8')).toBe('外部文件')
+    })
+
     it('第一次修改已有文件时，原始内容被备份', () => {
       const mgr = createManager()
       mgr.beginMessage(MESSAGE_ID)

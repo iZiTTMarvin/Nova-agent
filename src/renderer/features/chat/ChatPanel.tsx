@@ -233,9 +233,13 @@ export const ChatPanel: React.FC = () => {
     await switchBranch(currentSessionId, targetMessageId)
   }, [currentSessionId, switchBranch])
 
-  const handleEditResend = useCallback(async (messageId: string, newContent: string) => {
+  const handleEditResend = useCallback(async (
+    messageId: string,
+    newContent: string,
+    options?: { undoTurnMessageId?: string }
+  ) => {
     if (!currentSessionId) return false
-    return editResend(currentSessionId, messageId, newContent)
+    return editResend(currentSessionId, messageId, newContent, options)
   }, [currentSessionId, editResend])
 
   // 草稿按会话暂存：切会话、切学习表面再返回时各自原文可用

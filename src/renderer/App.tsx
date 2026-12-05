@@ -193,10 +193,22 @@ function App(): React.ReactNode {
       handleToolCall(data.messageId, data.toolCallId, data.toolName, data.args, data.parentToolCallId)
     }))
 
-    // 监听：Agent 工具执行完毕拿到结果
-    const unsubToolResult = window.api.on('agent:tool-result', gateAgentEvent('tool-result', (data) => {
-      handleToolResult(data.messageId, data.toolCallId, data.toolName, data.result, data.parentToolCallId, data.failed, data.processHandle, data.evidence)
-    }))
+    // 监听：运行中终端输出的瞬态增量（按 sessionId + toolCallId 隔离，不落会话盘）
+    const unsubToolOutputDelta = window.api.on('agent:tool-output-delta', (data) => {
+      if (data.sessionId) {
+        useRunStore.getState().appendLiveToolOutput(data.sessionId, data.toolCallId, data.delta, data.truncated)
+      }
+    })
+
+    // 监听：Agent 工具执行完毕拿到结果（先按 sessionId 清瞬态输出，避免后台会话残留缓冲）
+    const unsubToolResult = window.api.on('agent:tool-result', (data) => {
+      if (data.sessionId) {
+        useRunStore.getState().clearLiveToolOutput(data.sessionId, data.toolCallId)
+      }
+      gateAgentEvent('tool-result', (gated: typeof data) => {
+        handleToolResult(gated.messageId, gated.toolCallId, gated.toolName, gated.result, gated.parentToolCallId, gated.failed, gated.processHandle, gated.evidence)
+      })(data)
+    })
 
     // 监听：Agent 执行中实时 diff 更新
     const unsubDiffUpdate = window.api.on('agent:diff-update', gateAgentEvent('diff-update', (data) => {
@@ -204,10 +216,13 @@ function App(): React.ReactNode {
     }))
 
     // 监听：Agent 执行出错 → 强制 flush 后再走最终事件
-    const unsubError = window.api.on('agent:error', gateAgentEvent('error', (data) => {
-      buffer.flushNow()
-      handleError(data.messageId, data.error)
-    }))
+    const unsubError = window.api.on('agent:error', (data) => {
+      if (data.sessionId) useRunStore.getState().clearSessionLiveToolOutputs(data.sessionId)
+      gateAgentEvent('error', (gated: typeof data) => {
+        buffer.flushNow()
+        handleError(gated.messageId, gated.error)
+      })(data)
+    })
 
     // 权限与提问仅由完整 run:snapshot 恢复，不从流式通知创建第二份 pending。
 
@@ -232,12 +247,15 @@ function App(): React.ReactNode {
     })
 
     // 监听：Agent 本轮思考和应答全部完成 → 强制 flush
-    const unsubMessageEnd = window.api.on('agent:message-end', gateAgentEvent('message-end', (data) => {
-      buffer.flushNow()
-      Promise.resolve(handleMessageEnd(data.messageId, data.interrupted)).catch((err) => {
-        console.error('[message-end] handleMessageEnd 异常:', err)
-      })
-    }))
+    const unsubMessageEnd = window.api.on('agent:message-end', (data) => {
+      if (data.sessionId) useRunStore.getState().clearSessionLiveToolOutputs(data.sessionId)
+      gateAgentEvent('message-end', (gated: typeof data) => {
+        buffer.flushNow()
+        Promise.resolve(handleMessageEnd(gated.messageId, gated.interrupted)).catch((err) => {
+          console.error('[message-end] handleMessageEnd 异常:', err)
+        })
+      })(data)
+    })
 
     // 会话用量使用权威累计快照，不依赖消息是否仍在前台生成。
     const unsubUsage = window.api.on('agent:usage', (data) => {
@@ -301,6 +319,7 @@ function App(): React.ReactNode {
       unsubToolCallStart()
       unsubToolCallDelta()
       unsubToolCall()
+      unsubToolOutputDelta()
       unsubToolResult()
       unsubDiffUpdate()
       unsubError()

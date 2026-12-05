@@ -18,6 +18,7 @@ export const BUILTIN_SUBAGENTS: SubAgentSpec[] = [
     name: 'explore',
     description: '代码探索：只读检索工作区代码与文件，完成技术调研与结构分析。',
     enabled: true,
+    reasoningPreference: 'low',
     allowedTools: ['ls', 'read', 'grep', 'find', 'code_context'],
     prompt: `你是一个只读探索助手。分析代码、搜索模式、读文件、做调研。
 你不能修改任何文件。完成后用结构化总结回答父 agent 的问题。`

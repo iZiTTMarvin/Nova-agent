@@ -9,8 +9,9 @@
  * - reload 后会话权限模式恢复为「自动」（持久化与 listener 重绑定）
  */
 import { existsSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { WORKSPACE_SET_TRUST } from '../../../src/shared/ipc/channels'
 import { expect, test } from '../fixtures/nova'
 
 const HIGH_RISK_COMMAND = 'Remove-Item -Recurse -Force perm-e2e-target'
@@ -212,5 +213,49 @@ test('权限模式闭环：自动询问 → 完全访问放行 → 回自动再�
     Boolean((window as typeof window & { api?: unknown }).api)
   )
   await expect(nova.page.locator('.permission-mode__trigger')).toContainText('自动')
+  expect(nova.pageErrors).toEqual([])
+})
+
+test('可信项目改完源码至多补一次验证，未信任与拒绝授权不重复提示', async ({ nova }) => {
+  await writeFile(
+    path.join(nova.workspacePath, 'package.json'),
+    JSON.stringify({ name: 'verify-e2e', scripts: { test: 'node -e "console.log(\'E2E_VERIFY_PASS\')"' } }),
+    'utf8'
+  )
+
+  // 1) 未信任工作区修改源码：直接完成，不触发验证续做
+  await nova.invoke(WORKSPACE_SET_TRUST, { workspaceRoot: nova.workspacePath, trusted: false })
+  await nova.createSession('default')
+  nova.provider.enqueue(
+    { kind: 'tool', name: 'write', arguments: { path: 'src/untrusted.ts', content: 'export const x = 1\n' }, callId: 'w_untrusted' },
+    { kind: 'text', text: 'UNTRUSTED_WRITE_DONE' }
+  )
+  await nova.sendPrompt('在未信任目录写个文件')
+  await expect(nova.page.getByText('UNTRUSTED_WRITE_DONE', { exact: false })).toBeVisible()
+  await nova.waitUntilIdle()
+  expect(nova.provider.requests).toHaveLength(2)
+
+  // 2) 设为可信工作区后修改源码：模型未验证就尝试收尾 → 宿主自动续做一次验证（通过权限或自动放行）
+  await nova.invoke(WORKSPACE_SET_TRUST, { workspaceRoot: nova.workspacePath, trusted: true })
+  await nova.createSession('default')
+  const beforeTrustedCount = nova.provider.requests.length
+  nova.provider.enqueue(
+    { kind: 'tool', name: 'write', arguments: { path: 'src/trusted.ts', content: 'export const y = 2\n' }, callId: 'w_trusted' },
+    { kind: 'text', text: 'PREMATURE_FINISH_BEFORE_VERIFY' },
+    { kind: 'tool', name: 'bash', arguments: { command: 'npm test' }, callId: 'bash_verify' },
+    { kind: 'text', text: 'VERIFIED_AFTER_CONTINUATION' }
+  )
+  await nova.sendPrompt('在可信目录修改源码')
+  // 若自动档对 npm test 弹出内联权限条则点允许一次，否则直接继续
+  const allowBtn = nova.page.locator('.inline-perm').getByRole('button', { name: '允许一次', exact: true })
+  await Promise.race([
+    allowBtn.waitFor({ state: 'visible', timeout: 8_000 }).then(() => allowBtn.click()),
+    nova.page.getByText('VERIFIED_AFTER_CONTINUATION', { exact: false }).waitFor({ state: 'visible', timeout: 15_000 })
+  ]).catch(() => undefined)
+  await expect(nova.page.getByText('VERIFIED_AFTER_CONTINUATION', { exact: false })).toBeVisible({ timeout: 20_000 })
+  await nova.waitUntilIdle()
+  expect(nova.provider.requests.length - beforeTrustedCount).toBe(4)
+  // 第 3 次请求应包含宿主注入的验证续做指令
+  expect(JSON.stringify(nova.provider.requests[beforeTrustedCount + 2]?.body.messages)).toContain('npm test')
   expect(nova.pageErrors).toEqual([])
 })

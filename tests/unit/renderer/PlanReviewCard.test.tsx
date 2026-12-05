@@ -10,7 +10,6 @@ vi.mock('../../../src/renderer/features/chat/MarkdownRenderer', () => ({
   MarkdownRenderer: ({ content }: { content: string }) =>
     React.createElement('pre', { className: 'markdown-test' }, content)
 }))
-vi.mock('framer-motion', () => import('./_framerMotionMock'))
 
 const mockInvoke = vi.fn()
 const writeText = vi.fn()

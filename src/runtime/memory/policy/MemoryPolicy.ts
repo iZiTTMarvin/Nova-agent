@@ -12,6 +12,7 @@ import {
   MEMORY_CONFIDENCE_CAP,
   MEMORY_CONFIDENCE_STEP,
   MEMORY_CONTENT_EQUIVALENCE_THRESHOLD,
+  MEMORY_CROSS_KEY_EQUIVALENCE_THRESHOLD,
   MEMORY_INFERRED_MIN_CONFIDENCE,
   MEMORY_PROMOTION_GLOBAL_MIN_PROJECTS,
   MEMORY_PROMOTION_PROJECT_MIN_SESSIONS
@@ -105,6 +106,17 @@ function isEquivalentContent(a: string, b: string): boolean {
   return contentSimilarity(a, b) >= MEMORY_CONTENT_EQUIVALENCE_THRESHOLD
 }
 
+function isCrossKeyEquivalentContent(a: string, b: string): boolean {
+  return contentSimilarity(a, b) >= MEMORY_CROSS_KEY_EQUIVALENCE_THRESHOLD
+}
+
+function isEquivalentRecord(candidate: MemoryCandidate, record: MemoryPolicyRelatedRecord['record']): boolean {
+  if (candidate.memoryKey === record.memoryKey) {
+    return isEquivalentContent(candidate.content, record.content)
+  }
+  return isCrossKeyEquivalentContent(candidate.content, record.content)
+}
+
 function normalizeForSimilarity(text: string): string {
   return text.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '')
 }
@@ -141,10 +153,14 @@ function familyRecords(
     if (rec.kind !== candidate.kind) {
       return false
     }
-    if (candidate.memoryKey === null) {
-      return rec.memoryKey === null
+    if (candidate.memoryKey !== null && rec.memoryKey === candidate.memoryKey) {
+      return true
     }
-    return rec.memoryKey === candidate.memoryKey
+    if (candidate.memoryKey === null && rec.memoryKey === null) {
+      return true
+    }
+    // 仅允许内容高度等价的跨 key 记录进入等价合并族；冲突替代仍严格限定同非空 key
+    return isCrossKeyEquivalentContent(candidate.content, rec.content)
   })
 }
 
@@ -167,17 +183,24 @@ function decideNegate(
   const targets = liveTargets(family)
 
   if (candidate.memoryKey === null) {
-    const target = targets.find((item) =>
-      isEquivalentContent(candidate.content, item.record.content)
-    )
+    const target = targets.find((item) => isEquivalentRecord(candidate, item.record))
     if (!target) {
       return ignoreDecision('negate-no-target')
     }
     return { operation: 'RETRACT', reason: 'negate-retract', targetId: target.record.id, disposal: candidate.evidence.some(e => e.type === 'user_message') ? 'purge' : 'archive' }
   }
 
-  const target = targets[0]
+  const target = targets.find((item) => item.record.memoryKey === candidate.memoryKey)
   if (!target) {
+    const equivalentTarget = targets.find((item) => isCrossKeyEquivalentContent(candidate.content, item.record.content))
+    if (equivalentTarget) {
+      return {
+        operation: 'RETRACT',
+        reason: 'negate-retract',
+        targetId: equivalentTarget.record.id,
+        disposal: candidate.evidence.some(e => e.type === 'user_message') ? 'purge' : 'archive'
+      }
+    }
     return ignoreDecision('negate-no-target')
   }
   if (isEquivalentContent(candidate.content, target.record.content)) {
@@ -195,9 +218,15 @@ function decideAssert(
 ): MemoryPolicyDecision {
   const targets = liveTargets(family)
 
-  const equivalent = targets.find((item) =>
-    isEquivalentContent(candidate.content, item.record.content)
-  )
+  const equivalent =
+    targets.find((item) =>
+      item.record.memoryKey === candidate.memoryKey
+      && isEquivalentContent(candidate.content, item.record.content)
+    )
+    ?? targets.find((item) =>
+      item.record.memoryKey !== candidate.memoryKey
+      && isCrossKeyEquivalentContent(candidate.content, item.record.content)
+    )
   if (equivalent) {
     return mergeDecision(candidate, equivalent, ctx)
   }
@@ -207,14 +236,14 @@ function decideAssert(
   const deadEquivalent = family.some(
     (item) =>
       (item.record.status === 'retracted' || item.record.status === 'superseded') &&
-      isEquivalentContent(candidate.content, item.record.content)
+      isEquivalentRecord(candidate, item.record)
   )
   if (deadEquivalent && candidate.explicitness !== 'user_explicit') {
     return ignoreDecision('equivalent-retracted')
   }
 
   if (candidate.memoryKey !== null) {
-    const target = targets[0]
+    const target = targets.find((item) => item.record.memoryKey === candidate.memoryKey)
     if (target) {
       return supersedeOrDefer(candidate, target, scope, 'mutable-fact-superseded')
     }

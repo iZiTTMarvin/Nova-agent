@@ -7,6 +7,7 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { IconButton } from '@astryxdesign/core/IconButton'
 import { ChevronIcon } from '../../components/Icons'
+import type { ExtendedMessage } from '../../stores/types'
 import { useChatStore } from '../../stores/useChatStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { selectSessionIsRunning, useRunStore } from '../../stores/useRunStore'
@@ -41,6 +42,7 @@ import '../chat/ChatPanel.css'
 import './LearningSurface.css'
 
 const HISTORY_LOAD_SCROLL_THRESHOLD_PX = 80
+const EMPTY_MESSAGES: ExtendedMessage[] = []
 
 export function LearningSurface({ sessionId }: { sessionId: string }): React.ReactElement {
   const projection = useLearningStore(state => (state.sessionId === sessionId ? state.projection : null))
@@ -54,7 +56,7 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
   const currentGeneratingMessageId = useChatStore(state => state.currentGeneratingMessageId)
   const sessions = useChatStore(state => state.sessions)
   // 仅在 chat store 当前聚焦会话与本表面 sessionId 匹配时才渲染消息，杜绝跨会话切面水合间隙展示脏数据
-  const messages = useChatStore(state => (state.currentSessionId === sessionId ? state.messages : []))
+  const messages = useChatStore(state => (state.currentSessionId === sessionId ? state.messages : EMPTY_MESSAGES))
   const hasMoreMessagesAbove = useChatStore(state => state.currentSessionId === sessionId && state.hasMoreMessagesAbove)
   const isLoadingOlderMessages = useChatStore(state => state.currentSessionId === sessionId && state.isLoadingOlderMessages)
   const loadOlderMessages = useChatStore(state => state.loadOlderMessages)
@@ -62,6 +64,11 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
   const isSessionLoading = useWorkspaceStore(state => state.isSessionLoading)
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+  const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null)
+  const setScrollContainer = useCallback((node: HTMLDivElement | null) => {
+    scrollContainerRef.current = node
+    setScrollElement(node)
+  }, [])
   const contentRef = useRef<HTMLDivElement | null>(null)
   const scrollHeightBeforePrependRef = useRef<number | null>(null)
   const [showScrollToBottom, setShowScrollToBottom] = useState(false)
@@ -242,7 +249,7 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
       ) : showConversation && (
         <div
           className="chat-messages flex-1 overflow-y-auto"
-          ref={scrollContainerRef}
+          ref={setScrollContainer}
           onScroll={handleScroll}
           onWheel={handleWheel}
           style={{ overflowAnchor: 'none' }}
@@ -257,6 +264,7 @@ export function LearningSurface({ sessionId }: { sessionId: string }): React.Rea
               <InlineUiHostProvider value={true}>
                 <LearningConversation
                   messages={messages}
+                  scrollElement={scrollElement}
                   isGenerating={isGenerating}
                   currentGeneratingMessageId={currentGeneratingMessageId}
                   sessionId={sessionId}

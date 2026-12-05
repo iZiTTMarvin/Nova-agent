@@ -167,6 +167,41 @@ describe('MarkdownRenderer 增量 reparseChars 探针', () => {
 
     tree.unmount()
   })
+
+  it('流结束原地封口：已封口 DOM 节点引用保持不变，只重解析未封口尾部并启用终态高亮', () => {
+    const sealedPart = [
+      '第一段已稳定内容。' + '这里是一段完整的说明文本，用于验证流结束时不会被整篇重解析。'.repeat(4),
+      '第二段已稳定内容，供用户选中复制。' + '用户在流式输出时选中前文，收口时 DOM 节点必须保持原引用。'.repeat(4)
+    ].join('\n\n') + '\n\n'
+    const tailStreaming = '```typescript\nconst done: number = 42'
+    const tailFinal = `${tailStreaming}\n\`\`\``
+
+    const tree = renderDom(<MarkdownRenderer content={sealedPart + tailStreaming} isStreaming={true} chunkFade />)
+    const sealedChunksBefore = Array.from(tree.container.querySelectorAll('.md-sealed-chunk'))
+    expect(sealedChunksBefore.length).toBeGreaterThanOrEqual(1)
+    const firstInnerBefore = sealedChunksBefore[0]?.firstElementChild
+    expect(firstInnerBefore).not.toBeNull()
+    expect(sealedChunksBefore[0]?.textContent).toContain('第一段已稳定内容')
+
+    __takeMarkdownReparseChars()
+    tree.render(<MarkdownRenderer content={sealedPart + tailFinal} isStreaming={false} />)
+    const reparseOnEnd = __takeMarkdownReparseChars()
+
+    const sealedChunksAfter = Array.from(tree.container.querySelectorAll('.md-sealed-chunk'))
+    expect(sealedChunksAfter[0]).toBe(sealedChunksBefore[0])
+    expect(sealedChunksAfter[0]?.firstElementChild).toBe(firstInnerBefore)
+    // 终态封口只解析未封口尾部，不再整篇重解析
+    expect(reparseOnEnd).toBe(tailFinal.length)
+    expect(reparseOnEnd).toBeLessThan(sealedPart.length * 0.2)
+    // 尾部代码块切换为终态语法高亮
+    expect(countDiffTokens(tree.container)).toBeGreaterThan(0)
+
+    // 更换为无关新正文时正常清空缓存并完整渲染
+    tree.render(<MarkdownRenderer content="完全替换的新正文" isStreaming={false} />)
+    expect(tree.container.textContent).toContain('完全替换的新正文')
+    expect(tree.container.querySelector('.md-sealed-chunk')).toBeNull()
+    tree.unmount()
+  })
 })
 
 describe('MarkdownRenderer GFM 全文渲染（Astryx 内核接管后）', () => {

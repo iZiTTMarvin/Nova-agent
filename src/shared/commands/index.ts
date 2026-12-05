@@ -10,13 +10,16 @@ export interface NativeCommandDefinition {
   acceptsArguments: boolean
 }
 
+/** /compact 手动压缩关注点的最大字符数上限 */
+export const MAX_COMPACT_FOCUS_LENGTH = 500
+
 /** 菜单、发送校验与执行路由共用的原生命令目录。 */
 export const NATIVE_COMMANDS: readonly NativeCommandDefinition[] = [
   {
     name: 'compact',
-    description: '立即压缩当前会话上下文',
+    description: '立即压缩当前会话上下文，可附关注点',
     execution: 'compact',
-    acceptsArguments: false
+    acceptsArguments: true
   },
   {
     name: 'init',
@@ -79,6 +82,14 @@ export function validateNativeCommand(
   }
   if (args && !command.acceptsArguments) {
     return reject('invalid_arguments', `命令 /${command.name} 不接受参数`)
+  }
+  if (command.name === 'compact' && args) {
+    if (args.length > MAX_COMPACT_FOCUS_LENGTH) {
+      return reject('invalid_arguments', `命令 /compact 的关注点过长，请控制在 ${MAX_COMPACT_FOCUS_LENGTH} 字符以内`)
+    }
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(args)) {
+      return reject('invalid_arguments', '命令 /compact 的关注点包含非法控制字符')
+    }
   }
   if (command.name === 'init' && context.mode === 'plan') {
     return reject(

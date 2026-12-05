@@ -290,3 +290,75 @@ describe('SessionPathGrant', () => {
     }
   })
 })
+
+describe('受保护本地配置文件写边界', () => {
+  it('写入策略/MCP/Hooks/Git 配置时判定为 protected，读取与 .nova/plans/** 放行', () => {
+    const { workspace, outside } = tempPair()
+    try {
+      mkdirSync(join(workspace, '.nova', 'plans'), { recursive: true })
+      mkdirSync(join(workspace, '.nova', 'rules'), { recursive: true })
+      mkdirSync(join(workspace, '.git', 'hooks'), { recursive: true })
+
+      const protectedTargets = [
+        '.nova/permissions.json',
+        '.nova/mcp.json',
+        '.nova/hooks.json',
+        '.nova/skills/custom/SKILL.md',
+        '.nova/rules/policy.md',
+        '.git/config',
+        '.git/hooks/pre-commit'
+      ]
+      for (const rel of protectedTargets) {
+        const writeRes = resolveAccess(workspace, rel, 'write')
+        expect(writeRes.ok).toBe(true)
+        if (writeRes.ok) expect(writeRes.scope).toBe('protected')
+
+        const readRes = resolveAccess(workspace, rel, 'read')
+        expect(readRes.ok).toBe(true)
+        if (readRes.ok) expect(readRes.scope).toBe('workspace')
+      }
+
+      const planRes = resolveAccess(workspace, '.nova/plans/my-plan.md', 'write')
+      expect(planRes.ok).toBe(true)
+      if (planRes.ok) expect(planRes.scope).toBe('workspace')
+
+      const normalRes = resolveAccess(workspace, 'src/app.ts', 'write')
+      expect(normalRes.ok).toBe(true)
+      if (normalRes.ok) expect(normalRes.scope).toBe('workspace')
+    } finally {
+      cleanup([workspace, outside])
+    }
+  })
+
+  it('subtree 目录授权不能绕过受保护配置写入，只有 exact write grant 可放行', () => {
+    const { workspace, outside } = tempPair()
+    try {
+      const wsCanon = canonicalizeTargetPath(workspace)
+      const targetCanon = canonicalizeTargetPath(join(workspace, '.git', 'config'))
+      expect(wsCanon.ok && targetCanon.ok).toBe(true)
+      if (!wsCanon.ok || !targetCanon.ok) return
+
+      const subtreeWrite: SessionPathGrant = {
+        canonicalRoot: wsCanon.path,
+        access: 'write',
+        match: 'subtree',
+        origin: 'user'
+      }
+      const blocked = resolveAccess(workspace, '.git/config', 'write', [subtreeWrite])
+      expect(blocked.ok).toBe(true)
+      if (blocked.ok) expect(blocked.scope).toBe('protected')
+
+      const exactWrite: SessionPathGrant = {
+        canonicalRoot: targetCanon.path,
+        access: 'write',
+        match: 'exact',
+        origin: 'user'
+      }
+      const allowed = resolveAccess(workspace, '.git/config', 'write', [exactWrite])
+      expect(allowed.ok).toBe(true)
+      if (allowed.ok) expect(allowed.scope).toBe('granted')
+    } finally {
+      cleanup([workspace, outside])
+    }
+  })
+})

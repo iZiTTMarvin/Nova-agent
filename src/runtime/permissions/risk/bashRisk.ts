@@ -53,6 +53,31 @@ const DANGEROUS_PATTERNS: Array<{ pattern: RegExp; reason: string; posixOnly?: b
   { pattern: /\bschtasks\s+\/(create|delete)\s+/i, reason: '创建或删除计划任务' },
 ]
 
+const PROTECTED_CONFIG_TARGET_PATTERN =
+  /(?:^|[\s"'=<>`({;])(?:\.[\\/]|[A-Za-z]:[\\/][^"'`\s;]*[\\/]|~[\\/]|\/[^"'`\s;]*\/)?(?:\.nova[\\/](?:(?:permissions|hooks|mcp|worktree|subagents|settings|trusted-workspaces)\.json|(?:skills|rules|subagents|project-permissions)(?:[\\/]|$))|\.git[\\/](?:config(?:\b|$)|hooks(?:[\\/]|$)))/i
+
+const SHELL_WRITE_ACTION_PATTERN =
+  /(?:>>?|\b(?:tee|cp|mv|rm|del|erase|chmod|chown|touch|install|ln|mkdir|rmdir|truncate|dd|patch|sed\s+-i|perl\s+-i|Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|Remove-Item|New-Item|Clear-Content|sc|ac|ni|ri|cpi|mi)\b|\b(?:node|python|python3|pwsh|powershell)\b[^\r\n]*(?:writeFile|open\(|Set-Content|Out-File|unlink|rename))/i
+
+const GIT_CONFIG_READ_ONLY_PATTERN =
+  /\bgit(?:\.exe)?\b[^\r\n]*\bconfig\b[^\r\n]*(?:--get(?:-[a-z-]+)?|--list\b|-l\b|--show-origin\b|--show-scope\b|--help\b|-h\b)/i
+
+const GIT_CONFIG_WRITE_PATTERN =
+  /\bgit(?:\.exe)?\b(?:\s+-[cC]\s+\S+)*\s+config\b/i
+
+function assessProtectedConfigMutation(command: string): string | null {
+  if (
+    PROTECTED_CONFIG_TARGET_PATTERN.test(command) &&
+    SHELL_WRITE_ACTION_PATTERN.test(command)
+  ) {
+    return '命令尝试修改受保护的本地策略或 Git 执行配置'
+  }
+  if (GIT_CONFIG_WRITE_PATTERN.test(command) && !GIT_CONFIG_READ_ONLY_PATTERN.test(command)) {
+    return '命令尝试修改 Git 配置文件'
+  }
+  return null
+}
+
 export function assessCommandRisk(command: string, shellName = 'unknown'): {
   riskLevel: RiskLevel
   isDangerous: boolean
@@ -67,6 +92,11 @@ export function assessCommandRisk(command: string, shellName = 'unknown'): {
     if (pattern.test(command) || pattern.test(unescaped)) {
       return { riskLevel: 'high', isDangerous: true, reason }
     }
+  }
+  const protectedReason =
+    assessProtectedConfigMutation(command) ?? assessProtectedConfigMutation(unescaped)
+  if (protectedReason) {
+    return { riskLevel: 'high', isDangerous: true, reason: protectedReason }
   }
   return { riskLevel: 'low', isDangerous: false, reason: '' }
 }

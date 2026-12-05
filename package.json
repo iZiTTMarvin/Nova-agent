@@ -83,7 +83,6 @@
     "electron": "44.4.4",
     "electron-builder": "^25.1.8",
     "electron-vite": "^2.3.0",
-    "framer-motion": "^12.40.0",
     "gpt-tokenizer": "^3.4.0",
     "jsdom": "^26.1.0",
     "katex": "^0.16.47",

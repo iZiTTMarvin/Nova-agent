@@ -45,6 +45,29 @@ export type TurnStreamResult =
   | { kind: 'error'; error: string }
 
 /**
+ * 实际模型请求前的任务树预算端口。
+ * 由宿主（RunCoordinator / Headless）注入，agent 层不反向依赖 run 存储。
+ */
+export interface RunRequestBudgetGuard {
+  reserve(input: {
+    runId?: string | null
+    requestId: string
+    estimatedTokens?: number
+    steps?: number
+  }): { allowed: true } | { allowed: false; reason: string }
+  settle(input: {
+    runId?: string | null
+    requestId: string
+    actualTokens: number
+    steps?: number
+  }): void
+  release(input: {
+    runId?: string | null
+    requestId: string
+  }): void
+}
+
+/**
  * StreamProcessor 的依赖注入契约（PRD §6.3 StreamProcessorDeps）。
  *
  * emit / emitContextBreakdown / runOverflowCompaction 由 Facade 提供，

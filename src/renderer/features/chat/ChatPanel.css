@@ -1033,6 +1033,24 @@ button.code-index-status-chip:hover {
   font-size: 12px;
   color: var(--text-primary);
   user-select: none;
+  animation: context-popover-in 0.14s ease-out both;
+}
+
+@keyframes context-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .context-popover {
+    animation: none;
+  }
 }
 
 /* 根据 context ring 在 composer 中的位置自动向左/右展开,避免遮挡回到底部按钮 */

@@ -12,6 +12,11 @@ import { RunSnapshotWriteError } from '../../run/RunStore'
 import { encodeLocalPersistenceError } from '../../../shared/session/terminalErrorBlocks'
 import type { RunCoordinator } from '../../run/RunCoordinator'
 import type { RunExecutionRegistry } from '../../run/RunExecutionRegistry'
+import {
+  formatBudgetExhaustedReason,
+  type RunTreeBudgetLimit
+} from '../../run/RunTreeBudgetLedger'
+import type { RunRequestBudgetGuard } from '../stream/streamTypes'
 import type { AgentTurnRoute } from './resolveAgentTurnRoute'
 import type { AgentTurnOutcome } from './turnOutcome'
 
@@ -106,6 +111,8 @@ export interface AgentTurnExecutorInput {
   /** 任务文本不同于落盘用户原文时为 true，由 AgentLoop 记入投递事实。 */
   readonly recordDeliveredInput?: boolean
   readonly dispatch?: SubagentRunDispatch
+  /** 可选的任务树共享预算上限；仅根 run 传入配置，子代理通过血缘上溯共享同一账本。 */
+  readonly budgetLimit?: RunTreeBudgetLimit | null
   readonly onStarted?: (context: AgentTurnExecutionContext) => void
   readonly resolveOutcome?: (
     outcome: AgentTurnOutcome,
@@ -182,6 +189,36 @@ export class AgentTurnExecutor {
         ...(input.treeRootRunId ? { treeRootRunId: input.treeRootRunId } : {}),
         ...(input.writeScope ? { writeScope: input.writeScope } : {})
       })
+      if (input.budgetLimit) {
+        this.runCoordinator.configureRunTreeBudget(context.runId, input.budgetLimit)
+      }
+      const budgetGuard: RunRequestBudgetGuard = {
+        reserve: ({ runId, requestId, estimatedTokens, steps }) => {
+          const targetRunId = runId || context!.runId
+          const result = this.runCoordinator.reserveRunBudget(targetRunId, {
+            requestId,
+            estimatedTokens,
+            steps
+          })
+          if (!result.allowed) {
+            return {
+              allowed: false,
+              reason: formatBudgetExhaustedReason(result.reason, result.snapshot)
+            }
+          }
+          return { allowed: true }
+        },
+        settle: ({ runId, requestId, actualTokens, steps }) => {
+          this.runCoordinator.settleRunBudget(runId || context!.runId, requestId, {
+            actualTokens,
+            steps
+          })
+        },
+        release: ({ runId, requestId }) => {
+          this.runCoordinator.releaseRunBudget(runId || context!.runId, requestId)
+        }
+      }
+      input.agentLoop.setRequestBudgetGuard(budgetGuard)
       input.agentLoop.setExecutionFence(() => {
         if (
           !this.runCoordinator.isExecutionCurrent(

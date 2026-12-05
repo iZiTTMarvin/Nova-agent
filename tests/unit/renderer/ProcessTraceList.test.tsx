@@ -96,7 +96,7 @@ describe('web_fetch 过程呈现', () => {
       fetchBlock('f4', 'https://example.com/research', 'error', 'HTTP 404')
     ])
     const header = headerOf(view.container)
-    expect(header.textContent).toContain('读取 4 个网页')
+    expect(header.textContent).toContain('读取了 4 个网页')
     expect(header.textContent).toContain('1 项失败')
     expect(header.textContent).not.toContain('·')
     expect(header.getAttribute('aria-expanded')).toBe('false')
@@ -250,7 +250,9 @@ describe('活动组随回合推进折叠', () => {
     ]
     const view = renderLive(working)
     const header = headerOf(view.container)
-    expect(header.textContent).toContain('运行 2 条命令')
+    expect(header.textContent).toContain('正在执行')
+    expect(header.textContent).toContain('echo b2')
+    expect(header.textContent).toContain('1 项进行中')
     expect(header.getAttribute('aria-expanded')).toBe('true')
 
     const speaking: RendererMessageBlock[] = [

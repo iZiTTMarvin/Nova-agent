@@ -54,7 +54,10 @@ import type {
   SetReasoningEffortParams,
   SetSessionModelParams,
   ActivePlanDocument,
-  ReadActivePlanParams
+  ReadActivePlanParams,
+  WorkspaceTrustStatus,
+  GetWorkspaceTrustParams,
+  SetWorkspaceTrustParams
 } from '../workspace/types'
 import type {
   StorageUsageReport,
@@ -64,7 +67,10 @@ import type {
   PermissionRuleDto,
   PermissionListParams,
   PermissionUpsertParams,
-  PermissionDeleteParams
+  PermissionDeleteParams,
+  LegacyPermissionInspectResult,
+  LegacyPermissionImportParams,
+  LegacyPermissionImportResult
 } from '../permissions/types'
 import type { AskQuestionItem, AskQuestionAnswer } from '../askQuestion/types'
 import type {
@@ -297,6 +303,8 @@ export interface IpcCommands {
     result: {
       snapshot: RunSnapshot | null
       latestEffectiveRun?: RunSnapshot | null
+      /** 该会话后代子代理中仍在等待交互的权威快照（重载与切回恢复用） */
+      descendantSnapshots?: RunSnapshot[]
       /** 同会话其他仍在等待的交互数（侧边栏徽标用全局 list-waiting） */
       waitingSessions: Array<{ sessionId: string; runId: string; pendingCount: number }>
     }
@@ -626,6 +634,14 @@ export interface IpcCommands {
     params: void
     result: WorkspaceState
   }
+  'workspace:get-trust': {
+    params: GetWorkspaceTrustParams | void
+    result: WorkspaceTrustStatus
+  }
+  'workspace:set-trust': {
+    params: SetWorkspaceTrustParams
+    result: WorkspaceTrustStatus
+  }
   // ── Git 上下文（Composer 分支 chip） ──
   'git:get-status': {
     params: { workspaceRoot: string }
@@ -663,6 +679,14 @@ export interface IpcCommands {
   'permission:grant-session-path': {
     params: { sessionId: string; requestId: string; canonicalPath: string; access: PathAccessKind }
     result: void
+  }
+  'permission:inspect-legacy': {
+    params: PermissionListParams | void
+    result: LegacyPermissionInspectResult
+  }
+  'permission:import-legacy': {
+    params: LegacyPermissionImportParams
+    result: LegacyPermissionImportResult
   }
   // ── DiffViewer 批量审阅（PRD §5.3） ──
   'accept-all-files': {
@@ -874,12 +898,22 @@ export interface IpcEvents {
     /** 嵌套工具调用（run_code 沙箱内）的父调用 ID；顶层调用不带 */
     parentToolCallId?: string
   }
+  /** 运行中工具的瞬态输出增量（仅屏幕阅读缓冲，绝不落会话盘） */
+  'agent:tool-output-delta': {
+    messageId: string
+    toolCallId: string
+    toolName: string
+    delta: string
+    truncated?: boolean
+    sessionId?: string
+  }
   'agent:tool-result': {
     evidence?: import('../evidence').EvidenceReference[]
     messageId: string
     toolCallId: string
     toolName: string
     result: string
+    sessionId?: string
     /** 工具流水线给出的结构化终态；旧事件缺失时 renderer 才回退文案兼容。 */
     failed?: boolean
     /** 大输出落盘后的 artifact ID，供 UI「查看完整输出」入口使用 */
@@ -966,12 +1000,14 @@ export interface IpcEvents {
   'agent:error': {
     messageId: string
     error: string
+    sessionId?: string
   }
   'notifications:navigate': {
     sessionId: string
   }
   'agent:message-end': {
     messageId: string
+    sessionId?: string
     /**
      * true 表示本轮 message-end 是由 cancel 触发的（用户主动中断），
      * renderer 据此把消息标记为 interrupted 状态。

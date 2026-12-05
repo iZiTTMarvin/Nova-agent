@@ -86,7 +86,8 @@ html[data-sidebar-seam='drag'] .app-workspace__body::after {
 }
 
 .app-workspace__main {
-  flex: 1 1 auto;
+  /* flex-basis: 0% 让主区只吃 Inspector 占完后的剩余宽度，避免与右侧面板争抢 flex-shrink 导致拖拽脱手 */
+  flex: 1 1 0%;
   min-width: var(--chat-panel-min-width);
   height: 100%;
   display: flex;
@@ -94,7 +95,7 @@ html[data-sidebar-seam='drag'] .app-workspace__body::after {
 }
 
 .app-workspace__body > .inspector-panel {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
   max-width: calc(100% - var(--chat-panel-min-width));
 }

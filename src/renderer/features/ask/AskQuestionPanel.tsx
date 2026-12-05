@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput'
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList'
@@ -33,6 +33,17 @@ export const AskQuestionPanel: React.FC = () => {
   const [answers, setAnswers] = useState<Map<number, AskQuestionAnswer>>(new Map())
   const [customInputs, setCustomInputs] = useState<Map<number, string>>(new Map())
   const [showCustom, setShowCustom] = useState(false)
+  const dismissedMalformedRequestId = useRef<string | null>(null)
+
+  const validQuestions =
+    pending && Array.isArray(pending.questions)
+      ? pending.questions.filter(
+          q =>
+            Boolean(q) &&
+            typeof q.question === 'string' &&
+            Array.isArray(q.options)
+        )
+      : []
 
   // pending 变化时（新一轮提问或刚提交清空），重置局部状态
   useEffect(() => {
@@ -42,10 +53,23 @@ export const AskQuestionPanel: React.FC = () => {
     setShowCustom(false)
   }, [pending?.requestId])
 
-  if (!pending) return null
+  // 异常空提问防御：由交互 owner 清理等待态，绝不崩掉聊天界面
+  useEffect(() => {
+    if (!pending || validQuestions.length > 0) {
+      dismissedMalformedRequestId.current = null
+      return
+    }
+    if (dismissedMalformedRequestId.current === pending.requestId) return
+    dismissedMalformedRequestId.current = pending.requestId
+    void dismissAskQuestion()
+  }, [pending, validQuestions.length, dismissAskQuestion])
 
-  const questions = pending.questions
-  const current = questions[currentStep]
+  if (!pending || validQuestions.length === 0) return null
+
+  const questions = validQuestions
+  // 新请求题数骤减时，effect 重置前的一帧把越界步数安全钳回 0
+  const safeStep = currentStep < questions.length ? currentStep : 0
+  const current = questions[safeStep]
 
   /** 读取某题当前已记录的答案；未访问过的题默认 { selectedLabels: [] } */
   const getAnswer = (index: number): AskQuestionAnswer =>
@@ -60,29 +84,29 @@ export const AskQuestionPanel: React.FC = () => {
 
   /** 选项点击：单选覆盖、多选切换包含/排除 */
   const toggleOption = (label: string): void => {
-    const ans = getAnswer(currentStep)
+    const ans = getAnswer(safeStep)
     if (current.multiple) {
       const selected = ans.selectedLabels
       const nextSelected = selected.includes(label)
         ? selected.filter(l => l !== label)
         : [...selected, label]
-      updateAnswer(currentStep, { ...ans, selectedLabels: nextSelected })
+      updateAnswer(safeStep, { ...ans, selectedLabels: nextSelected })
     } else {
-      updateAnswer(currentStep, { ...ans, selectedLabels: [label] })
+      updateAnswer(safeStep, { ...ans, selectedLabels: [label] })
     }
   }
 
   /** 自定义输入：同步写入 customInputs 与 answers.customInput（空串时清 undefined） */
   const handleCustomInput = (value: string): void => {
     const nextCustom = new Map(customInputs)
-    nextCustom.set(currentStep, value)
+    nextCustom.set(safeStep, value)
     setCustomInputs(nextCustom)
-    const ans = getAnswer(currentStep)
-    updateAnswer(currentStep, { ...ans, customInput: value || undefined })
+    const ans = getAnswer(safeStep)
+    updateAnswer(safeStep, { ...ans, customInput: value || undefined })
   }
 
   const isOptionSelected = (label: string): boolean =>
-    getAnswer(currentStep).selectedLabels.includes(label)
+    getAnswer(safeStep).selectedLabels.includes(label)
 
   /** 提交：未访问过的题默认 { selectedLabels: [] }，按顺序组装 answers 数组 */
   const handleSubmit = async (): Promise<void> => {
@@ -97,25 +121,25 @@ export const AskQuestionPanel: React.FC = () => {
   }
 
   const goNext = (): void => {
-    if (currentStep < questions.length - 1) setCurrentStep(currentStep + 1)
+    if (safeStep < questions.length - 1) setCurrentStep(safeStep + 1)
   }
   const goPrev = (): void => {
-    if (currentStep > 0) setCurrentStep(currentStep - 1)
+    if (safeStep > 0) setCurrentStep(safeStep - 1)
   }
 
   /** 当前题是否可提交：至少选了一个选项，或在 custom 模式下填了非空文本 */
   const canSubmit = (): boolean => {
-    const ans = getAnswer(currentStep)
+    const ans = getAnswer(safeStep)
     if (ans.selectedLabels.length > 0) return true
     if (current.custom !== false && showCustom) {
-      const trimmed = customInputs.get(currentStep)?.trim() ?? ''
+      const trimmed = customInputs.get(safeStep)?.trim() ?? ''
       return trimmed.length > 0
     }
     return false
   }
 
   const isSingleQuestion = questions.length === 1
-  const progressText = isSingleQuestion ? '' : `${currentStep + 1} / ${questions.length}`
+  const progressText = isSingleQuestion ? '' : `${safeStep + 1} / ${questions.length}`
   const headerText = current.header
 
   return (
@@ -154,12 +178,12 @@ export const AskQuestionPanel: React.FC = () => {
             <RadioList
               label="可选答案"
               isLabelHidden
-              value={getAnswer(currentStep).selectedLabels[0] ?? ''}
+              value={getAnswer(safeStep).selectedLabels[0] ?? ''}
               onChange={toggleOption}
               orientation="vertical"
               size="sm"
               className="ask-question-radio-list"
-              htmlName={`ask-question-${currentStep}`}
+              htmlName={`ask-question-${safeStep}`}
             >
               {current.options.map(option => (
                 <RadioListItem
@@ -181,7 +205,7 @@ export const AskQuestionPanel: React.FC = () => {
                   isLabelHidden
                   hasAutoFocus
                   placeholder="输入你的回答…"
-                  value={customInputs.get(currentStep) ?? ''}
+                  value={customInputs.get(safeStep) ?? ''}
                   onChange={value => handleCustomInput(value)}
                   size="sm"
                   width="100%"
@@ -210,7 +234,7 @@ export const AskQuestionPanel: React.FC = () => {
 
       <div className="ask-question-footer">
         <div className="ask-question-nav">
-          {currentStep > 0 && (
+          {safeStep > 0 && (
             <Button
               label="上一题"
               variant="secondary"
@@ -222,7 +246,7 @@ export const AskQuestionPanel: React.FC = () => {
               上一题
             </Button>
           )}
-          {currentStep < questions.length - 1 ? (
+          {safeStep < questions.length - 1 ? (
             <Button
               label="下一题"
               variant="primary"

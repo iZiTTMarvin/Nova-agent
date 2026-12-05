@@ -15,7 +15,6 @@ import { StreamingFileCard, type StreamingFileCardProps } from '../../../src/ren
 import { highlightLine } from '../../../src/renderer/features/diff/syntaxHighlight'
 import { renderDom } from './renderDom'
 
-vi.mock('framer-motion', () => ({}))
 // highlightLine 真实逻辑可测，这里 spy 上去看是否被调用
 vi.mock('../../../src/renderer/features/diff/syntaxHighlight', async () => {
   const actual = await vi.importActual<typeof import('../../../src/renderer/features/diff/syntaxHighlight')>(

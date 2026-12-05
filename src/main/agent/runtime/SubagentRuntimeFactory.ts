@@ -8,7 +8,7 @@ import {
   createAssistantCompletionPolicy
 } from '../../../runtime/agent'
 
-import { createModelClient } from '../../services/createModelClient'
+import { createModelClient, getProviderCircuitBreaker } from '../../services/createModelClient'
 import { ToolRegistry } from '../../../runtime/tools/ToolRegistry'
 import { ModelClientPool } from '../../../runtime/model/ModelClientPool'
 import type { ToolExecutor } from '../../../runtime/tools/types'
@@ -112,7 +112,8 @@ export function prepareSubagentRuntime(
   const modelClient = createModelClient(childModel.modelConfig)
   const modelPool = new ModelClientPool({
     primary: modelClient,
-    primaryConfig: childModel.modelConfig
+    primaryConfig: childModel.modelConfig,
+    circuitBreaker: getProviderCircuitBreaker()
   })
   const contextWindow = Math.min(
     input.profile.contextWindow ?? childModel.contextWindow,

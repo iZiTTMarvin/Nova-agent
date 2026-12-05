@@ -590,8 +590,31 @@ export const MarkdownRenderer = React.memo<MarkdownRendererProps>(function Markd
 
   if (!content) return null
 
-  // 终态：整段一次解析 + 完整高亮；清空流式缓存
+  // 终态：若刚从流式转入且前缀未变，原位保留已封口 DOM（不破坏选区/焦点/滚动），只封口尾部
   if (!isStreaming) {
+    const cache = sealedCacheRef.current
+    if (
+      cache.sealedEnd > 0
+      && content.length >= cache.sealedEnd
+      && content.startsWith(cache.contentPrefix)
+    ) {
+      const finalTailRaw = content.slice(cache.sealedEnd)
+      const finalTail = finalTailRaw.length > 0 ? prepareMarkdown(finalTailRaw) : ''
+      __markdownReparseChars += finalTailRaw.length
+      return (
+        <div className="markdown-body">
+          {cache.parts.map((part, idx) => (
+            <div key={`sealed-${idx}`} className="md-sealed-chunk">
+              <MarkdownChunk content={part} components={COMPLETED_COMPONENTS} />
+            </div>
+          ))}
+          {finalTail ? (
+            <MarkdownChunk key="active-tail" content={finalTail} components={COMPLETED_COMPONENTS} />
+          ) : null}
+        </div>
+      )
+    }
+
     sealedCacheRef.current = EMPTY_SEALED_CACHE
     const finalContent = prepareMarkdown(content)
     __markdownReparseChars += finalContent.length

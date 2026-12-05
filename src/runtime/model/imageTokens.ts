@@ -104,8 +104,8 @@ function qwenImageTokens(size: { width: number; height: number } | null): number
  */
 const GENERIC_IMAGE_TOKEN_CAP = 1536
 
-/** 未实测型号的通用估算：复用 qwen 网格公式，再压到硬帽内（不承诺跨模型可靠上限）。 */
-function genericImageTokens(imageUrl: string): number {
+/** 未实测型号或无模型 id 时的通用估算：复用 qwen 网格公式，再压到硬帽内（不承诺跨模型可靠上限）。 */
+export function estimateGenericImageTokens(imageUrl: string): number {
   return Math.min(GENERIC_IMAGE_TOKEN_CAP, qwenImageTokens(parseImageDataUrlSize(imageUrl)))
 }
 
@@ -131,5 +131,5 @@ export function resolveImageBudgetRule(modelId: string | undefined): ((imageUrl:
   if (/(?:^|\/)qwen3\.7-plus(?:$|[-_.])/i.test(modelId)) {
     return (imageUrl) => qwenImageTokens(parseImageDataUrlSize(imageUrl))
   }
-  return genericImageTokens
+  return estimateGenericImageTokens
 }

@@ -12,6 +12,7 @@ export {
   WORKSPACE_CONFLICT_PREFIX,
   isWorkspaceConflictResult,
   workspaceConflictResult,
+  acquirePathWriteLease,
   acquireWriterLeaseOrConflict,
   acquireWorkspaceWriteLock
 } from './conflict'
@@ -22,3 +23,13 @@ export {
   loadIgnoreMatcher,
   type IgnoreMatcher
 } from './pathExclusions'
+export {
+  isWorkspaceTrusted,
+  isWorkspaceMcpConfigApproved,
+  approveWorkspaceMcpConfig,
+  getWorkspaceTrustStatus,
+  trustWorkspace,
+  revokeWorkspaceTrust,
+  detectWorkspaceExecutableConfigs,
+  type WorkspaceTrustStorageOptions
+} from './WorkspaceTrustStore'

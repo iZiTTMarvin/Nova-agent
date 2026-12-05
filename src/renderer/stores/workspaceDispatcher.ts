@@ -22,8 +22,7 @@ import { useFileTreeStore } from '../features/inspector/useFileTreeStore'
 
 /** 上一次处理的 currentSessionId，用于判断是否需要 resetAgentRuntime */
 let lastDispatchedSessionId: string | null | undefined = undefined
-let unsubscribed = false
-let unsubscribe: (() => void) | null = null
+let activeCleanup: (() => void) | null = null
 
 /**
  * 分发工作区状态变更到各职责 store。
@@ -70,30 +69,33 @@ export function dispatchWorkspaceChange(state: WorkspaceState): void {
 
 /**
  * 启动 dispatcher：订阅 workspace:changed 事件。
- * 在 App 顶层调用一次。返回取消订阅函数。
+ * 幂等返回当前活跃句柄；清理后支持重新挂载订阅，旧句柄不会使后续新绑定失效。
  */
 export function startWorkspaceDispatcher(): () => void {
-  if (unsubscribe) return unsubscribe // 已启动，幂等
+  if (activeCleanup) return activeCleanup
 
   const unsubEvent = window.api.on('workspace:changed', (data) => {
     dispatchWorkspaceChange(data.state)
   })
 
-  unsubscribe = () => {
-    if (unsubscribed) return
-    unsubscribed = true
+  let cleaned = false
+  const cleanup = (): void => {
+    if (cleaned) return
+    cleaned = true
+    if (activeCleanup === cleanup) {
+      activeCleanup = null
+    }
     unsubEvent()
   }
-  return unsubscribe
+  activeCleanup = cleanup
+  return cleanup
 }
 
 /** 重置 dispatcher 内部状态。供测试使用。 */
 export function resetWorkspaceDispatcherForTests(): void {
   lastDispatchedSessionId = undefined
-  unsubscribed = false
-  if (unsubscribe) {
-    unsubscribe()
-    unsubscribe = null
+  if (activeCleanup) {
+    activeCleanup()
+    activeCleanup = null
   }
-  unsubscribed = false
 }

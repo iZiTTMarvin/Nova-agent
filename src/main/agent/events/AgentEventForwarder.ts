@@ -78,6 +78,16 @@ export function forwardEventToRenderer(
         ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {})
       })
       break
+    case 'tool_output_delta':
+      webContents.send('agent:tool-output-delta', {
+        messageId: event.messageId,
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        delta: event.delta,
+        ...(event.truncated ? { truncated: true } : {}),
+        sessionId: event.sessionId
+      })
+      break
     case 'tool_result':
       webContents.send('agent:tool-result', {
         messageId: event.messageId,

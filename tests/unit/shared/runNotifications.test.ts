@@ -57,8 +57,11 @@ describe('shouldShowNotification', () => {
     expect(shouldShowNotification({ ...base, onlyWhenUnfocused: false, windowFocused: true })).toBe(true)
   })
 
-  it('子代理 run 一律抑制桌面通知，避免与自动接力重复打扰', () => {
+  it('子代理终态抑制桌面通知，待用户审批/交互在失焦时放行', () => {
     expect(shouldShowNotification({ ...base, isSubagent: true })).toBe(false)
+    expect(shouldShowNotification({ ...base, isSubagent: true, triggerKind: 'terminal' })).toBe(false)
+    expect(shouldShowNotification({ ...base, isSubagent: true, triggerKind: 'pendingInteraction' })).toBe(true)
+    expect(shouldShowNotification({ ...base, isSubagent: true, triggerKind: 'pendingInteraction', windowFocused: true })).toBe(false)
     expect(shouldShowNotification({ ...base, isSubagent: false })).toBe(true)
   })
 })

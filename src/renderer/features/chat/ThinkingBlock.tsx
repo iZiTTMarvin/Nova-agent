@@ -90,17 +90,13 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = React.memo(function T
     }
   }, [active, messageId, blockIndex])
 
-  // 本地计时兜底
+  // 本地计时兜底：活跃期不展示秒数，仅记录起点并在结束时一次性结算，避免高频无用重渲染
   useEffect(() => {
     if (active) {
       if (startTimeRef.current === null) {
         startTimeRef.current = Date.now()
       }
-      const timer = setInterval(() => {
-        const delta = (Date.now() - (startTimeRef.current ?? Date.now())) / 1000
-        setElapsed(Math.round(delta * 10) / 10)
-      }, 100)
-      return () => clearInterval(timer)
+      return
     }
 
     if (startTimeRef.current !== null) {

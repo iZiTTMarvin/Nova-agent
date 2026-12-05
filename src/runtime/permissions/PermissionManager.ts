@@ -302,6 +302,7 @@ export class PermissionManager {
       ...(command ? { command } : {}),
       ...(resolution.reasons[0] ? { riskReason: resolution.reasons[0] } : {}),
       ...(resolution.externalPaths.length > 0 ? { externalPaths: resolution.externalPaths } : {}),
+      ...(resolution.protectedPaths.length > 0 ? { protectedPaths: resolution.protectedPaths } : {}),
       ...(resolution.pathAccess ? { pathAccess: resolution.pathAccess } : {})
     }
   }
@@ -309,9 +310,10 @@ export class PermissionManager {
   private executionGrants(
     resolution: Extract<EffectResolution, { ok: true }>
   ): { executionPathGrants?: SessionPathGrant[] } {
-    if (resolution.externalPaths.length === 0 || !resolution.pathAccess) return {}
+    const targets = [...resolution.externalPaths, ...resolution.protectedPaths]
+    if (targets.length === 0 || !resolution.pathAccess) return {}
     return {
-      executionPathGrants: resolution.externalPaths.map(canonicalRoot => ({
+      executionPathGrants: targets.map(canonicalRoot => ({
         canonicalRoot,
         access: resolution.pathAccess!,
         match: 'exact' as const,

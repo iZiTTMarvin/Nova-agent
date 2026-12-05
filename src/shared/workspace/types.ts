@@ -107,3 +107,23 @@ export interface ReadActivePlanParams {
   /** 防止历史 save_plan 卡片误读后来切成另一文件路径的新计划 */
   expectedPath?: string
 }
+
+/** 工作区信任状态只读快照（新工作区默认静默受限）。 */
+export interface WorkspaceTrustStatus {
+  workspaceRoot: string | null
+  trusted: boolean
+  trustedAt: number | null
+  /** 探测到的受限态拦截项标识（如 .nova/skills、.nova/permissions.json） */
+  detectedProjectConfigs: string[]
+  pendingMcpConfigFingerprint?: string
+}
+
+export interface GetWorkspaceTrustParams {
+  workspaceRoot?: string | null
+}
+
+export interface SetWorkspaceTrustParams {
+  workspaceRoot?: string | null
+  trusted: boolean
+  mcpConfigFingerprint?: string
+}

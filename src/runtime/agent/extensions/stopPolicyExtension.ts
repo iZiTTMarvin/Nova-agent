@@ -18,6 +18,9 @@ import type { ShouldStopArgs, StopDecision } from '../core/loopTypes'
 /** 同一签名工具调用累计失败达到该次数时注入恢复指令。 */
 export const REPEATED_FAILURE_LIMIT = 3
 
+/** 同一文件集合反复改后连续败在同一归一错误上达到该次数时，注入一次换思路提示；再犯则停止。 */
+export const OSCILLATION_REPEAT_LIMIT = 3
+
 /** 连续全空参轮次达到该次数时注入恢复指令；引导后下一轮仍全空参才中断 */
 export const EMPTY_ARGS_LIMIT = 2
 
@@ -88,6 +91,12 @@ export class StopPolicyExtension {
   /** 用户选择「本轮不再提醒」后不再打断 */
   private silenced = false
   private lastSelfCheckRound = 0
+  /** 语义编辑-失败振荡状态：仅依赖本轮观察到的编辑与验证结果 */
+  private readonly pendingEditedFiles = new Set<string>()
+  private oscillationKey: string | null = null
+  private oscillationCount = 0
+  private oscillationRecoveryIssued = false
+  private lastOscillationFiles: string[] = []
 
   /** 每条用户消息开始时清空轮次级计数。 */
   clear(): void {
@@ -102,6 +111,11 @@ export class StopPolicyExtension {
     this.loopRecoveryIssued = null
     this.silenced = false
     this.lastSelfCheckRound = 0
+    this.pendingEditedFiles.clear()
+    this.oscillationKey = null
+    this.oscillationCount = 0
+    this.oscillationRecoveryIssued = false
+    this.lastOscillationFiles = []
   }
 
   /** 返回停止决定；没有命中保护条件时继续下一轮。 */
@@ -114,6 +128,9 @@ export class StopPolicyExtension {
       return { stop: true, reason: 'breaker', notice: this.breakerNotice(repeatedFailure.toolName) }
     }
 
+    const oscillationDecision = this.trackEditFailureOscillation(args.outcomes)
+    if (oscillationDecision?.stop) return oscillationDecision
+
     if (args.maxToolRounds !== null && args.toolRound >= args.maxToolRounds) {
       return { stop: true, reason: 'max_rounds', notice: this.maxRoundsNotice(args.maxToolRounds) }
     }
@@ -122,6 +139,7 @@ export class StopPolicyExtension {
     if (loopDecision?.stop) return loopDecision
     // 空参引导比通用重复失败引导更具体，同轮同时命中时优先下发。
     if (emptyArgsDecision) return emptyArgsDecision
+    if (oscillationDecision) return oscillationDecision
     if (repeatedFailure?.action === 'recover') {
       return {
         stop: false,
@@ -299,6 +317,83 @@ export class StopPolicyExtension {
         `请查看上方的工具错误信息后再调整指令。`
   }
 
+  private trackEditFailureOscillation(
+    outcomes: ShouldStopArgs['outcomes']
+  ): StopDecision | null {
+    let decision: StopDecision | null = null
+    for (const outcome of outcomes) {
+      if (outcome.skippedByAbort) continue
+      const toolName = outcome.toolCall.name
+
+      if ((toolName === 'edit' || toolName === 'write') && outcome.failed !== true) {
+        const rawPath = outcome.args.path ?? outcome.args.file_path ?? outcome.args.filePath
+        if (typeof rawPath === 'string' && rawPath.trim()) {
+          this.pendingEditedFiles.add(rawPath.trim().replace(/\\/g, '/'))
+        }
+        continue
+      }
+
+      if (toolName === 'bash' || toolName === 'run_code') {
+        if (outcome.failed !== true) {
+          // 验证/执行成功说明确有进展，清空振荡状态与待检文件集合
+          this.pendingEditedFiles.clear()
+          this.oscillationKey = null
+          this.oscillationCount = 0
+          this.oscillationRecoveryIssued = false
+          this.lastOscillationFiles = []
+          decision = null
+          continue
+        }
+
+        if (this.pendingEditedFiles.size === 0) continue
+        const normalizedError = normalizeOscillationError(outcome.resultText)
+        const files = [...this.pendingEditedFiles].sort()
+        this.pendingEditedFiles.clear()
+        if (!normalizedError) continue
+
+        const key = createHash('sha256')
+          .update(`${files.join('|')}\0${normalizedError}`, 'utf8')
+          .digest('hex')
+        if (key === this.oscillationKey) {
+          this.oscillationCount += 1
+        } else {
+          // 换了文件集合或换了错误根因，重置计数
+          this.oscillationKey = key
+          this.oscillationCount = 1
+          this.oscillationRecoveryIssued = false
+          this.lastOscillationFiles = files
+        }
+
+        if (this.oscillationCount >= OSCILLATION_REPEAT_LIMIT) {
+          if (this.oscillationRecoveryIssued) {
+            return {
+              stop: true,
+              reason: 'no_progress',
+              notice: this.oscillationNotice(this.lastOscillationFiles)
+            }
+          }
+          this.oscillationRecoveryIssued = true
+          decision = {
+            stop: false,
+            instruction:
+              `[Runtime guard] You modified the same file set (${files.join(', ')}) and hit the same error ` +
+              `${OSCILLATION_REPEAT_LIMIT} times in a row. Stop patching the same spot blindly; step back, ` +
+              `re-read the full error and surrounding code, check your assumptions, and switch to a genuinely different approach.`
+          }
+        }
+      }
+    }
+    return decision
+  }
+
+  private oscillationNotice(files: readonly string[]): string {
+    const scope = files.length > 0 ? `（${files.join(', ')}）` : ''
+    if (this.audience === 'subagent') {
+      return `\n\n[已自动中断] 连续修改同一组文件${scope}并在提示换思路后仍败在同一错误上，已停止本轮以避免原地打转。`
+    }
+    return `\n\n[已自动中断] 连续修改同一组文件${scope}并在提示换思路后仍败在同一错误上，任务已暂停以避免反复试错。请查看上方报错后调整方向。`
+  }
+
   private maxRoundsNotice(maxToolRounds: number): string {
     return this.audience === 'subagent'
       ? `\n\n[已达到最大工具调用轮数 ${maxToolRounds}] ` +
@@ -401,4 +496,34 @@ function sortObjectKeys(value: unknown): unknown {
 /** 判断参数对象是否为空（{} 或无有效字段） */
 function isEmptyArgsRecord(args: Record<string, unknown>): boolean {
   return Object.keys(args).length === 0
+}
+
+/**
+ * 将命令失败输出归一为稳定错误指纹：去除 ANSI、耗时、行号/列号、时间戳、十六进制哈希与空白抖动，
+ * 提取最具代表性的错误行，区分「同一根因」与「换了报错」。
+ */
+export function normalizeOscillationError(raw: string): string {
+  const cleaned = raw
+    .replace(/\u001b\[[0-9;]*[a-zA-Z]/g, '')
+    .replace(/\r\n/g, '\n')
+  const lines = cleaned
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean)
+  if (lines.length === 0) return ''
+
+  const errorLineRegex =
+    /(?:error\b|failed\b|fail\b|exception\b|assertionerror|typeerror|referenceerror|syntaxerror|ts\d{4}|cannot find|not assignable|expected\b|exit code)/i
+  const picked = lines.filter(line => errorLineRegex.test(line))
+  const representative = (picked.length > 0 ? picked.slice(-3) : lines.slice(-3)).join('\n')
+
+  return representative
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds)\b/gi, '<dur>')
+    .replace(/\b[0-9a-f]{7,64}\b/gi, '<hex>')
+    .replace(/:\d+:\d+\b/g, ':<loc>')
+    .replace(/\bline\s+\d+\b/gi, 'line <n>')
+    .replace(/\bpid\s*=?\s*\d+\b/gi, 'pid <n>')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240)
 }

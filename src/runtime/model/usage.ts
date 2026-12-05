@@ -45,7 +45,9 @@ export function normalizeUsage(raw: unknown): NormalizedUsage | null {
   } else {
     const promptTokens = toNumber(raw.prompt_tokens)
     outputTokens = toNumber(raw.completion_tokens)
-    if (promptTokens === 0 && outputTokens === 0) return null
+    if (promptTokens === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) {
+      return null
+    }
 
     if (cacheMissTokens !== undefined) {
       uncachedInputTokens = cacheMissTokens
@@ -78,8 +80,17 @@ function isUsageRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function detectUsageDialect(raw: Record<string, unknown>): UsageDialect {
-  // 纯 Anthropic 原生：有 input_tokens、无 prompt_tokens
-  if ('input_tokens' in raw && !('prompt_tokens' in raw)) {
+  // 纯 Anthropic 原生：无 OpenAI prompt/completion 字段，但含 Anthropic 输入/输出或缓存字段
+  if (
+    !('prompt_tokens' in raw) &&
+    !('completion_tokens' in raw) &&
+    (
+      'input_tokens' in raw ||
+      'output_tokens' in raw ||
+      'cache_creation_input_tokens' in raw ||
+      'cache_read_input_tokens' in raw
+    )
+  ) {
     return 'anthropic'
   }
   if ('prompt_cache_hit_tokens' in raw || 'prompt_cache_miss_tokens' in raw) {
@@ -159,7 +170,7 @@ function toNumber(val: unknown): number {
   return 0
 }
 
-export { computeCacheHitRate } from '../../shared/model/types'
+export { computeCacheHitRate, getTotalInputTokens } from '../../shared/model/types'
 
 /**
  * 把一条 usage（或其缺失）压成观测指标字段（唯一实现，主对话与压缩消费者共用）。

@@ -21,6 +21,182 @@ const MAX_DIFF_FILES = 20
 const MAX_LINES_PER_FILE = 240
 const MAX_TOTAL_DIFF_LINES = 1_200
 const MAX_DIFF_INPUT_LINES = 500
+const LARGE_FILE_CONTEXT_LINES = 3
+const LARGE_FILE_SEGMENT_MAX_LINES = 300
+
+interface HunkSegment {
+  oldStartIdx: number
+  oldLines: readonly string[]
+  newStartIdx: number
+  newLines: readonly string[]
+}
+
+/**
+ * 为大文件构建有界 unified patch：
+ * 1) O(N) 剥离公共前后缀；若变更跨度在预算内，直接对局部窗口做精确 LCS diff。
+ * 2) 若大文件存在多处分散改动（头尾跨度超过单次 LCS 预算），基于两版中唯一出现的行做
+ *    Patience 锚点分段，只对每个实际变更子区间生成带 3 行上下文的 hunk；单个超大重写段
+ *    直接截取前后样本并显式标注省略行数，避免把 >1000 行大文件整份跳过。
+ */
+function buildBoundedUnifiedPatch(filePath: string, before: string, after: string): string {
+  const beforeLines = before.split('\n')
+  const afterLines = after.split('\n')
+
+  if (beforeLines.length + afterLines.length <= MAX_DIFF_INPUT_LINES * 2) {
+    return generateUnifiedPatch(filePath, lineDiff(before, after))
+  }
+
+  let prefix = 0
+  while (
+    prefix < beforeLines.length &&
+    prefix < afterLines.length &&
+    beforeLines[prefix] === afterLines[prefix]
+  ) {
+    prefix++
+  }
+  let endA = beforeLines.length
+  let endB = afterLines.length
+  while (endA > prefix && endB > prefix && beforeLines[endA - 1] === afterLines[endB - 1]) {
+    endA--
+    endB--
+  }
+  if (prefix === endA && prefix === endB) return ''
+
+  const renderWindowHunks = (segments: readonly HunkSegment[]): string => {
+    const hunks: string[] = []
+    for (const seg of segments) {
+      if (seg.oldLines.length === 0 && seg.newLines.length === 0) continue
+      const ctxBeforeStart = Math.max(0, seg.oldStartIdx - LARGE_FILE_CONTEXT_LINES)
+      const ctxBefore = beforeLines.slice(ctxBeforeStart, seg.oldStartIdx)
+      const ctxAfterOldEnd = seg.oldStartIdx + seg.oldLines.length
+      const ctxAfterEnd = Math.min(beforeLines.length, ctxAfterOldEnd + LARGE_FILE_CONTEXT_LINES)
+      const ctxAfter = beforeLines.slice(ctxAfterOldEnd, ctxAfterEnd)
+
+      const oldStart = ctxBeforeStart + 1
+      const newStart = Math.max(0, seg.newStartIdx - ctxBefore.length) + 1
+
+      if (seg.oldLines.length + seg.newLines.length <= MAX_DIFF_INPUT_LINES * 2) {
+        const midDiff = lineDiff(
+          seg.oldLines.length > 0 ? seg.oldLines.join('\n') : '',
+          seg.newLines.length > 0 ? seg.newLines.join('\n') : ''
+        )
+        const normalizedMid =
+          seg.oldLines.length === 0
+            ? seg.newLines.map(line => `+${line}`)
+            : seg.newLines.length === 0
+              ? seg.oldLines.map(line => `-${line}`)
+              : midDiff.map(d => `${d.op}${d.line}`)
+        const body = [
+          ...ctxBefore.map(line => ` ${line}`),
+          ...normalizedMid,
+          ...ctxAfter.map(line => ` ${line}`)
+        ]
+        const oldCount = ctxBefore.length + seg.oldLines.length + ctxAfter.length
+        const newCount = ctxBefore.length + seg.newLines.length + ctxAfter.length
+        hunks.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@\n${body.join('\n')}`)
+      } else {
+        // 单个变更段本身超大（如大段重写）：保留前部与后部真实变更并显式标注省略行数
+        const half = Math.floor(LARGE_FILE_SEGMENT_MAX_LINES / 4)
+        const oldHead = seg.oldLines.slice(0, half).map(line => `-${line}`)
+        const oldTail = seg.oldLines.length > half * 2 ? seg.oldLines.slice(-half).map(line => `-${line}`) : seg.oldLines.slice(half).map(line => `-${line}`)
+        const oldOmitted = Math.max(0, seg.oldLines.length - oldHead.length - oldTail.length)
+        const newHead = seg.newLines.slice(0, half).map(line => `+${line}`)
+        const newTail = seg.newLines.length > half * 2 ? seg.newLines.slice(-half).map(line => `+${line}`) : seg.newLines.slice(half).map(line => `+${line}`)
+        const newOmitted = Math.max(0, seg.newLines.length - newHead.length - newTail.length)
+        const body = [
+          ...ctxBefore.map(line => ` ${line}`),
+          ...oldHead,
+          ...(oldOmitted > 0 ? [` … 已省略原文件中间 ${oldOmitted} 行`] : []),
+          ...oldTail,
+          ...newHead,
+          ...(newOmitted > 0 ? [` … 已省略新文件中间 ${newOmitted} 行`] : []),
+          ...newTail,
+          ...ctxAfter.map(line => ` ${line}`)
+        ]
+        const oldCount = ctxBefore.length + seg.oldLines.length + ctxAfter.length
+        const newCount = ctxBefore.length + seg.newLines.length + ctxAfter.length
+        hunks.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@\n${body.join('\n')}`)
+      }
+    }
+    if (hunks.length === 0) return ''
+    return `--- a/${filePath}\n+++ b/${filePath}\n${hunks.join('\n')}`
+  }
+
+  // 情形 A：公共前后缀收窄后，实际变更跨度已足够小
+  if (endA - prefix + (endB - prefix) <= MAX_DIFF_INPUT_LINES * 2) {
+    return renderWindowHunks([{
+      oldStartIdx: prefix,
+      oldLines: beforeLines.slice(prefix, endA),
+      newStartIdx: prefix,
+      newLines: afterLines.slice(prefix, endB)
+    }])
+  }
+
+  // 情形 B：大文件多处分散修改 —— 用两版均唯一出现的行作递增锚点切出局部变更段
+  const oldCounts = new Map<string, number>()
+  const oldIndex = new Map<string, number>()
+  for (let i = prefix; i < endA; i++) {
+    const line = beforeLines[i]!
+    const count = (oldCounts.get(line) ?? 0) + 1
+    oldCounts.set(line, count)
+    if (count === 1) oldIndex.set(line, i)
+  }
+  const newCounts = new Map<string, number>()
+  for (let j = prefix; j < endB; j++) {
+    const line = afterLines[j]!
+    newCounts.set(line, (newCounts.get(line) ?? 0) + 1)
+  }
+
+  const anchors: Array<{ oldIdx: number; newIdx: number }> = []
+  let lastOldIdx = prefix - 1
+  for (let j = prefix; j < endB; j++) {
+    const line = afterLines[j]!
+    if (newCounts.get(line) !== 1 || oldCounts.get(line) !== 1) continue
+    const oi = oldIndex.get(line)!
+    if (oi > lastOldIdx) {
+      anchors.push({ oldIdx: oi, newIdx: j })
+      lastOldIdx = oi
+    }
+  }
+
+  const segments: HunkSegment[] = []
+  let curA = prefix
+  let curB = prefix
+  for (const anchor of [...anchors, { oldIdx: endA, newIdx: endB }]) {
+    let segStartA = curA
+    let segStartB = curB
+    while (
+      segStartA < anchor.oldIdx &&
+      segStartB < anchor.newIdx &&
+      beforeLines[segStartA] === afterLines[segStartB]
+    ) {
+      segStartA++
+      segStartB++
+    }
+    let segEndA = anchor.oldIdx
+    let segEndB = anchor.newIdx
+    while (
+      segEndA > segStartA &&
+      segEndB > segStartB &&
+      beforeLines[segEndA - 1] === afterLines[segEndB - 1]
+    ) {
+      segEndA--
+      segEndB--
+    }
+    if (segStartA < segEndA || segStartB < segEndB) {
+      segments.push({
+        oldStartIdx: segStartA,
+        oldLines: beforeLines.slice(segStartA, segEndA),
+        newStartIdx: segStartB,
+        newLines: afterLines.slice(segStartB, segEndB)
+      })
+    }
+    curA = anchor.oldIdx + 1
+    curB = anchor.newIdx + 1
+  }
+
+  return renderWindowHunks(segments)
+}
 
 function extractText(content: unknown): string {
   if (typeof content === 'string') return content
@@ -101,13 +277,7 @@ function buildDiff(manifest: CheckpointManifest, checkpointRoot: string): Pick<L
       budget.hasBeforeSnapshots = false
       continue
     }
-    const lineCount = before.split('\n').length + after.split('\n').length
-    if (lineCount > MAX_DIFF_INPUT_LINES * 2) {
-      budget.omittedFileCount++
-      budget.omittedLineCount += lineCount
-      continue
-    }
-    const patch = generateUnifiedPatch(filePath, lineDiff(before, after))
+    const patch = buildBoundedUnifiedPatch(filePath, before, after)
     if (!patch) continue
     const lines = patch.split('\n')
     const available = Math.min(

@@ -145,6 +145,10 @@ export const WORKSPACE_BUMP_MESSAGES_REVISION = 'workspace:bump-messages-revisio
 /** 编辑用户消息并重发（分叉准备：undo 文件 + 倒回 currentLeafId 到分叉点） */
 /** 使用 Nova 默认工作区（未选项目时的固定目录），自动创建会话 */
 export const WORKSPACE_SELECT_DEFAULT = 'workspace:select-default' as const
+/** 查询当前或指定已登记工作区的信任状态 */
+export const WORKSPACE_GET_TRUST = 'workspace:get-trust' as const
+/** 切换当前或指定已登记工作区的信任状态（可撤销） */
+export const WORKSPACE_SET_TRUST = 'workspace:set-trust' as const
 // ── Git 上下文（Composer 分支 chip） ──────────────────────
 /** 当前工作区 Git 摘要（分支 / 未提交数） */
 export const GIT_GET_STATUS = 'git:get-status' as const
@@ -166,6 +170,8 @@ export const PERMISSION_UPSERT = 'permission:upsert' as const
 export const PERMISSION_DELETE = 'permission:delete' as const
 export const PERMISSION_GRANT_SESSION_SCOPE = 'permission:grant-session-scope' as const
 export const PERMISSION_GRANT_SESSION_PATH = 'permission:grant-session-path' as const
+export const PERMISSION_INSPECT_LEGACY = 'permission:inspect-legacy' as const
+export const PERMISSION_IMPORT_LEGACY = 'permission:import-legacy' as const
 // ── DiffViewer 批量审阅（PRD §5.3） ──────────────────────
 export const ACCEPT_ALL_FILES = 'accept-all-files' as const
 export const REJECT_ALL_FILES = 'reject-all-files' as const
@@ -222,6 +228,7 @@ export const AGENT_TEXT_DELTA = 'agent:text-delta' as const
 export const AGENT_TOOL_CALL_START = 'agent:tool-call-start' as const
 export const AGENT_TOOL_CALL_DELTA = 'agent:tool-call-delta' as const
 export const AGENT_TOOL_CALL = 'agent:tool-call' as const
+export const AGENT_TOOL_OUTPUT_DELTA = 'agent:tool-output-delta' as const
 export const AGENT_TOOL_RESULT = 'agent:tool-result' as const
 export const AGENT_PERMISSION_REQUEST = 'agent:permission-request' as const
 export const AGENT_ASK_QUESTION_REQUEST = 'agent:ask-question-request' as const

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  getReasoningChoices, normalizeReasoningEffort, resolveReasoningSelection,
-  reasoningSelectionLabel
+  getReasoningChoices, normalizeReasoningEffort, resolveLowestReasoningEffort,
+  resolveReasoningSelection, reasoningSelectionLabel
 } from '../../../../src/shared/config/reasoning'
 
 describe('思考选择与真实能力', () => {
@@ -33,5 +33,24 @@ describe('思考选择与真实能力', () => {
     expect(getReasoningChoices('gpt-5.4')).toContain('none')
     expect(getReasoningChoices('gpt-6-astra')).not.toContain('none')
     expect(reasoningSelectionLabel('gpt-6.1-sol', 'auto')).toBe('默认 · Medium')
+  })
+
+  it('resolveLowestReasoningEffort 按模型能力区分可调档、开关、固定与未知模型', () => {
+    expect(resolveLowestReasoningEffort('o3', { allowDisable: false })).toBe('low')
+    expect(resolveLowestReasoningEffort('gpt-5.4', { allowDisable: false })).toBe('low')
+    expect(resolveLowestReasoningEffort('deepseek-v4-pro', { allowDisable: false })).toBe('low')
+    expect(resolveLowestReasoningEffort('glm-5.3', { allowDisable: false })).toBe('low')
+    expect(resolveLowestReasoningEffort('kimi-k3.1-pro', { allowDisable: false })).toBe('low')
+    // glm-5.2 不含 low 档：不允许关闭时回落 auto，允许关闭时选 none
+    expect(resolveLowestReasoningEffort('glm-5.2', { allowDisable: false })).toBe('auto')
+    expect(resolveLowestReasoningEffort('glm-5.2', { allowDisable: true })).toBe('none')
+    // 开关型模型按 allowDisable 决定 none / auto
+    expect(resolveLowestReasoningEffort('glm-4.6', { allowDisable: false })).toBe('auto')
+    expect(resolveLowestReasoningEffort('glm-4.6', { allowDisable: true })).toBe('none')
+    expect(resolveLowestReasoningEffort('kimi-k2.6', { allowDisable: true })).toBe('none')
+    // 固定思考与未知模型一律安全回落 auto
+    expect(resolveLowestReasoningEffort('MiniMax-M2.7', { allowDisable: true })).toBe('auto')
+    expect(resolveLowestReasoningEffort('kimi-k2.7-code', { allowDisable: true })).toBe('auto')
+    expect(resolveLowestReasoningEffort('custom-unknown-model', { allowDisable: true })).toBe('auto')
   })
 })

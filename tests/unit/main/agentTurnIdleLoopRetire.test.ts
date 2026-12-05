@@ -74,6 +74,7 @@ const loopHolder = vi.hoisted(() => {
     setRuntimeInputReceiver: (...args: unknown[]) => void
     setRunRef: (...args: unknown[]) => void
     setExecutionIdentity: (...args: unknown[]) => void
+    setRequestBudgetGuard: (...args: unknown[]) => void
     setExecutionFence: (...args: unknown[]) => void
     cancel: () => void
     getHookManager: () => { trigger: (...args: unknown[]) => unknown }
@@ -127,6 +128,7 @@ const loopHolder = vi.hoisted(() => {
       setRuntimeInputReceiver: memorySample ? () => {} : vi.fn(),
       setRunRef: memorySample ? () => {} : vi.fn(),
       setExecutionIdentity: memorySample ? () => {} : vi.fn(),
+      setRequestBudgetGuard: vi.fn(),
       setExecutionFence: memorySample ? () => {} : vi.fn(),
       cancel: memorySample ? cancel : vi.fn(cancel),
       getHookManager: memorySample
@@ -220,8 +222,8 @@ vi.mock('../../../src/runtime/settings/novaSettings', () => ({
     maxToolRounds: null
   }))
 }))
-vi.mock('../../../src/runtime/settings/syncTavilyApiKey', () => ({
-  syncTavilyApiKeyFromSettings: vi.fn()
+vi.mock('../../../src/main/services/tavilyCredentialStore', () => ({
+  refreshRuntimeTavilyApiKey: vi.fn(() => ({ apiKey: undefined }))
 }))
 vi.mock('../../../src/shared/diagnostics/stallDetector', () => ({
   createEventStallDetector: vi.fn(() => vi.fn())

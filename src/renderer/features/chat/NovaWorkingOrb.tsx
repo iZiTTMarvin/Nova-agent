@@ -791,21 +791,34 @@ function drawFrame(
     count += 1
   }
 
-  const active = pool.slice(0, count).sort((a, b) => a.z - b.z)
+  // 原地插入排序前 count 个粒子：相邻帧深度顺序几乎不变，避免每帧 slice 分配数组
+  for (let i = 1; i < count; i += 1) {
+    const current = pool[i]!
+    const z = current.z
+    let j = i - 1
+    while (j >= 0 && pool[j]!.z > z) {
+      pool[j + 1] = pool[j]!
+      j -= 1
+    }
+    pool[j + 1] = current
+  }
+
   const spk = buf.starSparkle
   // 调皮星星旋转瞬间轻提一点星光亮度，深浅色下均保持克制优雅
   const cr = spk > 0 ? Math.min(255, Math.round(rgb[0] + (255 - rgb[0]) * spk * 0.22)) : rgb[0]
   const cg = spk > 0 ? Math.min(255, Math.round(rgb[1] + (255 - rgb[1]) * spk * 0.22)) : rgb[1]
   const cb = spk > 0 ? Math.min(255, Math.round(rgb[2] + (255 - rgb[2]) * spk * 0.18)) : rgb[2]
 
-  for (let i = 0; i < active.length; i += 1) {
-    const p = active[i]!
-    const a = Math.max(0.06, Math.min(1, p.a + spk * 0.08))
-    ctx.fillStyle = `rgba(${cr},${cg},${cb},${a.toFixed(3)})`
+  // 单帧共用一个 fillStyle，通过 globalAlpha 控制透明度，消除每粒子模板字符串分配
+  ctx.fillStyle = `rgb(${cr},${cg},${cb})`
+  for (let i = 0; i < count; i += 1) {
+    const p = pool[i]!
+    ctx.globalAlpha = Math.max(0.06, Math.min(1, p.a + spk * 0.08))
     ctx.beginPath()
     ctx.arc(p.sx, p.sy, p.r, 0, Math.PI * 2)
     ctx.fill()
   }
+  ctx.globalAlpha = 1
 }
 
 export interface NovaWorkingOrbProps {

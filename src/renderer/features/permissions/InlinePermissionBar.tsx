@@ -5,7 +5,7 @@ import {
   DropdownMenu,
   DropdownMenuItem
 } from '@astryxdesign/core/DropdownMenu'
-import { useAgentStore } from '../../stores/useAgentStore'
+import { permissionInteractionKey, useAgentStore } from '../../stores/useAgentStore'
 import { useChatStore } from '../../stores/useChatStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import type { PermissionBehavior } from '../../../shared/permissions/types'
@@ -91,9 +91,19 @@ export interface InlinePermissionBarProps {
 }
 
 export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ request }) => {
-  const isSubmitting = useAgentStore(state => state.isSubmittingPermission)
-  const permissionError = useAgentStore(state => state.permissionError)
+  const interactionKey = permissionInteractionKey(request)
+  const isSubmitting = useAgentStore(state => {
+    if (state.submittingPermissionIds[interactionKey]) return true
+    const primary = state.pendingPermissionRequest
+    return primary !== null && permissionInteractionKey(primary) === interactionKey && state.isSubmittingPermission
+  })
+  const permissionError = useAgentStore(state => {
+    if (state.permissionErrorById[interactionKey]) return state.permissionErrorById[interactionKey]
+    const primary = state.pendingPermissionRequest
+    return primary !== null && permissionInteractionKey(primary) === interactionKey ? state.permissionError : null
+  })
   const respondPermissionRequest = useAgentStore(state => state.respondPermissionRequest)
+  const setPermissionError = useAgentStore(state => state.setPermissionError)
   const currentSessionId = useChatStore(state => state.currentSessionId)
   const grantSessionId = request.sessionId ?? currentSessionId
 
@@ -130,7 +140,7 @@ export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ reques
    */
   const failRuleWrite = (label: string, err: unknown): void => {
     console.error(`[InlinePermissionBar] ${label}失败:`, err)
-    useAgentStore.setState({ permissionError: `${label}失败，本次未放行，请重试` })
+    setPermissionError(request, `${label}失败，本次未放行，请重试`)
     setShowDropdown(false)
   }
 
@@ -156,7 +166,7 @@ export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ reques
       return
     }
 
-    respondPermissionRequest(behavior)
+    respondPermissionRequest(behavior, request)
     setShowDropdown(false)
   }
 
@@ -174,7 +184,7 @@ export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ reques
       failRuleWrite('写入本会话白名单', err)
       return
     }
-    respondPermissionRequest('allow')
+    respondPermissionRequest('allow', request)
     setShowDropdown(false)
   }
 
@@ -197,7 +207,7 @@ export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ reques
       failRuleWrite('写入本会话目录授权', err)
       return
     }
-    respondPermissionRequest('allow')
+    respondPermissionRequest('allow', request)
   }
 
   return (
@@ -240,7 +250,7 @@ export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ reques
             variant="secondary"
             size="sm"
             className="inline-perm__btn inline-perm__btn--deny"
-            onClick={() => respondPermissionRequest('deny')}
+            onClick={() => respondPermissionRequest('deny', request)}
             isDisabled={isSubmitting}
           >
             拒绝
@@ -250,7 +260,7 @@ export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ reques
             variant="primary"
             size="sm"
             className="inline-perm__btn inline-perm__btn--allow"
-            onClick={() => respondPermissionRequest('allow')}
+            onClick={() => respondPermissionRequest('allow', request)}
             isDisabled={isSubmitting}
           >
             {isSubmitting ? '提交中...' : '允许一次'}
@@ -275,7 +285,7 @@ export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ reques
               variant="secondary"
               size="sm"
               className="inline-perm__btn inline-perm__btn--deny"
-              onClick={() => respondPermissionRequest('deny')}
+              onClick={() => respondPermissionRequest('deny', request)}
               isDisabled={isSubmitting}
             >
               拒绝
@@ -311,7 +321,7 @@ export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ reques
             variant="secondary"
             size="sm"
             className="inline-perm__btn inline-perm__btn--deny"
-            onClick={() => respondPermissionRequest('deny')}
+            onClick={() => respondPermissionRequest('deny', request)}
             isDisabled={isSubmitting}
           >
             拒绝
@@ -324,7 +334,7 @@ export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ reques
             variant="primary"
             size="sm"
             className="inline-perm__btn inline-perm__btn--allow"
-            onClick={() => respondPermissionRequest('allow')}
+            onClick={() => respondPermissionRequest('allow', request)}
             isDisabled={isSubmitting}
           >
             {isSubmitting ? '提交中...' : isBatch ? allowLabel : '允许一次'}
@@ -336,7 +346,7 @@ export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ reques
             variant="primary"
             size="sm"
             className="inline-perm__btn inline-perm__btn--allow"
-            onClick={() => respondPermissionRequest('allow')}
+            onClick={() => respondPermissionRequest('allow', request)}
             isDisabled={isSubmitting}
           >
             {isSubmitting ? '提交中...' : allowLabel}
@@ -361,7 +371,7 @@ export const InlinePermissionBar: React.FC<InlinePermissionBarProps> = ({ reques
             <DropdownMenuItem
               label="仅本次允许"
               description="仅允许当前命令执行一次"
-              onClick={() => respondPermissionRequest('allow')}
+              onClick={() => respondPermissionRequest('allow', request)}
             />
             {hasPrefix && (
               <DropdownMenuItem

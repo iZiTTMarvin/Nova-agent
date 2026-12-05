@@ -188,4 +188,91 @@ describe('学习侧 Nova 改动来源', () => {
       expect(text.modelInput).not.toContain(leaked)
     }
   })
+
+  it('超过 1000 行的大文件改动仍输出带上下文的真实 hunk 差异，多处分散改动与裁剪省略均可见', async () => {
+    const store = initSessionStoreHost(sessionsRoot)
+    const session = store.create(workspaceRoot, 'default')
+    store.appendMessage(session.id, {
+      id: 'msg-user-large-file',
+      parentId: null,
+      role: 'user',
+      content: '修复大文件里的状态同步逻辑',
+      messageSchemaVersion: 1
+    })
+    const messageId = 'msg-assistant-large-file'
+    store.appendMessage(session.id, {
+      id: messageId,
+      parentId: 'msg-user-large-file',
+      role: 'assistant',
+      content: '已修复顶部超时常量与底部取消清理路径。',
+      blocks: [{ type: 'text', content: '已修复顶部超时常量与底部取消清理路径。' }],
+      messageSchemaVersion: 1
+    })
+
+    // 构造 1400 行大文件，在第 60 行和第 1320 行各做一次分散改动（头尾跨度 > 1200 行）
+    const beforeLines = Array.from({ length: 1400 }, (_, i) => `export const line_${i + 1} = ${i + 1} // anchor-${i + 1}`)
+    const afterLines = [...beforeLines]
+    afterLines[59] = 'export const line_60 = 6000 // updated-timeout'
+    afterLines[1319] = 'export const line_1320 = 0 // fixed-cleanup'
+
+    // 再构造一个 1200 行大文件，中间 400 行整体重写以验证裁剪后省略提示可见
+    const bigBefore = Array.from({ length: 1200 }, (_, i) => `const row_${i + 1} = "old_${i + 1}"`)
+    const bigAfter = bigBefore.map((line, i) => (i >= 400 && i < 800 ? `const row_${i + 1} = "new_${i + 1}"` : line))
+
+    writeManifest(join(sessionsRoot, 'sessions'), {
+      sessionId: session.id,
+      messageId,
+      workspaceRoot,
+      createdFiles: [],
+      modifiedFiles: ['src/largeEngine.ts', 'src/hugeRewrite.ts'],
+      deletedFiles: [],
+      status: 'active',
+      createdAt: 1_700_000_000_002
+    })
+    for (const [rel, oldContent, newContent] of [
+      ['src/largeEngine.ts', beforeLines.join('\n'), afterLines.join('\n')],
+      ['src/hugeRewrite.ts', bigBefore.join('\n'), bigAfter.join('\n')]
+    ] as const) {
+      const beforePath = join(getFilesDir(join(sessionsRoot, 'sessions'), session.id, messageId), rel)
+      const afterPath = join(getForwardDir(join(sessionsRoot, 'sessions'), session.id, messageId), rel)
+      mkdirSync(dirname(beforePath), { recursive: true })
+      mkdirSync(dirname(afterPath), { recursive: true })
+      writeFileSync(beforePath, oldContent)
+      writeFileSync(afterPath, newContent)
+    }
+
+    const verified = verifyDevLinkReference(workspaceRoot, session.id, messageId)
+    expect(verified.ok).toBe(true)
+    if (!verified.ok) return
+    expect(verified.context.omittedFileCount).toBe(0)
+    expect(verified.context.diffText).toContain('--- a/src/largeEngine.ts')
+    expect(verified.context.diffText).toContain('-export const line_60 = 60 // anchor-60')
+    expect(verified.context.diffText).toContain('+export const line_60 = 6000 // updated-timeout')
+    expect(verified.context.diffText).toContain('-export const line_1320 = 1320 // anchor-1320')
+    expect(verified.context.diffText).toContain('+export const line_1320 = 0 // fixed-cleanup')
+    // 保留 3 行周边上下文
+    expect(verified.context.diffText).toContain(' export const line_59 = 59 // anchor-59')
+    expect(verified.context.diffText).toContain(' export const line_1321 = 1321 // anchor-1321')
+    // 大段重写被预算裁剪并显式提示省略行数
+    expect(verified.context.diffText).toContain('--- a/src/hugeRewrite.ts')
+    expect(verified.context.diffText).toMatch(/未展示|省略/)
+    expect(verified.context.omittedLineCount).toBeGreaterThan(0)
+
+    // 真实学习拆解链路：大文件 hunk 差异完整进入模型输入
+    const delivery = await resolveLearningDelivery(
+      JSON.stringify({
+        kind: 'deliver_command',
+        action: { type: 'explain_change', source: 'nova_turn', devSessionId: session.id, devMessageId: messageId }
+      }),
+      {
+        loadTopicTitle: async () => null,
+        loadChange: async source => source.source === 'nova_turn'
+          ? verifyDevLinkReference(workspaceRoot, source.devSessionId, source.devMessageId)
+          : { ok: false, message: 'unused' },
+        loadSnapshot: async () => null
+      }
+    )
+    expect(delivery.modelInput).toContain('updated-timeout')
+    expect(delivery.modelInput).toContain('fixed-cleanup')
+  })
 })

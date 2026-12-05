@@ -8,6 +8,7 @@ import { execFile } from 'child_process'
 import { readdirSync } from 'fs'
 import { join, relative, sep } from 'path'
 import { promisify } from 'util'
+import { buildSafeGitArgs } from './gitService'
 
 const execFileAsync = promisify(execFile)
 
@@ -35,14 +36,22 @@ export interface FileSearchResult {
 
 async function listGitFiles(workspaceRoot: string): Promise<string[] | null> {
   try {
-    const { stdout } = await execFileAsync('git', ['ls-files', '-z'], {
-      cwd: workspaceRoot,
-      maxBuffer: 16 * 1024 * 1024,
-      timeout: 5_000,
-      windowsHide: true
-    })
-    // -z 以 NUL 分隔且不做八进制转义，中文与含空格路径都按原样返回
-    return stdout.split('\0').filter(line => line.length > 0)
+    const { stdout } = await execFileAsync(
+      'git',
+      buildSafeGitArgs(['ls-files', '--cached', '--others', '--exclude-standard', '-z']),
+      {
+        cwd: workspaceRoot,
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 5_000,
+        windowsHide: true
+      }
+    )
+    // -z 以 NUL 分隔且不做八进制转义，中文与含空格路径都按原样返回；合并已跟踪与未跟踪后去重排序
+    const seen = new Set<string>()
+    for (const entry of stdout.split('\0')) {
+      if (entry.length > 0) seen.add(entry)
+    }
+    return Array.from(seen).sort()
   } catch {
     return null
   }

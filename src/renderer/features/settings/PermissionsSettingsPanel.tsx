@@ -18,10 +18,13 @@ import {
   SettingsSelect
 } from './settingsKit'
 import type {
+  LegacyPermissionInspectItem,
+  LegacyPermissionInspectResult,
   PermissionBehavior,
   PermissionRuleDto,
   PermissionUpsertParams
 } from '../../../shared/permissions/types'
+import type { WorkspaceTrustStatus } from '../../../shared/workspace/types'
 
 type BehaviorLabel = '允许' | '拒绝'
 const BEHAVIOR_LABEL: Record<PermissionBehavior, BehaviorLabel> = {
@@ -66,6 +69,12 @@ function ruleConditions(rule: PermissionRuleDto): string[] {
 
 export const PermissionsSettingsPanel: React.FC = () => {
   const [rules, setRules] = useState<PermissionRuleDto[]>([])
+  const [trustStatus, setTrustStatus] = useState<WorkspaceTrustStatus | null>(null)
+  const [trustUpdating, setTrustUpdating] = useState(false)
+  const [legacyInspect, setLegacyInspect] = useState<LegacyPermissionInspectResult | null>(null)
+  const [selectedLegacyIds, setSelectedLegacyIds] = useState<string[]>([])
+  const [importingLegacy, setImportingLegacy] = useState(false)
+  const [legacyNotice, setLegacyNotice] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -80,8 +89,29 @@ export const PermissionsSettingsPanel: React.FC = () => {
     setLoading(true)
     setError(null)
     try {
-      const list = await window.api.invoke('permission:list', {})
-      setRules(list)
+      const [list, trustRaw, legacyRaw] = await Promise.all([
+        window.api.invoke('permission:list', {}),
+        window.api.invoke('workspace:get-trust', {}).catch(() => null),
+        window.api.invoke('permission:inspect-legacy', {}).catch(() => null)
+      ])
+      setRules(Array.isArray(list) ? list : [])
+      if (trustRaw && typeof trustRaw === 'object' && 'trusted' in trustRaw) {
+        setTrustStatus(trustRaw)
+      } else {
+        setTrustStatus(null)
+      }
+      if (legacyRaw && typeof legacyRaw === 'object' && 'exists' in legacyRaw) {
+        setLegacyInspect(legacyRaw)
+        setSelectedLegacyIds(prev => {
+          const valid = new Set(
+            (legacyRaw.items ?? []).filter(item => !item.alreadyExists).map(item => item.id)
+          )
+          return prev.filter(id => valid.has(id))
+        })
+      } else {
+        setLegacyInspect(null)
+        setSelectedLegacyIds([])
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载权限规则失败')
     } finally {
@@ -92,6 +122,109 @@ export const PermissionsSettingsPanel: React.FC = () => {
   useEffect(() => {
     void loadRules()
   }, [loadRules])
+
+  const handleToggleTrust = async () => {
+    if (!trustStatus?.workspaceRoot) return
+    const nextTrusted = !trustStatus.trusted
+    setError(null)
+    setTrustUpdating(true)
+    try {
+      const updated = await window.api.invoke('workspace:set-trust', {
+        workspaceRoot: trustStatus.workspaceRoot,
+        trusted: nextTrusted
+      })
+      setTrustStatus(updated)
+      setLegacyNotice(null)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '更新工作区信任状态失败')
+    } finally {
+      setTrustUpdating(false)
+    }
+  }
+
+  const handleApproveMcp = async () => {
+    if (!trustStatus?.workspaceRoot || !trustStatus.pendingMcpConfigFingerprint) return
+    const { workspaceRoot, pendingMcpConfigFingerprint } = trustStatus
+    setTrustUpdating(true)
+    setError(null)
+    try {
+      const choice = await confirmDialog({
+        type: 'warning',
+        title: '允许启动项目 MCP 服务？',
+        message: 'Nova 会按照当前 .nova/mcp.json 启动本地进程。',
+        detail: '请先核对配置里的程序和参数。配置有变化时，需要再次确认。',
+        buttons: ['取消', '允许此配置'],
+        defaultId: 0,
+        cancelId: 0
+      })
+      if (choice !== 1) return
+      setTrustStatus(await window.api.invoke('workspace:set-trust', {
+        workspaceRoot, trusted: true, mcpConfigFingerprint: pendingMcpConfigFingerprint
+      }))
+    } catch (err) {
+      const updated = await window.api.invoke('workspace:get-trust', { workspaceRoot }).catch(() => null)
+      if (updated) setTrustStatus(updated)
+      setError(err instanceof Error ? err.message : '确认 MCP 配置失败')
+    } finally {
+      setTrustUpdating(false)
+    }
+  }
+
+  const toggleLegacySelection = (id: string) => {
+    setSelectedLegacyIds(prev =>
+      prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
+    )
+  }
+
+  const formatLegacyItemSummary = (item: LegacyPermissionInspectItem): string => {
+    const parts: string[] = [`${BEHAVIOR_LABEL[item.behavior]} ${item.toolName}`]
+    if (item.commandPrefix) parts.push(`前缀：${item.commandPrefix}`)
+    if (item.commandRegex) parts.push(`正则：${item.commandRegex}`)
+    if (item.filePath) parts.push(`路径：${item.filePath}`)
+    return parts.join(' · ')
+  }
+
+  const handleImportLegacy = async () => {
+    if (!trustStatus?.trusted || selectedLegacyIds.length === 0) return
+    const choice = await confirmDialog({
+      type: 'warning',
+      title: '导入选中的旧项目权限？',
+      message: `将把 ${selectedLegacyIds.length} 条旧项目规则导入当前项目的 Nova 用户配置目录（仅本项目生效）。`,
+      detail: '仓库内的 .nova/permissions.json 不会自动生效，也不会被修改。',
+      buttons: ['取消', '确认导入'],
+      defaultId: 0,
+      cancelId: 0
+    })
+    if (choice !== 1) return
+
+    setError(null)
+    setLegacyNotice(null)
+    setImportingLegacy(true)
+    try {
+      const result = await window.api.invoke('permission:import-legacy', {
+        projectPath: legacyInspect?.projectPath ?? trustStatus.workspaceRoot,
+        selectedRuleIds: selectedLegacyIds
+      })
+      if (result.parseError) {
+        setError(result.parseError)
+      } else {
+        const parts: string[] = [`已导入 ${result.imported.length} 条`]
+        if (result.skippedDuplicateIds.length > 0) {
+          parts.push(`跳过重复 ${result.skippedDuplicateIds.length} 条`)
+        }
+        if (result.rejectedIds.length > 0) {
+          parts.push(`拒绝无效 ${result.rejectedIds.length} 条`)
+        }
+        setLegacyNotice(parts.join('，'))
+        setSelectedLegacyIds([])
+        await loadRules()
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '导入旧项目权限失败')
+    } finally {
+      setImportingLegacy(false)
+    }
+  }
 
   const handleAdd = async () => {
     setError(null)
@@ -153,6 +286,110 @@ export const PermissionsSettingsPanel: React.FC = () => {
     <SettingsGlassPanel className="permissions-settings-panel">
       <div className="settings-panel__scroll">
         <SettingsPage>
+          {trustStatus?.workspaceRoot && (
+            <SettingsCard
+              title="工作区信任"
+              description="新工作区默认按受限态运行，关闭项目 Skill 覆写与项目级自动配置；信任本身不授予工具许可。"
+              aside={
+                <span className={`glass-chip ${trustStatus.trusted ? 'glass-chip--success' : ''}`}>
+                  {trustStatus.trusted ? '已信任' : '受限'}
+                </span>
+              }
+            >
+              <SettingsCardRow
+                label={<code>{trustStatus.workspaceRoot}</code>}
+                description={
+                  !trustStatus.trusted && trustStatus.detectedProjectConfigs.length > 0
+                    ? `受限态已拦截项目配置：${trustStatus.detectedProjectConfigs.join('、')}`
+                    : trustStatus.trusted
+                      ? '已启用该项目的工作区 Skill 与项目规则配置，可随时撤销。'
+                      : '当前工作区处于受限态，正常聊天与显式工具审批仍可使用。'
+                }
+                control={
+                  <Button
+                    label={trustStatus.trusted ? '撤销信任' : '信任此工作区'}
+                    variant={trustStatus.trusted ? 'ghost' : 'primary'}
+                    size="sm"
+                    onClick={() => void handleToggleTrust()}
+                    isDisabled={trustUpdating}
+                  >
+                    {trustUpdating ? '更新中…' : trustStatus.trusted ? '撤销信任' : '信任此工作区'}
+                  </Button>
+                }
+              />
+              {trustStatus.pendingMcpConfigFingerprint && (
+                <SettingsCardRow
+                  label={<code>.nova/mcp.json</code>}
+                  description="确认当前配置后才能启动项目 MCP 服务。"
+                  control={
+                    <Button label="确认 MCP 配置" size="sm" onClick={() => void handleApproveMcp()} isDisabled={trustUpdating}>
+                      确认 MCP 配置
+                    </Button>
+                  }
+                />
+              )}
+            </SettingsCard>
+          )}
+
+          {legacyInspect?.exists && (
+            <SettingsCard
+              title="旧项目权限文件审阅"
+              description="检测到仓库内的 .nova/permissions.json。该文件不再自动生效，可在信任工作区后按需挑选并导入为本项目规则。"
+              aside={
+                <Button
+                  label="导入所选"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => void handleImportLegacy()}
+                  isDisabled={
+                    importingLegacy ||
+                    !trustStatus?.trusted ||
+                    selectedLegacyIds.length === 0 ||
+                    Boolean(legacyInspect.parseError)
+                  }
+                >
+                  {importingLegacy ? '导入中…' : `导入所选 (${selectedLegacyIds.length})`}
+                </Button>
+              }
+            >
+              {legacyInspect.parseError && (
+                <div className="settings-status settings-status--error">{legacyInspect.parseError}</div>
+              )}
+              {!legacyInspect.parseError && !trustStatus?.trusted && (
+                <span className="settings-help">需先信任当前工作区后才可导入旧项目权限条目。</span>
+              )}
+              {!legacyInspect.parseError && legacyInspect.rejectedCount > 0 && (
+                <span className="settings-help">
+                  已忽略 {legacyInspect.rejectedCount} 条损坏或作用域不符（如 global / 跨项目）的记录。
+                </span>
+              )}
+              {!legacyInspect.parseError && legacyInspect.items.length === 0 && (
+                <span className="settings-help">没有可导入的有效项目级权限规则。</span>
+              )}
+              {!legacyInspect.parseError &&
+                legacyInspect.items.map(item => (
+                  <SettingsCardRow
+                    key={item.id}
+                    label={
+                      <label className="perm-rule__label">
+                        <input
+                          type="checkbox"
+                          checked={selectedLegacyIds.includes(item.id)}
+                          disabled={item.alreadyExists || !trustStatus?.trusted || importingLegacy}
+                          onChange={() => toggleLegacySelection(item.id)}
+                        />
+                        <span>{formatLegacyItemSummary(item)}</span>
+                        {item.alreadyExists && <span className="glass-chip">已存在</span>}
+                      </label>
+                    }
+                    description={item.description}
+                    control={null}
+                  />
+                ))}
+              {legacyNotice && <div className="settings-status">{legacyNotice}</div>}
+            </SettingsCard>
+          )}
+
           <SettingsCard
             title="新增规则"
             description="项目级规则优先于全局规则"

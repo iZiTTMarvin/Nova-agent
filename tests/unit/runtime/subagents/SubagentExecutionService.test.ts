@@ -143,6 +143,7 @@ describe('SubagentExecutionService', () => {
       })
       const agentLoop = {
         setExecutionIdentity: vi.fn(),
+        setRequestBudgetGuard: vi.fn(),
         setExecutionFence: vi.fn((next: () => boolean) => { fence = next }),
         cancel: vi.fn(() => {
           cancelled = true

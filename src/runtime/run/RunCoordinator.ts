@@ -11,6 +11,13 @@ import { randomUUID } from 'crypto'
 import { InteractionInbox } from './InteractionInbox'
 import { RunSnapshotWriteError, RunStore } from './RunStore'
 import {
+  RunTreeBudgetLedger,
+  type BudgetReserveResult,
+  type BudgetSettleInput,
+  type RunTreeBudgetLimit,
+  type RunTreeBudgetSnapshot
+} from './RunTreeBudgetLedger'
+import {
   isHardTerminalRunStatus,
   isTerminalRunStatus,
   RUN_STATUS_TRANSITIONS,
@@ -69,6 +76,8 @@ export class RunCoordinator {
   /** 通用 snapshot 订阅：每次成功落盘后向监听器发布 clone。 */
   private readonly snapshotListeners = new Set<RunSnapshotListener>()
   readonly inbox: InteractionInbox
+  /** 任务树级预算账本：按顶层根 run 归集主任务与全部后代子任务用量。 */
+  readonly budgets = new RunTreeBudgetLedger()
   /** 嵌套 batch 合并到外层；depth=0 时才落盘。 */
   private readonly batchDepthByRun = new Map<string, number>()
   private readonly pendingBatchEvents = new Map<string, PendingRunEvent[]>()
@@ -90,6 +99,57 @@ export class RunCoordinator {
   }
 
   // ── 启动 / 查询 ──────────────────────────────────────────
+
+  /** 解析 run 所属的顶层根 runId（带环路保护），主 run 返回自身，子代理上溯至顶层父 run。 */
+  resolveTreeRootRunId(runId: string): string {
+    const visited = new Set<string>([runId])
+    let current = runId
+    for (;;) {
+      const snap = this.runs.get(current) ?? this.store.loadSnapshot(current)
+      const parentRunId = snap?.dispatch?.parentRunId
+      if (!parentRunId || visited.has(parentRunId)) return current
+      visited.add(parentRunId)
+      current = parentRunId
+    }
+  }
+
+  /** 为 run 所属的整棵任务树配置共享预算上限。 */
+  configureRunTreeBudget(runId: string, limit: RunTreeBudgetLimit): RunTreeBudgetSnapshot {
+    return this.budgets.configure(this.resolveTreeRootRunId(runId), limit)
+  }
+
+  /** 为主/子 run 发起一次模型请求前原子预留预算额度。 */
+  reserveRunBudget(
+    runId: string,
+    input: { requestId: string; estimatedTokens?: number; steps?: number }
+  ): BudgetReserveResult {
+    const rootRunId = this.resolveTreeRootRunId(runId)
+    return this.budgets.reserve(rootRunId, {
+      runId,
+      requestId: input.requestId,
+      estimatedTokens: input.estimatedTokens,
+      steps: input.steps
+    })
+  }
+
+  /** 按实测 token / steps 结算一次在途请求（按 requestId 幂等）。 */
+  settleRunBudget(
+    runId: string,
+    requestId: string,
+    input: BudgetSettleInput
+  ): RunTreeBudgetSnapshot | null {
+    return this.budgets.settle(this.resolveTreeRootRunId(runId), requestId, input)
+  }
+
+  /** 取消或未派发时退还在途预留。 */
+  releaseRunBudget(runId: string, requestId: string): RunTreeBudgetSnapshot | null {
+    return this.budgets.release(this.resolveTreeRootRunId(runId), requestId)
+  }
+
+  /** 读取 run 所属任务树的预算账本快照。 */
+  getRunTreeBudget(runId: string): RunTreeBudgetSnapshot | null {
+    return this.budgets.getSnapshot(this.resolveTreeRootRunId(runId))
+  }
 
   /** 注册新 run（queued → 立刻可切 running） */
   startRun(params: StartRunParams): RunSnapshot {
@@ -213,6 +273,27 @@ export class RunCoordinator {
     return [...this.runs.values()]
       .filter(s => !isTerminalRunStatus(s.status))
       .map(cloneSnapshot)
+  }
+
+  /**
+   * 权威活跃 run 聚合统计（不受快照缓存上限截断），供任务栏进度与待审批提示消费。
+   * 仅统计非终态 run；存在待用户处理交互或处于 waiting_user 时归入 waitingUserCount。
+   */
+  getActiveRunSummary(): { runningCount: number; waitingUserCount: number } {
+    let runningCount = 0
+    let waitingUserCount = 0
+    for (const snap of this.runs.values()) {
+      if (isTerminalRunStatus(snap.status)) continue
+      const hasPending = snap.pendingInteractions.some(
+        i => i.status === 'pending' || i.status === 'submitting'
+      )
+      if (hasPending || snap.status === 'waiting_user') {
+        waitingUserCount += 1
+      } else {
+        runningCount += 1
+      }
+    }
+    return { runningCount, waitingUserCount }
   }
 
   /**
@@ -343,6 +424,7 @@ export class RunCoordinator {
       if (!snapshot || !sessionIds.has(snapshot.sessionId)) continue
       this.store.deleteRun(runId)
       this.runs.delete(runId)
+      this.budgets.delete(runId)
       this.sessionIndex.get(snapshot.sessionId)?.delete(runId)
       for (const key of [...this.firedTerminalHooks]) {
         if (key.startsWith(`${runId}|`)) this.firedTerminalHooks.delete(key)

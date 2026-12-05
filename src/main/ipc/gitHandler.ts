@@ -14,6 +14,8 @@ import {
 } from '../../shared/ipc/channels'
 import { isSessionTurnInProgress } from '../agent/state'
 import { getWorkspaceService } from '../services/WorkspaceService'
+import { resolveRegisteredWorkspaceRoot } from '../services/workspaceScope'
+import { canonicalWorkspaceKey } from '../../runtime/permissions/pathAccess'
 import {
   getGitStatus,
   listGitBranches,
@@ -28,14 +30,25 @@ function requireWorkspaceRoot(params: { workspaceRoot?: unknown }): string {
   if (!existsSync(root) || !statSync(root).isDirectory()) {
     throw new Error('工作区目录不存在或不可访问')
   }
-  return root
+  const registeredRoot = resolveRegisteredWorkspaceRoot(
+    getWorkspaceService().getRegisteredWorkspaceRoots(),
+    root
+  )
+  if (!registeredRoot) {
+    throw new Error('工作区目录未在 Nova 中打开')
+  }
+  return registeredRoot
 }
 
 /** 同工作区存在运行中会话时返回 workspace-busy（分支变更 fail-closed） */
 export function findWorkspaceBusyIssue(workspaceRoot: string): GitBranchIssue | null {
   const sessions = getWorkspaceService().getState().availableSessions
+  const targetKey = canonicalWorkspaceKey(workspaceRoot)
   const busy = sessions.some(
-    session => session.workspaceRoot === workspaceRoot && isSessionTurnInProgress(session.id)
+    session =>
+      Boolean(session.workspaceRoot) &&
+      canonicalWorkspaceKey(session.workspaceRoot) === targetKey &&
+      isSessionTurnInProgress(session.id)
   )
   return busy ? { code: 'workspace-busy' } : null
 }

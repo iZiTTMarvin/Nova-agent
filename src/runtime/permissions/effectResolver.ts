@@ -13,6 +13,7 @@ export type EffectResolution =
       ok: true
       effects: ToolEffect[]
       externalPaths: string[]
+      protectedPaths: string[]
       pathAccess?: PathAccessKind
       riskLevel: RiskLevel
       reasons: string[]
@@ -37,14 +38,15 @@ function isPrivateIpLiteral(host: string): boolean {
 
 function resolveShellSession(query: PermissionQuery): EffectResolution {
   const action = query.args.action
-  if (action === 'read') {
-    return { ok: true, effects: [], externalPaths: [], riskLevel: 'low', reasons: [] }
+  if (action === 'read' || action === 'list') {
+    return { ok: true, effects: [], externalPaths: [], protectedPaths: [], riskLevel: 'low', reasons: [] }
   }
   if (action === 'interrupt' || action === 'stop') {
     return {
       ok: true,
       effects: ['process.control'],
       externalPaths: [],
+      protectedPaths: [],
       riskLevel: 'low',
       reasons: []
     }
@@ -56,6 +58,7 @@ function resolveShellSession(query: PermissionQuery): EffectResolution {
       ok: true,
       effects: ['shell.execute'],
       externalPaths: [],
+      protectedPaths: [],
       riskLevel: risk.riskLevel,
       reasons: risk.isDangerous ? [risk.reason] : []
     }
@@ -90,6 +93,7 @@ export function resolvePermissionEffects(query: PermissionQuery): EffectResoluti
 
   const effects = [...descriptor.effects]
   const externalPaths: string[] = []
+  const protectedPaths: string[] = []
   if (query.toolName === 'web_fetch' && typeof query.args.url === 'string') {
     try {
       const host = new URL(query.args.url).hostname
@@ -116,11 +120,17 @@ export function resolvePermissionEffects(query: PermissionQuery): EffectResoluti
       if (!access.ok) {
         return { ok: false, reason: access.reason }
       }
-      if (access.scope === 'external') {
+      if (access.scope === 'protected') {
+        protectedPaths.push(access.canonical)
+        riskLevel = 'high'
+        if (access.protectedReason) {
+          reasons.push(access.protectedReason)
+        }
+      } else if (access.scope === 'external') {
         externalPaths.push(access.canonical)
       }
     }
   }
 
-  return { ok: true, effects, externalPaths, pathAccess, riskLevel, reasons }
+  return { ok: true, effects, externalPaths, protectedPaths, pathAccess, riskLevel, reasons }
 }

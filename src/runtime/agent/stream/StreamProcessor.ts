@@ -35,6 +35,7 @@ import {
   thrownToFailure
 } from '../../model/ModelTransport'
 import { recordMetric } from '../../../shared/diagnostics/metrics'
+import { getTotalInputTokens } from '../../../shared/model/types'
 import { XmlToolScanner, stripMinimaxArtifacts, parseXmlToolCalls, type XmlScanEvent } from './xmlToolScanner'
 import { parseTextToolCalls, stripTextToolCalls } from '../../../shared/tool-call-text-fallback'
 import { resolveNativeArguments, repairEmptyArgsFromContent } from './nativeArgsRepair'
@@ -45,9 +46,15 @@ import type { CacheDiagnostics } from '../../model/cacheDiagnostics'
 import type { HookManager } from '../core/HookManager'
 import type { AgentEvent } from '../types'
 import type { AgentContext } from '../core/AgentContext'
-import type { StreamProcessorDeps, StreamRunParams, TurnStreamResult } from './streamTypes'
+import type {
+  RunRequestBudgetGuard,
+  StreamProcessorDeps,
+  StreamRunParams,
+  TurnStreamResult
+} from './streamTypes'
 import type { ReasoningEffort } from '../../../shared/config/llmRegistry'
 import { estimateContextTokens } from '../tokenEstimator'
+import { createModelRequestBudget } from './modelRequestBudget'
 import {
   metricAttemptStart,
   metricAttemptTtft,
@@ -76,6 +83,8 @@ export interface StreamProcessorOptions extends StreamProcessorDeps {
    * 压缩等内部调用不经过此路径。
    */
   reasoningEffort?: ReasoningEffort
+  /** 可选的任务树请求预算守卫，发起实际模型请求前预留、结束后结算/释放。 */
+  requestBudgetGuard?: RunRequestBudgetGuard | null
 }
 
 export class StreamProcessor {
@@ -93,6 +102,7 @@ export class StreamProcessor {
   private promptCacheKey: string | undefined
   /** 会话思考强度覆盖，注入主对话 ChatOptions */
   private reasoningEffort: ReasoningEffort | undefined
+  private requestBudgetGuard: RunRequestBudgetGuard | null
 
   /** 单轮溢出重试次数守卫（与 AttemptController 正交）。 */
   private contextOverflowRetryCount = 0
@@ -113,10 +123,16 @@ export class StreamProcessor {
     this.syncToolDialect = opts.syncToolDialect
     this.promptCacheKey = opts.promptCacheKey
     this.reasoningEffort = opts.reasoningEffort
+    this.requestBudgetGuard = opts.requestBudgetGuard ?? null
     this.attemptController = new AttemptController({
       recovery: opts.recovery,
       modelPool: opts.modelPool
     })
+  }
+
+  /** 动态绑定或解绑任务树预算守卫（由宿主在 run 启动时挂载）。 */
+  setRequestBudgetGuard(guard: RunRequestBudgetGuard | null): void {
+    this.requestBudgetGuard = guard
   }
 
   /**
@@ -158,100 +174,129 @@ export class StreamProcessor {
       this.resumeAfterRetry = false
       this.emit({ type: 'recovery_state', messageId, state: { kind: 'continuing' } })
     }
-  
+
+    const estimatedInputTokens = estimateContextTokens(chatMessages)
+    const budget = this.requestBudgetGuard && createModelRequestBudget(this.requestBudgetGuard, {
+      runId: context.runId,
+      requestId: attemptId,
+      estimatedTokens: estimatedInputTokens,
+      steps: 1
+    })
+    let roundSawUsage = false
+    let roundActualTokens = 0
+    let assistantContent = ''
+    let rawContent = ''
+    /** 本子轮 thinking_delta 聚合缓冲；retry/fallback/cancel 时与正文同步清空 */
+    let reasoningContent = ''
+
+    const finalizeBudget = (kind: TurnStreamResult['kind']): void => {
+      if (roundSawUsage) {
+        budget?.finish(roundActualTokens)
+      } else if (kind === 'assistant') {
+        const estimatedOutput = Math.ceil((assistantContent.length + reasoningContent.length) / 4)
+        budget?.finish(estimatedInputTokens + estimatedOutput)
+      } else {
+        budget?.finish()
+      }
+    }
+
     const finish = <T extends TurnStreamResult>(result: T): T => {
+      finalizeBudget(result.kind)
       if (usageSource) metricUsageAdoption(usageSource, result.kind === 'assistant', 'main-result')
       if (result.kind !== 'retry') this.logicalRequestId = undefined
       metricAttemptEnd(attemptId, Date.now() - attemptStartedAt, result.kind)
       return result
     }
 
-    const stream = this.modelPool.chat(chatMessages, nativeTools, {
-      purpose: 'main',
-      observation: { logicalRequestId: this.logicalRequestId, runId: context.runId, sessionId: context.sessionId },
-      ...(signal ? { abortSignal: signal } : {}),
-      ...(this.promptCacheKey ? { promptCacheKey: this.promptCacheKey } : {}),
-      // 'auto' 是合法覆盖值（显式不发送参数），仅 undefined 才视为无覆盖
-      ...(this.reasoningEffort !== undefined ? { reasoningEffort: this.reasoningEffort } : {})
-    })
-
-    let assistantContent = ''
-    let rawContent = ''
-    /** 本子轮 thinking_delta 聚合缓冲；retry/fallback/cancel 时与正文同步清空 */
-    let reasoningContent = ''
-    const toolCalls: ChatToolCall[] = []
-    let finishReason = ''
-    let roundSawUsage = false
-    let roundPromptTokens: number | undefined
-    let shouldRetryChat = false
-    let sawToolDelta = false
-
-    const dialect = context.dialect
-    const scanner = dialect === 'xml' ? new XmlToolScanner() : null
-    const scannerIdMap = new Map<string, string>()
-    const scannerToolCallIds = new Set<string>()
-    const xmlJsonStates = new Map<string, { currentKey: string | null; seenKeys: Set<string> }>()
-
-    /**
-     * 处理一条 scanner 事件，转成对应的 AgentEvent 发射。
-     * 流式循环内和 flush 后共用（逐字节对标 sendMessage 内联版本）。
-     */
-    const processScanEvent = (scanEvent: XmlScanEvent): void => {
-      switch (scanEvent.type) {
-        case 'text': {
-          assistantContent += scanEvent.text
-          this.emit({ type: 'text_delta', messageId, delta: scanEvent.text })
-          break
-        }
-        case 'toolStart': {
-          const toolCallId = `call_${randomUUID()}`
-          scannerIdMap.set(scanEvent.id, toolCallId)
-          scannerToolCallIds.add(toolCallId)
-          xmlJsonStates.set(toolCallId, { currentKey: null, seenKeys: new Set() })
-          this.emit({ type: 'tool_call_start', messageId, toolCallId, toolName: scanEvent.name })
-          this.emit({ type: 'tool_call_delta', messageId, toolCallId, argumentsDelta: '{' })
-          toolCalls.push({ id: toolCallId, name: scanEvent.name, arguments: '{}' })
-          finishReason = 'tool_calls'
-          break
-        }
-        case 'toolArgDelta': {
-          const toolCallId = scannerIdMap.get(scanEvent.id)!
-          const state = xmlJsonStates.get(toolCallId)!
-          let fragment = ''
-          if (!state.seenKeys.has(scanEvent.key)) {
-            if (state.currentKey !== null) fragment += '"'
-            const prefix = state.seenKeys.size > 0 ? ',' : ''
-            fragment += `${prefix}"${scanEvent.key}":"`
-            state.seenKeys.add(scanEvent.key)
-            state.currentKey = scanEvent.key
-          }
-          const escaped = JSON.stringify(scanEvent.delta).slice(1, -1)
-          fragment += escaped
-          this.emit({ type: 'tool_call_delta', messageId, toolCallId, argumentsDelta: fragment })
-          break
-        }
-        case 'toolEnd': {
-          const toolCallId = scannerIdMap.get(scanEvent.id)!
-          const state = xmlJsonStates.get(toolCallId)!
-          let fragment = ''
-          if (state.currentKey !== null) fragment += '"'
-          fragment += '}'
-          this.emit({ type: 'tool_call_delta', messageId, toolCallId, argumentsDelta: fragment })
-          const tc = toolCalls.find(t => t.id === toolCallId)!
-          tc.arguments = JSON.stringify(scanEvent.arguments)
-          tc.name = scanEvent.name
-          this.emit({ type: 'tool_call', messageId, toolCallId, toolName: scanEvent.name, args: scanEvent.arguments })
-          xmlJsonStates.delete(toolCallId)
-          scannerIdMap.delete(scanEvent.id)
-          break
-        }
-      }
+    const budgetDenied = budget?.reserve()
+    if (budgetDenied) {
+      await this.hookManager.trigger({ event: 'onError', messageId, error: budgetDenied })
+      return finish({ kind: 'error', error: budgetDenied })
     }
 
-    const iterator = stream[Symbol.asyncIterator]()
-    let iteratorDone = false
     try {
-      while (true) {
+      const stream = this.modelPool.chat(chatMessages, nativeTools, {
+        purpose: 'main',
+        observation: { logicalRequestId: this.logicalRequestId, runId: context.runId, sessionId: context.sessionId },
+        ...(budget ? { beforeDispatch: budget.beforeDispatch } : {}),
+        ...(signal ? { abortSignal: signal } : {}),
+        ...(this.promptCacheKey ? { promptCacheKey: this.promptCacheKey } : {}),
+        // 'auto' 是合法覆盖值（显式不发送参数），仅 undefined 才视为无覆盖
+        ...(this.reasoningEffort !== undefined ? { reasoningEffort: this.reasoningEffort } : {})
+      })
+
+      const toolCalls: ChatToolCall[] = []
+      let finishReason = ''
+      let roundPromptTokens: number | undefined
+      let shouldRetryChat = false
+      let sawToolDelta = false
+
+      const dialect = context.dialect
+      const scanner = dialect === 'xml' ? new XmlToolScanner() : null
+      const scannerIdMap = new Map<string, string>()
+      const scannerToolCallIds = new Set<string>()
+      const xmlJsonStates = new Map<string, { currentKey: string | null; seenKeys: Set<string> }>()
+
+      /**
+       * 处理一条 scanner 事件，转成对应的 AgentEvent 发射。
+       * 流式循环内和 flush 后共用（逐字节对标 sendMessage 内联版本）。
+       */
+      const processScanEvent = (scanEvent: XmlScanEvent): void => {
+        switch (scanEvent.type) {
+          case 'text': {
+            assistantContent += scanEvent.text
+            this.emit({ type: 'text_delta', messageId, delta: scanEvent.text })
+            break
+          }
+          case 'toolStart': {
+            const toolCallId = `call_${randomUUID()}`
+            scannerIdMap.set(scanEvent.id, toolCallId)
+            scannerToolCallIds.add(toolCallId)
+            xmlJsonStates.set(toolCallId, { currentKey: null, seenKeys: new Set() })
+            this.emit({ type: 'tool_call_start', messageId, toolCallId, toolName: scanEvent.name })
+            this.emit({ type: 'tool_call_delta', messageId, toolCallId, argumentsDelta: '{' })
+            toolCalls.push({ id: toolCallId, name: scanEvent.name, arguments: '{}' })
+            finishReason = 'tool_calls'
+            break
+          }
+          case 'toolArgDelta': {
+            const toolCallId = scannerIdMap.get(scanEvent.id)!
+            const state = xmlJsonStates.get(toolCallId)!
+            let fragment = ''
+            if (!state.seenKeys.has(scanEvent.key)) {
+              if (state.currentKey !== null) fragment += '"'
+              const prefix = state.seenKeys.size > 0 ? ',' : ''
+              fragment += `${prefix}"${scanEvent.key}":"`
+              state.seenKeys.add(scanEvent.key)
+              state.currentKey = scanEvent.key
+            }
+            const escaped = JSON.stringify(scanEvent.delta).slice(1, -1)
+            fragment += escaped
+            this.emit({ type: 'tool_call_delta', messageId, toolCallId, argumentsDelta: fragment })
+            break
+          }
+          case 'toolEnd': {
+            const toolCallId = scannerIdMap.get(scanEvent.id)!
+            const state = xmlJsonStates.get(toolCallId)!
+            let fragment = ''
+            if (state.currentKey !== null) fragment += '"'
+            fragment += '}'
+            this.emit({ type: 'tool_call_delta', messageId, toolCallId, argumentsDelta: fragment })
+            const tc = toolCalls.find(t => t.id === toolCallId)!
+            tc.arguments = JSON.stringify(scanEvent.arguments)
+            tc.name = scanEvent.name
+            this.emit({ type: 'tool_call', messageId, toolCallId, toolName: scanEvent.name, args: scanEvent.arguments })
+            xmlJsonStates.delete(toolCallId)
+            scannerIdMap.delete(scanEvent.id)
+            break
+          }
+        }
+      }
+
+      const iterator = stream[Symbol.asyncIterator]()
+      let iteratorDone = false
+      try {
+        while (true) {
         let next: IteratorResult<ChatEvent>
         try {
           next = await iterator.next()
@@ -325,7 +370,9 @@ export class StreamProcessor {
           break
         }
         const event = next.value
-        if (params.isCancelled()) break
+        if (params.isCancelled()) {
+          break
+        }
 
         try {
         // 首 token（text / thinking / tool）记 TTFT
@@ -466,6 +513,7 @@ export class StreamProcessor {
             return finish({ kind: 'cancelled' })
 
           case 'context_overflow': {
+            budget?.finish(0)
             // 结构化 context_overflow 事件直接进入 recovering 态，不依赖错误文案正则
             const overflowState: RecoveryState = { kind: 'recovering', fromMessageId: '', snapshot: [] }
             this.emit({ type: 'recovery_state', messageId, state: overflowState })
@@ -578,7 +626,8 @@ export class StreamProcessor {
             requestBudget = event.requestBudget
             usageSource = event.source
             roundSawUsage = true
-            roundPromptTokens = event.usage.promptTokens
+            roundPromptTokens = getTotalInputTokens(event.usage)
+            roundActualTokens = roundPromptTokens + event.usage.outputTokens
             {
               // 按当前 active provider 解析档案；fallback 切换后归属新 provider，不沿用主模型
               const provider = this.modelPool.getActiveProvider()
@@ -612,7 +661,7 @@ export class StreamProcessor {
               }
               }
             }
-            this.emitContextBreakdown(messageId, event.usage.promptTokens)
+            this.emitContextBreakdown(messageId, getTotalInputTokens(event.usage))
             break
 
           case 'message_end':
@@ -629,54 +678,57 @@ export class StreamProcessor {
           return finish({ kind: 'error', error: encodeModelFailureError('unknown', localMsg) })
         }
       }
+      } finally {
+        if (!iteratorDone) {
+          await iterator.return?.().catch(() => undefined)
+        }
+      }
+
+      if (params.isCancelled()) return finish({ kind: 'cancelled' })
+      if (shouldRetryChat) return finish({ kind: 'retry' })
+
+      if (scanner) {
+        for (const scanEvent of scanner.flush()) {
+          processScanEvent(scanEvent)
+        }
+      }
+
+      // ── 三层兜底解析（逐分支对标 sendMessage L1081-1205）──
+      this.applyFallbackParse({
+        dialect,
+        rawContent,
+        assistantContentRef: { value: assistantContent },
+        toolCalls,
+        scannerToolCallIds,
+        messageId,
+        setAssistantContent: v => {
+          assistantContent = v
+        },
+        setFinishReason: v => {
+          finishReason = v
+        }
+      })
+
+      return finish({
+        kind: 'assistant',
+        assistantContent,
+        toolCalls,
+        finishReason,
+        sawUsage: roundSawUsage,
+        ...(roundPromptTokens !== undefined ? { promptTokens: roundPromptTokens } : {}),
+        ...(usageSource ? { usageSource } : {}),
+        ...(requestBudget ? { requestBudget } : {}),
+        // 仅在有内容时携带，避免无 thinking 的子轮多出空字段
+        ...(reasoningContent
+          ? {
+              reasoningContent,
+              reasoningProviderId: this.resolveActiveProfileId()
+            }
+          : {})
+      })
     } finally {
-      if (!iteratorDone) {
-        await iterator.return?.().catch(() => undefined)
-      }
+      finalizeBudget('error')
     }
-
-    if (params.isCancelled()) return finish({ kind: 'cancelled' })
-    if (shouldRetryChat) return finish({ kind: 'retry' })
-
-    if (scanner) {
-      for (const scanEvent of scanner.flush()) {
-        processScanEvent(scanEvent)
-      }
-    }
-
-    // ── 三层兜底解析（逐分支对标 sendMessage L1081-1205）──
-    this.applyFallbackParse({
-      dialect,
-      rawContent,
-      assistantContentRef: { value: assistantContent },
-      toolCalls,
-      scannerToolCallIds,
-      messageId,
-      setAssistantContent: v => {
-        assistantContent = v
-      },
-      setFinishReason: v => {
-        finishReason = v
-      }
-    })
-
-    return finish({
-      kind: 'assistant',
-      assistantContent,
-      toolCalls,
-      finishReason,
-      sawUsage: roundSawUsage,
-      ...(roundPromptTokens !== undefined ? { promptTokens: roundPromptTokens } : {}),
-      ...(usageSource ? { usageSource } : {}),
-      ...(requestBudget ? { requestBudget } : {}),
-      // 仅在有内容时携带，避免无 thinking 的子轮多出空字段
-      ...(reasoningContent
-        ? {
-            reasoningContent,
-            reasoningProviderId: this.resolveActiveProfileId()
-          }
-        : {})
-    })
   }
 
   /** 当前 active provider 解析出的缓存档案 ID */

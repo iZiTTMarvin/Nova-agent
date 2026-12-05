@@ -229,6 +229,30 @@ export interface InlineUiProgram {
   readonly definitions: ReadonlyMap<string, Expr>
 }
 
+export interface InlineUiProgram {
+  readonly declarations: ReadonlyMap<string, InlineUiPrimitive>
+  readonly definitions: ReadonlyMap<string, Expr>
+}
+
+export type InlineUiRecoveryKind =
+  | 'smart_quotes'
+  | 'fullwidth_punctuation'
+  | 'trailing_semicolon'
+  | 'stray_fence'
+
+export interface InlineUiParseError {
+  readonly line: number
+  readonly reason: string
+  readonly statementName?: string
+}
+
+export interface InlineUiParseResult {
+  readonly program: InlineUiProgram | null
+  readonly strictOk: boolean
+  readonly recoveries: readonly InlineUiRecoveryKind[]
+  readonly errors: readonly InlineUiParseError[]
+}
+
 const MAX_STATEMENTS = 100
 const MAX_EXPR_DEPTH = 32
 const MAX_EVAL_DEPTH = 200
@@ -261,60 +285,94 @@ const NUMBER_FORMAT = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 
 
 /* ---------- 语句切分与解析 ---------- */
 
-/** 逐行扫描：括号（字符串内的不算）未闭合时语句跨行延续；// 行与空行跳过 */
-function splitStatements(code: string): string[] {
-  const statements: string[] = []
+interface LocatedStatement {
+  readonly text: string
+  readonly startLine: number
+}
+
+const STRAY_FENCE_LINE = /^\s*```(?:openui|text)?\s*$/i
+
+/** 逐行扫描：保留原始 1-based 行号；括号（字符串内的不算）未闭合时语句跨行延续；// 行与空行跳过 */
+function splitStatementsWithLines(code: string): {
+  statements: LocatedStatement[]
+  hadStrayFence: boolean
+} {
+  const statements: LocatedStatement[] = []
   let buffer = ''
+  let bufferStartLine = 1
   let depth = 0
+  let hadStrayFence = false
+
   const scanDepth = (line: string): number => {
     let quote: string | null = null
     for (let i = 0; i < line.length; i += 1) {
       const ch = line[i]
       if (quote !== null) {
         if (ch === '\\') i += 1
-        else if (ch === quote) quote = null
+        else if (
+          ch === quote ||
+          (quote === '“' && (ch === '”' || ch === '"')) ||
+          (quote === '‘' && (ch === '’' || ch === "'"))
+        ) {
+          quote = null
+        }
         continue
       }
-      if (ch === '"' || ch === "'") { quote = ch; continue }
+      if (ch === '"' || ch === "'" || ch === '“' || ch === '‘') { quote = ch; continue }
       if (ch === '/' && line[i + 1] === '/') break
-      if (ch === '(' || ch === '[' || ch === '{') depth += 1
-      else if (ch === ')' || ch === ']' || ch === '}') depth -= 1
+      if (ch === '(' || ch === '[' || ch === '{' || ch === '（') depth += 1
+      else if (ch === ')' || ch === ']' || ch === '}' || ch === '）') depth -= 1
     }
     return depth
   }
-  for (const line of code.split('\n')) {
+
+  const lines = code.split('\n')
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx]!
+    const lineNo = idx + 1
     const trimmed = line.trim()
+    if (buffer === '' && STRAY_FENCE_LINE.test(trimmed)) {
+      hadStrayFence = true
+      continue
+    }
     if (buffer === '' && (trimmed === '' || trimmed.startsWith('//'))) continue
+    if (buffer === '') bufferStartLine = lineNo
     buffer += `${line}\n`
     if (scanDepth(line) <= 0 && buffer.trim() !== '') {
-      statements.push(buffer)
+      statements.push({ text: buffer, startLine: bufferStartLine })
       buffer = ''
       depth = 0
     }
   }
   // 末尾没写完的半截语句照常进入解析，解析失败被整条跳过
-  if (buffer.trim() !== '') statements.push(buffer)
-  return statements.slice(0, MAX_STATEMENTS)
+  if (buffer.trim() !== '') statements.push({ text: buffer, startLine: bufferStartLine })
+  return { statements: statements.slice(0, MAX_STATEMENTS), hadStrayFence }
 }
 
 type Token =
-  | { t: 'num'; v: number }
-  | { t: 'str'; v: string }
-  | { t: 'id'; v: string }
-  | { t: 'var'; v: string }
-  | { t: 'at'; v: string }
-  | { t: 'op'; v: string }
+  | { t: 'num'; v: number; lineOffset: number }
+  | { t: 'str'; v: string; lineOffset: number }
+  | { t: 'id'; v: string; lineOffset: number }
+  | { t: 'var'; v: string; lineOffset: number }
+  | { t: 'at'; v: string; lineOffset: number }
+  | { t: 'op'; v: string; lineOffset: number }
 
 const IDENT = /[A-Za-z_][A-Za-z0-9_]*/y
 const NUMBER = /\d+(?:\.\d+)?/y
 const STRING_ESCAPES: Record<string, string> = { n: '\n', t: '\t', '\\': '\\', '"': '"', "'": "'" }
 
-function tokenize(text: string): Token[] | null {
+type TokenizeResult =
+  | { ok: true; tokens: Token[] }
+  | { ok: false; lineOffset: number; reason: string }
+
+function tokenizeDetailed(text: string): TokenizeResult {
   const tokens: Token[] = []
   let i = 0
+  let lineOffset = 0
   while (i < text.length) {
     const ch = text[i]
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') { i += 1; continue }
+    if (ch === '\n') { lineOffset += 1; i += 1; continue }
+    if (ch === ' ' || ch === '\t' || ch === '\r') { i += 1; continue }
     if (ch === '/' && text[i + 1] === '/') {
       // 语句内部也允许 // 注释到行尾
       while (i < text.length && text[i] !== '\n') i += 1
@@ -322,6 +380,7 @@ function tokenize(text: string): Token[] | null {
     }
     if (ch === '"' || ch === "'") {
       const quote = ch
+      const startLineOffset = lineOffset
       let value = ''
       i += 1
       let closed = false
@@ -329,60 +388,69 @@ function tokenize(text: string): Token[] | null {
         const c = text[i]
         if (c === '\\') {
           const esc = STRING_ESCAPES[text[i + 1]] ?? text[i + 1]
-          if (esc === undefined) return null
+          if (esc === undefined) return { ok: false, lineOffset, reason: '字符串转义不完整' }
           value += esc
           i += 2
           continue
         }
         if (c === quote) { closed = true; i += 1; break }
-        if (c === '\n') return null
+        if (c === '\n') return { ok: false, lineOffset: startLineOffset, reason: '括号或字符串没有闭合' }
         value += c
         i += 1
       }
-      if (!closed) return null
-      tokens.push({ t: 'str', v: value })
+      if (!closed) return { ok: false, lineOffset: startLineOffset, reason: '括号或字符串没有闭合' }
+      tokens.push({ t: 'str', v: value, lineOffset: startLineOffset })
       continue
     }
     if (ch === '$' || ch === '@') {
       IDENT.lastIndex = i + 1
       const match = IDENT.exec(text)
-      if (!match) return null
-      tokens.push({ t: ch === '$' ? 'var' : 'at', v: match[0] })
+      if (!match) return { ok: false, lineOffset, reason: `非法标识符前缀「${ch}」` }
+      tokens.push({ t: ch === '$' ? 'var' : 'at', v: match[0], lineOffset })
       i = IDENT.lastIndex
       continue
     }
     IDENT.lastIndex = i
     const ident = IDENT.exec(text)
     if (ident) {
-      tokens.push({ t: 'id', v: ident[0] })
+      tokens.push({ t: 'id', v: ident[0], lineOffset })
       i = IDENT.lastIndex
       continue
     }
     NUMBER.lastIndex = i
     const num = NUMBER.exec(text)
     if (num) {
-      tokens.push({ t: 'num', v: Number(num[0]) })
+      tokens.push({ t: 'num', v: Number(num[0]), lineOffset })
       i = NUMBER.lastIndex
       continue
     }
     const two = text.slice(i, i + 2)
     if (two === '==' || two === '!=' || two === '<=' || two === '>=' || two === '&&' || two === '||') {
-      tokens.push({ t: 'op', v: two })
+      tokens.push({ t: 'op', v: two, lineOffset })
       i += 2
       continue
     }
     if ('()[]{},:?.+-*/%<>!'.includes(ch)) {
-      tokens.push({ t: 'op', v: ch })
+      tokens.push({ t: 'op', v: ch, lineOffset })
       i += 1
       continue
     }
-    return null
+    return { ok: false, lineOffset, reason: `包含无法识别的符号「${ch}」` }
   }
-  return tokens
+  return { ok: true, tokens }
+}
+
+class ExprParseFailure extends Error {
+  constructor(
+    readonly lineOffset: number,
+    readonly reason: string
+  ) {
+    super(reason)
+  }
 }
 
 /**
- * 递归下降解析器；任何失败抛错，由语句级 catch 吞掉。
+ * 递归下降解析器；失败抛带精确相对行号的 ExprParseFailure。
  * 嵌套深度在 ternary 与 unary 两个递归入口统一计数：括号、数组、参数都经 ternary，
  * 连续前缀运算符经 unary，二者都封顶才能挡住 `!!!!…` 这类不经过括号的深链。
  */
@@ -391,14 +459,24 @@ class ExprParser {
   private depth = 0
   constructor(private readonly tokens: Token[]) {}
 
-  parse(): Expr | null {
+  parse(): Expr {
     const expr = this.ternary()
-    return this.pos === this.tokens.length ? expr : null
+    if (this.pos !== this.tokens.length) {
+      const leftover = this.tokens[this.pos]!
+      throw new ExprParseFailure(leftover.lineOffset, `存在多余的语法片段「${String(leftover.v)}」`)
+    }
+    return expr
+  }
+
+  private currentLineOffset(): number {
+    return this.tokens[this.pos]?.lineOffset ?? this.tokens.at(-1)?.lineOffset ?? 0
   }
 
   private enter(): void {
     this.depth += 1
-    if (this.depth > MAX_EXPR_DEPTH) throw new Error('parse')
+    if (this.depth > MAX_EXPR_DEPTH) {
+      throw new ExprParseFailure(this.currentLineOffset(), '表达式嵌套层数超过上限')
+    }
   }
 
   private peek(): Token | undefined { return this.tokens[this.pos] }
@@ -410,7 +488,10 @@ class ExprParser {
   }
 
   private expectOp(v: string): void {
-    if (!this.op(v)) throw new Error('parse')
+    if (!this.op(v)) {
+      const expectedLabel = v === ')' || v === ']' || v === '}' ? '括号或字符串没有闭合' : `缺少符号「${v}」`
+      throw new ExprParseFailure(this.currentLineOffset(), expectedLabel)
+    }
   }
 
   private ternary(): Expr {
@@ -457,7 +538,7 @@ class ExprParser {
     for (;;) {
       if (this.op('.')) {
         const tok = this.peek()
-        if (!tok || tok.t !== 'id') throw new Error('parse')
+        if (!tok || tok.t !== 'id') throw new ExprParseFailure(this.currentLineOffset(), '属性访问后缺少字段名')
         this.pos += 1
         expr = { kind: 'get', target: expr, key: tok.v }
         continue
@@ -478,6 +559,7 @@ class ExprParser {
     for (;;) {
       items.push(this.ternary())
       if (this.op(close)) return items
+      if (!this.peek()) throw new ExprParseFailure(this.currentLineOffset(), '括号或字符串没有闭合')
       this.expectOp(',')
       // 允许尾逗号
       if (this.op(close)) return items
@@ -486,7 +568,7 @@ class ExprParser {
 
   private primary(): Expr {
     const tok = this.peek()
-    if (!tok) throw new Error('parse')
+    if (!tok) throw new ExprParseFailure(this.currentLineOffset(), '表达式不完整')
     if (tok.t === 'num') { this.pos += 1; return { kind: 'lit', value: tok.v } }
     if (tok.t === 'str') { this.pos += 1; return { kind: 'lit', value: tok.v } }
     if (tok.t === 'var') { this.pos += 1; return { kind: 'var', name: tok.v } }
@@ -502,7 +584,9 @@ class ExprParser {
       this.pos += 1
       // 组件调用要求首字母大写的标识符紧跟 (
       if (this.peek()?.t === 'op' && this.peek()?.v === '(') {
-        if (!/^[A-Z]/.test(name)) throw new Error('parse')
+        if (!/^[A-Z]/.test(name)) {
+          throw new ExprParseFailure(tok.lineOffset, `组件名「${name}」首字母必须大写`)
+        }
         this.pos += 1
         return { kind: 'component', name, args: this.list(')') }
       }
@@ -522,51 +606,226 @@ class ExprParser {
         for (;;) {
           const key = this.peek()
           if (key?.t === 'id' || key?.t === 'str') { this.pos += 1 }
-          else throw new Error('parse')
+          else throw new ExprParseFailure(this.currentLineOffset(), '对象字面量缺少合法键名')
           this.expectOp(':')
           entries.push({ key: key.v as string, value: this.ternary() })
           if (this.op('}')) break
+          if (!this.peek()) throw new ExprParseFailure(this.currentLineOffset(), '括号或字符串没有闭合')
           this.expectOp(',')
           if (this.op('}')) break
         }
       }
       return { kind: 'object', entries }
     }
-    throw new Error('parse')
+    throw new ExprParseFailure(tok.lineOffset, `无法解析的语法标记「${String(tok.v)}」`)
   }
 }
 
 const ASSIGN = /^\s*(\$?)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([\s\S]*)$/
 
-export function parseInlineUi(code: string): InlineUiProgram | null {
-  if (code.length > MAX_INLINE_UI_CODE_CHARS) return null
-  const declarations = new Map<string, InlineUiPrimitive>()
-  const definitions = new Map<string, Expr>()
-  for (const statement of splitStatements(code)) {
-    const match = ASSIGN.exec(statement)
-    if (!match) continue
-    const [, dollar, name, rhs] = match
-    const tokens = tokenize(rhs)
-    if (!tokens || tokens.length === 0) continue
-    let expr: Expr | null = null
-    try {
-      expr = new ExprParser(tokens).parse()
-    } catch {
-      expr = null
-    }
-    if (!expr) continue
-    if (dollar === '$') {
-      // 变量声明只接受基本字面量，类型由初始值固定
-      if (expr.kind === 'lit' && (typeof expr.value === 'number' || typeof expr.value === 'string' || typeof expr.value === 'boolean')) {
-        declarations.set(name, expr.value)
-      } else if (expr.kind === 'unary' && expr.op === '-' && expr.arg.kind === 'lit' && typeof expr.arg.value === 'number') {
-        declarations.set(name, -expr.arg.value)
+/**
+ * 仅对含义完全确定的表面格式错误做局部归一化：
+ * - 字符串外的全角中文标点（，：（））
+ * - 字符串外的弯引号定界符（“” ‘’），正常直引号字符串内部的弯引号原样保留
+ * - 语句末尾多余的分号（;）
+ */
+function normalizeUnambiguousSyntax(rhs: string): {
+  text: string
+  applied: InlineUiRecoveryKind[]
+} {
+  const applied = new Set<InlineUiRecoveryKind>()
+  let out = ''
+  let quote: '"' | "'" | '“' | '‘' | null = null
+  for (let i = 0; i < rhs.length; i += 1) {
+    const ch = rhs[i]!
+    if (quote !== null) {
+      if (ch === '\\' && i + 1 < rhs.length) {
+        out += ch + rhs[i + 1]!
+        i += 1
+        continue
       }
+      if (quote === '“' && (ch === '”' || ch === '"')) {
+        out += '"'
+        quote = null
+        continue
+      }
+      if (quote === '‘' && (ch === '’' || ch === "'")) {
+        out += "'"
+        quote = null
+        continue
+      }
+      if (ch === quote) {
+        out += ch
+        quote = null
+        continue
+      }
+      out += ch
       continue
     }
-    definitions.set(name, expr)
+    if (ch === '/' && rhs[i + 1] === '/') {
+      const nl = rhs.indexOf('\n', i)
+      if (nl === -1) {
+        out += rhs.slice(i)
+        break
+      }
+      out += rhs.slice(i, nl + 1)
+      i = nl
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ch
+      continue
+    }
+    if (ch === '“') {
+      quote = '“'
+      out += '"'
+      applied.add('smart_quotes')
+      continue
+    }
+    if (ch === '‘') {
+      quote = '‘'
+      out += "'"
+      applied.add('smart_quotes')
+      continue
+    }
+    if (ch === '，') { out += ','; applied.add('fullwidth_punctuation'); continue }
+    if (ch === '：') { out += ':'; applied.add('fullwidth_punctuation'); continue }
+    if (ch === '（') { out += '('; applied.add('fullwidth_punctuation'); continue }
+    if (ch === '）') { out += ')'; applied.add('fullwidth_punctuation'); continue }
+    out += ch
   }
-  return { declarations, definitions }
+
+  // 仅剥离语句最末尾（注释与空白之前）的孤立分号
+  const trimmedEnd = out.replace(/;+(\s*)$/, '$1')
+  if (trimmedEnd !== out) {
+    applied.add('trailing_semicolon')
+    out = trimmedEnd
+  }
+
+  return { text: out, applied: [...applied] }
+}
+
+function parseTokensExpr(tokens: Token[]): { ok: true; expr: Expr } | { ok: false; lineOffset: number; reason: string } {
+  if (tokens.length === 0) return { ok: false, lineOffset: 0, reason: '缺少赋值表达式' }
+  try {
+    return { ok: true, expr: new ExprParser(tokens).parse() }
+  } catch (err) {
+    if (err instanceof ExprParseFailure) {
+      return { ok: false, lineOffset: err.lineOffset, reason: err.reason }
+    }
+    return { ok: false, lineOffset: 0, reason: '语法解析失败' }
+  }
+}
+
+export function parseInlineUiWithDiagnostics(code: string): InlineUiParseResult {
+  if (code.length > MAX_INLINE_UI_CODE_CHARS) {
+    return {
+      program: null,
+      strictOk: false,
+      recoveries: [],
+      errors: [{ line: 1, reason: '脚本超过长度上限' }]
+    }
+  }
+
+  const declarations = new Map<string, InlineUiPrimitive>()
+  const definitions = new Map<string, Expr>()
+  const strictDeclarations = new Map<string, InlineUiPrimitive>()
+  const strictDefinitions = new Map<string, Expr>()
+  const recoveries = new Set<InlineUiRecoveryKind>()
+  const errors: InlineUiParseError[] = []
+
+  const { statements, hadStrayFence } = splitStatementsWithLines(code)
+  if (hadStrayFence) recoveries.add('stray_fence')
+
+  let strictFailedCount = 0
+
+  for (const statement of statements) {
+    const match = ASSIGN.exec(statement.text)
+    if (!match) {
+      strictFailedCount += 1
+      errors.push({ line: statement.startLine, reason: '语句缺少「名称 = 表达式」赋值结构' })
+      continue
+    }
+    const [, dollar, name, rhs] = match
+    const assignPrefix = statement.text.slice(0, statement.text.length - rhs.length)
+    const rhsBaseOffset = (assignPrefix.match(/\n/g) ?? []).length
+
+    // 1. 严格首次解析
+    let strictExpr: Expr | null = null
+    let failureLineOffset = 0
+    let failureReason = '语法解析失败'
+    const strictLex = tokenizeDetailed(rhs)
+    if (strictLex.ok) {
+      const strictParsed = parseTokensExpr(strictLex.tokens)
+      if (strictParsed.ok) {
+        strictExpr = strictParsed.expr
+      } else {
+        failureLineOffset = strictParsed.lineOffset
+        failureReason = strictParsed.reason
+      }
+    } else {
+      failureLineOffset = strictLex.lineOffset
+      failureReason = strictLex.reason
+    }
+
+    let expr: Expr | null = strictExpr
+    if (strictExpr === null) {
+      strictFailedCount += 1
+      // 2. 确定性格式容错恢复（仅对含义确定的标点/引号/尾分号/多余围栏做局部归一化，不猜测补括号）
+      const normalized = normalizeUnambiguousSyntax(rhs)
+      if (normalized.applied.length > 0) {
+        const lexAttempt = tokenizeDetailed(normalized.text)
+        if (lexAttempt.ok) {
+          const parsedAttempt = parseTokensExpr(lexAttempt.tokens)
+          if (parsedAttempt.ok) {
+            expr = parsedAttempt.expr
+            for (const kind of normalized.applied) recoveries.add(kind)
+          }
+        }
+      }
+    }
+
+    if (!expr) {
+      errors.push({
+        line: statement.startLine + rhsBaseOffset + failureLineOffset,
+        reason: failureReason,
+        statementName: name
+      })
+      continue
+    }
+
+    const storeInto = (
+      declMap: Map<string, InlineUiPrimitive>,
+      defMap: Map<string, Expr>
+    ) => {
+      if (dollar === '$') {
+        if (expr.kind === 'lit' && (typeof expr.value === 'number' || typeof expr.value === 'string' || typeof expr.value === 'boolean')) {
+          declMap.set(name, expr.value)
+        } else if (expr.kind === 'unary' && expr.op === '-' && expr.arg.kind === 'lit' && typeof expr.arg.value === 'number') {
+          declMap.set(name, -expr.arg.value)
+        }
+        return
+      }
+      defMap.set(name, expr)
+    }
+
+    storeInto(declarations, definitions)
+    if (strictExpr !== null) {
+      storeInto(strictDeclarations, strictDefinitions)
+    }
+  }
+
+  return {
+    program: { declarations, definitions },
+    strictOk: !hadStrayFence && strictFailedCount === 0 && strictDefinitions.has('root'),
+    recoveries: [...recoveries],
+    errors
+  }
+}
+
+export function parseInlineUi(code: string): InlineUiProgram | null {
+  return parseInlineUiWithDiagnostics(code).program
 }
 
 /* ---------- 求值 ---------- */

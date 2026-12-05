@@ -39,6 +39,7 @@ export type AgentEvent =
   | { type: 'tool_call_start'; messageId: string; toolCallId: string; toolName: string; sessionId?: string }
   | { type: 'tool_call_delta'; messageId: string; toolCallId: string; argumentsDelta: string; sessionId?: string }
   | { type: 'tool_call'; messageId: string; toolCallId: string; toolName: string; args: Record<string, unknown>; sessionId?: string; parentToolCallId?: string }
+  | { type: 'tool_output_delta'; messageId: string; toolCallId: string; toolName: string; delta: string; truncated?: boolean; sessionId?: string }
   | { type: 'tool_result'; messageId: string; toolCallId: string; toolName: string; result: string; resultImages?: import('../../shared/tools/types').ImageContent[]; evidence?: import('../../shared/evidence').EvidenceReference[]; failed?: boolean; artifactId?: string; truncationMeta?: ToolTruncationMeta; sessionId?: string; parentToolCallId?: string; processOutcome?: import('../../shared/tools/types').ToolProcessOutcome; processHandle?: ToolProcessHandle; subagentNotificationIds?: string[] }
   | { type: 'permission_request'; messageId: string; requestId: string; toolName: string; args: Record<string, unknown>; riskLevel: 'low' | 'high'; reason: string; commands?: string[]; toolCallIds?: string[]; sessionId?: string; parentSessionId?: string; externalPaths?: string[]; pathAccess?: 'read' | 'write' }
   | {
@@ -222,6 +223,8 @@ export interface AgentLoopConfig {
    * 'off' 回到固定批量门槛（对照实验与回退用）。
    */
   projectionEconomics?: 'auto' | 'off'
+  /** 可选的任务树请求预算守卫：每次发起真实模型请求前预留、结束后结算或释放。 */
+  requestBudgetGuard?: import('./stream/streamTypes').RunRequestBudgetGuard | null
 }
 
 /** 压缩完成时传给 onCompaction 的元数据 */

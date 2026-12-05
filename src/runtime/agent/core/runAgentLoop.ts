@@ -82,7 +82,12 @@ export interface RunAgentLoopParams {
     messageId: string
     afterStep: number
   }) => Promise<readonly ChatMessage[]>
-  prepareMainRequest: (messages: ChatMessage[], tools: import('../../model/types').ToolDefinition[] | undefined, projection: SummaryProjection) => Promise<{ status: 'within' | 'compacted'; revision: number }>
+  prepareMainRequest: (
+    messages: ChatMessage[],
+    tools: import('../../model/types').ToolDefinition[] | undefined,
+    projection: SummaryProjection,
+    options?: { suppressThresholdCompaction?: boolean }
+  ) => Promise<{ status: 'within' | 'compacted'; revision: number }>
   observeMainRequest: (inputTokens: number, request: RequestBudgetMeasurement, source: UsageSource, revision: number) => void
   /** 上下文变化后更新压缩 token 簿记 */
   updateTokenEstimate: () => void
@@ -166,6 +171,7 @@ export async function runAgentLoop(p: RunAgentLoopParams): Promise<LoopEndResult
   let responseStep = 0
   let safeAfterStep = -1
   let turnCompletedByControl = false
+  let suppressNextThresholdCompaction = false
   /** 停止策略 / 循环条件命中时的原因；模型自然收工时为 undefined */
   let stopReason: StopReason | undefined
   const requestProjectionArchiveCache = createRequestProjectionArchiveCache()
@@ -318,7 +324,14 @@ export async function runAgentLoop(p: RunAgentLoopParams): Promise<LoopEndResult
       chatMessages = projection.messages
 
       const nativeTools = context.dialect === 'xml' ? undefined : tools
-      const permit = await p.prepareMainRequest(chatMessages, nativeTools, summaryProjection)
+      const suppressThresholdCompaction = suppressNextThresholdCompaction
+      suppressNextThresholdCompaction = false
+      const permit = await p.prepareMainRequest(
+        chatMessages,
+        nativeTools,
+        summaryProjection,
+        suppressThresholdCompaction ? { suppressThresholdCompaction: true } : undefined
+      )
       if (permit.status === 'compacted') continue
       p.updateTokenEstimate()
 
@@ -412,6 +425,7 @@ export async function runAgentLoop(p: RunAgentLoopParams): Promise<LoopEndResult
           if (await receiveRuntimeInputs(safeAfterStep)) continue
           break
         }
+        suppressNextThresholdCompaction = Boolean(continuation?.suppressThresholdCompaction)
         appendContinuation(instruction)
         continue
       }

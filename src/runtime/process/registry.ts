@@ -173,10 +173,20 @@ export class ProcessRegistry {
     return { state: record.state }
   }
 
-  async stopSession(ref: string, sessionId: string): Promise<{ page: ReadPage; exitCode: number | null }> {
+  async stopSession(
+    ref: string,
+    sessionId: string
+  ): Promise<{ page: ReadPage; exitCode: number | null; alreadyExited: boolean }> {
     const record = this.resolve(ref, sessionId)
-    await this.awaitTermination(record)
-    return { page: record.journal.readUnread(), exitCode: record.exitCode }
+    const wasRunning = record.state === 'running'
+    if (wasRunning) record.stoppedByUser = true
+    try {
+      await this.awaitTermination(record)
+    } catch (error) {
+      if (wasRunning && record.state === 'running') record.stoppedByUser = false
+      throw error
+    }
+    return { page: record.journal.readUnread(), exitCode: record.exitCode, alreadyExited: !wasRunning }
   }
 
   /**

@@ -285,5 +285,9 @@ function combineOutput(stdout: string, stderr: string): string {
 
 function truncateOutput(output: string): string {
   if (output.length <= MAX_OUTPUT_LENGTH) return output
-  return output.slice(0, MAX_OUTPUT_LENGTH) + '\n...(输出过长，已截断)'
+  const marker = '\n...(中间输出过长，已省略)...\n'
+  const budget = Math.max(0, MAX_OUTPUT_LENGTH - marker.length)
+  const headLen = Math.floor(budget * 0.2)
+  const tailLen = budget - headLen
+  return `${output.slice(0, headLen)}${marker}${output.slice(output.length - tailLen)}`
 }

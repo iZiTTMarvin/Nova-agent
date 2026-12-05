@@ -4,7 +4,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { ArtifactStore } from '../../../../src/runtime/artifacts/ArtifactStore'
 import { sha256Hex } from '../../../../src/runtime/artifacts/artifactRef'
-import { OutputSink } from '../../../../src/runtime/tools/OutputSink'
+import { OutputSink, truncateInlineToolOutput } from '../../../../src/runtime/tools/OutputSink'
 
 describe('OutputSink', () => {
   let sessionsDir: string
@@ -187,7 +187,7 @@ describe('OutputSink', () => {
     expect(result.truncationMeta?.shownLines).toBe(0)
   })
 
-  it('formatNotice 生成含 sha256 的固定格式提示', () => {
+  it('formatNotice 生成含 sha256 的固定格式提示，并按可用归档工具生成续读建议', () => {
     const notice = OutputSink.formatNotice({
       totalLines: 100,
       totalBytes: 5000,
@@ -199,5 +199,79 @@ describe('OutputSink', () => {
     expect(notice).toContain('artifact://abc123?sha256=deadbeef&bytes=5000')
     expect(notice).toContain('offset=21')
     expect(notice).toContain('limit=500')
+
+    const archiveOnly = OutputSink.formatNotice({
+      totalLines: 100,
+      totalBytes: 5000,
+      shownLines: 20,
+      artifactId: 'abc123',
+      sha256: 'deadbeef',
+      nextOffset: 21,
+      availableArchiveTools: ['archive_read']
+    })
+    expect(archiveOnly).toContain('archive_read ref=')
+    expect(archiveOnly).not.toContain('read path=')
+
+    const noTools = OutputSink.formatNotice({
+      totalLines: 100,
+      totalBytes: 5000,
+      shownLines: 20,
+      artifactId: 'abc123',
+      sha256: 'deadbeef',
+      nextOffset: 21,
+      availableArchiveTools: []
+    })
+    expect(noTools).not.toContain('续读:')
+  })
+
+  it('preserveTail 在失败输出上按 20% 头 + 80% 尾保住结尾报错', async () => {
+    const sink = new OutputSink({
+      artifactStore: store,
+      sessionId,
+      toolName: 'bash',
+      maxContextBytes: 2_000,
+      preserveTail: true
+    })
+    const lines = [
+      ...Array.from({ length: 400 }, (_, i) => `log-${String(i).padStart(4, '0')}`),
+      'TAIL_FATAL_ERROR: assertion failed at line 99'
+    ]
+    const result = await sink.finalize(lines.join('\n'))
+    expect(result.contextText).toContain('TAIL_FATAL_ERROR: assertion failed at line 99')
+    // 尾部保留行数显著多于头部
+    const contextLines = result.contextText.split('\n')
+    const omitIdx = contextLines.findIndex(l => l.startsWith('[已省略中间'))
+    const noticeIdx = contextLines.findIndex(l => l.startsWith('[输出已截断'))
+    const headCount = omitIdx
+    const tailCount = noticeIdx - omitIdx - 1
+    expect(tailCount).toBeGreaterThan(headCount * 2)
+  })
+
+  it('超长单行在预览中受限，落盘 artifact 仍保留原文', async () => {
+    const sink = new OutputSink({
+      artifactStore: store,
+      sessionId,
+      toolName: 'bash',
+      maxContextBytes: 50_000,
+      maxLineLength: 500
+    })
+    const hugeSingleLine = 'Z'.repeat(6000)
+    const result = await sink.finalize(hugeSingleLine)
+    expect(result.artifactId).toBeTruthy()
+    expect(result.contextText).toContain('...[截断]')
+    expect(result.contextText.length).toBeLessThan(2000)
+    expect(await store.read(sessionId, result.artifactId!)).toBe(hugeSingleLine)
+  })
+
+  it('truncateInlineToolOutput 对 bash 长错误输出保住尾部且不附 grep 建议', () => {
+    const lines = [
+      '[命令退出码: 1（命令已执行完成；非 0 不一定是错误，请阅读下方输出判断）]',
+      ...Array.from({ length: 500 }, (_, i) => `step-${i}: ${'v'.repeat(90)}`),
+      'FINAL_ROOT_CAUSE: missing token'
+    ]
+    const out = truncateInlineToolOutput(lines.join('\n'), { maxBytes: 10_000, toolName: 'bash' })
+    expect(out).toContain('FINAL_ROOT_CAUSE: missing token')
+    expect(out).not.toContain('files_with_matches')
+    expect(out).not.toContain('glob:')
   })
 })

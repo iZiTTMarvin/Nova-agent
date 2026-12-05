@@ -355,7 +355,8 @@ export function decodeSubagentRunDispatch(
     throw new Error(`dispatch: invalid execution "${execution}"`)
   }
   const writeScope: unknown = d.writeScope
-  if ((writeScope !== undefined || execution === 'background_write') && !isSubagentWriteScope(writeScope)) {
+  const requiresWriteScope = execution === 'background_write' && callKind !== 'direct_followup'
+  if ((writeScope !== undefined || requiresWriteScope) && !isSubagentWriteScope(writeScope)) {
     throw new Error('dispatch: invalid writeScope')
   }
   const strFields: Array<keyof SubagentRunDispatch> = [

@@ -8,8 +8,6 @@ import type { ChatComposerTrigger } from '@astryxdesign/core/Chat'
 import { useSettingsStore } from '../../../src/renderer/stores/useSettingsStore'
 import { act, renderDom, waitFor } from './renderDom'
 
-vi.mock('framer-motion', () => import('./_framerMotionMock'))
-
 function findButton(container: HTMLElement, label: string): HTMLButtonElement {
   const button = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(element =>
     element.textContent?.includes(label)

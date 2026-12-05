@@ -8,8 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ContextIndicator, formatTokens } from '../../../src/renderer/features/chat/ContextIndicator'
 import { act, renderDom } from './renderDom'
 
-vi.mock('framer-motion', () => import('./_framerMotionMock'))
-
 function setContextState(overrides?: Partial<{
   sessionUsage: {
     totalUncachedInputTokens: number
@@ -137,6 +135,38 @@ describe('ContextIndicator', () => {
 
     expect(renderer.container.querySelector('.context-usage__summary')?.textContent).toBe('暂无数据')
     expect(renderer.container.querySelector('.context-usage__hint')).toBeNull()
+
+    renderer.unmount()
+  })
+
+  it('纯缓存写入会话（totalPromptTokens=0 但 totalCacheWriteTokens>0）正常展示而非空态', () => {
+    setContextState({
+      sessionUsage: {
+        totalUncachedInputTokens: 0,
+        totalCacheReadTokens: 0,
+        totalCacheWriteTokens: 2400,
+        totalOutputTokens: 120,
+        totalPromptTokens: 0,
+        totalCompletionTokens: 120,
+        totalCachedTokens: 0,
+        hitRate: 0,
+        lastRoundHitRate: 0,
+        estimatedSavedInputTokens: 0,
+        cacheCountCoverage: { reportedPositive: 0, reportedZero: 1, unreported: 0 }
+      }
+    })
+
+    const renderer = renderDom(React.createElement(ContextIndicator))
+    const wrap = renderer.container.querySelector<HTMLElement>('.context-indicator-wrap')
+    act(() => {
+      wrap?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      vi.advanceTimersByTime(100)
+    })
+
+    expect(renderer.container.querySelector('.context-usage__summary')?.textContent).toBe('0.0%')
+    expect(renderer.container.querySelector('.context-usage--empty')).toBeNull()
+    const writeBar = renderer.container.querySelector<HTMLElement>('.context-usage__bar-write')
+    expect(writeBar?.style.width).toBe('100%')
 
     renderer.unmount()
   })

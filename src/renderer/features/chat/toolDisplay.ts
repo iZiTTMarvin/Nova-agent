@@ -3,9 +3,14 @@
  * 纯函数，可独立测试，供 ToolBox 组件使用
  */
 import { isContentSummary } from '../../../shared/tool-input-sanitizer'
+import { parseMcpToolName } from '../../../shared/permissions/toolEffects'
 
 /** 映射工具的中文名 */
 export function getToolDisplayName(toolName: string): string {
+  const parsedMcp = parseMcpToolName(toolName)
+  if (parsedMcp) {
+    return `MCP 工具 · ${parsedMcp.serverId}/${parsedMcp.remoteName}`
+  }
   switch (toolName) {
     case 'ls':
       return '列出目录内容 (ls)'
@@ -150,8 +155,9 @@ export function getToolSummary(toolName: string, args: Record<string, unknown>):
     case 'shell_session': {
       const action = (args.action as string) || ''
       const ref = (args.ref as string) || ''
+      if (action === 'list') return '列出终端会话'
       const display = ref.length > 12 ? `${ref.slice(0, 12)}...` : ref
-      return action ? `终端会话 ${action} ${display}` : '操作终端会话'
+      return action ? `终端会话 ${action}${display ? ` ${display}` : ''}` : '操作终端会话'
     }
     case 'read': {
       const path = (args.path as string) || ''

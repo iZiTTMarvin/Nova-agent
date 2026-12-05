@@ -1,13 +1,19 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdirSync, writeFileSync, readFileSync, rmSync, statSync, utimesSync } from 'fs'
+import { mkdirSync, writeFileSync, readFileSync, rmSync, statSync, utimesSync, readdirSync, constants, existsSync } from 'fs'
+import { access as fsAccess, readFile as fsReadFile, writeFile as fsWriteFile, stat as fsStat } from 'fs/promises'
 import { join } from 'path'
 import {
   editTool,
+  createEditTool,
   createReadState,
   writeEditedFile,
   type EditOperations,
   type ReadForEditResult
 } from '../../../../src/runtime/tools/editTool'
+import { atomicWriteFile } from '../../../../src/runtime/storage/atomicFile'
+import { CheckpointManager } from '../../../../src/runtime/checkpoints/CheckpointManager'
+import { getFilesDir, readManifest } from '../../../../src/runtime/checkpoints/manifest'
+import { WORKSPACE_CONFLICT_PREFIX } from '../../../../src/runtime/workspace'
 import { readTool } from '../../../../src/runtime/tools/readTool'
 import { writeTool } from '../../../../src/runtime/tools/writeTool'
 import { encodeFile } from '../../../../src/runtime/tools/editDiff'
@@ -470,21 +476,137 @@ describe('editTool 集成测试', () => {
     expect(readFileSync(join(TMP, 'fresh.ts'), 'utf-8')).toBe('LINE1\nline2\n')
   })
 
-  it('write 覆写已有文件后可直接 edit（回种刷新为最新内容）', async () => {
+  it('write 完整读取后覆写已有文件，随后可直接 edit（回种刷新为最新内容）', async () => {
     writeFileSync(join(TMP, 'over.ts'), 'old content\n')
-    // 不先 read，直接 write 覆写
+    const ctx = createContext()
+    await readTool.execute({ path: 'over.ts' }, ctx)
     const writeResult = await writeTool.execute(
       { path: 'over.ts', content: 'brand new\n' },
-      createContext()
+      ctx
     )
     expect(writeResult.success).toBe(true)
 
     const editResult = await editTool.execute(
       { filePath: 'over.ts', edits: [{ oldText: 'brand new', newText: 'edited' }] },
-      createContext()
+      ctx
     )
     expect(editResult.success).toBe(true)
     expect(readFileSync(join(TMP, 'over.ts'), 'utf-8')).toBe('edited\n')
+  })
+
+  it('分页读取后仅允许编辑已读区间，多次插入/删除后自动重算已读行号', async () => {
+    const lines = Array.from({ length: 60 }, (_, i) => `export const v${i + 1} = ${i + 1};`)
+    writeFileSync(join(TMP, 'paged.ts'), `${lines.join('\n')}\n`)
+    const ctx = createContext()
+
+    // 读取 1-15 行和 40-50 行
+    await readTool.execute({ path: 'paged.ts', offset: 0, limit: 15 }, ctx)
+    await readTool.execute({ path: 'paged.ts', offset: 39, limit: 11 }, ctx)
+
+    // 未读区间（第 25 行）拒绝
+    const unread = await editTool.execute(
+      { filePath: 'paged.ts', edits: [{ oldText: 'export const v25 = 25;', newText: 'export const v25 = 250;' }] },
+      ctx
+    )
+    expect(unread.success).toBe(false)
+    expect(unread.error).toContain('不在已读范围内')
+
+    // 编辑第 10 行并插入 3 行，随后继续编辑原第 45 行（重算后仍在已读区间内）
+    const first = await editTool.execute(
+      {
+        filePath: 'paged.ts',
+        edits: [{ oldText: 'export const v10 = 10;', newText: 'export const v10 = 100;\n// extra1\n// extra2\n// extra3' }]
+      },
+      ctx
+    )
+    expect(first.success).toBe(true)
+    expect(first.output).toContain('--- patch ---')
+    expect(first.output).not.toContain('--- snippet ---')
+
+    const second = await editTool.execute(
+      { filePath: 'paged.ts', edits: [{ oldText: 'export const v45 = 45;', newText: 'export const v45 = 450;' }] },
+      ctx
+    )
+    expect(second.success).toBe(true)
+    expect(readFileSync(join(TMP, 'paged.ts'), 'utf-8')).toContain('export const v45 = 450;')
+  })
+
+  it('单行超长被截断的行不标为已读，但同文件未截断行可正常编辑', async () => {
+    const longLine = `const huge = "${'x'.repeat(1200)}";`
+    writeFileSync(join(TMP, 'overlong.ts'), `const ok = 1;\n${longLine}\nconst tail = 2;\n`)
+    const ctx = createContext()
+    await readTool.execute({ path: 'overlong.ts' }, ctx)
+
+    const blocked = await editTool.execute(
+      { filePath: 'overlong.ts', edits: [{ oldText: longLine, newText: 'const huge = "";' }] },
+      ctx
+    )
+    expect(blocked.success).toBe(false)
+    expect(blocked.error).toContain('不在已读范围内')
+
+    const allowed = await editTool.execute(
+      { filePath: 'overlong.ts', edits: [{ oldText: 'const ok = 1;', newText: 'const ok = 2;' }] },
+      ctx
+    )
+    expect(allowed.success).toBe(true)
+  })
+
+  it('not_found 误抄行号前缀给纠正提示且不改写磁盘，not_unique 列出全部匹配行号', async () => {
+    writeFileSync(join(TMP, 'diag.ts'), 'const alpha = 1;\nconst beta = 2;\nconst alpha = 1;\n')
+    const ctx = createContext()
+    await readTool.execute({ path: 'diag.ts' }, ctx)
+
+    const copiedPrefix = await editTool.execute(
+      { filePath: 'diag.ts', edits: [{ oldText: '2| const beta = 2;', newText: '2| const beta = 3;' }] },
+      ctx
+    )
+    expect(copiedPrefix.success).toBe(false)
+    expect(copiedPrefix.error).toContain('行号前缀')
+    expect(copiedPrefix.error).toContain('L2')
+    expect(readFileSync(join(TMP, 'diag.ts'), 'utf-8')).toContain('const beta = 2;')
+
+    const multi = await editTool.execute(
+      { filePath: 'diag.ts', edits: [{ oldText: 'const alpha = 1;', newText: 'const alpha = 9;' }] },
+      ctx
+    )
+    expect(multi.success).toBe(false)
+    expect(multi.error).toContain('L1')
+    expect(multi.error).toContain('L3')
+  })
+
+  it('replaceAll 支持全量原子替换，任意命中落在未读范围则整次拒绝；严格 .json 校验拦截非法 JSON', async () => {
+    writeFileSync(join(TMP, 'batch.ts'), 'foo\nkeep\nfoo\nkeep\nfoo\n')
+    const ctx = createContext()
+
+    // 仅读前 3 行，第 5 行的 foo 未读 → 整次拒绝不改盘
+    await readTool.execute({ path: 'batch.ts', offset: 0, limit: 3 }, ctx)
+    const partialReject = await editTool.execute(
+      { filePath: 'batch.ts', replace_all: true, edits: [{ oldText: 'foo', newText: 'bar' }] },
+      ctx
+    )
+    expect(partialReject.success).toBe(false)
+    expect(partialReject.error).toContain('L5-L5')
+    expect(readFileSync(join(TMP, 'batch.ts'), 'utf-8')).toBe('foo\nkeep\nfoo\nkeep\nfoo\n')
+
+    // 完整读取后全量替换成功
+    await readTool.execute({ path: 'batch.ts' }, ctx)
+    const ok = await editTool.execute(
+      { filePath: 'batch.ts', replaceAll: true, edits: [{ oldText: 'foo', newText: 'bar' }] },
+      ctx
+    )
+    expect(ok.success).toBe(true)
+    expect(readFileSync(join(TMP, 'batch.ts'), 'utf-8')).toBe('bar\nkeep\nbar\nkeep\nbar\n')
+
+    // 严格 .json 校验：非法 JSON 在写盘前拒绝，保留原文件
+    writeFileSync(join(TMP, 'strict.json'), '{"a": 1}\n')
+    await readTool.execute({ path: 'strict.json' }, ctx)
+    const badJson = await editTool.execute(
+      { filePath: 'strict.json', edits: [{ oldText: '{"a": 1}', newText: '{"a": }' }] },
+      ctx
+    )
+    expect(badJson.success).toBe(false)
+    expect(badJson.error).toContain('严格 JSON 校验失败')
+    expect(readFileSync(join(TMP, 'strict.json'), 'utf-8')).toBe('{"a": 1}\n')
   })
 
   it('edit 对 skill 目录路径仍拒绝（只读 grant 不能写入）', async () => {
@@ -581,5 +703,164 @@ describe('editTool 写入校验', () => {
     ).rejects.toThrow('Write failed, file restored to original')
     expect(persisted.toString()).toBe('before')
     expect(reads).toBe(2)
+  })
+
+  it('通过哈希校验后、原子替换前外部保存新内容时拒绝覆盖并保留用户改动', async () => {
+    const filePath = join(TMP, 'concurrent-save.ts')
+    writeFileSync(filePath, 'const value = 1\n', 'utf-8')
+    const rs = createReadState()
+    const backedUpPaths: string[] = []
+    const ctx: ToolContext = {
+      workingDir: TMP,
+      workspaceRoot: TMP,
+      readState: rs,
+      checkpointManager: {
+        backupBeforeWrite: (target: string) => {
+          backedUpPaths.push(target)
+        }
+      } as unknown as ToolContext['checkpointManager']
+    }
+    await readTool.execute({ path: 'concurrent-save.ts' }, ctx)
+
+    const tool = createEditTool({
+      readFile: (p) => fsReadFile(p),
+      writeFile: (p, content) => fsWriteFile(p, content),
+      access: (p) => fsAccess(p, constants.R_OK | constants.W_OK),
+      stat: async (p) => {
+        const s = await fsStat(p)
+        return { mtimeMs: s.mtimeMs, size: s.size, mode: s.mode }
+      },
+      atomicWrite: (p, content, options) => atomicWriteFile(p, content, 'utf8', {
+        ...options,
+        beforeRename: async () => {
+          // 模拟安全门禁通过且临时文件已落盘后、原子 rename 前用户编辑器保存了文件
+          writeFileSync(filePath, 'const value = 1 // user saved right before rename\n', 'utf-8')
+          await options?.beforeRename?.()
+        }
+      })
+    })
+
+    const res = await tool.execute(
+      { filePath: 'concurrent-save.ts', edits: [{ oldText: 'const value = 1', newText: 'const value = 2' }] },
+      ctx
+    )
+
+    expect(res.success).toBe(false)
+    expect(res.error).toContain(WORKSPACE_CONFLICT_PREFIX)
+    expect(res.output).toContain(WORKSPACE_CONFLICT_PREFIX)
+    expect(readFileSync(filePath, 'utf-8')).toBe('const value = 1 // user saved right before rename\n')
+    expect(backedUpPaths).toEqual([])
+    expect(readdirSync(TMP).filter(name => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('原子替换遇短暂占用重试期间外部保存新内容时同样拦截且不遗留脏 checkpoint 备份', async () => {
+    const filePath = join(TMP, 'retry-race.ts')
+    const cpDir = join(TMP, '.cp-retry-race')
+    writeFileSync(filePath, 'export const n = 10\n', 'utf-8')
+    const rs = createReadState()
+    const cpManager = new CheckpointManager({
+      checkpointDir: cpDir,
+      sessionId: 'sess-retry-race',
+      workspaceRoot: TMP
+    })
+    cpManager.beginMessage('msg-retry-race')
+    const ctx: ToolContext = {
+      workingDir: TMP,
+      workspaceRoot: TMP,
+      readState: rs,
+      checkpointManager: cpManager
+    }
+    await readTool.execute({ path: 'retry-race.ts' }, ctx)
+
+    let renameAttempt = 0
+    const tool = createEditTool({
+      readFile: (p) => fsReadFile(p),
+      writeFile: (p, content) => fsWriteFile(p, content),
+      access: (p) => fsAccess(p, constants.R_OK | constants.W_OK),
+      stat: async (p) => {
+        const s = await fsStat(p)
+        return { mtimeMs: s.mtimeMs, size: s.size, mode: s.mode }
+      },
+      atomicWrite: (p, content, options) => atomicWriteFile(p, content, 'utf8', {
+        ...options,
+        retryDelaysMs: [1],
+        wait: async () => {
+          writeFileSync(filePath, 'export const n = 99 // user edit during EBUSY retry\n', 'utf-8')
+        },
+        rename: async () => {
+          renameAttempt += 1
+          const err = Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+          throw err
+        }
+      })
+    })
+
+    const res = await tool.execute(
+      { filePath: 'retry-race.ts', edits: [{ oldText: 'export const n = 10', newText: 'export const n = 20' }] },
+      ctx
+    )
+
+    expect(renameAttempt).toBe(1)
+    expect(res.success).toBe(false)
+    expect(res.error).toContain(WORKSPACE_CONFLICT_PREFIX)
+    expect(readFileSync(filePath, 'utf-8')).toBe('export const n = 99 // user edit during EBUSY retry\n')
+    // 核心不变量：第 0 次尝试遇 EBUSY 后第 1 次拦截冲突，绝不遗留脏 checkpoint manifest 或旧备份
+    expect(readManifest(cpDir, 'sess-retry-race', 'msg-retry-race')).toBeNull()
+    expect(existsSync(join(getFilesDir(cpDir, 'sess-retry-race', 'msg-retry-race'), 'retry-race.ts'))).toBe(false)
+  })
+
+  it('checkpoint 存储失败时 edit 和 write 保留原文件，也不会发布新文件', async () => {
+    const source = join(TMP, 'source.ts')
+    const newFile = join(TMP, 'new.ts')
+    const cpDir = join(TMP, '.checkpoint-unavailable')
+    writeFileSync(source, 'const a = 1\n', 'utf8')
+    const checkpointManager = new CheckpointManager({
+      checkpointDir: cpDir, sessionId: 'sess-unavailable', workspaceRoot: TMP
+    })
+    checkpointManager.beginMessage('msg-unavailable')
+    writeFileSync(cpDir, 'unavailable', 'utf8')
+    const ctx = { ...createContext(), checkpointManager }
+    await readTool.execute({ path: 'source.ts' }, ctx)
+    expect((await editTool.execute({ path: 'source.ts', old: 'a = 1', new: 'a = 2' }, ctx)).success).toBe(false)
+    expect((await writeTool.execute({ path: 'source.ts', content: 'const a = 3\n' }, ctx)).success).toBe(false)
+    expect((await writeTool.execute({ path: 'new.ts', content: 'const a = 4\n' }, ctx)).success).toBe(false)
+    expect(readFileSync(source, 'utf8')).toBe('const a = 1\n')
+    expect(existsSync(newFile)).toBe(false)
+
+    rmSync(cpDir)
+    expect((await editTool.execute({ path: 'source.ts', old: 'a = 1', new: 'a = 2' }, ctx)).success).toBe(true)
+    expect(checkpointManager.readBackup('source.ts')).toBe('const a = 1\n')
+  })
+
+  it('正常 edit 原子提交后以提交前核验原字节准确写入 checkpoint 备份', async () => {
+    const filePath = join(TMP, 'cp-ok.ts')
+    const cpDir = join(TMP, '.cp-ok')
+    writeFileSync(filePath, 'export const ok = 1\n', 'utf-8')
+    const rs = createReadState()
+    const cpManager = new CheckpointManager({
+      checkpointDir: cpDir,
+      sessionId: 'sess-cp-ok',
+      workspaceRoot: TMP
+    })
+    cpManager.beginMessage('msg-cp-ok')
+    const ctx: ToolContext = {
+      workingDir: TMP,
+      workspaceRoot: TMP,
+      readState: rs,
+      checkpointManager: cpManager
+    }
+    await readTool.execute({ path: 'cp-ok.ts' }, ctx)
+    const res = await editTool.execute(
+      { filePath: 'cp-ok.ts', edits: [{ oldText: 'export const ok = 1', newText: 'export const ok = 2' }] },
+      ctx
+    )
+    expect(res.success).toBe(true)
+    expect(readFileSync(filePath, 'utf-8')).toBe('export const ok = 2\n')
+    const manifest = readManifest(cpDir, 'sess-cp-ok', 'msg-cp-ok')
+    expect(manifest?.modifiedFiles).toContain('cp-ok.ts')
+    // 备份目录中必须精准保存改前原字节 'export const ok = 1\n'
+    cpManager.endMessage()
+    const backupFile = join(getFilesDir(cpDir, 'sess-cp-ok', 'msg-cp-ok'), 'cp-ok.ts')
+    expect(readFileSync(backupFile, 'utf-8')).toBe('export const ok = 1\n')
   })
 })

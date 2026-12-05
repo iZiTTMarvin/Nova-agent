@@ -1,10 +1,16 @@
-import { readdirSync, readFileSync, statSync } from 'fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'fs'
 import { dirname, join, resolve } from 'path'
 import type { RuleScope } from '../../../shared/settings/types'
 import { getNovaHomeDir } from '../../settings/novaSettings'
 import { SystemPromptBuilder } from '../promptBuilder/SystemPromptBuilder'
 
 export const PROJECT_RULE_FILES = ['AGENTS.md', 'CLAUDE.md', '.cursorrules'] as const
+export const MAX_PROJECT_RULES_CHARS = 8_000
+
+export interface ProjectRulesDiscoveryOptions {
+  /** 为 false 时处于受限工作区，跳过工作区 .nova/rules 加载 */
+  trusted?: boolean
+}
 
 interface RuleSource {
   file: string
@@ -19,6 +25,14 @@ interface ProjectRulesSegment extends RuleSource {
 
 function isFile(path: string): boolean {
   return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false
+}
+
+function hasGitRootMarker(directory: string): boolean {
+  try {
+    return existsSync(join(directory, '.git'))
+  } catch {
+    return false
+  }
 }
 
 function listNovaRules(directory: string, scope: RuleScope): RuleSource[] {
@@ -38,8 +52,12 @@ function listNovaRules(directory: string, scope: RuleScope): RuleSource[] {
   }
 }
 
-export function resolveRuleSources(workspaceRoot?: string | null): RuleSource[] {
+export function resolveRuleSources(
+  workspaceRoot?: string | null,
+  options?: ProjectRulesDiscoveryOptions
+): RuleSource[] {
   const sources: RuleSource[] = []
+  const includeWorkspaceNovaRules = options?.trusted !== false
   if (workspaceRoot) {
     const root = resolve(workspaceRoot)
     let directory = root
@@ -52,11 +70,14 @@ export function resolveRuleSources(workspaceRoot?: string | null): RuleSource[] 
           // 不可访问的约定文件不影响其他规则。
         }
       }
+      if (hasGitRootMarker(directory)) break
       const parent = dirname(directory)
       if (parent === directory) break
       directory = parent
     }
-    sources.push(...listNovaRules(join(root, '.nova', 'rules'), 'workspace'))
+    if (includeWorkspaceNovaRules) {
+      sources.push(...listNovaRules(join(root, '.nova', 'rules'), 'workspace'))
+    }
   }
   sources.push(...listNovaRules(join(getNovaHomeDir(), 'rules'), 'global'))
   return sources
@@ -66,10 +87,19 @@ function formatSegment(segment: ProjectRulesSegment): string {
   return `<!-- ${segment.file} (depth=${segment.depth}): ${segment.absolutePath} -->\n${segment.content}`
 }
 
-export function resolveSessionRules(workspaceRoot: string): { text: string; segments: ProjectRulesSegment[] } | null {
+function clampProjectRulesText(text: string): string {
+  if (text.length <= MAX_PROJECT_RULES_CHARS) return text
+  const suffix = '\n... [project rules truncated to 8000 chars]'
+  return `${text.slice(0, Math.max(0, MAX_PROJECT_RULES_CHARS - suffix.length))}${suffix}`
+}
+
+export function resolveSessionRules(
+  workspaceRoot: string,
+  options?: ProjectRulesDiscoveryOptions
+): { text: string; segments: ProjectRulesSegment[] } | null {
   const segments: ProjectRulesSegment[] = []
   const seen = new Set<string>()
-  for (const source of resolveRuleSources(workspaceRoot)) {
+  for (const source of resolveRuleSources(workspaceRoot, options)) {
     let content: string
     try {
       content = readFileSync(source.absolutePath, 'utf8').trim()
@@ -80,11 +110,17 @@ export function resolveSessionRules(workspaceRoot: string): { text: string; segm
     seen.add(content)
     segments.push({ ...source, content })
   }
-  return segments.length ? { text: segments.map(formatSegment).join('\n\n'), segments } : null
+  return segments.length
+    ? { text: clampProjectRulesText(segments.map(formatSegment).join('\n\n')), segments }
+    : null
 }
 
-export function resolveSessionRuleText(workspaceRoot: string, frozenPrompt?: string): string {
+export function resolveSessionRuleText(
+  workspaceRoot: string,
+  frozenPrompt?: string,
+  options?: ProjectRulesDiscoveryOptions
+): string {
   return frozenPrompt
     ? SystemPromptBuilder.readLayer(frozenPrompt, 'projectRules')
-    : resolveSessionRules(workspaceRoot)?.text ?? ''
+    : resolveSessionRules(workspaceRoot, options)?.text ?? ''
 }

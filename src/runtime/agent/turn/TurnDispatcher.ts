@@ -32,7 +32,7 @@ export interface TurnExecutors {
   skillForkRunner?: (
     request: SkillForkExecutionRequest
   ) => Promise<SkillForkResult>
-  compactRunner?: (abortSignal?: AbortSignal) => Promise<{ summary: string }>
+  compactRunner?: (abortSignal?: AbortSignal, focus?: string) => Promise<{ summary: string }>
 }
 
 /** 分派时由 AgentLoop 提供的本轮执行环境（dispatcher 不持有这些状态） */
@@ -125,7 +125,7 @@ export class TurnDispatcher {
 
       case 'compact': {
         this.assertRouteExecutable(route)
-        const result = await this.executors.compactRunner!(ctx.abortSignal)
+        const result = await this.executors.compactRunner!(ctx.abortSignal, route.focus)
         return { kind: 'handled', assistantSummary: result.summary, outcome: { status: 'completed' } }
       }
 

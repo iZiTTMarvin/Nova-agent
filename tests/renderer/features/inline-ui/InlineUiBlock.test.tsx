@@ -566,4 +566,38 @@ const installDialogDomStubs = (): void => {
     expect(compactW).toBeGreaterThan(0)
     expect(compactW).toBeLessThan(400)
   })
+
+  it('精确报告多行脚本的出错行号，且容错或失败都不影响同条消息的其余 Markdown 正文', () => {
+    const md = [
+      '前导说明段落依然正常展示。',
+      '',
+      '```openui',
+      'root = Stat(“吞吐”， “1200/s”);',
+      '```',
+      '',
+      '```openui',
+      '// 第 1 行注释',
+      '',
+      'a = Text("正常")',
+      'root = Card([',
+      '  badLower(1)',
+      '])',
+      '```',
+      '',
+      '尾部总结段落不受影响。'
+    ].join('\n')
+
+    view = renderDom(
+      <VisualizationMessageContext.Provider value={async () => ({ status: 'sent' as const })}>
+        <InlineUiScope.Provider value={scopeOf('s8:iso:0')}>
+          <MarkdownRenderer content={md} isStreaming={false} />
+        </InlineUiScope.Provider>
+      </VisualizationMessageContext.Provider>
+    )
+
+    expect(view.container.textContent).toContain('前导说明段落依然正常展示。')
+    expect(view.container.textContent).toContain('1200/s')
+    expect(view.container.textContent).toContain('第 5 行')
+    expect(view.container.textContent).toContain('尾部总结段落不受影响。')
+  })
 })

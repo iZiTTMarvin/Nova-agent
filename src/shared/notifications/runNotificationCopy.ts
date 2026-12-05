@@ -11,11 +11,13 @@ export interface NotificationGateInput {
   onlyWhenUnfocused: boolean
   e2e: boolean
   isSubagent?: boolean
+  triggerKind?: RunNotificationTrigger['kind']
 }
 
-/** 策略门禁：开关 + 平台支持 + 失焦（可选） + 非测试环境 + 仅限主会话 run */
+/** 策略门禁：开关 + 平台支持 + 失焦（可选） + 非测试环境；子代理仅放行待用户审批/交互，终态仍抑制 */
 export function shouldShowNotification(input: NotificationGateInput): boolean {
-  if (!input.enabled || !input.supported || input.e2e || input.isSubagent) return false
+  if (!input.enabled || !input.supported || input.e2e) return false
+  if (input.isSubagent && input.triggerKind !== 'pendingInteraction') return false
   if (input.onlyWhenUnfocused && input.windowFocused) return false
   return true
 }

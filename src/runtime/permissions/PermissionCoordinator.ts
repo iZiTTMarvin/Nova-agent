@@ -86,6 +86,7 @@ export interface PermissionCoordinatorDeps {
 
 export class PermissionCoordinator {
   private toolAuthorizationPolicy: ToolAuthorizationPolicy | null = null
+  private readonly toolApprovedListeners = new Set<(toolName: string) => void>()
 
   /** 等待用户确认的权限请求（requestId → { resolve, reject } 回调） */
   private readonly pendingPermissions = new Map<
@@ -97,6 +98,24 @@ export class PermissionCoordinator {
 
   setToolAuthorizationPolicy(policy: ToolAuthorizationPolicy | null): void {
     this.toolAuthorizationPolicy = policy
+  }
+
+  /** 订阅单项工具被用户明确批准的事件（如用于 MCP 审批账本锚定定义哈希）。 */
+  onToolApproved(listener: (toolName: string) => void): () => void {
+    this.toolApprovedListeners.add(listener)
+    return () => {
+      this.toolApprovedListeners.delete(listener)
+    }
+  }
+
+  private notifyToolApproved(toolName: string): void {
+    for (const listener of this.toolApprovedListeners) {
+      try {
+        listener(toolName)
+      } catch {
+        // 监听器异常不得破坏审批主路径
+      }
+    }
   }
 
   /**
@@ -138,14 +157,29 @@ export class PermissionCoordinator {
   }
 
   private grantsFromRequest(request: PermissionRequestMeta): SessionPathGrant[] {
-    if (!request.externalPaths || request.externalPaths.length === 0) return []
-    const access = request.pathAccess ?? 'read'
-    return request.externalPaths.map(canonicalRoot => ({
-      canonicalRoot,
-      access,
-      match: 'exact' as const,
-      origin: 'user' as const
-    }))
+    const grants: SessionPathGrant[] = []
+    if (request.externalPaths && request.externalPaths.length > 0) {
+      const access = request.pathAccess ?? 'read'
+      for (const canonicalRoot of request.externalPaths) {
+        grants.push({
+          canonicalRoot,
+          access,
+          match: 'exact' as const,
+          origin: 'user' as const
+        })
+      }
+    }
+    if (request.protectedPaths && request.protectedPaths.length > 0) {
+      for (const canonicalRoot of request.protectedPaths) {
+        grants.push({
+          canonicalRoot,
+          access: 'write',
+          match: 'exact' as const,
+          origin: 'user' as const
+        })
+      }
+    }
+    return grants
   }
 
   /** 单项权限检查入口（toolBatchExecutor 对非 bash 工具逐项调用） */
@@ -189,6 +223,7 @@ export class PermissionCoordinator {
       const response = await permissionResponse
       if (response.decision === 'approve') {
         this.applyExecutionGrants(toolCallId, this.grantsFromRequest(base.request))
+        this.notifyToolApproved(toolName)
         return { allowed: true, reason: '' }
       }
       if (response.decision === 'revise') {
@@ -322,6 +357,49 @@ export class PermissionCoordinator {
           results.set(item.toolCallId, { allowed: false, reason: '', aborted: true })
         }
         return results
+      }
+      throw err
+    }
+  }
+
+  /**
+   * 发起显式交互式二次确认（绕过常规 allow，但无交互通道时自动拒绝）。
+   * 用于 MCP 工具定义变更等高风险再审批场景，复用唯一权限交互通道。
+   */
+  async requestExplicitApproval(input: {
+    toolName: string
+    args: Record<string, unknown>
+    messageId: string
+    toolCallId?: string
+    riskLevel: RiskLevel
+    reason: string
+  }): Promise<PermissionCheckResult> {
+    if (this.deps.askDeniedReason !== undefined) {
+      return { allowed: false, reason: this.deps.askDeniedReason }
+    }
+    const requestId = randomUUID()
+    const permissionResponse = this.waitForPermissionResponse(requestId)
+    this.deps.emit({
+      type: 'permission_request',
+      messageId: input.messageId,
+      requestId,
+      toolName: input.toolName,
+      args: input.args,
+      riskLevel: input.riskLevel,
+      reason: input.reason,
+      ...(input.toolCallId ? { toolCallIds: [input.toolCallId] } : {}),
+      sessionId: this.deps.getPermissionRuntimeSnapshot().sessionId
+    })
+    try {
+      const response = await permissionResponse
+      if (response.decision === 'approve') {
+        this.notifyToolApproved(input.toolName)
+        return { allowed: true, reason: '' }
+      }
+      return { allowed: false, reason: `用户拒绝了 "${input.toolName}" 的再次授权请求` }
+    } catch (err) {
+      if (err instanceof PermissionAbortedError) {
+        return { allowed: false, reason: '', aborted: true }
       }
       throw err
     }

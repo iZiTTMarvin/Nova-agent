@@ -50,9 +50,23 @@ interface GitCommandResult {
   binaryMissing: boolean
 }
 
+/** 应用发起的 Git 调用固定注入的受限配置，阻止仓库自定义 fsmonitor、ext 协议或外部 diff 执行任意命令。 */
+export const SAFE_GIT_CONFIG_ARGS = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'protocol.ext.allow=never',
+  '-c',
+  'diff.external='
+] as const
+
+export function buildSafeGitArgs(args: readonly string[]): string[] {
+  return [...SAFE_GIT_CONFIG_ARGS, ...args]
+}
+
 async function runGit(args: string[], cwd: string): Promise<GitCommandResult> {
   try {
-    const { stdout, stderr } = await execFileAsync('git', args, {
+    const { stdout, stderr } = await execFileAsync('git', buildSafeGitArgs(args), {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: GIT_MAX_BUFFER,

@@ -5,6 +5,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { ModelClient } from '../../model/ModelClient'
 import type { ChatMessage } from '../../model/types'
+import { resolveLowestReasoningEffort, type ReasoningEffort } from '../../../shared/config'
 import {
   LEARNING_COMPILE_OUTPUT_RESERVE_TOKENS,
   LEARNING_MAX_COMPILE_OUTPUT_BYTES,
@@ -143,17 +144,42 @@ export function packEvidence(
   return { package: takeEvidencePrefix(evidence, count), prompt: current.prompt, estimatedTokens: current.tokens }
 }
 
+/**
+ * 解析大纲骨架编译使用的推理档位：有可用 modelId 且模型支持低档时选择 low，
+ * 固定/开关/未知能力模型一律回落 auto（不传覆写），不猜测也不影响 UI 配置。
+ */
+function hasActiveProvider(
+  model: ModelClient
+): model is ModelClient & { getActiveProvider: () => { modelId?: string } } {
+  return typeof (model as Partial<{ getActiveProvider: unknown }>).getActiveProvider === 'function'
+}
+
+export function resolveSkeletonBuildReasoningEffort(
+  model: ModelClient,
+  explicitModelId?: string
+): ReasoningEffort {
+  const activeModelId =
+    explicitModelId ?? (hasActiveProvider(model) ? model.getActiveProvider()?.modelId : undefined)
+  if (!activeModelId) return 'auto'
+  return resolveLowestReasoningEffort(activeModelId, { allowDisable: false })
+}
+
 async function collectModelText(
   model: ModelClient,
   messages: ChatMessage[],
   budget: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  reasoningEffort?: ReasoningEffort
 ): Promise<string> {
   signal?.throwIfAborted()
   if (measureSkeletonRequest(model, messages) > budget) throw new BudgetExceededError('请求超出输入预算')
   let text = ''
   let failure: string | null = null
-  for await (const event of model.chat(messages, [], { abortSignal: signal })) {
+  const chatOptions = {
+    abortSignal: signal,
+    ...(reasoningEffort && reasoningEffort !== 'auto' ? { reasoningEffort } : {})
+  }
+  for await (const event of model.chat(messages, [], chatOptions)) {
     signal?.throwIfAborted()
     if (event.type === 'text_delta') text += event.delta
     // 客户端把传输失败作为事件下发而不抛异常；不接住就会退化成空输出被当成 schema 无效
@@ -175,6 +201,7 @@ export class SkeletonKnowledgeBuild {
     focusRelativePaths?: readonly string[]
     nodeId?: string
     expectedCurrentRevision?: string | null
+    modelId?: string
     signal?: AbortSignal
     onProgress?: (stage: LearningBuildStage) => void
   }): Promise<SkeletonBuildResult> {
@@ -214,6 +241,7 @@ export class SkeletonKnowledgeBuild {
         ? params.expectedCurrentRevision
         : tree?.knowledgeRevision ?? await params.reader.getCurrentKnowledgeRevision(params.workspaceRoot)
 
+    const buildReasoningEffort = resolveSkeletonBuildReasoningEffort(model, params.modelId)
     params.onProgress?.('analyzing')
     let modelCallCount = 0
     const messages: ChatMessage[] = [{ role: 'user', content: packed.prompt }]
@@ -225,7 +253,7 @@ export class SkeletonKnowledgeBuild {
       let text: string
       try {
         modelCallCount++
-        text = await collectModelText(model, messages, budget, params.signal)
+        text = await collectModelText(model, messages, budget, params.signal, buildReasoningEffort)
       } catch (error) {
         if (params.signal?.aborted) throw error
         if (error instanceof BudgetExceededError) {
@@ -250,6 +278,7 @@ export class SkeletonKnowledgeBuild {
         }
         params.onProgress?.('validating')
         validation = await validateCompileCandidate({ workspaceRoot: params.workspaceRoot, evidence, output: candidate })
+        params.signal?.throwIfAborted()
         if (!validation.ok) {
           if (validation.failure.code === 'stale_source') {
             return { ok: false, code: 'source_changed', reason: validation.message, modelCallCount }

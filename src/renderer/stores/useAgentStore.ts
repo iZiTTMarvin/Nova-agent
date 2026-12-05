@@ -6,15 +6,21 @@ import type { AskQuestionRequest, AskQuestionAnswer } from '../../shared/askQues
 
 export interface AgentState {
   pendingPermissionRequest: PendingPermissionRequest | null
+  /** 当前会话树内所有并存的待审批权限请求（父优先，后代按创建顺序） */
+  pendingPermissionRequests: PendingPermissionRequest[]
   isSubmittingPermission: boolean
   permissionError: string | null
+  submittingPermissionIds: Record<string, boolean>
+  permissionErrorById: Record<string, string>
   pendingAskQuestion: AskQuestionRequest | null
   isSubmittingAskQuestion: boolean
   askQuestionError: string | null
   resumeTurn: (command: IpcCommands['resume-turn']['params']) => Promise<IpcCommands['resume-turn']['result']>
   cancelExecution: (runId?: string) => Promise<void>
   handlePermissionRequest: (request: PendingPermissionRequest) => void
-  respondPermissionRequest: (decision: PermissionDecision) => Promise<void>
+  syncPermissionRequests: (requests: PendingPermissionRequest[]) => void
+  setPermissionError: (requestOrId: PendingPermissionRequest | string, message: string | null) => void
+  respondPermissionRequest: (decision: PermissionDecision, targetRequest?: PendingPermissionRequest) => Promise<void>
   handleAskQuestionRequest: (request: AskQuestionRequest) => void
   respondAskQuestion: (answers: AskQuestionAnswer[]) => Promise<void>
   dismissAskQuestion: () => Promise<void>
@@ -23,6 +29,10 @@ export interface AgentState {
 
 function newCommandId(): string {
   return `cmd_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+}
+
+export function permissionInteractionKey(request: PendingPermissionRequest): string {
+  return request.interactionId ?? request.requestId
 }
 
 function sameInteraction(
@@ -71,8 +81,11 @@ async function submitAskQuestionResponse(
 
 export const useAgentStore = create<AgentState>((set, get) => ({
   pendingPermissionRequest: null,
+  pendingPermissionRequests: [],
   isSubmittingPermission: false,
   permissionError: null,
+  submittingPermissionIds: {},
+  permissionErrorById: {},
   pendingAskQuestion: null,
   isSubmittingAskQuestion: false,
   askQuestionError: null,
@@ -103,14 +116,72 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   },
 
   handlePermissionRequest: request => {
-    const same = sameInteraction(get().pendingPermissionRequest, request)
-    set({ pendingPermissionRequest: request, ...(same ? {} : { isSubmittingPermission: false, permissionError: null }) })
+    get().syncPermissionRequests([request])
   },
 
-  respondPermissionRequest: async decision => {
-    const pending = get().pendingPermissionRequest
-    if (!pending || get().isSubmittingPermission) return
-    set({ isSubmittingPermission: true, permissionError: null })
+  syncPermissionRequests: requests => {
+    const state = get()
+    const activeIds = new Set(requests.map(permissionInteractionKey))
+    const nextSubmitting: Record<string, boolean> = {}
+    for (const [id, active] of Object.entries(state.submittingPermissionIds)) {
+      if (active && activeIds.has(id)) nextSubmitting[id] = true
+    }
+    const nextErrors: Record<string, string> = {}
+    for (const [id, msg] of Object.entries(state.permissionErrorById)) {
+      if (activeIds.has(id)) nextErrors[id] = msg
+    }
+    const primary = requests[0] ?? null
+    const samePrimary = primary !== null && sameInteraction(state.pendingPermissionRequest, primary)
+    const primaryKey = primary ? permissionInteractionKey(primary) : null
+    const primarySubmitting = primaryKey
+      ? Boolean(nextSubmitting[primaryKey] || (samePrimary && state.isSubmittingPermission))
+      : false
+    const primaryError = primaryKey
+      ? (nextErrors[primaryKey] ?? (samePrimary ? state.permissionError : null))
+      : null
+    set({
+      pendingPermissionRequest: primary,
+      pendingPermissionRequests: requests,
+      submittingPermissionIds: nextSubmitting,
+      permissionErrorById: nextErrors,
+      isSubmittingPermission: primarySubmitting,
+      permissionError: primaryError
+    })
+  },
+
+  setPermissionError: (requestOrId, message) => {
+    const id = typeof requestOrId === 'string' ? requestOrId : permissionInteractionKey(requestOrId)
+    set(state => {
+      const nextErrors = { ...state.permissionErrorById }
+      if (message) nextErrors[id] = message
+      else delete nextErrors[id]
+      const primaryKey = state.pendingPermissionRequest ? permissionInteractionKey(state.pendingPermissionRequest) : null
+      return {
+        permissionErrorById: nextErrors,
+        ...(primaryKey === id ? { permissionError: message } : {})
+      }
+    })
+  },
+
+  respondPermissionRequest: async (decision, targetRequest) => {
+    const pending = targetRequest ?? get().pendingPermissionRequest
+    if (!pending) return
+    const key = permissionInteractionKey(pending)
+    const stateBefore = get()
+    const isPrimary = sameInteraction(stateBefore.pendingPermissionRequest, pending)
+    if (stateBefore.submittingPermissionIds[key] || (isPrimary && stateBefore.isSubmittingPermission)) return
+
+    set(state => {
+      const nextErrors = { ...state.permissionErrorById }
+      delete nextErrors[key]
+      const primaryMatch = sameInteraction(state.pendingPermissionRequest, pending)
+      return {
+        submittingPermissionIds: { ...state.submittingPermissionIds, [key]: true },
+        permissionErrorById: nextErrors,
+        ...(primaryMatch ? { isSubmittingPermission: true, permissionError: null } : {})
+      }
+    })
+
     try {
       const result = await window.api.invoke('respond-permission', {
         requestId: pending.requestId,
@@ -119,17 +190,37 @@ export const useAgentStore = create<AgentState>((set, get) => ({
         expectedVersion: pending.version,
         interactionId: pending.interactionId ?? pending.requestId
       })
-      if (sameInteraction(get().pendingPermissionRequest, pending)) {
-        set({
-          isSubmittingPermission: false,
-          permissionError: result && !result.ok ? result.message || '提交权限决策失败' : null
-        })
-      }
+      const errMsg = result && !result.ok ? result.message || '提交权限决策失败' : null
+      set(state => {
+        const nextSubmitting = { ...state.submittingPermissionIds }
+        delete nextSubmitting[key]
+        const nextErrors = { ...state.permissionErrorById }
+        const stillPresent = state.pendingPermissionRequests.some(r => permissionInteractionKey(r) === key)
+        if (errMsg && stillPresent) nextErrors[key] = errMsg
+        else delete nextErrors[key]
+        const primaryMatch = sameInteraction(state.pendingPermissionRequest, pending)
+        return {
+          submittingPermissionIds: nextSubmitting,
+          permissionErrorById: nextErrors,
+          ...(primaryMatch ? { isSubmittingPermission: false, permissionError: errMsg } : {})
+        }
+      })
       await refreshRequestSnapshot(pending.sessionId)
     } catch (err) {
-      if (sameInteraction(get().pendingPermissionRequest, pending)) {
-        set({ isSubmittingPermission: false, permissionError: err instanceof Error ? err.message : '提交权限决策失败' })
-      }
+      const errMsg = err instanceof Error ? err.message : '提交权限决策失败'
+      set(state => {
+        const nextSubmitting = { ...state.submittingPermissionIds }
+        delete nextSubmitting[key]
+        const nextErrors = { ...state.permissionErrorById }
+        const stillPresent = state.pendingPermissionRequests.some(r => permissionInteractionKey(r) === key)
+        if (stillPresent) nextErrors[key] = errMsg
+        const primaryMatch = sameInteraction(state.pendingPermissionRequest, pending)
+        return {
+          submittingPermissionIds: nextSubmitting,
+          permissionErrorById: nextErrors,
+          ...(primaryMatch ? { isSubmittingPermission: false, permissionError: errMsg } : {})
+        }
+      })
     }
   },
 
@@ -141,8 +232,15 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   dismissAskQuestion: () => submitAskQuestionResponse(get, set, []),
   resetAgentRuntime: () => {
     set({
-      pendingPermissionRequest: null, isSubmittingPermission: false, permissionError: null,
-      pendingAskQuestion: null, isSubmittingAskQuestion: false, askQuestionError: null
+      pendingPermissionRequest: null,
+      pendingPermissionRequests: [],
+      isSubmittingPermission: false,
+      permissionError: null,
+      submittingPermissionIds: {},
+      permissionErrorById: {},
+      pendingAskQuestion: null,
+      isSubmittingAskQuestion: false,
+      askQuestionError: null
     })
   }
 }))

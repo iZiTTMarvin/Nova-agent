@@ -140,4 +140,60 @@ describe('子代理权限请求的权威快照投影', () => {
     await publish({ ...grandchild, sequence: 3, status: 'cancelled' })
     expect(useAgentStore.getState().pendingPermissionRequest).toBeNull()
   })
+
+  it('父子并发待审批按各自 interactionId 独立提交且每个只提交一次', async () => {
+    await publish(snapshot('parent', 'perm-parent'))
+    await publish(snapshot('child', 'perm-child'))
+    const all = useAgentStore.getState().pendingPermissionRequests
+    expect(all.map(item => item.interactionId)).toEqual(['perm-parent', 'perm-child'])
+
+    let resolveParent!: (value: unknown) => void
+    let resolveChild!: (value: unknown) => void
+    const parentPromise = new Promise(resolve => { resolveParent = resolve })
+    const childPromise = new Promise(resolve => { resolveChild = resolve })
+    invoke.mockImplementation((channel, params) => {
+      if (channel === 'respond-permission') {
+        return params.interactionId === 'perm-parent' ? parentPromise : childPromise
+      }
+      if (channel === 'run:get-snapshot') {
+        return Promise.resolve({ snapshot: snapshot(params.sessionId, undefined, 2), waitingSessions: [] })
+      }
+      return Promise.resolve([])
+    })
+
+    const [parentReq, childReq] = all
+    // 并发点击两条审批，并对同一条重复点击：每条严格只发一次 IPC
+    const p1 = useAgentStore.getState().respondPermissionRequest('allow', parentReq)
+    const p1Dup = useAgentStore.getState().respondPermissionRequest('allow', parentReq)
+    const c1 = useAgentStore.getState().respondPermissionRequest('deny', childReq)
+    const c1Dup = useAgentStore.getState().respondPermissionRequest('deny', childReq)
+
+    const respondCalls = invoke.mock.calls.filter(([ch]) => ch === 'respond-permission')
+    expect(respondCalls).toHaveLength(2)
+    expect(respondCalls.map(([, payload]) => payload.interactionId)).toEqual(['perm-parent', 'perm-child'])
+    expect(respondCalls.map(([, payload]) => payload.decision)).toEqual(['allow', 'deny'])
+
+    resolveParent({ ok: true })
+    resolveChild({ ok: true })
+    await Promise.all([p1, p1Dup, c1, c1Dup])
+  })
+
+  it('重载拉取父快照时自动恢复 descendantSnapshots 里的子代理待审批', async () => {
+    const parent = snapshot('parent', undefined, 1)
+    const childWaiting = snapshot('child', 'perm-after-reload', 2)
+    invoke.mockImplementation(async (channel, params) => {
+      if (channel === 'run:get-snapshot' && params.sessionId === 'parent') {
+        return {
+          snapshot: parent,
+          descendantSnapshots: [childWaiting],
+          waitingSessions: [{ sessionId: 'child', runId: childWaiting.runId, pendingCount: 1 }]
+        }
+      }
+      return []
+    })
+
+    await useRunStore.getState().pullSnapshot('parent')
+    expect(useAgentStore.getState().pendingPermissionRequest?.interactionId).toBe('perm-after-reload')
+    expect(useAgentStore.getState().pendingPermissionRequest?.sessionId).toBe('child')
+  })
 })

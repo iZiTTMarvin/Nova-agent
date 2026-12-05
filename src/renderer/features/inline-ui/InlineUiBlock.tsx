@@ -16,11 +16,12 @@ import { formatVisualizationEventMessage, formatVisualizationRepairMessage } fro
 import {
   adoptInlineUiVars,
   initialInlineUiVars,
-  parseInlineUi,
+  parseInlineUiWithDiagnostics,
   renderInlineUi,
   runInlineUiActions,
   type InlineUiAsk,
   type InlineUiNode,
+  type InlineUiParseError,
   type InlineUiPrimitive,
   type InlineUiVars
 } from './inlineUiLanguage'
@@ -61,39 +62,27 @@ function remember(set: Set<string>, key: string): void {
   }
 }
 
-function inlineUiFailure(code: string): { line: number; reason: string } {
+function inlineUiFailure(code: string, errors?: readonly InlineUiParseError[]): { line: number; reason: string } {
+  if (errors && errors.length > 0) {
+    const rootError = errors.find(err => err.statementName === 'root') ?? errors[0]!
+    return { line: rootError.line, reason: rootError.reason }
+  }
   const lines = code.split('\n')
   const rootLine = lines.findIndex(line => /^\s*root\s*=/.test(line))
   const line = Math.max(0, rootLine) + 1
   if (code.length > 24_000) return { line, reason: '脚本超过长度上限' }
-  let depth = 0
-  let quote = ''
-  for (const text of lines) {
-    for (let index = 0; index < text.length; index++) {
-      const char = text[index]
-      if (quote) {
-        if (char === '\\') index++
-        else if (char === quote) quote = ''
-        continue
-      }
-      if (char === '"' || char === "'") quote = char
-      else if (char === '/' && text[index + 1] === '/') break
-      else if (char === '(' || char === '[' || char === '{') depth++
-      else if (char === ')' || char === ']' || char === '}') depth--
-    }
-  }
   return {
     line,
-    reason: quote || depth !== 0 ? '括号或字符串没有闭合' : '组件语法或引用无效，无法生成可展示的内容'
+    reason: '组件语法或引用无效，无法生成可展示的内容'
   }
 }
 
-const InlineUiFailure: React.FC<{ code: string }> = ({ code }) => {
+const InlineUiFailure: React.FC<{ code: string; errors?: readonly InlineUiParseError[] }> = ({ code, errors }) => {
   const [status, setStatus] = useState<'idle' | 'pending' | 'sent' | 'queued' | 'unknown'>('idle')
   const repairLocked = useRef(false)
   const [notice, setNotice] = useState<string | null>(null)
   const submitter = useVisualizationMessageSubmitter()
-  const failure = inlineUiFailure(code)
+  const failure = inlineUiFailure(code, errors)
   const requestRepair = (): void => {
     if (repairLocked.current) return
     repairLocked.current = true
@@ -180,7 +169,8 @@ export const InlineUiBlock: React.FC<InlineUiBlockProps> = props => (
 const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interactive }) => {
   const [expanded, setExpanded] = useState(false)
   const [viewState, setViewState] = useState<Readonly<Record<string, unknown>>>({})
-  const program = useMemo(() => parseInlineUi(code), [code])
+  const parseResult = useMemo(() => parseInlineUiWithDiagnostics(code), [code])
+  const program = parseResult.program
   const stateKey = inlineUiStateKey(scope.blockKey, code)
   const [local, setLocal] = useState<{ key: string; vars: InlineUiVars } | null>(null)
   const [animate] = useState(() => {
@@ -218,7 +208,7 @@ const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interac
 
   // 流式中 root 还没写出来时给占位；完成后仍无效则提供修复出口。
   if (!program || !tree) {
-    return interactive ? <InlineUiFailure code={code} /> : (
+    return interactive ? <InlineUiFailure code={code} errors={parseResult.errors} /> : (
       <div className="inline-ui inline-ui--pending" role="status" aria-live="polite">
         <span className="inline-ui__pending-bar" aria-hidden="true" />
         <span className="inline-ui__pending-text">正在生成交互组件…</span>

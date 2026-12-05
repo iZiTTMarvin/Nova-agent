@@ -16,6 +16,23 @@ import { getRunCoordinator, getRunExecutionRegistry } from '../services/RunCoord
 import { getSubagentLifecycleCoordinator } from '../services/SubagentLifecycleHost'
 import { dismissRunTreeInteractions } from '../agent/interaction/AgentInteractionController'
 
+function isDescendantSessionOf(candidateSessionId: string, ancestorSessionId: string): boolean {
+  if (!candidateSessionId || candidateSessionId === ancestorSessionId) return false
+  const store = getSessionStore()
+  const visited = new Set<string>([candidateSessionId])
+  let cursor: string | undefined = candidateSessionId
+  while (cursor) {
+    const meta = store.loadMetadata(cursor)
+    const parentId = meta?.subagent?.lineage.parentSessionId
+    if (!parentId) return false
+    if (parentId === ancestorSessionId) return true
+    if (visited.has(parentId)) return false
+    visited.add(parentId)
+    cursor = parentId
+  }
+  return false
+}
+
 export function registerRunHandler(): void {
   handle(RUN_GET_SNAPSHOT, async (_event, params: { sessionId: string; runId?: string }) => {
     const coord = getRunCoordinator()
@@ -27,10 +44,18 @@ export function registerRunHandler(): void {
       coord.listSnapshotsForSession(session.id),
       new Set(getSessionActiveMessages(session).map(message => message.id))
     )
+    const waitingSessions = coord.listWaitingSessions()
+    const descendantSnapshots = params.runId
+      ? []
+      : waitingSessions
+          .filter(entry => isDescendantSessionOf(entry.sessionId, params.sessionId))
+          .map(entry => toRendererRunSnapshot(coord.getSnapshot(entry.runId)))
+          .filter((snap): snap is NonNullable<typeof snap> => snap !== null)
     return {
       latestEffectiveRun: toRendererRunSnapshot(latestEffectiveRun),
       snapshot: toRendererRunSnapshot(snapshot),
-      waitingSessions: coord.listWaitingSessions()
+      ...(descendantSnapshots.length > 0 ? { descendantSnapshots } : {}),
+      waitingSessions
     }
   })
 

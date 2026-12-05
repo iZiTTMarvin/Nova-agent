@@ -5,14 +5,16 @@ import {
   canonicalizeTargetPath,
   isPathWithinRoot
 } from './canonicalPath'
-import { matchPathGrant, listPathGrantsForAccess } from './sessionPathGrants'
+import { classifyProtectedConfigPath } from './protectedPaths'
+import { matchExactWriteGrant, matchPathGrant, listPathGrantsForAccess } from './sessionPathGrants'
 
 export type PathAccessResolution =
   | {
       ok: true
       canonical: string
-      scope: 'workspace' | 'granted' | 'external'
+      scope: 'workspace' | 'granted' | 'external' | 'protected'
       grant?: SessionPathGrant
+      protectedReason?: string
     }
   | { ok: false; reason: string }
 
@@ -22,6 +24,7 @@ export function resolvePathAccess(input: {
   access: PathAccessKind
   grants?: readonly SessionPathGrant[]
   cache?: CanonicalPathCache
+  novaHomeDir?: string
 }): PathAccessResolution {
   const workspaceCanon = canonicalizeTargetPath(input.workingDir, input.cache)
   if (!workspaceCanon.ok) {
@@ -34,6 +37,25 @@ export function resolvePathAccess(input: {
   const targetCanon = canonicalizeTargetPath(resolvedInput, input.cache)
   if (!targetCanon.ok) {
     return { ok: false, reason: targetCanon.reason }
+  }
+
+  if (input.access === 'write') {
+    const protectedCheck = classifyProtectedConfigPath(workspaceCanon.path, targetCanon.path, {
+      novaHomeDir: input.novaHomeDir,
+      cache: input.cache
+    })
+    if (protectedCheck.protected) {
+      const exactGrant = matchExactWriteGrant(input.grants ?? [], targetCanon.path)
+      if (exactGrant) {
+        return { ok: true, canonical: targetCanon.path, scope: 'granted', grant: exactGrant }
+      }
+      return {
+        ok: true,
+        canonical: targetCanon.path,
+        scope: 'protected',
+        protectedReason: protectedCheck.reason
+      }
+    }
   }
 
   if (isPathWithinRoot(workspaceCanon.path, targetCanon.path)) {
@@ -66,5 +88,5 @@ export function isPathAccessible(input: {
     grants,
     cache: input.cache
   })
-  return resolved.ok && resolved.scope !== 'external'
+  return resolved.ok && resolved.scope !== 'external' && resolved.scope !== 'protected'
 }

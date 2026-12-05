@@ -202,11 +202,16 @@ export interface SendSliceState {
 }
 
 /** branchSlice 拥有的会话树分叉状态与分支操作。 */
+export interface EditResendOptions {
+  /** 需要先安全撤销的紧邻助手轮次 ID（走现有 digest 校验与忙碌守卫） */
+  undoTurnMessageId?: string
+}
+
 export interface BranchSliceState {
   branchForkInProgress: boolean
   regenerateAssistant: (sessionId: string, messageId: string) => Promise<void>
   switchBranch: (sessionId: string, targetMessageId: string) => Promise<void>
-  editResend: (sessionId: string, messageId: string, newContent: string) => Promise<boolean>
+  editResend: (sessionId: string, messageId: string, newContent: string, options?: EditResendOptions) => Promise<boolean>
 }
 
 /** diffSlice 拥有的 diff 投影、review 状态与公开 action。 */

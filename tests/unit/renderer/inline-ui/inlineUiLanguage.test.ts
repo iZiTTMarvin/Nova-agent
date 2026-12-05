@@ -3,6 +3,7 @@ import {
   MAX_INLINE_UI_CODE_CHARS,
   initialInlineUiVars,
   parseInlineUi,
+  parseInlineUiWithDiagnostics,
   renderInlineUi,
   runInlineUiActions,
   type InlineUiNode,
@@ -311,5 +312,93 @@ describe('inlineUiLanguage', () => {
     const hbar = render('root = HBarChart([{label: "A", value: 12}], "ms", {stacked: true})') as Extract<InlineUiNode, { type: 'chart' }>
     expect(hbar).toMatchObject({ type: 'chart', kind: 'hbar', stacked: true })
     expect(tree.children[2]).toMatchObject({ type: 'chart', kind: 'bar', stacked: true })
+  })
+
+  it('确定性格式容错只恢复含义明确的标点/引号/尾分号/多余围栏/末尾缺闭括号，并保留精确行号', () => {
+    // 1. 中文弯引号与全角标点在字符串外可恢复，直引号内部弯引号原样保留
+    const smartRes = parseInlineUiWithDiagnostics(
+      'root = Card（[Stat（“延迟”， “称为” + “热路径”）， Text("保留“内部”弯引号")]， “性能总览”）;'
+    )
+    expect(smartRes.strictOk).toBe(false)
+    expect(smartRes.recoveries).toEqual(expect.arrayContaining(['smart_quotes', 'fullwidth_punctuation', 'trailing_semicolon']))
+    const smartNode = renderInlineUi(smartRes.program!, initialInlineUiVars(smartRes.program!))
+    expect(smartNode).toMatchObject({
+      type: 'card',
+      title: '性能总览',
+      children: [
+        { type: 'stat', label: '延迟', value: '称为热路径' },
+        { type: 'text', text: '保留“内部”弯引号' }
+      ]
+    })
+
+    // 2. 意外夹带的 markdown 围栏可恢复，且跳过围栏不偏移后续行号
+    const fenceRes = parseInlineUiWithDiagnostics([
+      '```openui',
+      'a = Text("第一行")',
+      'root = Card([a], "标题")',
+      '```'
+    ].join('\n'))
+    expect(fenceRes.strictOk).toBe(false)
+    expect(fenceRes.recoveries).toEqual(expect.arrayContaining(['stray_fence']))
+    expect(renderInlineUi(fenceRes.program!, initialInlineUiVars(fenceRes.program!))).toMatchObject({
+      type: 'card',
+      title: '标题'
+    })
+
+    // 3. 真正不可恢复的错误报告精确的 1-based 原始行号（含前置空行/注释/多余围栏）
+    const brokenRes = parseInlineUiWithDiagnostics([
+      '// 注释第 1 行',
+      '',
+      'a = Text("ok")',
+      'root = Card([',
+      '  badLowerCase(123)',
+      '])'
+    ].join('\n'))
+    expect(brokenRes.strictOk).toBe(false)
+    expect(brokenRes.errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({ line: 5, statementName: 'root' })
+    ]))
+    expect(renderInlineUi(brokenRes.program!, initialInlineUiVars(brokenRes.program!))).toBeNull()
+  })
+
+  it('本地失败样本重放：独立区分首次严格解析率与容错后不可恢复率', () => {
+    const corpus: Array<{ id: string; code: string; expectStrict: boolean; expectRecovered: boolean }> = [
+      { id: 'clean-stat', code: 'root = Stat("命中率", "96%", "success")', expectStrict: true, expectRecovered: true },
+      { id: 'clean-chart', code: 'root = BarChart({labels: ["A", "B"], series: [{name: "读", values: [10, 20]}]}, "ms")', expectStrict: true, expectRecovered: true },
+      { id: 'clean-flow', code: 'root = Flow([{title: "输入"}, {title: "处理"}, {title: "输出"}])', expectStrict: true, expectRecovered: true },
+      { id: 'clean-table', code: 'root = Table(["列1", "列2"], [["甲", "1"], ["乙", "2"]])', expectStrict: true, expectRecovered: true },
+      { id: 'clean-tabs', code: '$t = 0\nroot = Tabs([{label: "一", body: [Text("A")]}, {label: "二", body: [Text("B")]}], $t)', expectStrict: true, expectRecovered: true },
+      { id: 'clean-pie', code: 'root = Chart("pie", [{label: "读", value: 70}, {label: "写", value: 30}], "%")', expectStrict: true, expectRecovered: true },
+      { id: 'rec-smart-quote', code: 'root = Stat(“吞吐”， “1200/s”)', expectStrict: false, expectRecovered: true },
+      { id: 'rec-fullwidth-colon', code: 'root = Bars([{label：“缓存”， value：88}， {label：“直读”， value：12}]， “%”)', expectStrict: false, expectRecovered: true },
+      { id: 'rec-trailing-semi', code: 'a = Text("ok");\nroot = Card([a], "标题");', expectStrict: false, expectRecovered: true },
+      { id: 'rec-stray-fence', code: '```openui\nroot = Callout("说明", "提示", "info")\n```', expectStrict: false, expectRecovered: true },
+      { id: 'rec-mixed-semi-quote', code: 'root = Flow([{title: “步骤一”}, {title: “步骤二”}]);', expectStrict: false, expectRecovered: true },
+      { id: 'rec-fullwidth-parens', code: 'root = Col（[Text（"行一"）， Text（"行二"）]）', expectStrict: false, expectRecovered: true },
+      { id: 'rec-single-smart-quotes', code: 'root = Badge(‘完成’， ‘success’);', expectStrict: false, expectRecovered: true },
+      { id: 'rec-fence-plus-semi', code: '```openui\n$x = 2;\nroot = Stat("并发", $x + "x");\n```', expectStrict: false, expectRecovered: true },
+      { id: 'unrec-unclosed-paren', code: 'root = Card([Stat("P95", "4.2ms")], "延迟"', expectStrict: false, expectRecovered: false },
+      { id: 'unrec-mid-stream-comma', code: 'root = Col([Text("A"),', expectStrict: false, expectRecovered: false },
+      { id: 'unrec-lowercase-comp', code: 'root = card([Text("A")])', expectStrict: false, expectRecovered: false },
+      { id: 'unrec-unclosed-string', code: 'root = Text("没有闭合的字符串)', expectStrict: false, expectRecovered: false },
+      { id: 'unrec-unknown-comp', code: 'root = UnknownWidget("x")', expectStrict: true, expectRecovered: false },
+      { id: 'unrec-no-root', code: 'helper = Text("缺少 root")', expectStrict: false, expectRecovered: false }
+    ]
+
+    let strictPass = 0
+    let recoveredPass = 0
+    for (const sample of corpus) {
+      const res = parseInlineUiWithDiagnostics(sample.code)
+      const rendered = res.program ? renderInlineUi(res.program, initialInlineUiVars(res.program)) : null
+      const strictRendered = res.strictOk && rendered !== null
+      const finalRendered = rendered !== null
+      expect(res.strictOk, `${sample.id} strictOk`).toBe(sample.expectStrict)
+      expect(finalRendered, `${sample.id} finalRendered`).toBe(sample.expectRecovered)
+      if (strictRendered) strictPass += 1
+      if (finalRendered) recoveredPass += 1
+    }
+    // 严格首次渲染率 6/20 (30%) → 容错后成功渲染 14/20 (70%)，6 条真实结构损坏/缺闭括号样本保持不可恢复（不猜测补全）
+    expect(strictPass).toBe(6)
+    expect(recoveredPass).toBe(14)
   })
 })

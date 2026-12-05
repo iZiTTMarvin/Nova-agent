@@ -25,6 +25,12 @@ export interface CliOptions {
   /** 显式启用本次运行的本地代码索引。 */
   codeGraph?: boolean
   evaluationCase?: string
+  maxBudgetRequests?: number
+  maxBudgetTokens?: number
+  maxBudgetSteps?: number
+  maxBudgetInflight?: number
+  /** 显式 MCP 配置文件路径（仍需工作区受信任，缺省读取 <workdir>/.nova/mcp.json） */
+  mcpConfigPath?: string
 }
 
 export const PERMISSION_MODE_CHOICES: readonly PermissionMode[] = [
@@ -57,7 +63,12 @@ function parseArgs(argv: string[]): CliOptions {
     'task-tags',
     'tool-economy',
     'code-graph',
-    'evaluation-case'
+    'evaluation-case',
+    'max-budget-requests',
+    'max-budget-tokens',
+    'max-budget-steps',
+    'max-budget-inflight',
+    'mcp-config'
   ])
   const flagOnly = new Set([
     'economy-task-mode',
@@ -117,6 +128,20 @@ function parseArgs(argv: string[]): CliOptions {
     throw new Error('--evaluation-case 必须是 1 到 512 个字符')
   }
 
+  const parseOptionalPositiveInt = (flagName: string): number | undefined => {
+    const raw = values.get(flagName)
+    if (raw === undefined) return undefined
+    const parsed = Number(raw)
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      throw new Error(`--${flagName} 必须是正整数`)
+    }
+    return parsed
+  }
+  const maxBudgetRequests = parseOptionalPositiveInt('max-budget-requests')
+  const maxBudgetTokens = parseOptionalPositiveInt('max-budget-tokens')
+  const maxBudgetSteps = parseOptionalPositiveInt('max-budget-steps')
+  const maxBudgetInflight = parseOptionalPositiveInt('max-budget-inflight')
+
   const taskTagsRaw = values.get('task-tags')
   const taskTags = taskTagsRaw
     ? taskTagsRaw.split(',').map(t => t.trim()).filter(Boolean)
@@ -141,7 +166,12 @@ function parseArgs(argv: string[]): CliOptions {
     ...(taskTags ? { taskTags } : {}),
     ...(flags.has('tool-economy') ? { toolEconomy: true } : {}),
     ...(flags.has('code-graph') ? { codeGraph: true } : {}),
-    ...(evaluationCase === undefined ? {} : { evaluationCase })
+    ...(evaluationCase === undefined ? {} : { evaluationCase }),
+    ...(maxBudgetRequests === undefined ? {} : { maxBudgetRequests }),
+    ...(maxBudgetTokens === undefined ? {} : { maxBudgetTokens }),
+    ...(maxBudgetSteps === undefined ? {} : { maxBudgetSteps }),
+    ...(maxBudgetInflight === undefined ? {} : { maxBudgetInflight }),
+    ...(values.get('mcp-config') ? { mcpConfigPath: resolve(values.get('mcp-config')!) } : {})
   }
 }
 

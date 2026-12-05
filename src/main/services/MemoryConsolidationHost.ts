@@ -7,8 +7,10 @@
  */
 import { computeWorkspaceHash } from '../../runtime/memory/MemoryPaths'
 import { consolidateObservations } from '../../runtime/memory/MemoryConsolidator'
+import { MEMORY_TOOL_NAMES } from '../../runtime/memory/memoryTools'
 import {
   getObservationCaptureForSession,
+  hasObservationCaptureForSession,
   removeObservationCaptureForSession,
   type MemoryObservation
 } from '../../runtime/memory/ObservationCapture'
@@ -39,6 +41,75 @@ export function persistObservationsSnapshot(
   getMemoryService().appendEpisodicSummary(scopeId, markdown)
 }
 
+const MAX_EXTRACT_OBSERVATION_STASH = 60
+const extractObservationsBySession = new Map<string, { scopeId: string; items: MemoryObservation[] }>()
+
+function stashObservationsForExtract(
+  sessionId: string,
+  scopeId: string,
+  observations: readonly MemoryObservation[]
+): void {
+  const usable = observations.filter(obs => !MEMORY_TOOL_NAMES.has(obs.toolName))
+  if (usable.length === 0) return
+  const existing = extractObservationsBySession.get(sessionId)
+  // 项目切换时隔离旧工作区观察，不跨项目混入提炼
+  const base = existing && existing.scopeId === scopeId ? existing.items : []
+  const seen = new Set(base.map(obs => obs.id))
+  const merged = [...base]
+  for (const obs of usable) {
+    if (seen.has(obs.id)) continue
+    seen.add(obs.id)
+    merged.push(obs)
+  }
+  const bounded = merged.length > MAX_EXTRACT_OBSERVATION_STASH
+    ? merged.slice(-MAX_EXTRACT_OBSERVATION_STASH)
+    : merged
+  extractObservationsBySession.set(sessionId, { scopeId, items: bounded })
+}
+
+/**
+ * 读取当前会话待提炼的观察快照（仅限同一工作区 scopeId，合并已巩固暂存与未 drain 缓冲）。
+ * 不提前清空，待提炼成功后由 MemoryExtractHost 显式消费。
+ */
+export function peekObservationsForExtract(
+  sessionId: string,
+  workspaceRoot: string
+): MemoryObservation[] {
+  if (isMemoryExcludedSession(sessionId) || !workspaceRoot.trim()) return []
+  const scopeId = computeWorkspaceHash(workspaceRoot)
+  const stashed = extractObservationsBySession.get(sessionId)
+  const fromStash = stashed && stashed.scopeId === scopeId ? stashed.items : []
+  const liveCapture = hasObservationCaptureForSession(sessionId)
+    ? getObservationCaptureForSession(sessionId)
+    : null
+  const liveWorkspace = liveCapture?.getWorkspaceRoot()
+  const live = liveCapture && (!liveWorkspace || computeWorkspaceHash(liveWorkspace) === scopeId)
+    ? liveCapture.drainForExtract(sessionId)
+    : []
+  const seenIds = new Set<string>()
+  const seenFingerprints = new Set<string>()
+  const merged: MemoryObservation[] = []
+  for (const obs of [...fromStash, ...live]) {
+    if (MEMORY_TOOL_NAMES.has(obs.toolName)) continue
+    if (seenIds.has(obs.id) || (obs.fingerprint && seenFingerprints.has(obs.fingerprint))) continue
+    seenIds.add(obs.id)
+    if (obs.fingerprint) seenFingerprints.add(obs.fingerprint)
+    merged.push(obs)
+  }
+  return merged.length > MAX_EXTRACT_OBSERVATION_STASH
+    ? merged.slice(-MAX_EXTRACT_OBSERVATION_STASH)
+    : merged
+}
+
+/** 清理单个或全部会话的待提炼观察暂存（提炼完成、退出记忆或测试重置时调用）。 */
+export function clearObservationsForExtract(sessionId?: string): void {
+  if (sessionId === undefined) {
+    extractObservationsBySession.clear()
+    return
+  }
+  extractObservationsBySession.delete(sessionId)
+}
+
 /**
  * 同步 drain 快照；落盘开关开时 setImmediate 写盘（fire-and-forget）。
  * 开关关时仅 drain 丢弃，不写盘。
@@ -57,6 +128,7 @@ export function drainAndSchedulePersist(sessionId: string, workspaceRoot: string
   }
 
   const scopeId = computeWorkspaceHash(workspaceRoot)
+  stashObservationsForExtract(sessionId, scopeId, snapshot)
   setImmediate(() => {
     try {
       if (isMemoryExcludedSession(sessionId) || !isEpisodicPersistEnabled()) return
@@ -78,6 +150,7 @@ export function drainAndPersistSync(sessionId: string, workspaceRoot: string): v
     return
   }
   const scopeId = computeWorkspaceHash(workspaceRoot)
+  stashObservationsForExtract(sessionId, scopeId, snapshot)
   try {
     persistObservationsSnapshot(scopeId, snapshot)
   } catch (err) {
@@ -104,6 +177,7 @@ export function handleBufferOverflow(sessionId: string, workspaceRoot: string): 
     return
   }
   const scopeId = computeWorkspaceHash(workspaceRoot)
+  stashObservationsForExtract(sessionId, scopeId, snapshot)
   setImmediate(() => {
     try {
       if (isMemoryExcludedSession(sessionId) || !isEpisodicPersistEnabled()) return
@@ -119,6 +193,7 @@ export function cleanupObservationCaptureSession(sessionId: string): void {
   const capture = getObservationCaptureForSession(sessionId)
   capture.clearSession(sessionId)
   removeObservationCaptureForSession(sessionId)
+  clearObservationsForExtract(sessionId)
 }
 
 /**

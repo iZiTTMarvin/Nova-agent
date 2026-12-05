@@ -1,6 +1,7 @@
 import type { ReasoningEffort } from '../../shared/config/types'
 import {
   normalizeReasoningEffort,
+  resolveLowestReasoningEffort,
   resolveReasoningCapability,
   resolveReasoningProtocol,
   resolveReasoningSelection
@@ -30,7 +31,7 @@ export function buildReasoningParams(
   effort: ReasoningEffortInput
 ): ReasoningParams | null {
   const capability = resolveReasoningCapability(modelId)
-  const minimalEffort = capability?.kind === 'effort' && capability.protocol === 'thinking' ? 'low' : 'none'
+  const minimalEffort = resolveLowestReasoningEffort(modelId, { allowDisable: true })
   const selection = normalizeReasoningEffort(modelId, effort === 'minimal' ? minimalEffort : effort)
   const protocol = resolveReasoningProtocol(modelId, baseUrl)
   if (!capability || selection === undefined) return null

@@ -13,7 +13,13 @@ import { registerAgentHandler } from './ipc/agentHandler'
 import { registerLearningHandler } from './ipc/learningHandler'
 import { shutdownLearningDatabase } from './learning/LearningDbHost'
 import { shutdownLearningKnowledge } from './learning/LearningKnowledgeHost'
-import { syncTavilyApiKeyFromSettings } from '../runtime/settings/syncTavilyApiKey'
+import { migrateTavilyApiKeyFromSettings } from './services/tavilyCredentialStore'
+import { setTrustedMainWindowContext } from './ipc/secureIpc'
+import {
+  buildMainWindowCsp,
+  isAllowedExternalUrl,
+  isAllowedMainWindowNavigation
+} from './security/navigationPolicy'
 import { createModelClient } from './services/createModelClient'
 import { loadModelConfig, loadLlmRegistry } from '../runtime/model/config'
 import { resolveActiveModelConfig } from '../shared/config/llmRegistry'
@@ -23,6 +29,7 @@ import { bindSkillServiceWindow, warmSkillCatalog } from './services/SkillServic
 import { getModelClient, setModelClient } from './services/ModelClientHost'
 import { closeMemoryService } from './services/MemoryServiceHost'
 import { closeAllCodeGraphs } from './services/CodeGraphHost'
+import { closeAllMcpHosts } from './services/McpServiceHost'
 import { flushCurrentSessionOnQuit } from './services/MemoryConsolidationHost'
 import { shutdownMemoryExtractHost } from './services/MemoryExtractHost'
 import { shutdownMemoryMaintenanceHost } from './services/MemoryMaintenanceHost'
@@ -34,6 +41,7 @@ import { ProcessChangeNotifier } from './services/ProcessChangeNotifier'
 import { PROCESS_CHANGED } from '../shared/ipc/channels'
 import { installMainLoopLagMonitor } from './diagnostics/mainLoopLagMonitor'
 import { getMainWindow, setMainWindow } from './mainWindowRef'
+import { syncTaskbarWindow } from './services/RunCoordinatorHost'
 import { bindWindowStartup } from './windowStartup'
 import { bindWebviewPolicy, getBrowserSessionHost } from './browser'
 import { initMainLogger, mainLog } from './logger'
@@ -136,7 +144,7 @@ function runDeferredStartupTasks(): void {
   // 让出一轮事件循环：揭开时排队的 IPC 回复（品牌帧）先发出，再跑同步重活
   setImmediate(() => {
     void probeRipgrep()
-    syncTavilyApiKeyFromSettings()
+    migrateTavilyApiKeyFromSettings()
     cleanupStaleAtomicTmpFiles(app.getPath('userData'))
     runStartupStorageGc()
     warmSkillCatalog()
@@ -180,34 +188,61 @@ function createMainWindow(): void {
   watchWindowMaximizeState(win)
   bindSkillServiceWindow(win)
   bindWindowStartup(win)
+  syncTaskbarWindow(win)
 
   win.on('closed', () => {
+    syncTaskbarWindow(null)
     setMainWindow(null)
   })
 
   const contents = win.webContents
+  const rendererHtmlPath = join(__dirname, '../renderer/index.html')
+  const navigationContext = {
+    devRendererUrl: process.env.ELECTRON_RENDERER_URL,
+    rendererHtmlPath
+  }
+  setTrustedMainWindowContext(navigationContext)
 
-  // 导航安全：永不在应用内开新窗口；http(s) 外链走系统浏览器
+  // 开发态通过 onHeadersReceived 为主窗口主文档施加 CSP，按 webContentsId 隔离，不影响浏览器 guest。
+  if (navigationContext.devRendererUrl) {
+    const mainContentsId = contents.id
+    const devCsp = buildMainWindowCsp({ devRendererUrl: navigationContext.devRendererUrl })
+    contents.session.webRequest.onHeadersReceived((details, callback) => {
+      if (details.webContentsId === mainContentsId && details.resourceType === 'mainFrame') {
+        callback({
+          responseHeaders: {
+            ...details.responseHeaders,
+            'Content-Security-Policy': [devCsp]
+          }
+        })
+        return
+      }
+      callback({ responseHeaders: details.responseHeaders })
+    })
+  }
+
+  // 导航安全：永不在应用内开新窗口；仅 http(s) 外链走系统浏览器
   contents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
+    if (isAllowedExternalUrl(url)) {
       void shell.openExternal(url)
     }
     return { action: 'deny' }
   })
 
-  contents.on('will-navigate', (event, navigationUrl) => {
-    if (!navigationUrl.startsWith('http://') && !navigationUrl.startsWith('https://')) {
-      return
-    }
-    // dev 下 vite 依赖重新优化会触发同源整页 reload，属于应用自身导航，必须放行；
-    // 否则 reload 被当外链劫持到系统浏览器（无 preload 的页面会直接崩溃）。
-    const devRoot = process.env.ELECTRON_RENDERER_URL
-    if (devRoot && navigationUrl.startsWith(devRoot)) {
+  const guardMainNavigation = (event: Electron.Event, navigationUrl: string): void => {
+    if (isAllowedMainWindowNavigation(navigationUrl, navigationContext)) {
       return
     }
     event.preventDefault()
-    void shell.openExternal(navigationUrl)
-  })
+    if (isAllowedExternalUrl(navigationUrl)) {
+      void shell.openExternal(navigationUrl)
+    } else {
+      mainLog.warn(`[main-navigation] 拒绝未授权主窗口导航: ${navigationUrl}`)
+    }
+  }
+
+  contents.on('will-navigate', guardMainNavigation)
+  contents.on('will-redirect', guardMainNavigation)
 
   // 渲染进程崩溃自愈：记日志 + reload（带上限防循环）
   contents.on('render-process-gone', (_event, details) => {
@@ -354,11 +389,19 @@ async function bootstrap(): Promise<void> {
       // 与 Memory 一致：退出前释放全部会话索引 SQLite 句柄，避免残留锁
       closeAllSessionIndexes()
       // Worker 关闭可能需要等待取消边界；will-quit 已被拦截，结束后再真正退出。
-      await Promise.allSettled([closeAllCodeGraphs(), processRegistry.terminateAll(), shutdownLearningKnowledge().then(shutdownLearningDatabase)])
-        .then(([graphs, processes, learning]) => {
+      await Promise.allSettled([
+        closeAllCodeGraphs(),
+        closeAllMcpHosts(),
+        processRegistry.terminateAll(),
+        shutdownLearningKnowledge().then(shutdownLearningDatabase)
+      ])
+        .then(([graphs, mcpHosts, processes, learning]) => {
           if (learning.status === 'rejected') console.error('[LearningDbHost] 退出前释放失败:', learning.reason)
           if (graphs.status === 'rejected') {
             console.error('[CodeGraphHost] 退出前释放失败:', graphs.reason)
+          }
+          if (mcpHosts.status === 'rejected') {
+            console.error('[McpServiceHost] 退出前释放失败:', mcpHosts.reason)
           }
           if (processes.status === 'rejected') {
             console.error('[ProcessRegistry] 退出前终止持久进程失败:', processes.reason)

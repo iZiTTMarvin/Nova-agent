@@ -14,10 +14,29 @@ describe('native slash commands', () => {
     expect(parseNativeCommand('/workspace/path')).toBeNull()
   })
 
-  it('无参数命令收到参数时在发送前拒绝', () => {
-    const invocation = parseNativeCommand('/compact 只保留代码')
-    expect(invocation).not.toBeNull()
-    expect(validateNativeCommand(invocation!, { mode: 'default' })).toEqual(
+  it('无参数命令收到参数时在发送前拒绝，/compact 支持有界关注点并拒绝非法参数', () => {
+    const planWithArgs = parseNativeCommand('/plan 额外参数')
+    expect(planWithArgs).not.toBeNull()
+    expect(validateNativeCommand(planWithArgs!, { mode: 'default' })).toEqual(
+      expect.objectContaining({ reason: 'invalid_arguments', commandName: 'plan' })
+    )
+
+    const compactNoArgs = parseNativeCommand('/compact')
+    expect(compactNoArgs).not.toBeNull()
+    expect(validateNativeCommand(compactNoArgs!, { mode: 'default' })).toBeNull()
+
+    const compactWithFocus = parseNativeCommand('/compact 只保留接口与迁移改动')
+    expect(compactWithFocus).not.toBeNull()
+    expect(compactWithFocus?.args).toBe('只保留接口与迁移改动')
+    expect(validateNativeCommand(compactWithFocus!, { mode: 'default' })).toBeNull()
+
+    const compactTooLong = parseNativeCommand(`/compact ${'长'.repeat(501)}`)
+    expect(validateNativeCommand(compactTooLong!, { mode: 'default' })).toEqual(
+      expect.objectContaining({ reason: 'invalid_arguments', commandName: 'compact' })
+    )
+
+    const compactBadCtrl = parseNativeCommand('/compact bad\u0007focus')
+    expect(validateNativeCommand(compactBadCtrl!, { mode: 'default' })).toEqual(
       expect.objectContaining({ reason: 'invalid_arguments', commandName: 'compact' })
     )
   })

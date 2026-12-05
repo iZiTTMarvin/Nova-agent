@@ -92,7 +92,9 @@ describe('readTool', () => {
       writeFileSync(join(TMP, 'hello.txt'), 'hello world\nline2\nline3\n')
       const result = await readTool.execute({ path: 'hello.txt' }, createContext())
       expect(result.success).toBe(true)
-      expect(stripWorkspaceHeader(result.output)).toBe('hello world\nline2\nline3\n')
+      expect(stripWorkspaceHeader(result.output)).toBe(
+        '[行号前缀 N| 仅供定位展示，不是文件原文]\n1| hello world\n2| line2\n3| line3'
+      )
     })
 
     it('读取子目录中的文件', async () => {
@@ -217,7 +219,9 @@ describe('readTool', () => {
         createContext(),
       )
       expect(result.success).toBe(true)
-      expect(stripWorkspaceHeader(result.output)).toBe('line 10\nline 11\nline 12\nline 13\nline 14')
+      expect(stripWorkspaceHeader(result.output)).toBe(
+        '[行号前缀 N| 仅供定位展示，不是文件原文]\n11| line 10\n12| line 11\n13| line 12\n14| line 13\n15| line 14'
+      )
     })
 
     it('offset 超出文件行数返回空结果', async () => {
@@ -238,7 +242,9 @@ describe('readTool', () => {
         createContext(),
       )
       expect(result.success).toBe(true)
-      expect(stripWorkspaceHeader(result.output)).toBe('line 8\nline 9')
+      expect(stripWorkspaceHeader(result.output)).toBe(
+        '[行号前缀 N| 仅供定位展示，不是文件原文]\n9| line 8\n10| line 9'
+      )
     })
   })
 
@@ -268,11 +274,11 @@ describe('readTool', () => {
         createContext(),
       )
       expect(result.success).toBe(true)
-      // 请求 2000-2499，共 500 行 < 2000，不应截断（剥掉 [workspace:] 标头后再统计）
-      const outputLines = stripWorkspaceHeader(result.output).split('\n')
+      // 请求 2000-2499，共 500 行 < 2000，不应截断（剥掉 [workspace:] 与行号提示头后再统计）
+      const outputLines = stripWorkspaceHeader(result.output).split('\n').slice(1)
       expect(outputLines.length).toBe(500)
-      expect(outputLines[0]).toBe('line 2000')
-      expect(outputLines[499]).toBe('line 2499')
+      expect(outputLines[0]).toBe('2001| line 2000')
+      expect(outputLines[499]).toBe('2500| line 2499')
     })
 
     it('单行超过 1000 字符被截断', async () => {
@@ -383,7 +389,9 @@ describe('readTool', () => {
       writeFileSync(join(TMP, 'bom.txt'), buf)
       const result = await readTool.execute({ path: 'bom.txt' }, createContext())
       expect(result.success).toBe(true)
-      expect(stripWorkspaceHeader(result.output)).toBe('bom content\nline2')
+      expect(stripWorkspaceHeader(result.output)).toBe(
+        '[行号前缀 N| 仅供定位展示，不是文件原文]\n1| bom content\n2| line2'
+      )
       expect(result.output).not.toContain('\uFEFF')
     })
   })

@@ -1,5 +1,4 @@
 import React, { useId, useMemo, useState, useRef, useEffect, useCallback } from 'react'
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { UsageStats } from './UsageStats'
 
@@ -99,7 +98,6 @@ export const ContextIndicator: React.FC = () => {
   /** hover 触发(短延迟避免误触),离开容器再关 */
   const [isOpen, setIsOpen] = useState(false)
   const [geometry, setGeometry] = useState<PopoverGeometry>({ placement: 'right', maxWidth: 320, minWidth: 180 })
-  const reduceMotion = useReducedMotion() === true
   const openTimer = useRef<number | null>(null)
   const closeTimer = useRef<number | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -227,22 +225,17 @@ export const ContextIndicator: React.FC = () => {
         <ContextRingIcon color={color} ratio={ratio} />
       </button>
 
-      <AnimatePresence>
-        {isOpen && (
-          <motion.div
-            id={popoverId}
-            role="dialog"
-            aria-label="上下文容量详情"
-            tabIndex={-1}
-            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
-            animate={reduceMotion ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
-            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-            className={`context-popover context-popover--${geometry.placement}`}
-            style={{ maxWidth: geometry.maxWidth, minWidth: geometry.minWidth }}
-            onMouseEnter={handleMouseEnter}
-            onMouseLeave={handleMouseLeave}
-          >
+      {isOpen && (
+        <div
+          id={popoverId}
+          role="dialog"
+          aria-label="上下文容量详情"
+          tabIndex={-1}
+          className={`context-popover context-popover--${geometry.placement}`}
+          style={{ maxWidth: geometry.maxWidth, minWidth: geometry.minWidth }}
+          onMouseEnter={handleMouseEnter}
+          onMouseLeave={handleMouseLeave}
+        >
             {/* 顶部:标题 + 总量 */}
             <div className="context-popover__header">
               <span className="context-popover__title">上下文容量</span>
@@ -277,10 +270,9 @@ export const ContextIndicator: React.FC = () => {
               </ul>
             )}
 
-            <UsageStats variant="panel" />
-          </motion.div>
-        )}
-      </AnimatePresence>
+          <UsageStats variant="panel" />
+        </div>
+      )}
     </div>
   )
 }

@@ -24,18 +24,40 @@ export function workspaceConflictResult(reason: keyof typeof guidanceByReason, h
   }
 }
 
-async function acquire(context: ToolContext, scope: WriteLockScope):
-  Promise<{ conflict: ToolResult } | { release?: () => void; conflict?: undefined }> {
+async function acquire(
+  context: ToolContext,
+  scope: WriteLockScope,
+  transientIo = false
+): Promise<{ conflict: ToolResult } | { release?: () => void; conflict?: undefined }> {
   const ownerRunId = context.resourceOwnerRunId ?? context.runId
   if (!ownerRunId || !scope.workspaceRoot) return {}
   const result = await writerLeaseRegistry.acquire({
-    scope, ownerRunId, treeRootRunId: context.treeRootRunId ?? ownerRunId, abortSignal: context.abortSignal
+    scope,
+    ownerRunId,
+    treeRootRunId: context.treeRootRunId ?? ownerRunId,
+    abortSignal: context.abortSignal,
+    transientIo
   })
   if (result.ok) return { release: result.release }
   if (result.reason === 'aborted') return {}
   const reason = result.reason === 'timeout' ? 'lease_timeout' : result.reason
   return { conflict: workspaceConflictResult(reason,
     [result.ownerName ?? result.holderRunId, result.path].filter(Boolean).join(' ')) }
+}
+
+/** 获取单文件写租约（含 run 级归属与 I/O 瞬态短锁）；工具退出必须在 finally 释放 release。 */
+export async function acquirePathWriteLease(
+  context: ToolContext,
+  targetPath: string
+): Promise<{ conflict: ToolResult } | { release?: () => void; conflict?: undefined }> {
+  if (context.writeScope && !context.writeScope.some(path => containsWritePath(path, targetPath))) {
+    return { conflict: workspaceConflictResult('out_of_scope', targetPath) }
+  }
+  return acquire(
+    context,
+    { kind: 'path', workspaceRoot: context.workspaceRoot ?? context.workingDir, targetPath },
+    true
+  )
 }
 
 export async function acquireWriterLeaseOrConflict(context: ToolContext, targetPath: string): Promise<ToolResult | null> {

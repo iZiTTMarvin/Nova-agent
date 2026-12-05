@@ -11,7 +11,7 @@ import {
 } from '../permissions/pathAccess'
 import { findRipgrep, isRgAvailable } from './find-rg'
 import { createTruncationPipeline } from './TruncationPipeline'
-import { OutputSink } from './OutputSink'
+import { OutputSink, resolveAvailableArchiveTools } from './OutputSink'
 import type { ToolExecutor, ToolContext, ToolResult } from './types'
 import { resolveToolArg } from './toolArgResolver'
 import type { GrepInput, GrepOutputMode, GrepToolOptions } from './grep-types'
@@ -265,7 +265,8 @@ async function finalizeGrepOutput(
   const sink = new OutputSink({
     artifactStore: context.artifactStore,
     sessionId: context.sessionId,
-    toolName: 'grep'
+    toolName: 'grep',
+    availableArchiveTools: resolveAvailableArchiveTools(context.availableToolNames)
   })
   const finalized = await sink.finalize(result.output ?? '')
 

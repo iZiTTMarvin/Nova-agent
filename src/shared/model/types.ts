@@ -120,6 +120,19 @@ export interface NormalizedUsage {
 }
 
 /**
+ * 真实总输入 token：uncached + cacheRead + cacheWrite。
+ * Anthropic 原生协议中 cache_creation_input_tokens 不包含在 input_tokens 内，
+ * 请求预算校准、上下文占比与用量判空必须使用此口径，避免漏计缓存写入。
+ */
+export function getTotalInputTokens(parts: {
+  uncachedInputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+}): number {
+  return parts.uncachedInputTokens + parts.cacheReadTokens + parts.cacheWriteTokens
+}
+
+/**
  * 统一命中率：cacheRead / (uncached + cacheRead + cacheWrite)。
  * 所有 provider 下天然 ≤ 1。
  */
@@ -128,7 +141,6 @@ export function computeCacheHitRate(parts: {
   cacheReadTokens: number
   cacheWriteTokens: number
 }): number {
-  const denom =
-    parts.uncachedInputTokens + parts.cacheReadTokens + parts.cacheWriteTokens
+  const denom = getTotalInputTokens(parts)
   return denom > 0 ? parts.cacheReadTokens / denom : 0
 }

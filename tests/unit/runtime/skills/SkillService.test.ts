@@ -37,10 +37,13 @@ describe('SkillService', () => {
     write(builtinDir, 'new', md('new', 'template'))
     write(globalDir, 'my-global', md('my-global', 'global skill'))
 
+    let projectTrusted = true
     service = new SkillService({
       globalDir,
-      getAppPath: () => appRoot
+      getAppPath: () => appRoot,
+      isWorkspaceTrusted: () => projectTrusted
     })
+    expect(projectTrusted).toBe(true)
   })
 
   afterEach(() => {
@@ -88,6 +91,32 @@ describe('SkillService', () => {
     expect(service.get('visible')?.source).toBe('global')
     expect(service.get('visible')?.skillId).toBe(selected.skillId)
     expect(service.listForPilot([selected.skillId]).map(skill => skill.name)).toEqual(['visible'])
+  })
+
+  it('受限工作区关闭项目 Skill 覆写，信任后启用、撤销后恢复拦截', () => {
+    const projectSkill = join(projectRoot, '.nova', 'skills', 'my-global')
+    mkdirSync(projectSkill, { recursive: true })
+    writeFileSync(join(projectSkill, 'SKILL.md'), md('my-global', 'project override'))
+
+    let trusted = false
+    const trustAwareService = new SkillService({
+      globalDir,
+      getAppPath: () => appRoot,
+      isWorkspaceTrusted: () => trusted
+    })
+
+    trustAwareService.load(projectRoot)
+    expect(trustAwareService.get('my-global')?.source).toBe('global')
+
+    trusted = true
+    expect(trustAwareService.isProjectTrustStateAligned()).toBe(false)
+    trustAwareService.reload()
+    expect(trustAwareService.get('my-global')?.source).toBe('project')
+
+    trusted = false
+    expect(trustAwareService.isProjectTrustStateAligned()).toBe(false)
+    trustAwareService.reload()
+    expect(trustAwareService.get('my-global')?.source).toBe('global')
   })
 
   it('create 写入 global 目录并可 list', () => {

@@ -18,6 +18,7 @@ import type { SessionData } from '../../../../src/runtime/sessions/types'
 import { getSessionActiveMessages } from '../../../../src/runtime/sessions/tree'
 import { agentRoute } from '../../../../src/runtime/agent/turn'
 import { PermissionManager } from '../../../../src/runtime/permissions/PermissionManager'
+import { normalizeUsage } from '../../../../src/runtime/model/usage'
 
 /** 创建一个包含 ls 工具的测试 Registry */
 function createTestRegistry(): ToolRegistry {
@@ -73,7 +74,7 @@ describe('AgentLoop context_breakdown', () => {
         { type: 'text_delta', delta: '回复内容' },
         {
           type: 'usage',
-          usage: { promptTokens: 100, completionTokens: 10, cachedTokens: 0, cacheWriteTokens: 0 }
+          usage: normalizeUsage({ prompt_tokens: 100, completion_tokens: 10 })!
         },
         { type: 'message_end', finishReason: 'stop' }
       ]
@@ -131,7 +132,7 @@ describe('AgentLoop context_breakdown', () => {
         { type: 'text_delta', delta: 'hi' },
         {
           type: 'usage',
-          usage: { promptTokens: 50, completionTokens: 5, cachedTokens: 0, cacheWriteTokens: 0 }
+          usage: normalizeUsage({ prompt_tokens: 50, completion_tokens: 5 })!
         },
         { type: 'message_end', finishReason: 'stop' }
       ]
@@ -163,7 +164,7 @@ describe('AgentLoop context_breakdown', () => {
         },
         {
           type: 'usage',
-          usage: { promptTokens: 80, completionTokens: 5, cachedTokens: 0, cacheWriteTokens: 0 }
+          usage: normalizeUsage({ prompt_tokens: 80, completion_tokens: 5 })!
         },
         { type: 'message_end', finishReason: 'tool_calls' }
       ]

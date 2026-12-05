@@ -58,6 +58,8 @@ export interface AssistantCompletionArgs {
 
 export interface AssistantContinuationDecision {
   instruction: string
+  /** 为 true 时，下一次主请求允许跳过软阈值（compact）压缩，但硬预算与溢出恢复仍持续生效。 */
+  suppressThresholdCompaction?: boolean
 }
 
 export type AssistantCompletionPolicy = (

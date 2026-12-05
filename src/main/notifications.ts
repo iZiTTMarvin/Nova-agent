@@ -4,11 +4,12 @@
  * E2E 环境注入 NOVA_E2E=1 抑制，防止测试弹真通知。
  */
 import { BrowserWindow, Notification } from 'electron'
-import type { RunSnapshot } from '../shared/run/types'
+import { isTerminalRunStatus, type RunSnapshot } from '../shared/run/types'
 import {
   detectRunNotificationTrigger,
   describeRunNotification,
-  shouldShowNotification
+  shouldShowNotification,
+  type RunNotificationTrigger
 } from '../shared/notifications/runNotificationCopy'
 import { loadNovaSettings } from '../runtime/settings/novaSettings'
 
@@ -17,33 +18,39 @@ const lastSnapshots = new Map<string, RunSnapshot>()
 
 let getMainWindowRef: (() => BrowserWindow | null) | null = null
 let sessionTitleLookup: ((sessionId: string) => string | undefined) | null = null
+let targetSessionResolver: ((sessionId: string) => string) | null = null
 
 export function initNotifications(
   getMainWindow: () => BrowserWindow | null,
-  lookupSessionTitle: (sessionId: string) => string | undefined
+  lookupSessionTitle: (sessionId: string) => string | undefined,
+  resolveTargetSession?: (sessionId: string) => string
 ): void {
   getMainWindowRef = getMainWindow
   sessionTitleLookup = lookupSessionTitle
+  targetSessionResolver = resolveTargetSession ?? null
 }
 
 /**
  * snapshot 广播钩子：由 RunCoordinatorHost 在广播前调用。
- * 通知的成败不影响广播路径。
+ * 返回本次检测到的触发器（供任务栏等辅助提示复核）；通知成败不影响广播路径。
  */
-export function notifyOnSnapshot(snapshot: RunSnapshot): void {
+export function notifyOnSnapshot(snapshot: RunSnapshot): RunNotificationTrigger | null {
   const prev = lastSnapshots.get(snapshot.runId) ?? null
   lastSnapshots.set(snapshot.runId, snapshot)
-  // 有界：只保留近期 run 的状态，避免长会话进程内存无限增长
+  // 有界清理：优先淘汰已进入终态的历史快照，不驱逐仍在运行或等待审批的活跃 run
   if (lastSnapshots.size > 64) {
-    for (const key of lastSnapshots.keys()) {
+    for (const [key, cached] of lastSnapshots.entries()) {
       if (lastSnapshots.size <= 64) break
-      lastSnapshots.delete(key)
+      if (key !== snapshot.runId && isTerminalRunStatus(cached.status)) {
+        lastSnapshots.delete(key)
+      }
     }
   }
 
+  let trigger: RunNotificationTrigger | null = null
   try {
-    const trigger = detectRunNotificationTrigger(prev, snapshot)
-    if (!trigger) return
+    trigger = detectRunNotificationTrigger(prev, snapshot)
+    if (!trigger) return null
     const win = getMainWindowRef?.() ?? null
     const settings = loadNovaSettings()
     const isSubagent = Boolean(
@@ -55,24 +62,34 @@ export function notifyOnSnapshot(snapshot: RunSnapshot): void {
       windowFocused: win?.isFocused() ?? false,
       onlyWhenUnfocused: settings.notifyOnlyWhenUnfocused,
       e2e: process.env.NOVA_E2E === '1',
-      isSubagent
+      isSubagent,
+      triggerKind: trigger.kind
     })
-    if (!allowed) return
+    if (!allowed) return trigger
 
-    const copy = describeRunNotification(trigger, snapshot, sessionTitleLookup?.(snapshot.sessionId))
+    const targetSessionId = targetSessionResolver?.(snapshot.sessionId) ?? snapshot.sessionId
+    const copy = describeRunNotification(trigger, snapshot, sessionTitleLookup?.(targetSessionId))
     const notification = new Notification({ title: copy.title, body: copy.body })
     notification.on('click', () => {
       const target = getMainWindowRef?.() ?? null
       if (!target || target.isDestroyed()) return
       if (target.isMinimized()) target.restore()
       target.focus()
-      // 跳转到对应会话由 renderer 执行（会话选择是 renderer 状态）
+      // 跳转到对应父会话（子代理审批也回到所属主会话）
       if (!target.webContents.isDestroyed()) {
-        target.webContents.send('notifications:navigate', { sessionId: snapshot.sessionId })
+        target.webContents.send('notifications:navigate', { sessionId: targetSessionId })
       }
     })
     notification.show()
   } catch {
     // 通知失败不影响主路径
   }
+  return trigger
+}
+
+export function resetNotificationsForTests(): void {
+  lastSnapshots.clear()
+  getMainWindowRef = null
+  sessionTitleLookup = null
+  targetSessionResolver = null
 }

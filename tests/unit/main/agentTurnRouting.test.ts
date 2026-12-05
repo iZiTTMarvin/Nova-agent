@@ -59,6 +59,7 @@ const stubAgentLoop = vi.hoisted(() => ({
   setRuntimeInputReceiver: vi.fn(),
   setRunRef: vi.fn(),
   setExecutionIdentity: vi.fn(),
+  setRequestBudgetGuard: vi.fn(),
   setExecutionFence: vi.fn(),
   cancel: vi.fn(),
   dispose: vi.fn(),
@@ -188,8 +189,8 @@ vi.mock('../../../src/runtime/settings/novaSettings', () => ({
   }))
 }))
 
-vi.mock('../../../src/runtime/settings/syncTavilyApiKey', () => ({
-  syncTavilyApiKeyFromSettings: vi.fn()
+vi.mock('../../../src/main/services/tavilyCredentialStore', () => ({
+  refreshRuntimeTavilyApiKey: vi.fn(() => ({ apiKey: undefined }))
 }))
 
 vi.mock('../../../src/shared/diagnostics/stallDetector', () => ({
@@ -446,7 +447,7 @@ describe('sendAgentMessage 路由行为级集成', () => {
   it('原生命令参数错误在落盘和模型装配前拒绝', async () => {
     registryHolder.current = createRegistry([])
 
-    const result = await sendAgentMessage({ sessionId: 'sess-1', content: '/compact 只保留代码' }, deps)
+    const result = await sendAgentMessage({ sessionId: 'sess-1', content: `/compact ${'焦'.repeat(501)}` }, deps)
 
     expect(result).toEqual({
       accepted: false,

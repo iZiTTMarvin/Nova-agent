@@ -8,6 +8,7 @@ async function completeFileTurn(nova: NovaHarness) {
   const file = path.join(nova.workspacePath, 'branch-example.txt')
   await writeFile(file, 'baseline\n')
   nova.provider.enqueue(
+    { kind: 'tool', name: 'read', arguments: { path: 'branch-example.txt' } },
     { kind: 'tool', name: 'write', arguments: { path: 'branch-example.txt', content: 'agent changes\n' } },
     { kind: 'text', text: 'ORIGINAL_BRANCH_ANSWER' }
   )
@@ -48,17 +49,17 @@ test('拒绝编辑重发保留原分支、文件和编辑内容，改好后可�
   expect(editorBox?.height ?? 0).toBeGreaterThanOrEqual(70)
   const invalid = '/invalid-edit-command'
   await editor.fill(invalid)
-  await nova.page.getByRole('button', { name: '重发', exact: true }).press('Enter')
+  await nova.page.getByRole('button', { name: '仅重发', exact: true }).press('Enter')
   await expect(nova.page.getByRole('alert').filter({ hasText: invalid })).toBeVisible()
   await expect(editor).toHaveValue(invalid)
   expect(await readFile(file, 'utf8')).toBe('agent changes\n')
   expect(assertSessionDetail(await nova.invoke('load-session', { sessionId })).messages.map(message => message.content))
     .toContain('ORIGINAL_BRANCH_ANSWER')
-  expect(nova.provider.requests).toHaveLength(2)
+  expect(nova.provider.requests).toHaveLength(3)
 
   await editor.fill('说明这个文件的用途')
   nova.provider.enqueue({ kind: 'text', text: 'EDITED_BRANCH_ANSWER' })
-  await nova.page.getByRole('button', { name: '重发', exact: true }).press('Enter')
+  await nova.page.getByRole('button', { name: '仅重发', exact: true }).press('Enter')
   await expect(nova.page.getByText('EDITED_BRANCH_ANSWER', { exact: true })).toBeVisible()
   await nova.waitUntilIdle()
   expect(JSON.stringify(nova.provider.requests.at(-1)?.body.messages)).not.toContain('ORIGINAL_BRANCH_ANSWER')
@@ -71,6 +72,42 @@ test('拒绝编辑重发保留原分支、文件和编辑内容，改好后可�
   await editedMessage.getByRole('button', { name: '上一条分支', exact: true }).click()
   await expect(nova.page.getByText('ORIGINAL_BRANCH_ANSWER', { exact: true })).toBeVisible()
   expect(await readFile(file, 'utf8')).toBe('agent changes\n')
+})
+
+test('编辑重发选择撤销后重发：外部修改冲突时中止重发且不覆盖，正常时安全撤销并创建新分支', async ({ nova }) => {
+  const file = await completeFileTurn(nova)
+  const { currentSessionId: sessionId } = await nova.getWorkspace()
+  if (!sessionId) throw new Error('missing session')
+
+  // 1) 外部修改冲突：撤销后重发中止，不覆盖用户手动改动，也不发送请求或创建分支
+  await writeFile(file, 'user edited manually\n', 'utf8')
+  const editButton = nova.page.getByRole('button', { name: '编辑并重发', exact: true })
+  await nova.page.getByRole('article', { name: 'Message from user' }).hover()
+  await editButton.press('Enter')
+  const editor = nova.page.getByLabel('编辑消息', { exact: true })
+  await editor.fill('冲突场景下改写提示')
+  await nova.page.getByRole('button', { name: '撤销后重发', exact: true }).press('Enter')
+
+  await expect(nova.page.getByRole('alert')).toContainText(/中止重发|撤销失败|已变更|已修改|过期/)
+  await expect(editor).toHaveValue('冲突场景下改写提示')
+  expect(await readFile(file, 'utf8')).toBe('user edited manually\n')
+  expect(nova.provider.requests).toHaveLength(3)
+  expect(assertSessionDetail(await nova.invoke('load-session', { sessionId })).messages.map(m => m.content))
+    .toContain('ORIGINAL_BRANCH_ANSWER')
+
+  // 2) 新会话干净轮次：正常「撤销后重发」恢复紧邻一轮文件并成功创建新分支
+  await nova.createSession('default')
+  const cleanFile = await completeFileTurn(nova)
+  await nova.page.getByRole('article', { name: 'Message from user' }).hover()
+  await nova.page.getByRole('button', { name: '编辑并重发', exact: true }).press('Enter')
+  const cleanEditor = nova.page.getByLabel('编辑消息', { exact: true })
+  await cleanEditor.fill('安全撤销后再重发')
+  nova.provider.enqueue({ kind: 'text', text: 'UNDO_AND_RESEND_ANSWER' })
+  await nova.page.getByRole('button', { name: '撤销后重发', exact: true }).press('Enter')
+
+  await expect(nova.page.getByText('UNDO_AND_RESEND_ANSWER', { exact: true })).toBeVisible()
+  await nova.waitUntilIdle()
+  expect(await readFile(cleanFile, 'utf8')).toBe('baseline\n')
 })
 
 test('会话自己的追问跨切换和刷新保留，在后台完成后发出一次', async ({ nova }) => {
@@ -302,7 +339,7 @@ test('编辑重发后新一轮仍在运行时，编辑框立即关闭且旧回�
   await nova.page.getByRole('button', { name: '编辑并重发', exact: true }).press('Enter')
   await editor.fill('换个问法：说明这个文件的用途')
   nova.provider.enqueue({ kind: 'hold', id: 'edited-run', before: 'EDITED_STREAMING', text: 'EDITED_DONE' })
-  await nova.page.getByRole('button', { name: '重发', exact: true }).press('Enter')
+  await nova.page.getByRole('button', { name: '仅重发', exact: true }).press('Enter')
 
   await expect(nova.page.getByText('EDITED_STREAMING')).toBeVisible()
   await expect(editor).toHaveCount(0)

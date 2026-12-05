@@ -78,6 +78,9 @@ export function resolveSubagentProfileSnapshot(
     toolNames,
     permissionCeiling,
     model: parsed.model,
+    ...(parsed.reasoningPreference !== undefined
+      ? { reasoningPreference: parsed.reasoningPreference }
+      : {}),
     maxToolRounds,
     contextWindow: parsed.contextWindow,
     skillRoots: parsed.skillRoots
@@ -94,6 +97,9 @@ export function resolveSubagentProfileSnapshot(
     toolNames: Object.freeze([...toolNames]),
     permissionCeiling,
     ...(parsed.model ? { model: Object.freeze({ ...parsed.model }) } : {}),
+    ...(parsed.reasoningPreference !== undefined
+      ? { reasoningPreference: parsed.reasoningPreference }
+      : {}),
     maxToolRounds,
     ...(parsed.contextWindow !== undefined
       ? { contextWindow: parsed.contextWindow }

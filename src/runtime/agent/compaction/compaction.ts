@@ -92,9 +92,10 @@ export function buildCompactionPrompt(): string {
   return [
     '请对上面的对话历史生成结构化交接，只输出完整 JSON，不继续对话，不要调用任何工具。',
     'schemaVersion=1；goal（目标）、nextActions（下一步）、keyContext（关键上下文）、progress（进展）、decisions（关键决策）均为非空字符串；没有内容写 (none)。',
+    '可选字段 entryStub：用 1–3 行简述本次被折叠区间的关键事件与字面锚点（错误信息、文件路径、命令或数值），不要重复目标/下一步；如省略系统会自动生成简报。',
     'facts 为事实数组。每项包含 id、category、owner、value、origin{messageId,step}、quote、required。',
     '必需事实及归属由程序原样保留。facts 可输出 []；只引用有来源的原始 user 原句，不得虚构已完成或已验证结论。',
-    '{"schemaVersion":1,"goal":"目标","nextActions":"下一步","keyContext":"关键上下文","progress":"进展","decisions":"关键决策","facts":[]}',
+    '{"schemaVersion":1,"goal":"目标","nextActions":"下一步","keyContext":"关键上下文","progress":"进展","decisions":"关键决策","entryStub":"本段折叠事件与锚点","facts":[]}',
     '丢弃重复工具正文、冗余思考与历史 ```openui 可视化脚本源码（仅保留其表达的教学结论与关键数据）；保留必要 artifact:// 指针。工作区和文件清单由系统提供。',
     'keyContext 中必须保留所有仍相关子代理的名字、会话 id、标题与状态（格式：名字=会话id,标题,状态），避免压缩后无法继续 task_steer 或 task_followup。'
   ].join('\n')
@@ -106,8 +107,11 @@ export const MAX_STUB_ESTIMATED_TOKENS = 200
 /** 账本条目渲染占窗口的上限比例；超出由代码把最旧条目折成一行指针 */
 export const LEDGER_RENDER_WINDOW_RATIO = 0.025
 
-/** 尾部原文约占窗口的比例 */
+/** 尾部原文约占窗口的比例（standard 模式） */
 export const TAIL_WINDOW_RATIO = 0.15
+
+/** 溢出后二次压缩（aggressive 模式）尾部原文占窗口的上限比例 */
+export const AGGRESSIVE_TAIL_WINDOW_RATIO = 0.05
 
 /** state 文档占窗口的中位比例；再夹到 [1200, 4000] */
 export const STATE_WINDOW_RATIO = 0.015
@@ -116,6 +120,11 @@ export const MAX_STATE_ESTIMATED_TOKENS = 4_000
 
 export function getTailTokenBudget(contextWindow: number): number {
   return Math.max(1, Math.floor(contextWindow * TAIL_WINDOW_RATIO))
+}
+
+export function getAggressiveTailTokenBudget(contextWindow: number): number {
+  const standard = getTailTokenBudget(contextWindow)
+  return Math.max(1, Math.min(standard, Math.floor(contextWindow * AGGRESSIVE_TAIL_WINDOW_RATIO)))
 }
 
 export function getStateTokenBudget(contextWindow: number): number {
@@ -149,15 +158,23 @@ export function buildStubPrompt(): string {
   ].join('\n')
 }
 
-export function buildStateInstruction(previousState?: string): string {
-  const base = buildCompactionPrompt()
-  if (!previousState) return base
-  return [
-    base,
-    '',
-    '前序摘要如下，请在它的基础上只更新新增事件与发生的变化，不要推翻重写仍然成立的部分：',
-    previousState
-  ].join('\n')
+export function buildStateInstruction(previousState?: string, focus?: string): string {
+  const parts = [buildCompactionPrompt()]
+  const normalizedFocus = focus?.trim()
+  if (normalizedFocus) {
+    parts.push(
+      '',
+      `用户指定了本次手动压缩的关注点：「${normalizedFocus}」。在不遗漏或弱化任何必需事实的前提下，请优先保留并细化与该关注点相关的进展、决策、路径与上下文。`
+    )
+  }
+  if (previousState) {
+    parts.push(
+      '',
+      '前序摘要如下，请在它的基础上只更新新增事件与发生的变化，不要推翻重写仍然成立的部分：',
+      previousState
+    )
+  }
+  return parts.join('\n')
 }
 
 /** 摘要估算 token 上限：防止坏摘要无限膨胀挤占上下文，超出后在行边界截断 */

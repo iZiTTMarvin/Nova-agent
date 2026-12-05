@@ -145,14 +145,37 @@ describe('写入工具', () => {
       expect(readFileSync(join(TMP, 'new-file.ts'), 'utf-8')).toBe('export const a = 1\n')
     })
 
-    it('覆盖已有文件', async () => {
+    it('覆盖已有文件（完整读取后允许，未读或仅部分读取拒绝）', async () => {
+      const ctx = createContext()
+      const unread = await writeTool.execute(
+        { path: 'hello.txt', content: 'should fail' },
+        ctx
+      )
+      expect(unread.success).toBe(false)
+      expect(unread.error).toContain('完整读取')
+      expect(readFileSync(join(TMP, 'hello.txt'), 'utf-8')).toBe('hello world\n')
+
+      await readTool.execute({ path: 'hello.txt' }, ctx)
       const result = await writeTool.execute(
         { path: 'hello.txt', content: 'replaced content' },
-        createContext()
+        ctx
       )
       expect(result.success).toBe(true)
       expect(result.output).toContain('覆盖')
       expect(readFileSync(join(TMP, 'hello.txt'), 'utf-8')).toBe('replaced content')
+    })
+
+    it('仅分页读取部分行时拒绝整文件覆盖已有文件', async () => {
+      writeFileSync(join(TMP, 'multi.txt'), 'line1\nline2\nline3\n')
+      const ctx = createContext()
+      await readTool.execute({ path: 'multi.txt', offset: 0, limit: 1 }, ctx)
+      const partial = await writeTool.execute(
+        { path: 'multi.txt', content: 'overwrite all\n' },
+        ctx
+      )
+      expect(partial.success).toBe(false)
+      expect(partial.error).toContain('尚未完整读取')
+      expect(readFileSync(join(TMP, 'multi.txt'), 'utf-8')).toBe('line1\nline2\nline3\n')
     })
 
     it('在子目录中创建新文件（自动创建目录）', async () => {
@@ -199,6 +222,7 @@ describe('写入工具', () => {
 
     it('覆盖已有文件时 checkpoint 备份原始内容', async () => {
       const ctx = createContext(true)
+      await readTool.execute({ path: 'hello.txt' }, ctx)
 
       await writeTool.execute(
         { path: 'hello.txt', content: 'new content\n' },
@@ -260,6 +284,7 @@ describe('写入工具', () => {
 
     it('write 之后再次 write 不误报冲突（readState 已回种）', async () => {
       const ctx = createContext()
+      await readTool.execute({ path: 'hello.txt' }, ctx)
       await writeTool.execute({ path: 'hello.txt', content: 'first\n' }, ctx)
       const second = await writeTool.execute({ path: 'hello.txt', content: 'second\n' }, ctx)
       expect(second.success).toBe(true)
@@ -270,7 +295,9 @@ describe('写入工具', () => {
       const target = join(TMP, 'script.sh')
       writeFileSync(target, '#!/bin/sh\necho old\n')
       chmodSync(target, 0o755)
-      const result = await writeTool.execute({ path: 'script.sh', content: '#!/bin/sh\necho new\n' }, createContext())
+      const ctx = createContext()
+      await readTool.execute({ path: 'script.sh' }, ctx)
+      const result = await writeTool.execute({ path: 'script.sh', content: '#!/bin/sh\necho new\n' }, ctx)
       expect(result.success).toBe(true)
       expect(statSync(target).mode & 0o777).toBe(0o755)
     })

@@ -1,4 +1,5 @@
-import { Fragment, useCallback, useMemo } from 'react'
+import React, { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat'
 import { IconButton } from '@astryxdesign/core/IconButton'
 import { CheckIcon, CopyIcon } from '../../components/Icons'
@@ -31,9 +32,15 @@ import {
  * 最后一条回复下方另起一行放「下一步」建议，不与复制、时间挤在同一行。
  */
 const LEARN_MODE = 'learn' as const
+const ESTIMATED_LEARNING_ITEM_HEIGHT_PX = 160
+const LEARNING_OVERSCAN = 5
+const EMPTY_QUESTION_ROWS: readonly LearningQuestionView[] = []
+
+type ViewportState = 'pending' | 'ready' | 'none'
 
 interface LearningConversationProps {
   messages: readonly ExtendedMessage[]
+  scrollElement?: HTMLDivElement | null
   isGenerating: boolean
   currentGeneratingMessageId: string | null
   sessionId: string
@@ -83,8 +90,99 @@ function CopyMessageButton({ message }: { message: ExtendedMessage }): React.Rea
   )
 }
 
+interface LearningMessageRowProps {
+  message: ExtendedMessage
+  topicNodeId: string | undefined
+  topicLabel: string | null
+  rows: readonly LearningQuestionView[]
+  isLastAssistant: boolean
+  isLive: boolean
+  isGenerating: boolean
+  hasAwaitingQuestion: boolean
+  sessionId: string
+  actionsDisabled: boolean
+  onSendMessage: (text: string) => void
+}
+
+const LearningMessageRow = React.memo(function LearningMessageRow({
+  message,
+  topicNodeId,
+  topicLabel,
+  rows,
+  isLastAssistant,
+  isLive,
+  isGenerating,
+  hasAwaitingQuestion,
+  sessionId,
+  actionsDisabled,
+  onSendMessage
+}: LearningMessageRowProps): React.ReactElement | null {
+  if (message.role === 'user') {
+    const text = messageText(message)
+    if (!text.trim()) return null
+    if (topicNodeId) {
+      return (
+        <div className="learning-topic-divider">
+          <span className="learning-topic-divider__label">{topicLabel}</span>
+        </div>
+      )
+    }
+    return (
+      <ChatMessage sender="user">
+        <ChatMessageBubble variant="filled" className="chat-msg chat-msg--user">
+          {text}
+        </ChatMessageBubble>
+      </ChatMessage>
+    )
+  }
+  if (message.role !== 'assistant') return null
+  return (
+    <Fragment>
+      <ChatMessage
+        sender="assistant"
+        className="chat-msg-row"
+        metadata={
+          !isGenerating ? (
+            <div className="chat-msg__footer chat-msg__footer--assistant">
+              <CopyMessageButton message={message} />
+              <span className="chat-msg__timestamp">
+                {formatFullTimestamp(message.timestamp)}
+              </span>
+            </div>
+          ) : undefined
+        }
+      >
+        <div className="chat-msg chat-msg--assistant">
+          <TurnTranscriptMessage
+            message={message}
+            sessionId={sessionId}
+            mode={LEARN_MODE}
+            isLive={isLive}
+          />
+          {message.interrupted && <div className="learning-msg__state">{LEARNING_TURN_INTERRUPTED}</div>}
+          {message.isError && (
+            <div className="learning-msg__state learning-msg__state--error">{LEARNING_TURN_ERROR}</div>
+          )}
+        </div>
+      </ChatMessage>
+      {rows.map(question => (
+        <LearningQuestionRow key={question.checkpointId} sessionId={sessionId} question={question} />
+      ))}
+      {isLastAssistant && !isGenerating && !hasAwaitingQuestion && !message.isError
+        && !message.interrupted && messageText(message).trim() && (
+        <LearningSuggestions
+          suggestions={parseLearningSuggestions(messageText(message))}
+          disabled={actionsDisabled}
+          onSend={onSendMessage}
+        />
+      )}
+    </Fragment>
+  )
+})
+
 export function LearningConversation({
   messages,
+  scrollElement = null,
   isGenerating,
   currentGeneratingMessageId,
   sessionId,
@@ -92,17 +190,42 @@ export function LearningConversation({
   actionsDisabled,
   onSendMessage
 }: LearningConversationProps): React.ReactElement {
+  const [viewport, setViewport] = useState<ViewportState>(() => (scrollElement ? 'pending' : 'none'))
+  const viewportReady = viewport === 'ready'
+
+  useLayoutEffect(() => {
+    if (!scrollElement) {
+      setViewport('none')
+      return
+    }
+    const check = (): void => {
+      setViewport(scrollElement.clientHeight > 0 ? 'ready' : 'none')
+    }
+    check()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(check)
+    ro.observe(scrollElement)
+    return () => ro.disconnect()
+  }, [scrollElement])
+
   const topicStarts = useMemo(
     () => new Map((projection?.topicStarts ?? []).map(start => [start.messageId, start.nodeId])),
     [projection?.topicStarts]
   )
+  const visibleMessages = useMemo(
+    () => messages.filter(message => (
+      (message.role === 'user' && messageText(message).trim().length > 0)
+      || message.role === 'assistant'
+    )),
+    [messages]
+  )
   const questions = projection?.questions
   const lastAssistantId = useMemo(() => {
-    for (let index = messages.length - 1; index >= 0; index--) {
-      if (messages[index].role === 'assistant') return messages[index].id
+    for (let index = visibleMessages.length - 1; index >= 0; index--) {
+      if (visibleMessages[index].role === 'assistant') return visibleMessages[index].id
     }
     return null
-  }, [messages])
+  }, [visibleMessages])
   const hasAwaitingQuestion = Boolean(
     projection?.questions.some(
       question => question.checkpointId === projection.currentCheckpointId && question.state === 'awaiting_answer'
@@ -113,7 +236,7 @@ export function LearningConversation({
   const { rowsByMessageId, tailRows } = useMemo(() => {
     const visible = (questions ?? []).filter(question => question.state !== 'awaiting_answer')
     const anchorOf = new Map<string, string>()
-    for (const message of messages) {
+    for (const message of visibleMessages) {
       if (message.role !== 'assistant') continue
       for (const block of message.blocks ?? []) {
         if (block.type !== 'tool' || block.toolName !== LEARNING_CHECKPOINT_TOOL_NAME) continue
@@ -132,81 +255,133 @@ export function LearningConversation({
       }
     }
     return { rowsByMessageId: byMessage, tailRows: tail }
-  }, [messages, questions])
+  }, [visibleMessages, questions])
 
   const currentGeneratingTurnStartedAt = useMemo(() => {
     if (!currentGeneratingMessageId) return undefined
-    const generating = messages.find(message => message.id === currentGeneratingMessageId)
+    const generating = visibleMessages.find(message => message.id === currentGeneratingMessageId)
     return generating?.turnStartedAt ?? generating?.timestamp
-  }, [messages, currentGeneratingMessageId])
+  }, [visibleMessages, currentGeneratingMessageId])
+
+  const estimateItemSize = useCallback(
+    (index: number): number => {
+      const msg = visibleMessages[index]
+      if (!msg) return 48
+      if (msg.role === 'user') return topicStarts.has(msg.id) ? 36 : 48
+      if (index === visibleMessages.length - 1 && isGenerating) return 64
+      return ESTIMATED_LEARNING_ITEM_HEIGHT_PX
+    },
+    [visibleMessages, topicStarts, isGenerating]
+  )
+
+  const virtualizer = useVirtualizer({
+    count: visibleMessages.length,
+    getScrollElement: () => scrollElement,
+    estimateSize: estimateItemSize,
+    overscan: LEARNING_OVERSCAN,
+    getItemKey: useCallback((index: number) => visibleMessages[index]?.id ?? index, [visibleMessages]),
+    enabled: viewportReady && visibleMessages.length > 0
+  })
+
+  // 视口上方历史行高度测量时补偿 scrollTop，防止阅读历史或向上滚动时跳动
+  useEffect(() => {
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => (
+      item.start < (instance.scrollOffset ?? 0)
+      && (!instance.itemSizeCache.has(item.key) || instance.scrollDirection !== 'backward')
+    )
+    return () => {
+      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = undefined
+    }
+  }, [virtualizer])
+
+  const renderRow = (message: ExtendedMessage): React.ReactElement => {
+    const topicNodeId = message.role === 'user' ? topicStarts.get(message.id) : undefined
+    const topicLabel = topicNodeId ? topicDividerLabel(topicNodeId, projection) : null
+    const rows = message.role === 'assistant'
+      ? (rowsByMessageId.get(message.id) ?? EMPTY_QUESTION_ROWS)
+      : EMPTY_QUESTION_ROWS
+    return (
+      <LearningMessageRow
+        message={message}
+        topicNodeId={topicNodeId}
+        topicLabel={topicLabel}
+        rows={rows}
+        isLastAssistant={message.id === lastAssistantId}
+        isLive={resolveTurnPhase(message.id, currentGeneratingMessageId, isGenerating) === 'live'}
+        isGenerating={isGenerating}
+        hasAwaitingQuestion={hasAwaitingQuestion}
+        sessionId={sessionId}
+        actionsDisabled={actionsDisabled}
+        onSendMessage={onSendMessage}
+      />
+    )
+  }
+
+  let body: React.ReactElement
+  if (viewport === 'pending' && scrollElement) {
+    body = (
+      <div
+        className="chat-messages__virtual"
+        data-virtual="pending"
+        data-mounted-count={0}
+        data-total-count={visibleMessages.length}
+      />
+    )
+  } else if (!viewportReady) {
+    const tailWindow = Math.max(LEARNING_OVERSCAN * 2, 16)
+    const start = Math.max(0, visibleMessages.length - tailWindow)
+    const slice = visibleMessages.slice(start)
+    body = (
+      <div
+        data-virtual="fallback"
+        data-mounted-count={slice.length}
+        data-total-count={visibleMessages.length}
+      >
+        {slice.map((message, i) => (
+          <div key={message.id} className="chat-messages__virtual-row" data-index={start + i}>
+            {renderRow(message)}
+          </div>
+        ))}
+      </div>
+    )
+  } else {
+    const virtualItems = virtualizer.getVirtualItems()
+    body = (
+      <div
+        className="chat-messages__virtual"
+        data-virtual="active"
+        data-mounted-count={virtualItems.length}
+        data-total-count={visibleMessages.length}
+        style={{
+          height: `${virtualizer.getTotalSize()}px`,
+          width: '100%',
+          position: 'relative'
+        }}
+      >
+        {virtualItems.map(item => (
+          <div
+            key={item.key}
+            data-index={item.index}
+            ref={virtualizer.measureElement}
+            className="chat-messages__virtual-row"
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: '100%',
+              transform: `translateY(${Math.round(item.start)}px)`
+            }}
+          >
+            {renderRow(visibleMessages[item.index]!)}
+          </div>
+        ))}
+      </div>
+    )
+  }
 
   return (
     <>
-      {messages.map(message => {
-        if (message.role === 'user') {
-          const text = messageText(message)
-          if (!text.trim()) return null
-          const topicNodeId = topicStarts.get(message.id)
-          if (topicNodeId) {
-            return (
-              <div key={message.id} className="learning-topic-divider">
-                <span className="learning-topic-divider__label">{topicDividerLabel(topicNodeId, projection)}</span>
-              </div>
-            )
-          }
-          return (
-            <ChatMessage key={message.id} sender="user">
-              <ChatMessageBubble variant="filled" className="chat-msg chat-msg--user">
-                {text}
-              </ChatMessageBubble>
-            </ChatMessage>
-          )
-        }
-        if (message.role !== 'assistant') return null
-        const rows = rowsByMessageId.get(message.id) ?? []
-        return (
-          <Fragment key={message.id}>
-            <ChatMessage
-              sender="assistant"
-              className="chat-msg-row"
-              metadata={
-                !isGenerating ? (
-                  <div className="chat-msg__footer chat-msg__footer--assistant">
-                    <CopyMessageButton message={message} />
-                    <span className="chat-msg__timestamp">
-                      {formatFullTimestamp(message.timestamp)}
-                    </span>
-                  </div>
-                ) : undefined
-              }
-            >
-              <div className="chat-msg chat-msg--assistant">
-                <TurnTranscriptMessage
-                  message={message}
-                  sessionId={sessionId}
-                  mode={LEARN_MODE}
-                  isLive={resolveTurnPhase(message.id, currentGeneratingMessageId, isGenerating) === 'live'}
-                />
-                {message.interrupted && <div className="learning-msg__state">{LEARNING_TURN_INTERRUPTED}</div>}
-                {message.isError && (
-                  <div className="learning-msg__state learning-msg__state--error">{LEARNING_TURN_ERROR}</div>
-                )}
-              </div>
-            </ChatMessage>
-            {rows.map(question => (
-              <LearningQuestionRow key={question.checkpointId} sessionId={sessionId} question={question} />
-            ))}
-            {message.id === lastAssistantId && !isGenerating && !hasAwaitingQuestion && !message.isError
-              && !message.interrupted && messageText(message).trim() && (
-              <LearningSuggestions
-                suggestions={parseLearningSuggestions(messageText(message))}
-                disabled={actionsDisabled}
-                onSend={onSendMessage}
-              />
-            )}
-          </Fragment>
-        )
-      })}
+      {body}
       {tailRows.map(question => (
         <LearningQuestionRow key={question.checkpointId} sessionId={sessionId} question={question} />
       ))}

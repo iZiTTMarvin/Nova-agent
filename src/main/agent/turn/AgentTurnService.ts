@@ -18,12 +18,14 @@ import {
   type AgentEvent
 } from '../../../runtime/agent'
 import { writerLeaseRegistry } from '../../../runtime/workspace'
+import { prepareWorkspaceMcpTools } from '../../services/McpServiceHost'
 import {
   AgentTurnExecutor,
   agentRoute,
   applyAgentEventToRun,
   resolveAgentTurnRoute
 } from '../../../runtime/agent/turn'
+import { resolveRunTreeBudgetLimit } from '../../../runtime/run'
 import {
   type SpawnSubagentPort,
   type SubagentEventContext
@@ -56,7 +58,7 @@ import type { ImageStore } from '../../../runtime/storage/ImageStore'
 import { createEventStallDetector } from '../../../shared/diagnostics/stallDetector'
 import type { ContentBlock } from '../../../runtime/model/types'
 import { loadNovaSettings } from '../../../runtime/settings/novaSettings'
-import { syncTavilyApiKeyFromSettings } from '../../../runtime/settings/syncTavilyApiKey'
+import { refreshRuntimeTavilyApiKey } from '../../services/tavilyCredentialStore'
 import { subscribeObservationCapture } from '../../../runtime/memory/MemoryObservationBridge'
 import { buildFileReferencePrefix, extractFileReferences } from '../../../shared/chat/fileReferences'
 import { getSessionStore } from '../../services/SessionStoreHost'
@@ -342,13 +344,20 @@ function createTurnSubagentHost(
         getSessionInputQueue().resumePaused(context.childSessionId)
       }
       agentLoopsByRunId.set(context.runId, context.agentLoop)
-      context.agentLoop.setAskQuestionHandler(createAskQuestionHandler({
-        sessionId: context.childSessionId,
-        getRunRefs: () => context,
-        runCoordinator,
-        pending: pendingAskQuestions,
-        eventBus: context.agentLoop.getEventBus()
-      }))
+      // 仅在用户直接聚焦该子会话进行交互时才挂载问答回调；后台/自动派生子任务没有可见问答 UI，
+      // 保持无回调让循环检测与提问边界确定性收敛并把阻塞原因回报给父会话。
+      const hasVisibleChildQuestionUi =
+        (kind === 'direct_resume' || kind === 'direct_followup') &&
+        getWorkspaceService().getState().currentSessionId === context.childSessionId
+      if (hasVisibleChildQuestionUi) {
+        context.agentLoop.setAskQuestionHandler(createAskQuestionHandler({
+          sessionId: context.childSessionId,
+          getRunRefs: () => context,
+          runCoordinator,
+          pending: pendingAskQuestions,
+          eventBus: context.agentLoop.getEventBus()
+        }))
+      }
     },
     onExecutionSettled: (context) => {
       const status = runCoordinator.getSnapshot(context.runId)?.status
@@ -707,7 +716,7 @@ export async function sendAgentMessage(
       '当前模型不支持图片输入。请切换到支持视觉的模型后再发送图片，或仅发送文字。'
     )
   }
-  syncTavilyApiKeyFromSettings()
+  refreshRuntimeTavilyApiKey()
 
   // 仅提前取得协调器；所有会抛错的装配和输入准备完成后才创建 run。
   const executionRegistry = getRunExecutionRegistry()
@@ -744,6 +753,9 @@ export async function sendAgentMessage(
   const capturedSnapshot = session.memorySnapshot === undefined
   onMemoryExtractTurnStarted(session.id)
   session.memorySnapshot = prepareSessionMemorySnapshot(session, novaSettings.memoryEnabled, Date.now(), captureMemorySnapshot)
+  const mcpTools = session.mode !== 'learn'
+    ? await prepareWorkspaceMcpTools({ workspaceRoot: projectPath })
+    : undefined
   const prepared = prepareAgentRuntime({
     session: retryUser ? { ...session, currentLeafId: retryUser.parentId ?? null }
       : branchParent ? { ...session, currentLeafId: branchParent.parentId } : session,
@@ -763,7 +775,8 @@ export async function sendAgentMessage(
     promptCacheKey,
     onIdleSettled: () => retireIdleLoopIfMatch(params.sessionId, loopForRun),
     getSpawnSubagentPort: () => spawnSubagentPort,
-    getCodeContextQueryPort: () => getCodeContextQueryPort(projectPath)
+    getCodeContextQueryPort: () => getCodeContextQueryPort(projectPath),
+    ...(mcpTools ? { mcpTools } : {})
   })
   // 本 turn 专属 AgentLoop（局部变量，不污染模块级状态，并发 turn 各自独立）
   const loopForRun = prepared.agentLoop
@@ -1057,6 +1070,7 @@ export async function sendAgentMessage(
       if (refs.length > 0) modelTask = buildFileReferencePrefix(refs) + modelTask
     }
 
+    const budgetLimit = resolveRunTreeBudgetLimit(novaSettings.runTreeBudget)
     turnResult = await turnExecutor.execute({
       agentLoop: loopForRun,
       task: modelTask,
@@ -1065,6 +1079,7 @@ export async function sendAgentMessage(
       workingDirectory: projectPath,
       isolation: 'shared',
       runRefs,
+      ...(budgetLimit ? { budgetLimit } : {}),
       // 接力 run 身份在接纳时已持久化：executor 的 startRun 按 runId 幂等复用 queued 快照，
       // 再由 markRunning 完成「先持久再执行」的 queued → running。
       ...(relayRunId ? { runId: relayRunId } : {}),

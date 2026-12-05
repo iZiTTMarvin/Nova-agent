@@ -681,23 +681,38 @@ describe('深位 superseded 守卫', () => {
     expect(isArchivedPlaceholder(unguarded.messages[1].content as string)).toBe(true)
   })
 
-  it('后缀中的图片块按线上字节计入深度', async () => {
+  it('后缀中的图片块按模型视觉 token 计入深度（不再把单张大 base64 当文本高估）', async () => {
     const big = 't\n' + 'x'.repeat(2_000)
     const imageBlock: ContentBlock = { type: 'image_url', image_url: { url: `data:image/png;base64,${'A'.repeat(40_000)}` } }
-    const messages: ChatMessage[] = [
-      asst('r1', 'read', JSON.stringify({ file_path: 'a' })),
-      { role: 'tool', content: big, toolCallId: 'r1' },
-      { role: 'tool', toolCallId: 'shot', content: [{ type: 'text' as const, text: '截图' }, imageBlock] },
-      asst('r2', 'read', JSON.stringify({ file_path: 'a' })),
-      { role: 'tool', content: big, toolCallId: 'r2' }
-    ]
-    const result = await projectRequestMessages({
-      messages,
+    // 单张图片按通用视觉上限 ≤1536 token 计，不触发 8000 token 深位守卫
+    const singleImageResult = await projectRequestMessages({
+      messages: [
+        asst('r1', 'read', JSON.stringify({ file_path: 'a' })),
+        { role: 'tool', content: big, toolCallId: 'r1' },
+        { role: 'tool', toolCallId: 'shot', content: [{ type: 'text' as const, text: '截图' }, imageBlock] },
+        asst('r2', 'read', JSON.stringify({ file_path: 'a' })),
+        { role: 'tool', content: big, toolCallId: 'r2' }
+      ],
       policy: { enabled: true },
       archiveCache: createRequestProjectionArchiveCache(),
       archive: async () => ({ artifactId: 'art1' })
     })
-    expect(result.messages[1].content).toBe(big)
+    expect(isArchivedPlaceholder(singleImageResult.messages[1].content as string)).toBe(true)
+
+    // 6 张图片视觉 token 累计 6 × 1536 = 9216 > 8000，触发深位守卫保留旧结果
+    const multiImageResult = await projectRequestMessages({
+      messages: [
+        asst('r1', 'read', JSON.stringify({ file_path: 'a' })),
+        { role: 'tool', content: big, toolCallId: 'r1' },
+        { role: 'tool', toolCallId: 'shot', content: [{ type: 'text' as const, text: '截图' }, imageBlock, imageBlock, imageBlock, imageBlock, imageBlock, imageBlock] },
+        asst('r2', 'read', JSON.stringify({ file_path: 'a' })),
+        { role: 'tool', content: big, toolCallId: 'r2' }
+      ],
+      policy: { enabled: true },
+      archiveCache: createRequestProjectionArchiveCache(),
+      archive: async () => ({ artifactId: 'art1' })
+    })
+    expect(multiImageResult.messages[1].content).toBe(big)
   })
 
   it('后缀中已冻结消息按占位符计入（不是原文）', async () => {

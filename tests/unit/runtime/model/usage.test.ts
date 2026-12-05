@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { normalizeUsage } from '../../../../src/runtime/model/usage'
-import { computeCacheHitRate } from '../../../../src/shared/model/types'
+import { computeCacheHitRate, getTotalInputTokens } from '../../../../src/shared/model/types'
 
 describe('normalizeUsage', () => {
   it('缺字段、非法计数、明确零和正数保持不同含义', () => {
@@ -140,6 +140,52 @@ describe('normalizeUsage', () => {
         cachedTokens: 7000,
         usageDialect: 'anthropic'
       })
+    })
+    it('纯缓存写入载荷（无 input_tokens）可记账，且区分显式零与缺失', () => {
+      const pureWrite = normalizeUsage({
+        cache_creation_input_tokens: 2400
+      })
+      expect(pureWrite).toMatchObject({
+        uncachedInputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 2400,
+        outputTokens: 0,
+        promptTokens: 0,
+        usageDialect: 'anthropic',
+        cacheReadReport: 'unreported'
+      })
+      expect(getTotalInputTokens(pureWrite!)).toBe(2400)
+
+      const explicitZeroRead = normalizeUsage({
+        input_tokens: 0,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 2400
+      })
+      expect(explicitZeroRead).toMatchObject({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 2400,
+        cacheReadReport: 'reported',
+        usageDialect: 'anthropic'
+      })
+      expect(getTotalInputTokens(explicitZeroRead!)).toBe(2400)
+
+      // 显式全 0 载荷仍归为无有效用量
+      expect(normalizeUsage({ input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0 })).toBeNull()
+    })
+
+    it('中转格式纯 cache_write_tokens 载荷可记账', () => {
+      const relayWrite = normalizeUsage({
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        prompt_tokens_details: { cache_write_tokens: 1800 }
+      })
+      expect(relayWrite).toMatchObject({
+        uncachedInputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 1800,
+        usageDialect: 'openai'
+      })
+      expect(getTotalInputTokens(relayWrite!)).toBe(1800)
     })
   })
 

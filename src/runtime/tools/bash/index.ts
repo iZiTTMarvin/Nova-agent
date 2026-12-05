@@ -30,7 +30,7 @@ import { join } from 'path'
 import { getShellConfig, getShellEnv, killProcessTree, spawnShell, waitForChildProcess } from './shell'
 import { OutputAccumulator } from './output-accumulator'
 import { renderBashDescription } from './prompt'
-import { OutputSink } from '../OutputSink'
+import { OutputSink, resolveAvailableArchiveTools } from '../OutputSink'
 import { sha256File, buildArtifactRef } from '../../artifacts/artifactRef'
 import { processRegistry, ProcessSessionError } from '../../process'
 import { StreamOutputSanitizer } from './outputSanitizer'
@@ -39,7 +39,7 @@ import type { BashOperations, BashToolParams } from './types'
 import { resolveToolArg } from '../toolArgResolver'
 import { isDestructiveBashCommand } from './classifyCommand'
 import { assertSideEffectAllowed } from '../types'
-import { acquireWorkspaceWriteLock } from '../../workspace'
+import { acquireWorkspaceWriteLock, isWorkspaceTrusted } from '../../workspace'
 
 export { getShellConfig } from './shell'
 
@@ -57,6 +57,19 @@ let persistentShellEnabled = true
  */
 export function setPersistentShellEnabled(enabled: boolean): void {
   persistentShellEnabled = enabled
+}
+
+/** 前台实时终端流式输出节流间隔（ms）与单次调用屏幕缓冲上限（字节） */
+export const LIVE_TOOL_OUTPUT_THROTTLE_MS = 150
+export const MAX_LIVE_TOOL_OUTPUT_BYTES = 64 * 1024
+
+function trimTailToUtf8Bytes(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  const buf = Buffer.from(text, 'utf8')
+  if (buf.length <= maxBytes) return { text, truncated: false }
+  let start = buf.length - maxBytes
+  // 跳过 UTF-8 续字节（10xxxxxx），避免截断在多字节字符中间
+  while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start++
+  return { text: buf.subarray(start).toString('utf8'), truncated: true }
 }
 
 /** 仅供测试注入让出边界，避免真等 120 秒；恢复默认也调用它传入 120_000。 */
@@ -105,7 +118,7 @@ export const bashTool: ToolExecutor = {
     return descriptionCache
   },
   executionMode: 'sequential',
-  maxResultSizeChars: 50_000,
+  maxResultSizeChars: 50 * 1024,
   parameters: {
     type: 'object',
     properties: {
@@ -122,6 +135,10 @@ export const bashTool: ToolExecutor = {
       description: {
         type: 'string',
         description: 'A short 5-10 word description (optional) to help the UI display the command.'
+      },
+      background: {
+        type: 'boolean',
+        description: 'Start the command immediately in the background and return a shell_session ref without waiting.'
       }
     },
     required: ['command']
@@ -136,7 +153,7 @@ export const bashTool: ToolExecutor = {
       return { success: false, output: '', error: params.error }
     }
 
-    const { command, workdir } = params
+    const { command, workdir, background } = params
     let cwd: string
     try {
       cwd = resolveWorkdir(context.workingDir, workdir)
@@ -144,8 +161,19 @@ export const bashTool: ToolExecutor = {
       return { success: false, output: '', error: (e as Error).message }
     }
 
+    if (background) {
+      if (!persistentShellEnabled) {
+        return { success: false, output: '', error: '当前配置已关闭持久终端会话，无法以 background 模式启动后台命令' }
+      }
+      if (!context.sessionId || !context.runId) {
+        return { success: false, output: '', error: '缺少会话或运行身份，无法启动后台进程会话' }
+      }
+    }
+
     const shellConfig = getShellConfig(context.shellPath)
-    const env = getShellEnv(context.binDirs ?? [])
+    const env = getShellEnv(context.binDirs ?? [], {
+      workspaceTrusted: isWorkspaceTrusted(context.workspaceRoot ?? context.workingDir)
+    })
     const outputEncoding = await resolveOutputEncoding(shellConfig.name)
     if (context.abortSignal?.aborted) {
       return { success: false, output: '', error: '命令已被用户取消' }
@@ -155,10 +183,10 @@ export const bashTool: ToolExecutor = {
     const lock = destructive ? await acquireWorkspaceWriteLock(context) : undefined
     if (lock?.conflict) return lock.conflict
     try {
+      if (destructive) assertSideEffectAllowed(context, 'bash')
 
-      // 只读命令只记 mtime/size，避免大仓库每次读最多 1 万文件正文。
-      // 若分类失误仍改了文件，无正文条目走 skipped，不会写成空备份。
-      const beforeSnapshot = context.checkpointManager
+      // 显式后台命令在启动后即归进程登记表并释放整仓锁，不拍全仓快照，避免把并发磁盘变化伪造为本轮可撤销范围。
+      const beforeSnapshot = !background && context.checkpointManager
         ? await snapshotWorkspace(context.workingDir, {
             abortSignal: context.abortSignal,
             includeContent: destructive
@@ -169,10 +197,8 @@ export const bashTool: ToolExecutor = {
         return { success: false, output: '', error: '命令已被用户取消' }
       }
 
-      if (destructive) assertSideEffectAllowed(context, 'bash')
-
       // 大输出优先落到会话 artifact 目录，便于 ArtifactStore 认领
-      const targetDir = context.artifactStore && context.sessionId
+      const targetDir = !background && context.artifactStore && context.sessionId
         ? context.artifactStore.getArtifactsDir(context.sessionId)
         : undefined
       const accumulator = new OutputAccumulator({ targetDir, encoding: outputEncoding })
@@ -186,25 +212,214 @@ export const bashTool: ToolExecutor = {
       // 内部 AbortController：把"用户取消"和"边界强制终止"统一编码为 abort 事件
       const internalController = new AbortController()
       const userSignal = context.abortSignal
+      const onUserAbort = () => {
+        terminationReason = 'cancelled'
+        internalController.abort()
+      }
 
       if (userSignal) {
         if (userSignal.aborted) {
-          terminationReason = 'cancelled'
-          internalController.abort()
+          onUserAbort()
         } else {
-          userSignal.addEventListener(
-            'abort',
-            () => {
-              terminationReason = 'cancelled'
-              internalController.abort()
-            },
-            { once: true }
-          )
+          userSignal.addEventListener('abort', onUserAbort, { once: true })
         }
       }
 
-      // 输出喂送可切换：前台阶段进 accumulator；让出后改喂持久会话
-      let feed: (chunk: Buffer) => void = (chunk) => accumulator.append(chunk)
+      // 显式后台启动路径：起进程拿到 child 后立即登记并返回 ref，不等待前台让出边界
+      if (background) {
+        const sanitizer = new StreamOutputSanitizer(outputEncoding)
+        let backlog = ''
+        let sessionTarget: ReturnType<typeof processRegistry.register> | null = null
+        let resolveChildReady!: (cp: ChildProcess | null) => void
+        const childReadyPromise = new Promise<ChildProcess | null>(resolve => {
+          resolveChildReady = resolve
+        })
+        let yieldedBg = false
+        const ops: BashOperations = defaultOperations ?? createLocalBashOperations(shellConfig)
+
+        try {
+          const execPromise = ops.exec(command, cwd, {
+            onData: (chunk) => {
+              const text = sanitizer.push(chunk)
+              if (sessionTarget) sessionTarget.append(text)
+              else backlog += text
+            },
+            signal: internalController.signal,
+            env,
+            onChild: (cp) => {
+              capturedChildRef.child = cp
+              resolveChildReady(cp)
+            }
+          })
+          void execPromise.catch(() => {})
+
+          const startup = await Promise.race([
+            childReadyPromise.then(cp => ({ kind: 'child' as const, cp })),
+            execPromise.then(
+              r => ({ kind: 'early_exit' as const, exitCode: r.exitCode }),
+              err => ({ kind: 'error' as const, err: err instanceof Error ? err : new Error(String(err)) })
+            )
+          ])
+
+          if (userSignal?.aborted || internalController.signal.aborted) {
+            internalController.abort()
+            await execPromise.catch(() => null)
+            return { success: false, output: '', error: '命令已被用户取消' }
+          }
+
+          if (startup.kind === 'error') {
+            return { success: false, output: backlog, error: `命令执行失败: ${startup.err.message}` }
+          }
+
+          const cp = capturedChildRef.child
+          if (!cp) {
+            return { success: false, output: backlog, error: '当前执行后端未提供后台进程句柄，无法以 background 模式启动' }
+          }
+
+          try {
+            // 先取出注册前已到达的缓冲作为 seedOutput，避免进程已退出时 register 内 settle 后 append 被丢弃
+            const seedOutput = backlog
+            backlog = ''
+            const handle = processRegistry.register({
+              owner: { sessionId: context.sessionId!, runId: context.runId! },
+              source: (context.resourceOwnerRunId !== undefined && context.resourceOwnerRunId !== context.runId)
+                ? 'subagent-run'
+                : 'main-run',
+              command,
+              workdir: cwd,
+              destructive,
+              seedOutput,
+              killTree: () => killProcessTree(cp),
+              writeStdin: async (data) => { cp.stdin?.write(data) },
+              interrupt: process.platform === 'win32'
+                ? undefined
+                : (() => { try { return cp.kill('SIGINT') } catch { return false } }),
+              flushPendingOutput: () => sanitizer.flush(),
+              child: cp,
+              checkpointBaseline: null
+            })
+
+            sessionTarget = handle
+            if (backlog.length > 0) {
+              handle.append(backlog)
+              backlog = ''
+            }
+            if (startup.kind === 'early_exit') {
+              handle.settle(startup.exitCode)
+            } else {
+              void execPromise.then(r => {
+                if (r.exitCode !== null || cp.exitCode !== null || cp.signalCode !== null) {
+                  handle.settle(r.exitCode)
+                }
+              }).catch(() => {})
+            }
+            yieldedBg = true
+
+            const { page, state, exitCode: sessionExitCode } =
+              processRegistry.readPage(handle.ref, context.sessionId!)
+            let output = page.text
+            if (output.length === 0) output = '(尚无输出)'
+            if (page.hasMore) {
+              output += '\n[输出未读完，继续用 shell_session 的 read 动作读取]'
+            }
+            let artifactId: string | undefined
+            if (page.spill) {
+              const claimed = await claimSpillArtifact(page.spill, context)
+              artifactId = claimed.artifactId
+              if (claimed.line) output += `\n${claimed.line}`
+            }
+            const backgroundUndoNotice = context.checkpointManager
+              ? '（后台命令产生的磁盘改动不会自动归入本轮可撤销清单）'
+              : ''
+            output += state === 'running'
+              ? `\n[后台进程已启动 ref: ${handle.ref} —— 用 shell_session 的 list 查看列表，read 读取输出，write 写入输入（自带换行），stop 终止]${backgroundUndoNotice}`
+              : `\n[后台进程已退出 ref: ${handle.ref}，退出码: ${
+                  sessionExitCode !== null ? sessionExitCode : '（未报告退出码）'
+                }，可用 shell_session read 收取剩余输出]${backgroundUndoNotice}`
+
+            return {
+              success: true,
+              output,
+              processOutcome: state === 'exited'
+                ? { state, exitCode: sessionExitCode }
+                : { state },
+              processHandle: { ref: handle.ref, state },
+              ...(state === 'exited' && sessionExitCode !== null ? { exitCode: sessionExitCode } : {}),
+              ...(artifactId ? { artifactId } : {})
+            }
+          } catch (e) {
+            if (!(e instanceof ProcessSessionError)) throw e
+            internalController.abort()
+            await execPromise.catch(() => null)
+            return { success: false, output: backlog, error: e.message }
+          }
+        } finally {
+          userSignal?.removeEventListener('abort', onUserAbort)
+          if (!yieldedBg) {
+            const cp = capturedChildRef.child
+            if (cp && cp.exitCode === null && cp.signalCode === null) {
+              void killProcessTree(cp).catch(error => console.error('bash 进程终止失败:', error))
+            }
+          }
+        }
+      }
+
+      // 前台运行期间将净化后的终端输出节流推送到瞬态事件总线（最多 64 KiB/次，绝不落会话盘）
+      const liveBus = context.eventBus
+      const liveRef = context.invocationRef
+      const liveSanitizer = liveBus && liveRef ? new StreamOutputSanitizer(outputEncoding) : null
+      let pendingLiveDelta = ''
+      let liveTruncated = false
+      let liveFlushTimer: ReturnType<typeof setTimeout> | null = null
+      let liveActive = Boolean(liveBus && liveRef)
+
+      const flushLiveDelta = () => {
+        if (liveFlushTimer !== null) {
+          clearTimeout(liveFlushTimer)
+          liveFlushTimer = null
+        }
+        if (!liveActive || !liveBus || !liveRef || pendingLiveDelta.length === 0) return
+        const capped = trimTailToUtf8Bytes(pendingLiveDelta, MAX_LIVE_TOOL_OUTPUT_BYTES)
+        const truncated = liveTruncated || capped.truncated
+        pendingLiveDelta = ''
+        liveTruncated = false
+        liveBus.emit({
+          type: 'tool_output_delta',
+          messageId: liveRef.messageId,
+          toolCallId: liveRef.toolCallId,
+          toolName: 'bash',
+          delta: capped.text,
+          ...(truncated ? { truncated: true } : {}),
+          sessionId: liveRef.sessionId
+        })
+      }
+
+      const stopLiveOutput = () => {
+        liveActive = false
+        pendingLiveDelta = ''
+        liveTruncated = false
+        if (liveFlushTimer !== null) {
+          clearTimeout(liveFlushTimer)
+          liveFlushTimer = null
+        }
+      }
+
+      // 输出喂送可切换：前台阶段进 accumulator 与瞬态流式缓冲；让出后改喂持久会话
+      let feed: (chunk: Buffer) => void = (chunk) => {
+        accumulator.append(chunk)
+        if (!liveActive || !liveSanitizer) return
+        const clean = liveSanitizer.push(chunk)
+        if (!clean) return
+        pendingLiveDelta += clean
+        if (Buffer.byteLength(pendingLiveDelta, 'utf8') > MAX_LIVE_TOOL_OUTPUT_BYTES) {
+          const capped = trimTailToUtf8Bytes(pendingLiveDelta, MAX_LIVE_TOOL_OUTPUT_BYTES)
+          pendingLiveDelta = capped.text
+          liveTruncated = true
+        }
+        if (liveFlushTimer === null) {
+          liveFlushTimer = setTimeout(flushLiveDelta, LIVE_TOOL_OUTPUT_THROTTLE_MS)
+        }
+      }
 
       let yieldTimer: ReturnType<typeof setTimeout> | null = null
       const yieldPromise = new Promise<'yield'>(resolve => {
@@ -250,6 +465,7 @@ export const bashTool: ToolExecutor = {
             internalController.abort()
             await execPromise.catch(() => null)
           } else {
+            stopLiveOutput()
             // 登记为持久会话。先同步切换喂送目标再收尾 accumulator：
             // closeTempFile 的 await 窗口内到达的输出进 backlog，绝不丢弃
             const sanitizer = new StreamOutputSanitizer(outputEncoding)
@@ -267,6 +483,10 @@ export const bashTool: ToolExecutor = {
             await accumulator.closeTempFile()
 
             try {
+              // 让出前仍在整仓锁内：仅把让出前可归因的改动记入本 run 的可撤销记录；
+              // 转入后台释放整仓锁后不再持有全仓快照基线，避免将其他 run 的文件改动错记进本轮撤销清单。
+              await recordCheckpoint(beforeSnapshot, context)
+
               const handle = processRegistry.register({
                 owner: { sessionId: context.sessionId, runId: context.runId },
                 source: (context.resourceOwnerRunId !== undefined && context.resourceOwnerRunId !== context.runId)
@@ -284,7 +504,7 @@ export const bashTool: ToolExecutor = {
                 // 终结前排空净化器滞留的无尾换行行（REPL 提示符），由 registry 在 settle 前入账
                 flushPendingOutput: () => sanitizer.flush(),
                 child: cp,
-                checkpointBaseline: beforeSnapshot
+                checkpointBaseline: null
               })
 
               sessionTarget = handle
@@ -299,13 +519,6 @@ export const bashTool: ToolExecutor = {
                 }
               }).catch(() => {})
               yielded = true
-
-              try {
-                await recordSessionBoundary(handle.ref, context)
-              } catch (e) {
-                // 记账失败不阻断会话交付；基线保持原值，下次边界重记
-                console.error('bash 会话边界 checkpoint 记账失败:', e)
-              }
 
               const sessionId = context.sessionId
               const { page, state, exitCode: sessionExitCode } =
@@ -331,9 +544,12 @@ export const bashTool: ToolExecutor = {
                 artifactId = artifactId ?? preClaimed.artifactId
                 if (preClaimed.line) output += `\n${preClaimed.line}`
               }
+              const backgroundUndoNotice = context.checkpointManager
+                ? '（让出前的文件改动已纳入可撤销记录；转入后台后产生的磁盘改动不再自动归入本轮可撤销清单）'
+                : ''
               output += state === 'running'
-                ? `\n[进程仍在运行 ref: ${handle.ref} —— 用 shell_session 工具的 read 继续观察输出，write 写入输入（自带换行），stop 终止]`
-                : `\n[进程已退出 ref: ${handle.ref}，可用 shell_session read 收取剩余输出]`
+                ? `\n[进程仍在运行 ref: ${handle.ref} —— 用 shell_session 工具的 read 继续观察输出，write 写入输入（自带换行），stop 终止]${backgroundUndoNotice}`
+                : `\n[进程已退出 ref: ${handle.ref}，可用 shell_session read 收取剩余输出]${backgroundUndoNotice}`
 
               return {
                 success: true,
@@ -372,6 +588,8 @@ export const bashTool: ToolExecutor = {
         // 兜底：exec 后端本身报错（如 spawn ENOENT）
         execError = err instanceof Error ? err : new Error(String(err))
       } finally {
+        stopLiveOutput()
+        userSignal?.removeEventListener('abort', onUserAbort)
         if (yieldTimer) {
           clearTimeout(yieldTimer)
           yieldTimer = null
@@ -428,16 +646,19 @@ export function getBashDescription(context: { shellPath?: string } = {}): string
 
 function parseBashParams(args: Record<string, unknown>):
   | { error: string }
-  | { command: string; workdir: string | undefined } {
+  | { command: string; workdir: string | undefined; background: boolean } {
   // 参数名别名兼容：command 可能被模型写成 cmd / shell / run
   const command = resolveToolArg(args, 'command') ?? ''
   if (!command.trim()) {
     return { error: '缺少 command 参数' }
   }
+  if (args.background !== undefined && typeof args.background !== 'boolean') {
+    return { error: 'background 参数必须为布尔值' }
+  }
   const workdir = typeof args.workdir === 'string' && args.workdir.length > 0
     ? args.workdir
     : undefined
-  return { command, workdir }
+  return { command, workdir, background: args.background === true }
 }
 
 function resolveWorkdir(workingDir: string, workdir: string | undefined): string {
@@ -708,7 +929,8 @@ async function buildOutputWithArtifact(
       shownLines: snapshot.outputLines,
       artifactId: meta.id,
       sha256,
-      nextOffset: snapshot.outputLines + 1
+      nextOffset: snapshot.outputLines + 1,
+      availableArchiveTools: resolveAvailableArchiveTools(context.availableToolNames)
     })
     const output = snapshot.content.length > 0 ? `${snapshot.content}\n${notice}` : notice
     return {

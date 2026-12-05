@@ -7,7 +7,7 @@ export interface NativeCommandAgentDispatch {
 
 export type NativeCommandRuntimeDispatch =
   | NativeCommandAgentDispatch
-  | { kind: 'compact' }
+  | { kind: 'compact'; focus?: string }
   | { kind: 'plan' }
 
 function buildInitInstruction(args: string): string {
@@ -32,7 +32,7 @@ export function resolveNativeCommandDispatch(
 ): NativeCommandRuntimeDispatch {
   switch (invocation.command.name) {
     case 'compact':
-      return { kind: 'compact' }
+      return invocation.args ? { kind: 'compact', focus: invocation.args } : { kind: 'compact' }
     case 'plan':
       return { kind: 'plan' }
     case 'init':

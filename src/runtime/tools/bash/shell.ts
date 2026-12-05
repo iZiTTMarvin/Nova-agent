@@ -122,15 +122,88 @@ function buildConfigForCustom(shellPath: string): ShellConfig {
 }
 
 /**
+ * 受限工作区子进程允许继承的环境变量白名单（按小写匹配，覆盖 Windows 与 Unix 常规工具链）。
+ * 不包含任何云/API/包管理器凭据变量，避免未信任仓库脚本外泄用户秘钥。
+ */
+const RESTRICTED_SHELL_ENV_ALLOWLIST = new Set([
+  'path',
+  'pathext',
+  'systemroot',
+  'systemdrive',
+  'comspec',
+  'windir',
+  'temp',
+  'tmp',
+  'tmpdir',
+  'userprofile',
+  'home',
+  'homedrive',
+  'homepath',
+  'appdata',
+  'localappdata',
+  'programfiles',
+  'programfiles(x86)',
+  'programw6432',
+  'programdata',
+  'commonprogramfiles',
+  'commonprogramfiles(x86)',
+  'number_of_processors',
+  'processor_architecture',
+  'os',
+  'username',
+  'user',
+  'logname',
+  'shell',
+  'term',
+  'colorterm',
+  'lang',
+  'lc_all',
+  'lc_ctype',
+  'tz',
+  'node_env',
+  'ci',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+  'all_proxy',
+  'git_terminal_prompt',
+  'force_color',
+  'no_color'
+])
+
+/** 无论工作区是否信任都不向普通 Shell 子进程传播的 Nova 内部凭据变量 */
+const ALWAYS_STRIPPED_SHELL_ENV_KEYS = new Set(['tavily_api_key'])
+
+export interface ShellEnvOptions {
+  /** false 表示受限工作区，仅暴露白名单环境变量；默认保留开发所需用户环境 */
+  workspaceTrusted?: boolean
+  /** 可选自定义基础环境（用于单测隔离，默认 process.env） */
+  baseEnv?: NodeJS.ProcessEnv
+}
+
+/**
  * 构造 shell 子进程环境变量。
  *
- * 继承 `process.env`，把传入的 `binDir`（多个）拼到 PATH 前面，让项目内
- * 的本地工具（node_modules/.bin、vendor 目录等）优先可用。
- *
- * 不会删除任何已存在的环境变量，避免破坏用户的 alias / 代理 / 终端配置。
+ * - 始终剥离 Nova 自持搜索凭据（如 TAVILY_API_KEY），避免泄漏到普通子进程。
+ * - 受限工作区仅保留明确白名单变量；已信任工作区保留用户开发所需的常规环境。
+ * - 将 `binDirs` 拼到 PATH 前面，让项目内工具链优先可用。
  */
-export function getShellEnv(binDirs: string[] = []): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env }
+export function getShellEnv(
+  binDirs: string[] = [],
+  options?: ShellEnvOptions
+): NodeJS.ProcessEnv {
+  const sourceEnv = options?.baseEnv ?? process.env
+  const restricted = options?.workspaceTrusted === false
+  const env: NodeJS.ProcessEnv = {}
+
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value === undefined) continue
+    const lower = key.toLowerCase()
+    if (ALWAYS_STRIPPED_SHELL_ENV_KEYS.has(lower)) continue
+    if (lower.startsWith('nova_internal_')) continue
+    if (restricted && !RESTRICTED_SHELL_ENV_ALLOWLIST.has(lower)) continue
+    env[key] = value
+  }
 
   if (binDirs.length === 0) return env
 
