@@ -248,5 +248,39 @@ describe('领航收口策略、批量编辑容错与凭据探测确认', () => {
       finishReason: 'length',
       assistantContent: brokenReply
     })).toBeUndefined()
+
+    // 围栏提前闭合导致 q3..q5 未定义时必须拦截，不再放行残缺的 2 题 Quiz
+    const truncatedQuiz = [
+      '```openui',
+      'root = Quiz([q1, q2, q3], "测验")',
+      'q1 = {q: "1+1=?", options: ["1", "2"], answer: 1}',
+      'q2 = {q: "2+2=?", options: ["3", "4"], answer: 1}',
+      '```'
+    ].join('\n')
+    const unresolvedIssues = inspectInlineUiFences(truncatedQuiz)
+    expect(unresolvedIssues).toHaveLength(1)
+    expect(unresolvedIssues[0]!.reasons[0]).toContain('q3')
+
+    // 重复贴出多个 Quiz（含嵌套在容器内）或超过 2 个 openui 块时必须拦截
+    const duplicatedQuiz = [
+      '```openui',
+      'root = Card([Quiz([{q: "1+1=?", options: ["1", "2"], answer: 1}], "测验")])',
+      '```',
+      '```openui',
+      'root = Col([Quiz([{q: "2+2=?", options: ["3", "4"], answer: 1}], "测验")])',
+      '```'
+    ].join('\n')
+    const dupIssues = inspectInlineUiFences(duplicatedQuiz)
+    expect(dupIssues.length).toBeGreaterThanOrEqual(1)
+    expect(dupIssues[0]!.reasons[0]).toContain('重复')
+
+    // @Each 内部的局部变量 item / index 不误报未定义引用
+    const validEach = [
+      '```openui',
+      'nums = [1, 2, 3]',
+      'root = Bars(@Each(nums, {label: "第" + index, value: item * 2}))',
+      '```'
+    ].join('\n')
+    expect(inspectInlineUiFences(validEach)).toEqual([])
   })
 })

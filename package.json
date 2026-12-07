@@ -57,6 +57,7 @@
     "gray-matter": "^4.0.3",
     "iconv-lite": "^0.7.2",
     "linkedom": "^0.18.13",
+    "pyodide": "^314.0.8",
     "quickjs-emscripten-core": "^0.32.0",
     "sharp": "^0.34.5",
     "turndown": "^7.2.4",

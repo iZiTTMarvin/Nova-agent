@@ -1,32 +1,32 @@
 /**
  * 学习会话可视化写法说明：openui 内联交互组件语言。
- * 文本属于稳定系统提示；示例由 openui 解析器验证。
+ * 文本属于稳定系统提示；组件签名由同源目录生成，示例由 openui 解析器验证。
  */
+import { renderInlineUiComponentLines } from '../../shared/inline-ui/inlineUiCatalog'
 
 const OPENUI_REFERENCE = `## Inline widget (\`\`\`openui block inside your reply)
 Embed an interactive widget in the final reply. Write \`root = …\` first, define parts top-down for streaming.
 
 Syntax
-- One statement per line (continues while brackets stay open); // starts a comment.
-- \`name = expr\` defines a value/component (forward refs allowed); \`root\` renders. \`$name = literal\` declares typed live state.
-- Expressions: numbers, "strings" (\\n break), true/false/null, [arrays], {key: value}, names, $vars, a.b, a[i], list.length, + - * / %, == != < <= > >=, && || !, cond ? a : b. Mistakes evaluate to "—".
+- One stmt/line (continues while brackets open); // comment.
+- \`name = expr\` defines value/component (forward refs ok); \`root\` renders. \`$name = literal\` declares typed state.
+- Expr: nums, "strings" (\\n break), bool/null, [arrays], {k: v}, names, $vars, a.b, a[i], list.length, + - * / %, == != < <= > >=, && || !, cond ? a : b. Errors → "—".
 
-Components (positional args; ? = optional; tone = "neutral" | "info" | "success" | "warning" | "danger")
-- Layout: Col(children), Row(children), Grid(children, columns?), Card(children, title?, "default" | "muted" | "flat"), Tabs([{label, content}], $tab?), Collapsible(title, children, open?)
-- Content: Text(text, "title" | "body" | "strong" | "muted"), Callout(text, tone?, title?), Badge(text, tone?), List(items, ordered?), KV([{label, value}] or {key: value}), Code(code, lang?), Divider()
-- Data: Stat(label, value, tone?, hint?, "default" | "lg" | "hero"), Progress(label, value, max?, tone?), Table(headers, rows, highlightRow or {highlight?, filter?, sortable?}), Bars([{label, value}], unit?), Chart("bar" | "hbar" | "line" | "area", [{label, value}] or {labels, series: [{name, values}]}, unit?, {stacked?}), Chart("pie" | "donut", [{label, value}], unit?), Plot(series or [{name, expr, area?}], [xMin, xMax], [yMin, yMax]?, unit?)
-- Teaching: Flow([{title, detail}], $step?, "row" | "col"), Architecture(layers, $module?), Diagram({nodes: [{id, label, sub?, tag?, tier?, detail?, meta?, file?, ask?}], edges: [{from, to, label?, style?}], zones?: [{label, nodeIds}]}, $node?), Steps([{title, detail}], $step?), Walkthrough(phases, $step?), Flashcard(front, back), Compare(left, right, title?)
-- Input: Slider($n, label, min, max, step?, unit?), Choice($s, options, label?), Select($s, options, label?), Switch($b, label), Input($s, label, placeholder?), Button(label, action or [actions], "primary" | "secondary")
-- Rich formats: Table cells support {text, badge?, tone?, delta?, bar?, max?, spark?}. Text, Callout, List, KV, Card titles and Diagram/Walkthrough details render inline \`code\`, **bold** and $math$. Compare accepts {title, summary?, badge?, tone?, items} cards or existing session \`nova-image://\` media objects {src, label?, caption?} (never external URLs, \`data:\` or base64).
-- Architecture: <= 5 layers x 5 nodes {title, meta?, detail?, data?, code?, file?, ask?}. Walkthrough: 3-5 phases <= 6 steps. code only for implementation/source requests; file may attach real workspace path[:start-end] for on-demand source preview.
+Components (positional args; ? = optional; tone = "neutral"|"info"|"success"|"warning"|"danger")
+${renderInlineUiComponentLines()}
+- Rich text: Text/Callout/List/KV/Card title/Quiz/Diagram/Walkthrough render \`code\`, **bold**, $math$. Table cells accept {text, badge?, tone?, delta?, bar?, max?, spark?}. Compare accepts cards or session \`nova-image://\` {src, label?, caption?}.
+- Quiz: <= 20 items; 0-based answer (or array/"AC"); optional code/lang.
+- Svg: shapes [rect|circle|ellipse|line|path|polyline|polygon|text|group] + label/tip/ask/id/active; colors: none/ink/muted/faint/surface/card/accent/info/success/warning/danger/-soft/series1..6.
+- CodeTrace: <= 80 steps {line, note?, vars?, stack?, out?}.
+- Architecture: <= 5x5 nodes {title, meta?, detail?, data?, code?, file?, ask?}. Walkthrough: 3-5 phases <= 6 steps. code only for implementation/source requests; file attaches path[:start-end] for on-demand source preview.
 
-Functions: @Round / @Floor / @Ceil(x, digits?), @Abs(x), @Sqrt(x), @Pow(x, y), @Min / @Max(list or numbers), @Clamp(x, lo, hi), @Sum / @Avg(list, itemExpr?), @Len(x), @Range(start, end, step?) (inclusive), @Each(list, itemExpr), @Filter(list, cond), @Join(list, sep?), @Format(x, digits?, unit?), @Percent(ratio, digits?). Inside @Each / @Filter / @Sum / @Avg use \`item\` and \`index\`.
-Actions (Button only): @Set($v, expr), @Reset(), @AskNova(label, prompt) — sends prompt as next user question (explicit follow-ups only).
+Functions: @Round/@Floor/@Ceil(x, digits?), @Abs(x), @Sqrt(x), @Pow(x, y), @Sin(rad), @Cos(rad), @Min/@Max(list or nums), @Clamp(x, lo, hi), @Sum/@Avg(list, itemExpr?), @Len(x), @Range(start, end, step?), @Each(list, itemExpr), @Filter(list, cond), @Join(list, sep?), @Format(x, digits?, unit?), @Percent(ratio, digits?). Use \`item\`/\`index\` in @Each/@Filter/@Sum/@Avg.
+Actions (Button): @Set($v, expr), @Reset(), @AskNova(label, prompt).
 
 Rules
-- Place widgets in the final answer after tool calls (<= 150 nodes, lists <= 50). No HTML, links, colors or base64 images.
-- Chat column ~736px: Row holds 2-3 controls or Stat items; stack large visuals in Col or Tabs; Table <= 4-5 concise columns.
-- Use real names and verified numbers; point out what to inspect without repeating contents. Act on "[界面状态]" updates silently.`
+- Final answer only (<= 2 blocks, <= 150 nodes, lists <= 50). One Quiz block max; define every referenced id before closing fence; no draft repeats, HTML, links, hex colors or base64.
+- ~736px column: Row holds 2-3 controls/Stats; stack large visuals in Col/Tabs; Table <= 4-5 cols.
+- Use real names/numbers; point out what to inspect. Act on "[界面状态]" silently.`
 
 interface OpenUiExample {
   readonly title: string
@@ -35,45 +35,51 @@ interface OpenUiExample {
 
 const OPENUI_EXAMPLES: readonly OpenUiExample[] = [
   {
-    title: 'Parameter simulator',
+    title: 'Slider-driven simulator and Svg',
     code: [
-      'root = Col([Row([Slider($n, "并发数", 1, 32, 1), Stat("估算吞吐", @Format(qps, 0, " req/s"), "info", null, "lg")]), ask])',
-      '$n = 8',
-      'qps = @Round($n * 1000 / (12 + $n * 0.4))',
-      'ask = Button("分析瓶颈", @AskNova("瓶颈", "并发 " + $n + " 时瓶颈在哪？"), "secondary")'
+      'root = Col([Row([Slider($i, "窗口起点", 0, 1, 1), Stat("窗口和", vals[$i] + vals[$i + 1], "info")]), Svg([b0, b1, b2, win], "0 0 280 90", "滑动窗口")])',
+      '$i = 0',
+      'vals = [2, 5, 7]',
+      'b0 = {type: "rect", x: 20, y: 24, w: 68, h: 40, rx: 8, fill: "surface", stroke: "muted", label: "2"}',
+      'b1 = {type: "rect", x: 100, y: 24, w: 68, h: 40, rx: 8, fill: "surface", stroke: "muted", label: "5"}',
+      'b2 = {type: "rect", x: 180, y: 24, w: 68, h: 40, rx: 8, fill: "surface", stroke: "muted", label: "7"}',
+      'win = {type: "rect", x: 14 + $i * 80, y: 16, w: 160, h: 56, rx: 10, fill: "info-soft", stroke: "info", strokeWidth: 2, tip: "覆盖 [" + $i + ".." + ($i + 1) + "]"}'
     ].join('\n')
   },
   {
-    title: 'Interactive diagram with zones',
+    title: 'Interactive diagram',
     code: [
-      'root = Diagram({nodes: [ui, bridge, store], edges: [e1, e2], zones: [{label: "渲染层", nodeIds: ["ui"]}]}, $node)',
+      'root = Diagram({nodes: [ui, store], edges: [{from: "ui", to: "store", label: "invoke"}], zones: [{label: "渲染层", nodeIds: ["ui"]}]}, $node)',
       '$node = 0',
-      'ui = {id: "ui", tag: "UI", label: "界面组件", sub: "发起交互请求", tier: "primary", detail: "收集用户操作并发送类型化命令", ask: "界面如何监听回执？"}',
-      'bridge = {id: "bridge", label: "类型化桥接", detail: "校验参数并转发至主进程"}',
-      'store = {id: "store", label: "会话存储", sub: "单一写入源", detail: "序列化落盘并广播状态变更"}',
-      'e1 = {from: "ui", to: "bridge", label: "invoke"}',
-      'e2 = {from: "bridge", to: "store", label: "persist"}'
+      'ui = {id: "ui", tag: "UI", label: "界面", tier: "primary", detail: "发起类型化命令", ask: "界面如何收回执？"}',
+      'store = {id: "store", label: "存储", sub: "单一写入源", detail: "落盘并广播变更"}'
     ].join('\n')
   },
   {
-    title: 'Option comparison and chart tabs',
+    title: 'Compare and walkthrough',
     code: [
-      'root = Tabs([{label: "方案对比", content: Compare(optA, optB, "写入一致性方案")}, {label: "延迟对比", content: Chart("hbar", metrics, "ms")}])',
-      'optA = {title: "单一写入源", badge: "推荐", tone: "success", summary: "状态统一由主存储提交", items: [{label: "一致性", value: "崩溃恢复零分叉"}]}',
-      'optB = {title: "多端直写", tone: "warning", summary: "各自更新本地副本", items: [{label: "一致性", value: "异常中断易冲突"}]}',
-      'metrics = [{label: "直读数据库", value: 38}, {label: "命中缓存", value: 4}]'
-    ].join('\n')
-  },
-  {
-    title: 'Phased walkthrough',
-    code: [
-      'root = Walkthrough([prepare, loop], $step)',
+      'root = Tabs([{label: "对比", content: Compare(a, b)}, {label: "步骤", content: Walkthrough([loop], $step)}])',
       '$step = 0',
-      'prepare = {title: "准备输入", io: "问题 → 上下文", steps: [initHistory]}',
-      'initHistory = {title: "整理对话历史", detail: "把系统提示和用户问题装配为模型输入", ask: "为什么要控制历史预算？"}',
-      'loop = {title: "模型往返", steps: [callModel, runTool]}',
-      'callModel = {title: "请求模型", detail: "发送当前上下文并接收增量回复或工具调用"}',
-      'runTool = {title: "执行工具", detail: "执行只读工具并把结果追加回消息流"}'
+      'a = {title: "单一写入源", badge: "推荐", tone: "success", items: [{label: "一致性", value: "零分叉"}]}',
+      'b = {title: "多端直写", tone: "warning", items: [{label: "一致性", value: "易冲突"}]}',
+      'loop = {title: "主循环", steps: [{title: "请求模型", detail: "接收增量回复"}, {title: "执行工具", detail: "回灌结果"}]}'
+    ].join('\n')
+  },
+  {
+    title: 'Self-check quiz',
+    code: [
+      'root = Quiz([q1, q2], "状态归属自测")',
+      'q1 = {q: "为何可变状态只留一个写入 Owner？", options: ["少建文件", "防状态分叉", "提帧率"], answer: 1, explain: "单一写入源让状态迁移唯一。"}',
+      'q2 = {q: "渲染层负责哪些？", options: ["展示投影", "直写数据库", "发操作命令"], answer: [0, 2], multi: true, explain: "渲染层只读投影并发命令。"}'
+    ].join('\n')
+  },
+  {
+    title: 'Step-by-step code trace',
+    code: [
+      'root = CodeTrace(src, [s1, s2], "累加过程", "python")',
+      'src = "acc = 0\\nfor x in [2, 5]:\\n    acc += x"',
+      's1 = {line: 1, note: "初始化累加器", vars: {acc: 0}}',
+      's2 = {line: 3, note: "首轮累加入账", vars: {acc: 2, x: 2}}'
     ].join('\n')
   }
 ]

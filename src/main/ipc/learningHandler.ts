@@ -11,6 +11,7 @@ import {
   LEARNING_CANCEL_BUILD,
   LEARNING_GET_SOURCE,
   LEARNING_GET_WORKSPACE_SLICE,
+  LEARNING_RUN_PYTHON,
   LEARNING_GET_NODE_MATERIAL,
   LEARNING_GET_SURFACE,
   LEARNING_LIST_CHANGES,
@@ -27,6 +28,7 @@ import { getSessionStore } from '../services/SessionStoreHost'
 import { resolveSessionModelConfig } from '../services/sessionModelConfig'
 import { createModelClient } from '../services/createModelClient'
 import { readLearningUsageDiagnostics } from '../learning/LearningUsageDiagnostics'
+import { runLearningPython } from '../learning/PythonSandboxHost'
 import {
   loadLearningNodeMaterial,
   loadLearningSource,
@@ -65,6 +67,26 @@ export function registerLearningHandler(
     loadLearningSource(params.sessionId, params.nodeId, params.receiptId))
   handle(LEARNING_GET_WORKSPACE_SLICE, async (_event, params: { sessionId: string; fileRef: string }) =>
     loadLearningWorkspaceSlice(params.sessionId, params.fileRef))
+  handle(LEARNING_RUN_PYTHON, async (_event, params: { sessionId: string; code: string; trace?: boolean; maxSteps?: number; stdin?: string }) => {
+    const session = getSessionStore().loadMetadata(params.sessionId)
+    if (!session || session.mode !== 'learn') {
+      return {
+        ok: false as const,
+        stdout: '',
+        stderr: '',
+        error: '仅学习会话可运行离线 Python 沙箱',
+        errorLine: null,
+        steps: [],
+        durationMs: 0
+      }
+    }
+    return runLearningPython({
+      code: params.code,
+      trace: params.trace,
+      maxSteps: params.maxSteps,
+      stdin: params.stdin
+    })
+  })
 
   handle(LEARNING_GET_SURFACE, async (_event, params: { sessionId: string }) => {
     return loadLearningSurface(params.sessionId)

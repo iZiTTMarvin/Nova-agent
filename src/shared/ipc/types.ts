@@ -263,6 +263,10 @@ export interface IpcCommands {
     params: { sessionId: string; fileRef: string }
     result: import('../learning/surface').LearningSourceResult
   }
+  'learning:run-python': {
+    params: { sessionId: string; code: string; trace?: boolean; maxSteps?: number; stdin?: string }
+    result: import('../learning/pythonSandbox').PythonRunResult
+  }
   'learning:command': {
     params: {
       sessionId: string

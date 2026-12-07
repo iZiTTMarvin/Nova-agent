@@ -51,6 +51,7 @@ export const LEARNING_BUILD = 'learning:build' as const
 export const LEARNING_CANCEL_BUILD = 'learning:cancel-build' as const
 export const LEARNING_GET_SOURCE = 'learning:get-source' as const
 export const LEARNING_GET_WORKSPACE_SLICE = 'learning:get-workspace-slice' as const
+export const LEARNING_RUN_PYTHON = 'learning:run-python' as const
 export const LEARNING_UPDATE_PROFILE = 'learning:update-profile' as const
 export const LEARNING_CLEAR_PROFILE = 'learning:clear-profile' as const
 export const LEARNING_DISMISS_PROFILE_ONBOARDING = 'learning:dismiss-profile-onboarding' as const

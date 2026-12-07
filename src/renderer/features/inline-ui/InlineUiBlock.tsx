@@ -25,7 +25,15 @@ import {
   type InlineUiPrimitive,
   type InlineUiVars
 } from '../../../shared/inline-ui/inlineUiLanguage'
-import { clearInlineUiState, inlineUiStateKey, readInlineUiState, writeInlineUiState } from './inlineUiState'
+import {
+  clearInlineUiState,
+  clearInlineUiViewState,
+  inlineUiStateKey,
+  readInlineUiState,
+  readInlineUiViewState,
+  writeInlineUiState,
+  writeInlineUiViewState
+} from './inlineUiState'
 import { recordInterfaceState } from '../../lib/interfaceStateOutbox'
 import { summarizeInlineUiChanges } from './inlineUiChangeSummary'
 import { InlineUiTree } from './InlineUiComponents'
@@ -33,6 +41,7 @@ import type { InlineUiHandlers } from './inlineUiViewState'
 import { recordInlineUiFailure, recordInlineUiShown } from './inlineUiDiagnostics'
 import { useInlineUiHost, type InlineUiScopeValue } from './InlineUiScope'
 import { LEARNING_MAX_TEXT_LENGTH } from '../../../shared/learning/limits'
+import type { PythonRunRequest, PythonRunResult } from '../../../shared/learning/pythonSandbox'
 import './InlineUiBlock.css'
 
 export interface InlineUiBlockProps {
@@ -45,6 +54,7 @@ export interface InlineUiBlockProps {
 const ASK_NOTICE_MS = 2400
 const ASK_MIN_INTERVAL_MS = 1000
 const EMPTY_VARS: InlineUiVars = Object.freeze({})
+const EMPTY_VIEW_STATE: Readonly<Record<string, unknown>> = Object.freeze({})
 
 /**
  * 入场动画只播一次：流式尾部出现过的文本块、已经完整挂载过的组件，
@@ -145,7 +155,10 @@ const EXPANDABLE_NODE_TYPES = new Set<string>([
   'table',
   'compare',
   'compare-media',
-  'tabs'
+  'tabs',
+  'quiz',
+  'svg',
+  'codetrace'
 ])
 
 function isExpandableTree(node: InlineUiNode): boolean {
@@ -168,11 +181,21 @@ export const InlineUiBlock: React.FC<InlineUiBlockProps> = props => (
 
 const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interactive }) => {
   const [expanded, setExpanded] = useState(false)
-  const [viewState, setViewState] = useState<Readonly<Record<string, unknown>>>({})
   const parseResult = useMemo(() => parseInlineUiWithDiagnostics(code), [code])
   const program = parseResult.program
   const stateKey = inlineUiStateKey(scope.blockKey, code)
   const [local, setLocal] = useState<{ key: string; vars: InlineUiVars } | null>(null)
+  const [localViewState, setLocalViewState] = useState<{
+    key: string
+    state: Readonly<Record<string, unknown>>
+  } | null>(null)
+  const viewState = useMemo<Readonly<Record<string, unknown>>>(() => {
+    if (!interactive) return EMPTY_VIEW_STATE
+    if (localViewState?.key === stateKey) return localViewState.state
+    return readInlineUiViewState(stateKey) ?? EMPTY_VIEW_STATE
+  }, [interactive, stateKey, localViewState])
+  const viewStateRef = useRef(viewState)
+  viewStateRef.current = viewState
   const [animate] = useState(() => {
     if (!interactive) return true
     return !streamedBlocks.has(scope.blockKey) && !settledWidgets.has(stateKey)
@@ -189,6 +212,27 @@ const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interac
     return window.api.invoke('learning:get-workspace-slice', {
       sessionId: scope.sessionId,
       fileRef
+    })
+  }, [scope.sessionId])
+
+  const runPython = useCallback(async (req: PythonRunRequest): Promise<PythonRunResult> => {
+    if (typeof window === 'undefined' || !window.api?.invoke) {
+      return {
+        ok: false,
+        stdout: '',
+        stderr: '',
+        error: '当前环境不支持运行离线 Python 沙箱',
+        errorLine: null,
+        steps: [],
+        durationMs: 0
+      }
+    }
+    return window.api.invoke('learning:run-python', {
+      sessionId: scope.sessionId,
+      code: req.code,
+      trace: req.trace,
+      maxSteps: req.maxSteps,
+      ...(req.stdin !== undefined ? { stdin: req.stdin } : {})
     })
   }, [scope.sessionId])
 
@@ -270,11 +314,23 @@ const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interac
     onAsk: (request: InlineUiAsk) => {
       if (interactive) ask(request)
     },
-    ...(isLearningHost ? { onLoadSourceSlice: loadSourceSlice } : {}),
-    readViewState: key => (interactive ? viewState[key] : undefined),
+    ...(isLearningHost ? { onLoadSourceSlice: loadSourceSlice, onRunPython: runPython } : {}),
+    onReportState: widget => {
+      if (!interactive) return
+      recordInterfaceState(scope.sessionId, `${stateKey}:view`, widget)
+    },
+    readViewState: key => (interactive ? viewStateRef.current[key] : undefined),
     writeViewState: (key, value) => {
       if (!interactive) return
-      setViewState(prev => (Object.is(prev[key], value) ? prev : { ...prev, [key]: value }))
+      const current = viewStateRef.current
+      if (Object.is(current[key], value)) return
+      const next = { ...current }
+      if (value === undefined) delete next[key]
+      else next[key] = value
+      viewStateRef.current = next
+      setLocalViewState({ key: stateKey, state: next })
+      if (Object.keys(next).length === 0) clearInlineUiViewState(stateKey)
+      else writeInlineUiViewState(stateKey, next)
     }
   }
 

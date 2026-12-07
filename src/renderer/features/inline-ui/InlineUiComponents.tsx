@@ -20,6 +20,10 @@ import { PlotView } from './inlineUiPlot'
 import { DiagramView } from './inlineUiDiagram'
 import { TableView } from './inlineUiTable'
 import { CompareView } from './inlineUiCompare'
+import { InlineUiCodeBlock } from './inlineUiCode'
+import { QuizView } from './inlineUiQuiz'
+import { SvgView } from './inlineUiSvg'
+import { CodeTraceView } from './inlineUiCodeTrace'
 import { renderRichText } from './inlineUiRichText'
 
 export function splitStatDisplay(value: string): { num: string; unit: string } | null {
@@ -100,12 +104,7 @@ function NodeView({ node, index }: { node: InlineUiNode; index: number }): React
         </div>
       )
     case 'code':
-      return (
-        <div className="inline-ui__code inline-ui__item" style={style}>
-          {node.language !== null && <div className="inline-ui__code-lang">{node.language}</div>}
-          <pre><code>{node.code}</code></pre>
-        </div>
-      )
+      return <InlineUiCodeBlock code={node.code} language={node.language} style={style} />
     case 'list': {
       const items = node.items.map((item, i) => <li key={i}>{renderRichText(item)}</li>)
       return node.ordered
@@ -190,6 +189,12 @@ function NodeView({ node, index }: { node: InlineUiNode; index: number }): React
       return <WalkthroughView node={node} style={style} />
     case 'flashcard':
       return <FlashcardView node={node} style={style} />
+    case 'quiz':
+      return <QuizView node={node} style={style} />
+    case 'svg':
+      return <SvgView node={node} style={style} />
+    case 'codetrace':
+      return <CodeTraceView node={node} style={style} />
     case 'compare':
     case 'compare-media':
       return <CompareView node={node} style={style} />

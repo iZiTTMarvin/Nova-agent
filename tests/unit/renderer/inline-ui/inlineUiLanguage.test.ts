@@ -437,4 +437,112 @@ describe('inlineUiLanguage', () => {
       ])
     }))
   })
+
+  it('Quiz 支持单选、多选、字母/文本答案归一、代码字段与模式默认值，非法题集返回 null', () => {
+    const code = [
+      'root = Quiz(questions: [q1, q2, q3, q4, q5, q6], title: "Python 基础测验")',
+      'q1 = {q: "输出是什么？", code: "print(len([1, 2, 3]))", lang: "python", options: ["2", "3", "4"], answer: "B", hint: "数元素个数", explain: "列表有 3 个元素"}',
+      'q2 = {q: "不可变类型有哪些？", options: ["list", "tuple", "str"], answer: [1, 2], explain: "tuple 和 str 不可变"}',
+      'q3 = {q: "字典按什么取值？", options: ["下标", "键名"], answer: "键名"}',
+      'q4 = {q: "切片 [1:3] 含右端点吗？", options: ["包含", "不包含"], answer: 1}',
+      'q5 = {q: "多选字母串答案", options: ["A项", "B项", "C项", "D项"], answer: "AC"}',
+      'q6 = {q: "是非布尔答案", options: ["正确", "错误"], answer: true}'
+    ].join('\n')
+    const prog = parseInlineUi(code)
+    expect(prog).not.toBeNull()
+    const tree = renderInlineUi(prog!, initialInlineUiVars(prog!))
+    expect(tree?.type).toBe('quiz')
+    if (tree?.type === 'quiz') {
+      expect(tree.title).toBe('Python 基础测验')
+      expect(tree.mode).toBe('paged')
+      expect(tree.items).toHaveLength(6)
+      expect(tree.items[0]).toEqual(expect.objectContaining({
+        answers: [1],
+        multi: false,
+        code: 'print(len([1, 2, 3]))',
+        language: 'python',
+        hint: '数元素个数'
+      }))
+      expect(tree.items[1]).toEqual(expect.objectContaining({
+        answers: [1, 2],
+        multi: true
+      }))
+      expect(tree.items[2].answers).toEqual([1])
+      expect(tree.items[4]).toEqual(expect.objectContaining({
+        answers: [0, 2],
+        multi: true
+      }))
+      expect(tree.items[5].answers).toEqual([0])
+    }
+
+    const shortProg = parseInlineUi('root = Quiz([{q: "1+1=?", options: ["1", "2"], answer: 1}])')
+    const shortTree = renderInlineUi(shortProg!, initialInlineUiVars(shortProg!))
+    expect(shortTree?.type === 'quiz' ? shortTree.mode : null).toBe('list')
+
+    const badProg = parseInlineUi('root = Quiz([{q: "越界答案", options: ["A", "B"], answer: 9}])')
+    expect(renderInlineUi(badProg!, initialInlineUiVars(badProg!))).toBeNull()
+
+    const softCard = parseInlineUi('root = Card([Text("内容")], "摘要", "soft")')
+    const softTree = renderInlineUi(softCard!, initialInlineUiVars(softCard!))
+    expect(softTree?.type === 'card' ? softTree.tone : null).toBe('muted')
+  })
+
+  it('Svg 支持 $var + @Sin/@Cos 联动与热点字段，同时过滤非法颜色、路径和 transform', () => {
+    const code = [
+      '$a = 0',
+      'root = Svg([g, badPath, pt], "0 0 200 120", "单位圆", $sel)',
+      '$sel = "p0"',
+      'g = {type: "group", transform: "translate(100 60) rotate(30)", items: [{type: "circle", cx: 0, cy: 0, r: 40, stroke: "info", fill: "#ff0000"}]}',
+      'badPath = {type: "path", d: "M0 0; alert(1)"}',
+      'pt = {type: "circle", id: "p0", cx: @Round(100 + 40 * @Cos($a)), cy: @Round(60 - 40 * @Sin($a)), r: 6, fill: "success", label: "动点", tip: "余弦横坐标，正弦纵坐标"}'
+    ].join('\n')
+    const prog = parseInlineUi(code)
+    expect(prog).not.toBeNull()
+    const tree = renderInlineUi(prog!, initialInlineUiVars(prog!))
+    expect(tree?.type).toBe('svg')
+    if (tree?.type === 'svg') {
+      expect(tree.viewBox).toEqual({ x: 0, y: 0, w: 200, h: 120 })
+      // badPath 被安全过滤，仅剩 g 和 pt
+      expect(tree.shapes).toHaveLength(2)
+      const group = tree.shapes[0]
+      expect(group.type).toBe('group')
+      if (group.type === 'group') {
+        expect(group.transform).toBe('translate(100 60) rotate(30)')
+        const circle = group.items[0]
+        // 非白名单 #ff0000 回退到安全默认 token
+        expect(circle.type === 'circle' ? circle.fill : null).toBe('info')
+      }
+      const pt = tree.shapes[1]
+      expect(pt.type === 'circle' ? [pt.cx, pt.cy] : null).toEqual([140, 60])
+    }
+
+    const badTransform = parseInlineUi('root = Svg([{type: "group", transform: "translate(10) evil(1)", items: [{type: "rect", x: 0, y: 0, w: 10, h: 10}]}])')
+    const btTree = renderInlineUi(badTransform!, initialInlineUiVars(badTransform!))
+    expect(btTree?.type === 'svg' && btTree.shapes[0]?.type === 'group' ? btTree.shapes[0].transform : 'bad').toBeNull()
+  })
+
+  it('CodeTrace 解析源码行号、对象/数组变量与调用栈，空步骤返回 null', () => {
+    const code = [
+      'src = "total = 0\\nfor x in [2, 5]:\\n    total += x\\nprint(total)"',
+      'steps = [{line: 1, note: "初始化", vars: {total: 0}}, {line: 3, note: "累加", vars: "total=2, x=2", stack: ["main()"], out: "2"}]',
+      'root = CodeTrace(src, steps, "循环求和", "python")'
+    ].join('\n')
+    const prog = parseInlineUi(code)
+    expect(prog).not.toBeNull()
+    const tree = renderInlineUi(prog!, initialInlineUiVars(prog!))
+    expect(tree?.type).toBe('codetrace')
+    if (tree?.type === 'codetrace') {
+      expect(tree.title).toBe('循环求和')
+      expect(tree.language).toBe('python')
+      expect(tree.steps).toHaveLength(2)
+      expect(tree.steps[1]).toEqual(expect.objectContaining({
+        line: 3,
+        stack: ['main()'],
+        out: '2'
+      }))
+    }
+
+    const emptySteps = parseInlineUi('root = CodeTrace("x = 1", [])')
+    expect(renderInlineUi(emptySteps!, initialInlineUiVars(emptySteps!))).toBeNull()
+  })
 })

@@ -4,9 +4,12 @@ import type { AssistantCompletionPolicy, ShouldStopArgs, StopDecision } from './
 import type { AgentEvent } from './types'
 import type { TodoItem } from '../../shared/todo/types'
 import {
+  findUnresolvedInlineUiRefs,
+  inlineUiChildren,
   initialInlineUiVars,
   parseInlineUiWithDiagnostics,
-  renderInlineUi
+  renderInlineUi,
+  type InlineUiNode
 } from '../../shared/inline-ui/inlineUiLanguage'
 
 export const ASSISTANT_CONTINUATION_INSTRUCTION =
@@ -403,16 +406,34 @@ export interface InlineUiBlockIssue {
   reasons: string[]
 }
 
-/** 校验助手回复中的全部 openui 交互组件围栏：同时检查语法解析与根组件求值非空。 */
+const MAX_OPENUI_BLOCKS_PER_REPLY = 2
+
+function countNodesOfType(node: InlineUiNode, targetType: InlineUiNode['type']): number {
+  let total = node.type === targetType ? 1 : 0
+  for (const child of inlineUiChildren(node)) {
+    total += countNodesOfType(child, targetType)
+  }
+  return total
+}
+
+/** 校验助手回复中的全部 openui 交互组件围栏：检查语法解析、未定义引用、求值非空及重复/超量块。 */
 export function inspectInlineUiFences(assistantContent: string): InlineUiBlockIssue[] {
   if (!assistantContent.includes('```openui')) return []
   const issues: InlineUiBlockIssue[] = []
   let match: RegExpExecArray | null
   let blockIndex = 0
+  let quizCount = 0
+  const seenNormalizedScripts = new Set<string>()
+  let hasDuplicateScript = false
   OPENUI_FENCE_RE.lastIndex = 0
   while ((match = OPENUI_FENCE_RE.exec(assistantContent)) !== null) {
     blockIndex += 1
     const code = match[1] ?? ''
+    const normalized = code.replace(/\s+/g, ' ').trim()
+    if (normalized) {
+      if (seenNormalizedScripts.has(normalized)) hasDuplicateScript = true
+      else seenNormalizedScripts.add(normalized)
+    }
     const parsed = parseInlineUiWithDiagnostics(code)
     if (!parsed.program) {
       const reasons = parsed.errors.length > 0
@@ -421,13 +442,34 @@ export function inspectInlineUiFences(assistantContent: string): InlineUiBlockIs
       issues.push({ blockIndex, reasons })
       continue
     }
+    const unresolved = findUnresolvedInlineUiRefs(parsed.program)
+    if (unresolved.length > 0) {
+      issues.push({
+        blockIndex,
+        reasons: [`引用了未定义的标识：${unresolved.slice(0, 6).join('、')}（围栏可能提前闭合或漏写定义）`]
+      })
+      continue
+    }
     const rendered = renderInlineUi(parsed.program, initialInlineUiVars(parsed.program))
     if (!rendered) {
       issues.push({
         blockIndex,
         reasons: ['root 表达式求值结果为空或包含非法组件参数，请核对组件名与必填参数']
       })
+      continue
     }
+    quizCount += countNodesOfType(rendered, 'quiz')
+  }
+  if (blockIndex > MAX_OPENUI_BLOCKS_PER_REPLY) {
+    issues.push({
+      blockIndex,
+      reasons: [`单条回复最多包含 ${MAX_OPENUI_BLOCKS_PER_REPLY} 个 openui 块（当前有 ${blockIndex} 个），请删掉草稿或重复块`]
+    })
+  } else if (quizCount > 1 || hasDuplicateScript) {
+    issues.push({
+      blockIndex,
+      reasons: ['存在重复的 Quiz 或重复 openui 块，请合并为单个完整块并删去旧草稿']
+    })
   }
   return issues
 }
@@ -438,7 +480,7 @@ export interface InlineUiRepairPolicyDeps {
 
 /**
  * 交互组件编译校验与自动补修策略（仅学习模式生效）：流式回复落定后校验 ```openui 代码块；
- * 若解析或求值失败，单轮至多补修 1 次并携带精确行号与错因，要求输出完整修复稿以接替主展示。
+ * 若解析、引用或结构校验失败，单轮至多补修 1 次并携带精确错因，要求输出完整修复稿以接替主展示。
  */
 export function createInlineUiRepairPolicy(
   deps: InlineUiRepairPolicyDeps
@@ -456,8 +498,8 @@ export function createInlineUiRepairPolicy(
       .join('\n')
     return {
       instruction:
-        `[Runtime] 你刚刚输出的 \`\`\`openui 交互组件编译失败，无法渲染给用户：\n${detail}\n` +
-        '请重新输出一份完整、可直接展示给用户的最终回复：保留原有的正文讲解与数据，只替换其中损坏的 ```openui 代码块并确保 root 正常求值，不要提及或解释上面的报错过程。',
+        `[Runtime] 你刚刚输出的 \`\`\`openui 交互组件未通过校验：\n${detail}\n` +
+        '请重新输出一份完整、可直接展示给用户的最终回复：保留原有的正文讲解与数据，删掉重复或残缺的草稿块，只输出完整且所有引用都已定义的 ```openui 块，不要提及、道歉或解释上面的报错或重复过程。',
       suppressThresholdCompaction: true
     }
   }

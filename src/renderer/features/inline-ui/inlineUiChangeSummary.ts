@@ -19,6 +19,9 @@ const FALLBACK_TITLE = '交互组件'
 
 function findTitle(node: InlineUiNode): string | null {
   if (node.type === 'card' && node.title) return node.title
+  if (node.type === 'quiz' && node.title) return node.title
+  if (node.type === 'codetrace' && node.title) return node.title
+  if (node.type === 'svg' && node.label) return node.label
   if ((node.type === 'compare' || node.type === 'compare-media') && node.title) return node.title
   if (node.type === 'collapsible') return node.title
   if (node.type === 'text' && node.style === 'title') return node.text
@@ -93,6 +96,11 @@ function collectControls(node: InlineUiNode, out: Map<string, ControlLabel>): vo
           }
           return inlineUiText(value)
         })
+      }
+      break
+    case 'svg':
+      if (node.binding) {
+        put(node.binding.variable, '图中选中项', inlineUiText)
       }
       break
     default:

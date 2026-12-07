@@ -7,6 +7,16 @@
  * 动作（@Set/@Reset/@AskNova）只在 Button 第二参数位生成描述，点击时才另行求值。
  */
 import { compileSafeMath, evaluateSafeMath } from './inlineUiSafeMath'
+import {
+  INLINE_UI_ACTIONS,
+  INLINE_UI_COMPONENTS,
+  INLINE_UI_FUNCTIONS,
+  INLINE_UI_PARAM_SLOTS,
+  type InlineUiComponentName,
+  type InlineUiFunctionName
+} from './inlineUiCatalog'
+
+export { INLINE_UI_ACTIONS, INLINE_UI_COMPONENTS, INLINE_UI_FUNCTIONS }
 
 export type InlineUiPrimitive = number | string | boolean
 export type InlineUiVars = Readonly<Record<string, InlineUiPrimitive>>
@@ -14,22 +24,8 @@ export type InlineUiVars = Readonly<Record<string, InlineUiPrimitive>>
 /** 容得下一份十几步、每步带源码摘录的 Walkthrough；解析是线性的，流式重解析的成本可以忽略 */
 export const MAX_INLINE_UI_CODE_CHARS = 24_000
 
-/** 语言里全部组件与函数名；写法说明列出的名字必须与这里一致（测试守卫） */
-export const INLINE_UI_COMPONENTS = [
-  'Col', 'Row', 'Grid', 'Card', 'Tabs', 'Collapsible',
-  'Text', 'Callout', 'Badge', 'List', 'KV', 'Code', 'Divider',
-  'Stat', 'Progress', 'Table', 'Bars', 'Chart', 'Plot',
-  'Flow', 'Architecture', 'Diagram', 'Steps', 'Walkthrough', 'Flashcard', 'Compare',
-  'Slider', 'Choice', 'Select', 'Switch', 'Input', 'Button'
-] as const
-export const INLINE_UI_FUNCTIONS = [
-  'Round', 'Floor', 'Ceil', 'Abs', 'Sqrt', 'Pow', 'Min', 'Max', 'Clamp',
-  'Sum', 'Avg', 'Len', 'Range', 'Each', 'Filter', 'Join', 'Format', 'Percent'
-] as const
-export const INLINE_UI_ACTIONS = ['Set', 'Reset', 'AskNova'] as const
-
-type ComponentName = (typeof INLINE_UI_COMPONENTS)[number]
-type FunctionName = (typeof INLINE_UI_FUNCTIONS)[number]
+type ComponentName = InlineUiComponentName
+type FunctionName = InlineUiFunctionName
 const COMPONENT_SET: ReadonlySet<string> = new Set(INLINE_UI_COMPONENTS)
 const FUNCTION_SET: ReadonlySet<string> = new Set(INLINE_UI_FUNCTIONS)
 
@@ -165,6 +161,138 @@ export interface InlineUiComparePlanSide {
   readonly items: readonly { label: string | null; value: string }[]
 }
 
+export interface InlineUiQuizQuestion {
+  readonly question: string
+  readonly options: readonly string[]
+  readonly answers: readonly number[]
+  readonly multi: boolean
+  readonly explain: string | null
+  readonly hint: string | null
+  readonly code: string | null
+  readonly language: string | null
+}
+
+export const INLINE_UI_SVG_COLORS = [
+  'none', 'ink', 'muted', 'faint', 'surface', 'card', 'accent',
+  'info', 'success', 'warning', 'danger',
+  'accent-soft', 'info-soft', 'success-soft', 'warning-soft', 'danger-soft',
+  'series1', 'series2', 'series3', 'series4', 'series5', 'series6'
+] as const
+
+export type InlineUiSvgColor = (typeof INLINE_UI_SVG_COLORS)[number]
+
+export interface InlineUiSvgShapeMeta {
+  readonly id: string | null
+  readonly label: string | null
+  readonly tip: string | null
+  readonly ask: string | null
+  readonly active: boolean
+}
+
+export type InlineUiSvgShape =
+  | ({
+      readonly type: 'rect'
+      readonly x: number
+      readonly y: number
+      readonly w: number
+      readonly h: number
+      readonly rx: number
+      readonly fill: InlineUiSvgColor
+      readonly stroke: InlineUiSvgColor
+      readonly strokeWidth: number
+      readonly opacity: number
+    } & InlineUiSvgShapeMeta)
+  | ({
+      readonly type: 'circle'
+      readonly cx: number
+      readonly cy: number
+      readonly r: number
+      readonly fill: InlineUiSvgColor
+      readonly stroke: InlineUiSvgColor
+      readonly strokeWidth: number
+      readonly opacity: number
+    } & InlineUiSvgShapeMeta)
+  | ({
+      readonly type: 'ellipse'
+      readonly cx: number
+      readonly cy: number
+      readonly rx: number
+      readonly ry: number
+      readonly fill: InlineUiSvgColor
+      readonly stroke: InlineUiSvgColor
+      readonly strokeWidth: number
+      readonly opacity: number
+    } & InlineUiSvgShapeMeta)
+  | ({
+      readonly type: 'line'
+      readonly x1: number
+      readonly y1: number
+      readonly x2: number
+      readonly y2: number
+      readonly stroke: InlineUiSvgColor
+      readonly strokeWidth: number
+      readonly dashed: boolean
+      readonly arrow: boolean
+      readonly arrowStart?: boolean
+      readonly opacity: number
+    } & InlineUiSvgShapeMeta)
+  | ({
+      readonly type: 'path'
+      readonly d: string
+      readonly fill: InlineUiSvgColor
+      readonly stroke: InlineUiSvgColor
+      readonly strokeWidth: number
+      readonly dashed: boolean
+      readonly arrow: boolean
+      readonly arrowStart?: boolean
+      readonly opacity: number
+    } & InlineUiSvgShapeMeta)
+  | ({
+      readonly type: 'polyline' | 'polygon'
+      readonly points: string
+      readonly fill: InlineUiSvgColor
+      readonly stroke: InlineUiSvgColor
+      readonly strokeWidth: number
+      readonly dashed: boolean
+      readonly arrow?: boolean
+      readonly arrowStart?: boolean
+      readonly opacity: number
+    } & InlineUiSvgShapeMeta)
+  | ({
+      readonly type: 'text'
+      readonly x: number
+      readonly y: number
+      readonly text: string
+      readonly size: number
+      readonly anchor: 'start' | 'middle' | 'end'
+      readonly weight: 'normal' | 'medium' | 'semibold'
+      readonly fill: InlineUiSvgColor
+      readonly opacity: number
+    } & InlineUiSvgShapeMeta)
+  | ({
+      readonly type: 'group'
+      readonly transform: string | null
+      readonly opacity: number
+      readonly items: readonly InlineUiSvgShape[]
+    } & InlineUiSvgShapeMeta)
+
+export interface InlineUiCodeTraceVar {
+  readonly name: string
+  readonly value: string
+  readonly changed: boolean
+  readonly isNew?: boolean
+  readonly prevValue?: string | null
+}
+
+export interface InlineUiCodeTraceStep {
+  readonly line: number
+  readonly endLine: number | null
+  readonly note: string | null
+  readonly vars: readonly InlineUiCodeTraceVar[]
+  readonly stack: readonly string[]
+  readonly out: string | null
+}
+
 export type InlineUiNode =
   | { type: 'col' | 'row'; children: InlineUiNode[] }
   | { type: 'grid'; children: InlineUiNode[]; columns: number }
@@ -214,6 +342,22 @@ export type InlineUiNode =
   /** current 是跨阶段的全局步骤下标 */
   | { type: 'walkthrough'; phases: InlineUiWalkPhase[]; current: { variable: string; value: number | null } | null }
   | { type: 'flashcard'; front: string; back: string }
+  | { type: 'quiz'; title: string | null; items: InlineUiQuizQuestion[]; mode: 'paged' | 'list' }
+  | {
+      type: 'svg'
+      viewBox: { x: number; y: number; w: number; h: number }
+      label: string | null
+      shapes: InlineUiSvgShape[]
+      binding: InlineUiBinding | null
+      active: string | number | null
+    }
+  | {
+      type: 'codetrace'
+      title: string | null
+      code: string
+      language: string | null
+      steps: InlineUiCodeTraceStep[]
+    }
   | { type: 'compare'; title: string | null; left: InlineUiComparePlanSide; right: InlineUiComparePlanSide }
   | { type: 'compare-media'; title: string | null; before: InlineUiCompareMediaSide; after: InlineUiCompareMediaSide }
   | { type: 'slider'; variable: string; label: string | null; min: number | null; max: number | null; step: number; unit: string | null; value: number | null; valid: boolean }
@@ -271,6 +415,13 @@ const MAX_ARCHITECTURE_LAYER_NODES = 5
 const MAX_DIAGRAM_NODES = 24
 const MAX_DIAGRAM_EDGES = 36
 const MAX_DIAGRAM_ZONES = 6
+const MAX_QUIZ_ITEMS = 20
+const MAX_QUIZ_OPTIONS = 8
+const MAX_SVG_SHAPES = 120
+const MAX_SVG_GROUP_DEPTH = 4
+const MAX_TRACE_STEPS = 80
+const MAX_TRACE_VARS = 16
+const MAX_TRACE_STACK = 10
 const PLOT_SAMPLES = 160
 const MAX_PLOT_SERIES = 4
 const ASK_LABEL_CHARS = 40
@@ -1055,6 +1206,8 @@ function evalCall(rawName: string, args: Expr[], ctx: EvalCtx): unknown {
       const [x, y] = [num(0), num(1)]
       return x === null || y === null ? null : finite(x ** y)
     }
+    case 'Sin': { const x = num(0); return x === null ? null : finite(Math.sin(x)) }
+    case 'Cos': { const x = num(0); return x === null ? null : finite(Math.cos(x)) }
     case 'Min': case 'Max': {
       const list = numericList(args, ctx)
       return list === null ? null : finite(name === 'Min' ? Math.min(...list) : Math.max(...list))
@@ -1663,46 +1816,467 @@ function evalCompareComponent(args: Expr[], ctx: EvalCtx): InlineUiNode | null {
   })
 }
 
-/** 常见生成别名静默归一化（不进入正式组件列表，避免提示词说明膨胀） */
-const COMPONENT_PARAM_SLOTS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
-  Col: { children: 0, items: 0 },
-  Row: { children: 0, items: 0 },
-  Grid: { children: 0, items: 0, columns: 1, cols: 1 },
-  Card: { children: 0, items: 0, body: 0, title: 1, tone: 2, variant: 2 },
-  Tabs: { tabs: 0, items: 0, active: 1, tab: 1, value: 1, selected: 1 },
-  Collapsible: { title: 0, label: 0, children: 1, items: 1, open: 2, defaultOpen: 2 },
-  Text: { text: 0, content: 0, value: 0, style: 1, variant: 1 },
-  Callout: { text: 0, body: 0, content: 0, tone: 1, variant: 1, title: 2 },
-  Badge: { text: 0, label: 0, tone: 1, variant: 1 },
-  List: { items: 0, ordered: 1 },
-  KV: { items: 0, entries: 0, data: 0 },
-  Code: { code: 0, content: 0, text: 0, lang: 1, language: 1 },
-  Divider: {},
-  Stat: { label: 0, title: 0, value: 1, tone: 2, variant: 2, hint: 3, delta: 3, size: 4 },
-  Progress: { label: 0, title: 0, value: 1, max: 2, tone: 3 },
-  Table: { headers: 0, columns: 0, rows: 1, data: 1, options: 2 },
-  Bars: { items: 0, data: 0, unit: 1 },
-  Chart: { kind: 0, type: 0, data: 1, items: 1, unit: 2, options: 3 },
-  BarChart: { data: 0, items: 0, unit: 1, options: 2 },
-  HBarChart: { data: 0, items: 0, unit: 1, options: 2 },
-  LineChart: { data: 0, items: 0, unit: 1, options: 2 },
-  AreaChart: { data: 0, items: 0, unit: 1, options: 2 },
-  PieChart: { data: 0, items: 0, unit: 1, options: 2 },
-  DonutChart: { data: 0, items: 0, unit: 1, options: 2 },
-  Plot: { series: 0, data: 0, xRange: 1, x: 1, domain: 1, yRange: 2, y: 2, unit: 3 },
-  Flow: { items: 0, steps: 0, step: 1, active: 1, direction: 2, layout: 2, orient: 2 },
-  Architecture: { layers: 0, module: 1, active: 1, selected: 1, node: 1 },
-  Diagram: { spec: 0, active: 1, node: 1, selected: 1 },
-  Steps: { items: 0, steps: 0, step: 1, active: 1 },
-  Walkthrough: { phases: 0, steps: 0, step: 1, active: 1 },
-  Flashcard: { front: 0, question: 0, back: 1, answer: 1 },
-  Compare: { left: 0, right: 1, title: 2 },
-  Slider: { value: 0, var: 0, bind: 0, target: 0, label: 1, min: 2, max: 3, step: 4, unit: 5 },
-  Choice: { value: 0, var: 0, bind: 0, options: 1, items: 1, label: 2 },
-  Select: { value: 0, var: 0, bind: 0, options: 1, items: 1, label: 2 },
-  Switch: { value: 0, var: 0, bind: 0, checked: 0, label: 1 },
-  Input: { value: 0, var: 0, bind: 0, label: 1, placeholder: 2 },
-  Button: { label: 0, text: 0, action: 1, actions: 1, onClick: 1, tone: 2, variant: 2 }
+function resolveQuizAnswerIndex(raw: unknown, options: readonly string[]): number | null {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw < options.length) {
+    return raw
+  }
+  if (typeof raw === 'boolean') {
+    const truthy = ['正确', '对', '是', 'true', 'yes']
+    const falsy = ['错误', '错', '否', 'false', 'no']
+    const targets = raw ? truthy : falsy
+    const found = options.findIndex(opt => targets.includes(opt.trim().toLowerCase()))
+    return found >= 0 ? found : null
+  }
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const exact = options.findIndex(option => option === trimmed)
+  if (exact >= 0) return exact
+  if (/^[A-Ha-h]$/.test(trimmed)) {
+    const idx = trimmed.toUpperCase().charCodeAt(0) - 65
+    return idx >= 0 && idx < options.length ? idx : null
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const idx = Number.parseInt(trimmed, 10)
+    return idx >= 0 && idx < options.length ? idx : null
+  }
+  return null
+}
+
+function collectQuizAnswerIndices(raw: unknown, options: readonly string[], out: Set<number>): void {
+  if (Array.isArray(raw)) {
+    for (const candidate of raw) collectQuizAnswerIndices(candidate, options, out)
+    return
+  }
+  const single = resolveQuizAnswerIndex(raw, options)
+  if (single !== null) {
+    out.add(single)
+    return
+  }
+  if (typeof raw === 'string') {
+    const compactLetters = raw.trim()
+    if (/^[A-Ha-h]{2,8}$/.test(compactLetters)) {
+      for (const ch of compactLetters) {
+        const idx = resolveQuizAnswerIndex(ch, options)
+        if (idx !== null) out.add(idx)
+      }
+      return
+    }
+    const tokens = compactLetters.split(/[,，、;/|\s]+/).filter(Boolean)
+    if (tokens.length >= 2) {
+      for (const tok of tokens) {
+        const idx = resolveQuizAnswerIndex(tok, options)
+        if (idx !== null) out.add(idx)
+      }
+    }
+  }
+}
+
+function evalQuizComponent(args: Expr[], ctx: EvalCtx): InlineUiNode | null {
+  const rawListArg = evalArg(args, 0, ctx)
+  const rawList = Array.isArray(rawListArg)
+    ? rawListArg
+    : isRecord(rawListArg) && Array.isArray(rawListArg.questions)
+      ? rawListArg.questions
+      : null
+  if (!rawList) return null
+
+  const items: InlineUiQuizQuestion[] = []
+  for (const entry of rawList.slice(0, MAX_QUIZ_ITEMS)) {
+    if (!isRecord(entry)) continue
+    const question = optionalPlain(entry.q ?? entry.question ?? entry.prompt, MAX_TEXT_CHARS)
+    if (!question) continue
+    const rawOptions = Array.isArray(entry.options)
+      ? entry.options
+      : Array.isArray(entry.choices)
+        ? entry.choices
+        : null
+    if (!rawOptions) continue
+    const options: string[] = []
+    for (const opt of rawOptions.slice(0, MAX_QUIZ_OPTIONS)) {
+      const value = isRecord(opt)
+        ? optionalPlain(opt.label ?? opt.text ?? opt.value, MAX_TEXT_CHARS)
+        : optionalPlain(opt, MAX_TEXT_CHARS)
+      if (value) options.push(value)
+    }
+    if (options.length < 2) continue
+
+    const rawAnswer = entry.answer ?? entry.answers ?? entry.correct
+    const answerSet = new Set<number>()
+    collectQuizAnswerIndices(rawAnswer, options, answerSet)
+    if (answerSet.size === 0) continue
+    const answers = [...answerSet].sort((a, b) => a - b)
+    const multi = entry.multi === true || answers.length > 1
+    const rawCode = typeof entry.code === 'string' && entry.code.trim().length > 0
+      ? truncTo(entry.code, MAX_CODE_CHARS)
+      : null
+    const rawLang = entry.lang ?? entry.language
+    const language = typeof rawLang === 'string' && /^[A-Za-z0-9_+#-]{1,20}$/.test(rawLang) ? rawLang : null
+
+    items.push({
+      question,
+      options,
+      answers,
+      multi,
+      explain: optionalPlain(entry.explain ?? entry.explanation ?? entry.analysis, MAX_TEXT_CHARS),
+      hint: optionalPlain(entry.hint, 240),
+      code: rawCode,
+      language
+    })
+  }
+  if (items.length === 0) return null
+
+  const title = optionalText(args.length > 1 ? evalArg(args, 1, ctx) : null)
+  const rawOpt = args.length > 2 ? evalArg(args, 2, ctx) : null
+  const rawMode = isRecord(rawOpt) ? rawOpt.mode : rawOpt
+  const defaultMode: 'paged' | 'list' = items.length <= 3 ? 'list' : 'paged'
+  const mode = enumOr(rawMode, ['paged', 'list'] as const, defaultMode)
+
+  return brand({ type: 'quiz', title, items, mode })
+}
+
+const SVG_COLOR_SET: ReadonlySet<string> = new Set(INLINE_UI_SVG_COLORS)
+const SVG_PATH_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9.,+\-\s]{1,1200}$/
+const SVG_POINTS_RE = /^[0-9.,+\-\s]{1,800}$/
+const SVG_TRANSFORM_FN_RE = /(translate|rotate|scale|skewX|skewY)\(\s*([^)]+)\s*\)/g
+
+function svgColorOr(v: unknown, fallback: InlineUiSvgColor): InlineUiSvgColor {
+  if (typeof v === 'string' && SVG_COLOR_SET.has(v)) return v as InlineUiSvgColor
+  return fallback
+}
+
+function svgOpacity(v: unknown): number {
+  const n = numberOrNull(v)
+  return n === null ? 1 : Math.min(1, Math.max(0, n))
+}
+
+function svgStrokeWidth(v: unknown, fallback: number): number {
+  const n = numberOrNull(v)
+  return n === null ? fallback : Math.min(16, Math.max(0, n))
+}
+
+function sanitizeSvgTransform(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null
+  const out: string[] = []
+  let consumed = ''
+  SVG_TRANSFORM_FN_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = SVG_TRANSFORM_FN_RE.exec(raw)) !== null) {
+    const fn = match[1]!
+    const parts = match[2]!.trim().split(/[\s,]+/).map(Number)
+    if (parts.length === 0 || parts.some(n => !Number.isFinite(n))) return null
+    if (fn === 'translate' && (parts.length < 1 || parts.length > 2)) return null
+    if (fn === 'rotate' && parts.length !== 1 && parts.length !== 3) return null
+    if (fn === 'scale' && (parts.length < 1 || parts.length > 2)) return null
+    if ((fn === 'skewX' || fn === 'skewY') && parts.length !== 1) return null
+    out.push(`${fn}(${parts.join(' ')})`)
+    consumed += match[0]
+  }
+  if (out.length === 0) return null
+  // 拒绝夹带未知命令或任意字符串的混合值
+  const remainder = raw.replace(SVG_TRANSFORM_FN_RE, '').replace(/[\s,]/g, '')
+  if (remainder.length > 0 || consumed.length === 0) return null
+  return out.join(' ')
+}
+
+function parseSvgViewBox(raw: unknown): { x: number; y: number; w: number; h: number } {
+  const fallback = { x: 0, y: 0, w: 480, h: 260 }
+  let nums: number[] | null = null
+  if (typeof raw === 'string') {
+    nums = raw.trim().split(/[\s,]+/).map(Number)
+  } else if (Array.isArray(raw)) {
+    nums = raw.map(v => numberOrNull(v) ?? NaN)
+  }
+  if (!nums || nums.length !== 4 || nums.some(n => !Number.isFinite(n))) return fallback
+  const [x, y, w, h] = nums
+  if (w <= 0 || h <= 0) return fallback
+  return {
+    x: Math.max(-4000, Math.min(4000, x)),
+    y: Math.max(-4000, Math.min(4000, y)),
+    w: Math.max(20, Math.min(4000, w)),
+    h: Math.max(20, Math.min(4000, h))
+  }
+}
+
+function parseSvgShapes(
+  rawList: unknown,
+  budget: { remaining: number },
+  depth: number
+): InlineUiSvgShape[] {
+  if (!Array.isArray(rawList) || depth > MAX_SVG_GROUP_DEPTH) return []
+  const out: InlineUiSvgShape[] = []
+  for (const entry of rawList) {
+    if (budget.remaining <= 0) break
+    if (!isRecord(entry)) continue
+    const rawType = typeof entry.type === 'string' ? entry.type.toLowerCase() : ''
+    const meta: InlineUiSvgShapeMeta = {
+      id: optionalPlain(entry.id, 64),
+      label: optionalPlain(entry.label, 80),
+      tip: optionalPlain(entry.tip ?? entry.detail, 240),
+      ask: optionalPlain(entry.ask, ASK_PROMPT_CHARS),
+      active: entry.active === true
+    }
+
+    if (rawType === 'group' || rawType === 'g') {
+      budget.remaining -= 1
+      const items = parseSvgShapes(entry.items ?? entry.children, budget, depth + 1)
+      if (items.length > 0) {
+        out.push({
+          type: 'group',
+          transform: sanitizeSvgTransform(entry.transform),
+          opacity: svgOpacity(entry.opacity),
+          items,
+          ...meta
+        })
+      }
+      continue
+    }
+
+    if (rawType === 'rect') {
+      const x = numberOrNull(entry.x)
+      const y = numberOrNull(entry.y)
+      const w = numberOrNull(entry.w ?? entry.width)
+      const h = numberOrNull(entry.h ?? entry.height)
+      if (x === null || y === null || w === null || h === null || w < 0 || h < 0) continue
+      budget.remaining -= 1
+      const hasStrokeOnly = entry.fill === undefined && entry.stroke !== undefined
+      out.push({
+        type: 'rect',
+        x, y, w, h,
+        rx: Math.max(0, Math.min(200, numberOrNull(entry.rx) ?? 0)),
+        fill: svgColorOr(entry.fill, hasStrokeOnly ? 'none' : 'surface'),
+        stroke: svgColorOr(entry.stroke, hasStrokeOnly ? 'ink' : 'none'),
+        strokeWidth: svgStrokeWidth(entry.strokeWidth ?? entry.sw, 1.5),
+        opacity: svgOpacity(entry.opacity),
+        ...meta
+      })
+      continue
+    }
+
+    if (rawType === 'circle') {
+      const cx = numberOrNull(entry.cx ?? entry.x)
+      const cy = numberOrNull(entry.cy ?? entry.y)
+      const r = numberOrNull(entry.r)
+      if (cx === null || cy === null || r === null || r <= 0) continue
+      budget.remaining -= 1
+      const hasStrokeOnly = entry.fill === undefined && entry.stroke !== undefined
+      out.push({
+        type: 'circle',
+        cx, cy, r,
+        fill: svgColorOr(entry.fill, hasStrokeOnly ? 'none' : 'info'),
+        stroke: svgColorOr(entry.stroke, hasStrokeOnly ? 'ink' : 'none'),
+        strokeWidth: svgStrokeWidth(entry.strokeWidth ?? entry.sw, 1.5),
+        opacity: svgOpacity(entry.opacity),
+        ...meta
+      })
+      continue
+    }
+
+    if (rawType === 'ellipse') {
+      const cx = numberOrNull(entry.cx ?? entry.x)
+      const cy = numberOrNull(entry.cy ?? entry.y)
+      const rx = numberOrNull(entry.rx)
+      const ry = numberOrNull(entry.ry)
+      if (cx === null || cy === null || rx === null || ry === null || rx <= 0 || ry <= 0) continue
+      budget.remaining -= 1
+      const hasStrokeOnly = entry.fill === undefined && entry.stroke !== undefined
+      out.push({
+        type: 'ellipse',
+        cx, cy, rx, ry,
+        fill: svgColorOr(entry.fill, hasStrokeOnly ? 'none' : 'info'),
+        stroke: svgColorOr(entry.stroke, hasStrokeOnly ? 'ink' : 'none'),
+        strokeWidth: svgStrokeWidth(entry.strokeWidth ?? entry.sw, 1.5),
+        opacity: svgOpacity(entry.opacity),
+        ...meta
+      })
+      continue
+    }
+
+    if (rawType === 'line') {
+      const x1 = numberOrNull(entry.x1)
+      const y1 = numberOrNull(entry.y1)
+      const x2 = numberOrNull(entry.x2)
+      const y2 = numberOrNull(entry.y2)
+      if (x1 === null || y1 === null || x2 === null || y2 === null) continue
+      budget.remaining -= 1
+      out.push({
+        type: 'line',
+        x1, y1, x2, y2,
+        stroke: svgColorOr(entry.stroke, 'ink'),
+        strokeWidth: svgStrokeWidth(entry.strokeWidth ?? entry.sw, 1.8),
+        dashed: entry.dashed === true,
+        arrow: entry.arrow === true,
+        arrowStart: entry.arrowStart === true || entry.bothArrows === true,
+        opacity: svgOpacity(entry.opacity),
+        ...meta
+      })
+      continue
+    }
+
+    if (rawType === 'path') {
+      const d = typeof entry.d === 'string' ? entry.d.trim() : ''
+      if (!d || !SVG_PATH_RE.test(d)) continue
+      budget.remaining -= 1
+      out.push({
+        type: 'path',
+        d,
+        fill: svgColorOr(entry.fill, 'none'),
+        stroke: svgColorOr(entry.stroke, 'ink'),
+        strokeWidth: svgStrokeWidth(entry.strokeWidth ?? entry.sw, 1.8),
+        dashed: entry.dashed === true,
+        arrow: entry.arrow === true,
+        arrowStart: entry.arrowStart === true || entry.bothArrows === true,
+        opacity: svgOpacity(entry.opacity),
+        ...meta
+      })
+      continue
+    }
+
+    if (rawType === 'polyline' || rawType === 'polygon') {
+      const points = typeof entry.points === 'string' ? entry.points.trim() : ''
+      if (!points || !SVG_POINTS_RE.test(points)) continue
+      budget.remaining -= 1
+      const defaultFill: InlineUiSvgColor = rawType === 'polygon' && entry.stroke === undefined ? 'info-soft' : 'none'
+      out.push({
+        type: rawType,
+        points,
+        fill: svgColorOr(entry.fill, defaultFill),
+        stroke: svgColorOr(entry.stroke, 'ink'),
+        strokeWidth: svgStrokeWidth(entry.strokeWidth ?? entry.sw, 1.8),
+        dashed: entry.dashed === true,
+        arrow: rawType === 'polyline' && entry.arrow === true,
+        arrowStart: rawType === 'polyline' && (entry.arrowStart === true || entry.bothArrows === true),
+        opacity: svgOpacity(entry.opacity),
+        ...meta
+      })
+      continue
+    }
+
+    if (rawType === 'text') {
+      const x = numberOrNull(entry.x)
+      const y = numberOrNull(entry.y)
+      const content = optionalPlain(entry.text ?? entry.label, 120)
+      if (x === null || y === null || !content) continue
+      budget.remaining -= 1
+      const sizeNum = numberOrNull(entry.size)
+      out.push({
+        type: 'text',
+        x, y,
+        text: content,
+        size: sizeNum === null ? 13 : Math.min(36, Math.max(9, sizeNum)),
+        anchor: enumOr(entry.anchor, ['start', 'middle', 'end'] as const, 'middle'),
+        weight: enumOr(entry.weight, ['normal', 'medium', 'semibold'] as const, 'normal'),
+        fill: svgColorOr(entry.fill, 'ink'),
+        opacity: svgOpacity(entry.opacity),
+        ...meta
+      })
+    }
+  }
+  return out
+}
+
+function evalSvgComponent(args: Expr[], ctx: EvalCtx): InlineUiNode | null {
+  const shapes = parseSvgShapes(evalArg(args, 0, ctx), { remaining: MAX_SVG_SHAPES }, 0)
+  if (shapes.length === 0) return null
+  const viewBox = parseSvgViewBox(args.length > 1 ? evalArg(args, 1, ctx) : null)
+  const label = optionalText(args.length > 2 ? evalArg(args, 2, ctx) : null)
+  const { program, vars } = ctx
+  const strVar = args.length > 3 ? boundVariable(args[3], program, 'string') : null
+  const numVar = strVar === null && args.length > 3 ? boundVariable(args[3], program, 'number') : null
+  let binding: InlineUiBinding | null = null
+  let active: string | number | null = null
+  if (strVar !== null) {
+    binding = { variable: strVar, kind: 'string' }
+    const val = vars[strVar]
+    active = typeof val === 'string' ? val : null
+  } else if (numVar !== null) {
+    binding = { variable: numVar, kind: 'number' }
+    const val = vars[numVar]
+    active = typeof val === 'number' ? val : null
+  }
+  return brand({ type: 'svg', viewBox, label, shapes, binding, active })
+}
+
+function evalCodeTraceComponent(args: Expr[], ctx: EvalCtx): InlineUiNode | null {
+  const rawCode = evalArg(args, 0, ctx)
+  const code = typeof rawCode === 'string' ? truncTo(rawCode, MAX_CODE_CHARS) : ''
+  if (!code.trim()) return null
+  const lineCount = code.split('\n').length
+
+  const rawSteps = evalArg(args, 1, ctx)
+  if (!Array.isArray(rawSteps)) return null
+
+  const steps: InlineUiCodeTraceStep[] = []
+  for (const entry of rawSteps.slice(0, MAX_TRACE_STEPS)) {
+    if (!isRecord(entry)) continue
+    const rawLine = numberOrNull(entry.line)
+    if (rawLine === null || !Number.isInteger(rawLine) || rawLine < 1) continue
+    const line = Math.min(lineCount, Math.max(1, rawLine))
+    const rawEnd = numberOrNull(entry.endLine)
+    const endLine = rawEnd !== null && Number.isInteger(rawEnd) && rawEnd >= line
+      ? Math.min(lineCount, rawEnd)
+      : null
+
+    const varsList: InlineUiCodeTraceVar[] = []
+    if (Array.isArray(entry.vars)) {
+      for (const item of entry.vars.slice(0, MAX_TRACE_VARS)) {
+        if (!isRecord(item)) continue
+        const name = optionalPlain(item.name ?? item.key, 60)
+        if (!name) continue
+        const prevValue = typeof item.prevValue === 'string' ? truncTo(item.prevValue, 200) : null
+        varsList.push({
+          name,
+          value: truncTo(text(item.value ?? null), 200),
+          changed: item.changed === true,
+          ...(item.isNew === true ? { isNew: true } : {}),
+          ...(prevValue !== null ? { prevValue } : {})
+        })
+      }
+    } else if (isRecord(entry.vars)) {
+      for (const [key, val] of Object.entries(entry.vars).slice(0, MAX_TRACE_VARS)) {
+        varsList.push({
+          name: truncTo(key, 60),
+          value: truncTo(
+            typeof val === 'object' && val !== null ? JSON.stringify(val) : text(val),
+            200
+          ),
+          changed: false
+        })
+      }
+    } else if (typeof entry.vars === 'string' && entry.vars.trim().length > 0) {
+      for (const pair of entry.vars.split(/[,;]+/).slice(0, MAX_TRACE_VARS)) {
+        const eq = pair.indexOf('=')
+        if (eq <= 0) continue
+        const name = pair.slice(0, eq).trim()
+        const val = pair.slice(eq + 1).trim()
+        if (!name || !val) continue
+        varsList.push({ name: truncTo(name, 60), value: truncTo(val, 200), changed: false })
+      }
+    }
+
+    const stack: string[] = []
+    if (Array.isArray(entry.stack)) {
+      for (const frame of entry.stack.slice(0, MAX_TRACE_STACK)) {
+        const label = optionalPlain(frame, 80)
+        if (label) stack.push(label)
+      }
+    }
+
+    steps.push({
+      line,
+      endLine,
+      note: optionalPlain(entry.note ?? entry.detail ?? entry.explain, MAX_TEXT_CHARS),
+      vars: varsList,
+      stack,
+      out: optionalPlain(entry.out ?? entry.stdout ?? entry.output, MAX_TEXT_CHARS)
+    })
+  }
+  if (steps.length === 0) return null
+
+  const title = optionalText(args.length > 2 ? evalArg(args, 2, ctx) : null)
+  const rawLang = args.length > 3 ? evalArg(args, 3, ctx) : null
+  const language = typeof rawLang === 'string' && /^[A-Za-z0-9_+#-]{1,20}$/.test(rawLang) ? rawLang : null
+  return brand({ type: 'codetrace', title, code, language, steps })
 }
 
 const CHART_ALIAS_NAMES = new Set(['BarChart', 'HBarChart', 'LineChart', 'AreaChart', 'PieChart', 'DonutChart'])
@@ -1716,7 +2290,7 @@ function normalizeComponentCallArgs(
     return entries.map(entry => entry.expr)
   }
 
-  const slotMap = COMPONENT_PARAM_SLOTS[componentName]
+  const slotMap = INLINE_UI_PARAM_SLOTS[componentName]
   if (!slotMap) {
     const firstNamed = entries.find(entry => entry.name !== undefined)!
     throw new ExprParseFailure(firstNamed.lineOffset, `组件「${componentName}」不支持命名参数「${firstNamed.name}」`)
@@ -1810,7 +2384,9 @@ function evalComponent(rawName: string, rawArgs: Expr[], ctx: EvalCtx): InlineUi
     }
     case 'Card': {
       const title = args.length > 1 ? arg(1) : null
-      const tone = enumOr(args.length > 2 ? arg(2) : null, ['default', 'muted', 'flat'] as const, 'default')
+      const rawTone = args.length > 2 ? arg(2) : null
+      const normalizedTone = rawTone === 'soft' ? 'muted' : rawTone
+      const tone = enumOr(normalizedTone, ['default', 'muted', 'flat'] as const, 'default')
       return brand({
         type: 'card',
         children: nodeChildren(arg(0)),
@@ -2008,6 +2584,12 @@ function evalComponent(rawName: string, rawArgs: Expr[], ctx: EvalCtx): InlineUi
     }
     case 'Flashcard':
       return brand({ type: 'flashcard', front: text(arg(0)), back: text(arg(1)) })
+    case 'Quiz':
+      return evalQuizComponent(args, ctx)
+    case 'Svg':
+      return evalSvgComponent(args, ctx)
+    case 'CodeTrace':
+      return evalCodeTraceComponent(args, ctx)
     case 'Compare':
       return evalCompareComponent(args, ctx)
     case 'Slider': {
@@ -2148,6 +2730,76 @@ export function renderInlineUi(program: InlineUiProgram, vars: InlineUiVars): In
   const root = evalRef('root', createCtx(program, vars))
   if (!isNode(root)) return null
   return pruneNodes(root)
+}
+
+const TEMPLATE_CALL_NAMES = new Set(['Each', 'Filter', 'Sum', 'Avg'])
+
+/**
+ * 遍历从 root 可达的表达式，找出未定义的标识符或 $变量。
+ * 流式阶段允许半截前向引用渐进显现；回复落定后的编译校验调用此函数拦截残缺脚本。
+ */
+export function findUnresolvedInlineUiRefs(program: InlineUiProgram): string[] {
+  const root = program.definitions.get('root')
+  if (!root) return ['root']
+  const missing = new Set<string>()
+  const visitedDefs = new Set<string>(['root'])
+
+  const walk = (expr: Expr, inTemplate: boolean): void => {
+    switch (expr.kind) {
+      case 'lit':
+        return
+      case 'var':
+        if (!program.declarations.has(expr.name)) missing.add(`$${expr.name}`)
+        return
+      case 'ref':
+        if (inTemplate && (expr.name === 'item' || expr.name === 'index')) return
+        if (!program.definitions.has(expr.name)) {
+          missing.add(expr.name)
+          return
+        }
+        if (!visitedDefs.has(expr.name)) {
+          visitedDefs.add(expr.name)
+          walk(program.definitions.get(expr.name)!, false)
+        }
+        return
+      case 'get':
+        walk(expr.target, inTemplate)
+        return
+      case 'index':
+        walk(expr.target, inTemplate)
+        walk(expr.index, inTemplate)
+        return
+      case 'unary':
+        walk(expr.arg, inTemplate)
+        return
+      case 'binary':
+        walk(expr.left, inTemplate)
+        walk(expr.right, inTemplate)
+        return
+      case 'cond':
+        walk(expr.cond, inTemplate)
+        walk(expr.then, inTemplate)
+        walk(expr.otherwise, inTemplate)
+        return
+      case 'array':
+        for (const item of expr.items) walk(item, inTemplate)
+        return
+      case 'object':
+        for (const entry of expr.entries) walk(entry.value, inTemplate)
+        return
+      case 'component':
+        for (const arg of expr.args) walk(arg, inTemplate)
+        return
+      case 'call': {
+        const bindsTemplate = TEMPLATE_CALL_NAMES.has(expr.name)
+        expr.args.forEach((arg, idx) => walk(arg, inTemplate || (bindsTemplate && idx === 1)))
+        return
+      }
+    }
+  }
+
+  walk(root, false)
+  return [...missing]
 }
 
 /**

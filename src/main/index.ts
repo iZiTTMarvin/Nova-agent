@@ -13,6 +13,7 @@ import { registerAgentHandler } from './ipc/agentHandler'
 import { registerLearningHandler } from './ipc/learningHandler'
 import { shutdownLearningDatabase } from './learning/LearningDbHost'
 import { shutdownLearningKnowledge } from './learning/LearningKnowledgeHost'
+import { shutdownPythonSandbox } from './learning/PythonSandboxHost'
 import { migrateTavilyApiKeyFromSettings } from './services/tavilyCredentialStore'
 import { setTrustedMainWindowContext } from './ipc/secureIpc'
 import {
@@ -379,6 +380,7 @@ async function bootstrap(): Promise<void> {
       processChangeNotifier.dispose()
       shutdownMemoryExtractHost()
       shutdownMemoryMaintenanceHost()
+      shutdownPythonSandbox()
       try {
         markSubagentsShuttingDown()
         const interrupted = await interruptActiveSubagentsOnShutdown()
