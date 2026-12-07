@@ -96,12 +96,16 @@ describe('ContextIndicator', () => {
       vi.advanceTimersByTime(100)
     })
 
-    expect(renderer.container.querySelector('.context-popover__total')?.textContent).toBe('1.1K / 200K (0.6%)')
-    expect(renderer.container.querySelector('.context-usage__title')?.textContent).toBe('平均缓存命中率')
-    expect(renderer.container.querySelector('.context-usage__summary')?.textContent ?? '').toContain('39.0%')
-    expect(renderer.container.querySelectorAll('.context-usage__label')).toHaveLength(0)
+    const popover = document.body.querySelector<HTMLElement>('.context-popover')
+    expect(popover).not.toBeNull()
+    expect(wrap?.contains(popover)).toBe(false)
+    expect(popover?.querySelector('.context-popover__total')?.textContent).toBe('1.1K / 200K (0.6%)')
+    expect(popover?.querySelector('.context-usage__title')?.textContent).toBe('平均缓存命中率')
+    expect(popover?.querySelector('.context-usage__summary')?.textContent ?? '').toContain('39.0%')
+    expect(popover?.querySelectorAll('.context-usage__label')).toHaveLength(0)
 
     renderer.unmount()
+    expect(document.body.querySelector('.context-popover')).toBeNull()
   })
 
   it.each(['provider', 'anchored-estimate', 'conservative-estimate'] as const)('展示预算 Owner 的总量、窗口与来源 %s', source => {
@@ -115,8 +119,8 @@ describe('ContextIndicator', () => {
       renderer.container.querySelector('.context-indicator-wrap')?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
       vi.advanceTimersByTime(100)
     })
-    expect(renderer.container.querySelector('.context-popover__total')?.textContent).toBe('400K / 500K' + (source === 'provider' ? ' 实际' : source === 'conservative-estimate' ? ' 本地估算' : ' 估算') + ' (80%)')
-    const messageRow = [...renderer.container.querySelectorAll('.context-popover__row')]
+    expect(document.querySelector('.context-popover__total')?.textContent).toBe('400K / 500K' + (source === 'provider' ? ' 实际' : source === 'conservative-estimate' ? ' 本地估算' : ' 估算') + ' (80%)')
+    const messageRow = [...document.querySelectorAll('.context-popover__row')]
       .find(row => row.querySelector('.context-popover__label')?.textContent === '消息')
     expect(messageRow?.querySelector('.context-popover__pct')?.textContent).toBe('41.8%')
     renderer.unmount()
@@ -133,8 +137,8 @@ describe('ContextIndicator', () => {
       vi.advanceTimersByTime(100)
     })
 
-    expect(renderer.container.querySelector('.context-usage__summary')?.textContent).toBe('暂无数据')
-    expect(renderer.container.querySelector('.context-usage__hint')).toBeNull()
+    expect(document.querySelector('.context-usage__summary')?.textContent).toBe('暂无数据')
+    expect(document.querySelector('.context-usage__hint')).toBeNull()
 
     renderer.unmount()
   })
@@ -163,9 +167,9 @@ describe('ContextIndicator', () => {
       vi.advanceTimersByTime(100)
     })
 
-    expect(renderer.container.querySelector('.context-usage__summary')?.textContent).toBe('0.0%')
-    expect(renderer.container.querySelector('.context-usage--empty')).toBeNull()
-    const writeBar = renderer.container.querySelector<HTMLElement>('.context-usage__bar-write')
+    expect(document.querySelector('.context-usage__summary')?.textContent).toBe('0.0%')
+    expect(document.querySelector('.context-usage--empty')).toBeNull()
+    const writeBar = document.querySelector<HTMLElement>('.context-usage__bar-write')
     expect(writeBar?.style.width).toBe('100%')
 
     renderer.unmount()

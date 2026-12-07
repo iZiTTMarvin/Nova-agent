@@ -1,4 +1,5 @@
 import React, { useId, useMemo, useState, useRef, useEffect, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { UsageStats } from './UsageStats'
 
@@ -74,6 +75,9 @@ const ContextRingIcon: React.FC<{ color: string; ratio: number }> = ({ color, ra
 
 interface PopoverGeometry {
   placement: 'left' | 'right'
+  bottom: number
+  left?: number
+  right?: number
   maxWidth: number
   minWidth: number
 }
@@ -97,7 +101,13 @@ export const ContextIndicator: React.FC = () => {
 
   /** hover 触发(短延迟避免误触),离开容器再关 */
   const [isOpen, setIsOpen] = useState(false)
-  const [geometry, setGeometry] = useState<PopoverGeometry>({ placement: 'right', maxWidth: 320, minWidth: 180 })
+  const [geometry, setGeometry] = useState<PopoverGeometry>({
+    placement: 'right',
+    bottom: 64,
+    left: 12,
+    maxWidth: 320,
+    minWidth: 180
+  })
   const openTimer = useRef<number | null>(null)
   const closeTimer = useRef<number | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -118,7 +128,6 @@ export const ContextIndicator: React.FC = () => {
     const preferRight = iconCenterX >= composerCenterX
 
     const margin = 12
-    // 浮层与图标之间的水平间距，对应 .context-popover--left/right 的 8px margin
     const gap = 8
     const minWidth = 180
     const maxPreferred = 320
@@ -135,7 +144,11 @@ export const ContextIndicator: React.FC = () => {
 
     const space = placement === 'right' ? rightSpace : leftSpace
     const maxWidth = Math.min(maxPreferred, space)
-    setGeometry({ placement, maxWidth, minWidth: Math.min(minWidth, maxWidth) })
+    const bottom = Math.max(margin, window.innerHeight - wrapRect.top + gap)
+    const horizontal = placement === 'right'
+      ? { left: Math.max(margin, wrapRect.right + gap) }
+      : { right: Math.max(margin, window.innerWidth - wrapRect.left + gap) }
+    setGeometry({ placement, bottom, ...horizontal, maxWidth, minWidth: Math.min(minWidth, maxWidth) })
   }, [])
 
   const handleMouseEnter = useCallback(() => {
@@ -168,13 +181,17 @@ export const ContextIndicator: React.FC = () => {
     }
   }, [])
 
-  /** popover 打开期间随窗口resize重新计算位置,避免拉伸后溢出 */
+  /** popover 打开期间随窗口 resize/scroll 重新计算锚点，脱离底栏裁切与层叠上下文 */
   useEffect(() => {
     if (!isOpen) return
     computeGeometry()
-    const onResize = () => computeGeometry()
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    const onRelayout = () => computeGeometry()
+    window.addEventListener('resize', onRelayout)
+    window.addEventListener('scroll', onRelayout, { capture: true, passive: true })
+    return () => {
+      window.removeEventListener('resize', onRelayout)
+      window.removeEventListener('scroll', onRelayout, true)
+    }
   }, [isOpen, computeGeometry])
 
   /** 分项行:按 tokens 降序,百分比按 totalEstimated 算 */
@@ -225,14 +242,20 @@ export const ContextIndicator: React.FC = () => {
         <ContextRingIcon color={color} ratio={ratio} />
       </button>
 
-      {isOpen && (
+      {isOpen && createPortal(
         <div
           id={popoverId}
           role="dialog"
           aria-label="上下文容量详情"
           tabIndex={-1}
           className={`context-popover context-popover--${geometry.placement}`}
-          style={{ maxWidth: geometry.maxWidth, minWidth: geometry.minWidth }}
+          style={{
+            bottom: geometry.bottom,
+            left: geometry.left,
+            right: geometry.right,
+            maxWidth: geometry.maxWidth,
+            minWidth: geometry.minWidth
+          }}
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}
         >
@@ -271,7 +294,8 @@ export const ContextIndicator: React.FC = () => {
             )}
 
           <UsageStats variant="panel" />
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )

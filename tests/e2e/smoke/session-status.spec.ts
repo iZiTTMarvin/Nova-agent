@@ -340,21 +340,50 @@ test('默认 1200×800 窗口下浮窗不压字、工具栏单行且无 Skip 误
   expect(composerBox).not.toBeNull()
   expect(cardBox!.x).toBeGreaterThanOrEqual(composerBox!.x + composerBox!.width + 4)
 
-  // 3. 输入框工具栏严格单行（审阅关闭与打开两种状态）
+  // 3. 输入框工具栏严格单行且不横向溢出（审阅关闭与打开两种状态），hover 上下文圆环浮层实际可命中不被裁切
   const assertSingleRowFooter = async () => {
     const metrics = await nova.page.locator('.chat-composer__footer').evaluate(el => {
+      const footer = el.getBoundingClientRect()
       const start = el.querySelector('.chat-composer__footer-start')?.getBoundingClientRect()
       const end = el.querySelector('.chat-composer__footer-end')?.getBoundingClientRect()
       return {
-        footerHeight: el.getBoundingClientRect().height,
+        footerHeight: footer.height,
+        footerLeft: footer.left,
+        footerRight: footer.right,
         startTop: start?.top ?? 0,
-        endTop: end?.top ?? 0
+        startLeft: start?.left ?? 0,
+        endTop: end?.top ?? 0,
+        endRight: end?.right ?? 0
       }
     })
     expect(Math.abs(metrics.startTop - metrics.endTop)).toBeLessThanOrEqual(8)
     expect(metrics.footerHeight).toBeLessThanOrEqual(48)
+    expect(metrics.startLeft).toBeGreaterThanOrEqual(metrics.footerLeft - 1)
+    expect(metrics.endRight).toBeLessThanOrEqual(metrics.footerRight + 1)
   }
   await assertSingleRowFooter()
+
+  await nova.page.locator('.context-indicator').hover()
+  const contextPopover = nova.page.locator('.context-popover')
+  await expect(contextPopover).toBeVisible()
+  const popoverHit = await contextPopover.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    const cx = rect.left + rect.width / 2
+    const cy = rect.top + rect.height / 2
+    const topEl = document.elementFromPoint(cx, cy)
+    return {
+      width: rect.width,
+      height: rect.height,
+      inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+      hitInsidePopover: Boolean(topEl && el.contains(topEl))
+    }
+  })
+  expect(popoverHit.width).toBeGreaterThan(100)
+  expect(popoverHit.height).toBeGreaterThan(40)
+  expect(popoverHit.inViewport).toBe(true)
+  expect(popoverHit.hitInsidePopover).toBe(true)
+  await nova.page.getByLabel('消息输入').hover()
+  await expect(contextPopover).toBeHidden()
 
   // 打开审阅面板（420px），验证窄态下工具栏仍保持单行
   await nova.page.getByRole('button', { name: /打开.*检查|审阅|文件/ }).first().click().catch(async () => {
