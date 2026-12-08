@@ -438,7 +438,7 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
       }
       // 异步调度：让 tool_result 当前的 EventBus 调用栈（含其他订阅者、IPC 转发）
       // 先全部跑完，避免 manifest 读盘阻塞下一个 thinking_delta 的处理。
-      scheduleLiveDiffUpdate(sessionId, event.messageId, ctx)
+      scheduleLiveDiffUpdate(sessionId, event.messageId, ctx, event.toolName)
       break
     }
     case 'message_end': {
@@ -660,7 +660,23 @@ function emitLiveDiffUpdate(sessionId: string, messageId: string, ctx: MessageCo
  *
  * 同时埋点 tool_result → diff_update 之间的间隔，便于排查阻塞回归。
  */
-function scheduleLiveDiffUpdate(sessionId: string, messageId: string, ctx: MessageContext): void {
+/** 明确不修改工作区文件的只读/规划工具：其 tool_result 不必触发 manifest 读盘与 DiffWorker 重算 */
+const READ_ONLY_DIFF_SKIP_TOOLS = new Set<string>([
+  'read', 'grep', 'glob', 'code_context', 'web_search', 'web_fetch',
+  'memory_search', 'memory_read', 'memory_manage', 'history_read', 'archive_read',
+  'subagent_read', 'task_wait', 'agent_list', 'model_list', 'load_tools',
+  'learning_context', 'learning_assess', 'learning_checkpoint', 'present_evidence',
+  'todo_write', 'switch_mode',
+  'browser_open', 'browser_observe', 'browser_act', 'browser_capture', 'browser_close'
+])
+
+function scheduleLiveDiffUpdate(
+  sessionId: string,
+  messageId: string,
+  ctx: MessageContext,
+  toolName?: string
+): void {
+  if (toolName && READ_ONLY_DIFF_SKIP_TOOLS.has(toolName)) return
   const t0 = performance.now()
   setImmediate(() => {
     emitLiveDiffUpdate(sessionId, messageId, ctx)
@@ -871,6 +887,7 @@ export function persistLocalFailureNotice(
   if (stream) {
     stampThinkingDuration(stream)
     activeStreams.delete(messageId)
+    cancelLiveDiffStatsTimer(messageId, true)
     const blocks = stream.cancelled
       ? dropPermissionDeniedResidualBlocks(stream.blocks)
       : [...stream.blocks]

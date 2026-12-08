@@ -51,3 +51,9 @@ export function claimInterfaceState(sessionId: string | null | undefined): Inter
     }
   }
 }
+
+export function pruneInterfaceStateSessions(deletedSessionIds: ReadonlySet<string>): void {
+  for (const sid of deletedSessionIds) {
+    pending.delete(sid)
+  }
+}

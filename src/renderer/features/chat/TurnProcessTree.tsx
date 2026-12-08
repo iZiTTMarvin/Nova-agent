@@ -5,7 +5,7 @@
  * 再收成活动组。最终结论文案不在折叠区内，始终外露。
  */
 import { isBackgroundSubagentExecution } from '../../../shared/run/types'
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronIcon } from '../../components/Icons'
 import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion'
 import { TurnProcessCollapsible } from './TurnProcessCollapsible'
@@ -94,20 +94,28 @@ export const TurnProcessTree: React.FC<TurnProcessTreeProps> = React.memo(functi
     })
   }, [onUserOpenChange])
 
-  const activeSubagentsInTurn = useSubagentProjectionStore((state) => {
-    if (!sessionId) return 0
-    let count = 0
+  const subagentToolCallIds = useMemo(() => {
+    const ids: string[] = []
     for (const block of blocks) {
       if (
         block.type === 'tool' &&
         (block.toolName === 'task' || block.toolName === 'batch_task' || block.toolName === 'task_followup')
       ) {
-        const childRunId = state.childRunIdByParentToolCallId[block.toolCallId]
-        if (childRunId) {
-          const projection = state.byChildRunId[childRunId]
-          if (projection && (isBackgroundSubagentExecution(projection.execution) || projection.detached) && isSubagentActive(projection.status)) {
-            count++
-          }
+        ids.push(block.toolCallId)
+      }
+    }
+    return ids
+  }, [blocks])
+
+  const activeSubagentsInTurn = useSubagentProjectionStore((state) => {
+    if (!sessionId || subagentToolCallIds.length === 0) return 0
+    let count = 0
+    for (const toolCallId of subagentToolCallIds) {
+      const childRunId = state.childRunIdByParentToolCallId[toolCallId]
+      if (childRunId) {
+        const projection = state.byChildRunId[childRunId]
+        if (projection && (isBackgroundSubagentExecution(projection.execution) || projection.detached) && isSubagentActive(projection.status)) {
+          count++
         }
       }
     }
@@ -119,7 +127,7 @@ export const TurnProcessTree: React.FC<TurnProcessTreeProps> = React.memo(functi
     durationMs: model.durationMs
   })
 
-  const groups = groupTimeline(model.timeline)
+  const groups = useMemo(() => groupTimeline(model.timeline), [model.timeline])
   const trace = (segments: TurnTimelineSegment[]) => (
     <ProcessTraceList
       segments={segments}

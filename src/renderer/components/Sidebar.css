@@ -801,3 +801,10 @@
 .sidebar-footer-actions {
   height: 40px;
 }
+
+/* 侧栏收起离屏后暂停内部无限动画，避免不可见的运行网格与呼吸点持续重绘 */
+.sidebar-shell[aria-hidden='true'] *,
+.sidebar-shell[aria-hidden='true'] *::before,
+.sidebar-shell[aria-hidden='true'] *::after {
+  animation-play-state: paused !important;
+}

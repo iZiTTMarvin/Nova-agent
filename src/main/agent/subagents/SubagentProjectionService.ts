@@ -99,8 +99,20 @@ function buildLegacyOrdinalMap(
   return ordinals
 }
 
+interface CachedTerminalDetails {
+  readonly startedAt: number
+  readonly completedAt: number
+  readonly summary: string
+  readonly artifactCount: number
+  readonly failure?: SubagentActivityProjection['failure']
+}
+
+const TERMINAL_DETAIL_CACHE_MAX = 256
+
 /** 只读 join 服务：Child Session 与 RunSnapshot 仍由各自 Owner 持久化。 */
 export class SubagentProjectionService {
+  private readonly terminalDetailCache = new Map<string, CachedTerminalDetails>()
+
   constructor(private readonly deps: SubagentProjectionServiceDeps) {}
 
   listByParentSessionId(parentSessionId: string): SubagentActivityProjection[] {
@@ -392,30 +404,49 @@ export class SubagentProjectionService {
       }
     }
 
-    const childSession = this.deps.sessionStore.load(session.id)
-    if (!childSession || childSession.kind !== 'subagent') {
-      return {
-        ...base,
-        status: 'record_missing',
-        sequence: snapshot.sequence,
-        startedAt: snapshot.turnStartedAt ?? snapshot.createdAt,
-        completedAt: snapshot.updatedAt
+    const cacheKey = `${session.id}\0${snapshot.runId}\0${snapshot.sequence}\0${session.updatedAt}`
+    let details = this.terminalDetailCache.get(cacheKey)
+    if (details) {
+      this.terminalDetailCache.delete(cacheKey)
+      this.terminalDetailCache.set(cacheKey, details)
+    } else {
+      const childSession = this.deps.sessionStore.load(session.id)
+      if (!childSession || childSession.kind !== 'subagent') {
+        return {
+          ...base,
+          status: 'record_missing',
+          sequence: snapshot.sequence,
+          startedAt: snapshot.turnStartedAt ?? snapshot.createdAt,
+          completedAt: snapshot.updatedAt
+        }
       }
+      const result = projectSubagentExecutionResult({ childSession, runSnapshot: snapshot })
+      details = {
+        startedAt: result.startedAt,
+        completedAt: result.completedAt,
+        summary: result.summary,
+        artifactCount: result.artifactIds.length,
+        ...(result.failure ? { failure: result.failure } : {})
+      }
+      if (this.terminalDetailCache.size >= TERMINAL_DETAIL_CACHE_MAX) {
+        const oldest = this.terminalDetailCache.keys().next().value
+        if (oldest !== undefined) this.terminalDetailCache.delete(oldest)
+      }
+      this.terminalDetailCache.set(cacheKey, details)
     }
-    const result = projectSubagentExecutionResult({ childSession, runSnapshot: snapshot })
     const fileChanges = options.withFileChanges ? this.buildFileChanges(session) : []
     const pendingRelayRunId = this.findPendingRelayRunId(lineage.parentSessionId, snapshot, options.reads)
     return {
       ...base,
       status: snapshot.status,
       sequence: snapshot.sequence,
-      startedAt: result.startedAt,
-      completedAt: result.completedAt,
+      startedAt: details.startedAt,
+      completedAt: details.completedAt,
       latestActivity: snapshot.progress?.label,
-      summary: result.summary,
+      summary: details.summary,
       ...(canResume ? { canResume } : {}),
-      artifactCount: result.artifactIds.length,
-      ...(result.failure ? { failure: result.failure } : {}),
+      artifactCount: details.artifactCount,
+      ...(details.failure ? { failure: details.failure } : {}),
       ...(pendingRelayRunId ? { pendingRelayRunId } : {}),
       ...(fileChanges.length > 0 ? { fileChanges } : {})
     }

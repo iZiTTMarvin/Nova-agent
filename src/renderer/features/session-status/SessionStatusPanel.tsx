@@ -55,12 +55,16 @@ export function SessionStatusPanel({
 
   const todoState = useTodoStore(state => selectSessionTodoState(state, sessionId))
   const turnRunning = useRunStore(state => selectSessionIsRunning(state, sessionId))
-  const sessionRunSnapshot = useRunStore(state => selectSessionSnapshot(state, sessionId))
-  const activeRunId = sessionRunSnapshot?.runId ?? null
-  const hasPendingUserAction = Boolean(
-    (sessionRunSnapshot?.pendingInteractions?.length ?? 0) > 0 ||
-    sessionRunSnapshot?.status === 'failed'
-  )
+  const { activeRunId, hasPendingUserAction } = useRunStore(state => {
+    const snap = selectSessionSnapshot(state, sessionId)
+    return {
+      activeRunId: snap?.runId ?? null,
+      hasPendingUserAction: Boolean(
+        (snap?.pendingInteractions?.length ?? 0) > 0 ||
+        snap?.status === 'failed'
+      )
+    }
+  }, shallow)
   const todoLive =
     turnRunning &&
     !todoState?.archivedReason &&
@@ -68,8 +72,8 @@ export function SessionStatusPanel({
   const subagents = useSubagentProjectionStore(state => selectLatestSubagentsForParent(state, sessionId), shallow)
   const visibleSubagents = useMemo(() => subagents.filter(agent => isSubagentActive(agent.status) || agent.canResume || agent.status === 'interrupted'), [subagents])
   const withChanges = useMemo(() => subagents.filter(agent => agent.fileChanges?.length), [subagents])
-  const savedPlan = useChatStore(state => findStatusPlan(state.messages, sessionId), shallow)
-  const { turns } = useSessionChanges(sessionId)
+  const { turns, messages } = useSessionChanges(sessionId)
+  const savedPlan = useMemo(() => findStatusPlan(messages, sessionId), [messages, sessionId])
   const backgroundRows = useBackgroundTaskStore(state => state.bySession[sessionId])
 
   const [plan, setPlan] = useState<ActivePlanDocument | null>(null)
@@ -94,7 +98,7 @@ export function SessionStatusPanel({
   const visible = surface === 'inspector' || hasContent || manualEmptyOpen
   // 空会话手动收起期间保持 DOM 挂载直至动画播完，动画结束后彻底卸载。
   const renderCard = visible || (surface === 'rail' && statusMotion)
-  const net = useSessionNetChanges(sessionId, surface === 'inspector' || expanded)
+  const net = useSessionNetChanges(sessionId, surface === 'inspector' || expanded, turns)
 
   useEffect(() => {
     void useBackgroundTaskStore.getState().refresh(sessionId)

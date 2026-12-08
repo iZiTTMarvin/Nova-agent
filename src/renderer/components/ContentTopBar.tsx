@@ -17,7 +17,7 @@ import { confirmDialog } from '../features/confirm/confirmDialog'
 import './ContentTopBar.css'
 
 /** 窗口控制按钮组：最小化 / 最大化或还原 / 关闭（Windows 风格，固定在内容区顶行右侧） */
-export const WindowControls: React.FC = () => {
+export const WindowControls: React.FC = React.memo(() => {
   const [isMaximized, setIsMaximized] = useState(false)
 
   useEffect(() => {
@@ -63,21 +63,21 @@ export const WindowControls: React.FC = () => {
       />
     </>
   )
-}
+})
 
 /** 当前会话菜单：草稿仅提供首发前设置，正式会话提供导出与删除。 */
-const SessionMoreMenu: React.FC = () => {
-  const sessions = useChatStore(state => state.sessions)
-  const currentSessionId = useChatStore(state => state.currentSessionId)
+const SessionMoreMenu: React.FC = React.memo(() => {
+  const currentSession = useChatStore(state =>
+    state.currentSessionId ? state.sessions.find(s => s.id === state.currentSessionId) : undefined
+  )
   const deleteSession = useChatStore(state => state.deleteSession)
 
-  const currentSession = sessions.find(s => s.id === currentSessionId)
   if (!currentSession || currentSession.kind !== 'primary') return null
   if (currentSession.isDraft && currentSession.mode === 'learn') return null
 
   const handleDelete = () => deleteSessionWithConfirmation({
     session: currentSession,
-    sessions,
+    sessions: useChatStore.getState().sessions,
     deleteSession
   })
 
@@ -118,7 +118,7 @@ const SessionMoreMenu: React.FC = () => {
       </>}
     </DropdownMenu>
   )
-}
+})
 
 /**
  * 内容区壳顶栏（包裹带）：

@@ -11,7 +11,7 @@ interface ComposerContextBarProps {
   trailing?: React.ReactNode
 }
 
-export const ComposerContextBar: React.FC<ComposerContextBarProps> = ({ trailing }) => {
+export const ComposerContextBar: React.FC<ComposerContextBarProps> = React.memo(({ trailing }) => {
   return (
     <div className="composer-context-bar" data-testid="composer-context-bar">
       <WorkspaceChip />
@@ -19,4 +19,4 @@ export const ComposerContextBar: React.FC<ComposerContextBarProps> = ({ trailing
       {trailing ? <div className="composer-context-bar__trailing">{trailing}</div> : null}
     </div>
   )
-}
+})

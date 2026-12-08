@@ -82,7 +82,7 @@ interface PopoverGeometry {
   minWidth: number
 }
 
-export const ContextIndicator: React.FC = () => {
+export const ContextIndicator: React.FC = React.memo(() => {
   const contextLimit = useSettingsStore(state => state.contextLimit)
   const contextBreakdown = useSettingsStore(state => state.contextBreakdown)
 
@@ -299,4 +299,4 @@ export const ContextIndicator: React.FC = () => {
       )}
     </div>
   )
-}
+})

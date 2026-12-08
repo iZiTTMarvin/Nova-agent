@@ -32,6 +32,7 @@ import { closeMemoryService } from './services/MemoryServiceHost'
 import { closeAllCodeGraphs } from './services/CodeGraphHost'
 import { closeAllMcpHosts } from './services/McpServiceHost'
 import { closeDiffWorker } from './services/DiffWorkerHost'
+import { disposeSharedQuickJsCodeRuntime } from '../runtime/code-mode'
 import { flushCurrentSessionOnQuit } from './services/MemoryConsolidationHost'
 import { shutdownMemoryExtractHost } from './services/MemoryExtractHost'
 import { shutdownMemoryMaintenanceHost } from './services/MemoryMaintenanceHost'
@@ -403,6 +404,7 @@ async function bootstrap(): Promise<void> {
       closeMemoryService()
       // 与 Memory 一致：退出前释放全部会话索引 SQLite 句柄，避免残留锁
       closeAllSessionIndexes()
+      disposeSharedQuickJsCodeRuntime()
       // Worker 关闭可能需要等待取消边界；will-quit 已被拦截，结束后再真正退出。
       await Promise.allSettled([
         closeAllCodeGraphs(),

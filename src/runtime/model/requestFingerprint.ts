@@ -173,27 +173,50 @@ export function computeWireSnapshot(
   }
 }
 
+const MESSAGE_FINGERPRINT_CACHE_MAX = 1024
+const MAX_DIRECT_FINGERPRINT_KEY_LEN = 2048
+const messageFingerprintCache = new Map<string, MessageSegmentFingerprint>()
+
 function fingerprintMessage(
   msg: Record<string, unknown>,
   cachedWholeJson?: string
 ): MessageSegmentFingerprint {
+  const wholeJson = cachedWholeJson ?? JSON.stringify(msg)
+  const fullSha = wholeJson.length > MAX_DIRECT_FINGERPRINT_KEY_LEN
+    ? createHash('sha256').update(wholeJson).digest('hex')
+    : null
+  const cacheKey = fullSha ? `s:${fullSha}` : `j:${wholeJson}`
+  const cached = messageFingerprintCache.get(cacheKey)
+  if (cached) {
+    messageFingerprintCache.delete(cacheKey)
+    messageFingerprintCache.set(cacheKey, cached)
+    return cached
+  }
+
   const role = typeof msg.role === 'string' ? msg.role : ''
   const content = msg.content ?? ''
   const reasoningContent = msg.reasoning_content ?? ''
   const toolCalls = msg.tool_calls ?? null
-  const toolResult =
-    role === 'tool' ? (msg.content ?? '') : (msg.tool_call_id ?? '')
-  const wholeJson = cachedWholeJson ?? JSON.stringify(msg)
+  const contentHash = hashValue(content)
+  const toolResultHash =
+    role === 'tool' ? contentHash : hashValue(msg.tool_call_id ?? '')
 
-  return {
-    whole: hashString(wholeJson),
+  const entry: MessageSegmentFingerprint = Object.freeze({
+    whole: fullSha ? fullSha.slice(0, 16) : hashString(wholeJson),
     role: hashValue(role),
-    content: hashValue(content),
+    content: contentHash,
     reasoningContent: hashValue(reasoningContent),
     toolCalls: hashValue(toolCalls),
-    toolResult: hashValue(toolResult),
+    toolResult: toolResultHash,
     bytes: utf8Bytes(wholeJson)
+  })
+
+  if (messageFingerprintCache.size >= MESSAGE_FINGERPRINT_CACHE_MAX) {
+    const oldestKey = messageFingerprintCache.keys().next().value
+    if (oldestKey !== undefined) messageFingerprintCache.delete(oldestKey)
   }
+  messageFingerprintCache.set(cacheKey, entry)
+  return entry
 }
 
 function hashValue(value: unknown): string {

@@ -121,7 +121,8 @@ vi.mock('../../../src/main/agent/events', () => ({
 
 vi.mock('../../../src/main/agent/interaction/askQuestionWaiters', () => ({
   pendingAskQuestions: new Map(),
-  dismissPendingAskQuestionsForSession: vi.fn()
+  dismissPendingAskQuestionsForSession: vi.fn(),
+  dismissPendingAskQuestionsForRun: vi.fn()
 }))
 
 vi.mock('../../../src/runtime/memory/MemoryObservationBridge', () => ({

@@ -408,12 +408,12 @@ const SidebarSessions = React.memo(function SidebarSessions() {
       clearTimeout(closeTimerRef.current)
       closeTimerRef.current = null
     }
-    const rect = e.currentTarget.getBoundingClientRect()
+    const target = e.currentTarget
     hoverTimerRef.current = setTimeout(() => {
-      if (openMenuProjectPath || sidebarCollapsed) return
+      if (openMenuProjectPath || sidebarCollapsed || !target.isConnected) return
       setHoveredProject({
         path,
-        rect,
+        rect: target.getBoundingClientRect(),
         sessions: projectSessions,
         indexStatus
       })
@@ -441,8 +441,9 @@ const SidebarSessions = React.memo(function SidebarSessions() {
     setHoveredProject(null)
   }
 
-  // 页面滚动时立即关闭项目悬浮窗，卸载时清理所有定时器
+  // 仅在项目悬浮窗打开期间监听滚动关闭，避免全局捕获期监听影响消息流滚动；卸载时清理定时器。
   useEffect(() => {
+    if (!hoveredProject) return
     const handleScroll = () => {
       if (hoverTimerRef.current) {
         clearTimeout(hoverTimerRef.current)
@@ -450,12 +451,15 @@ const SidebarSessions = React.memo(function SidebarSessions() {
       }
       setHoveredProject(null)
     }
-    window.addEventListener('scroll', handleScroll, true)
+    window.addEventListener('scroll', handleScroll, { capture: true, passive: true })
     return () => {
       window.removeEventListener('scroll', handleScroll, true)
-      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
-      if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
     }
+  }, [hoveredProject])
+
+  useEffect(() => () => {
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
   }, [])
 
   useEffect(() => {
@@ -518,7 +522,7 @@ const SidebarSessions = React.memo(function SidebarSessions() {
   }, [currentMode, currentProject])
 
   // 项目分组派生：会话抽屉按面过滤（§20.2）；同时记录各工作区最新活动时间（含新建草稿），避免新工作区沉底。
-  const rootSessions = listSidebarSessionsForSurface(sessions, surface)
+  const rootSessions = useMemo(() => listSidebarSessionsForSurface(sessions, surface), [sessions, surface])
   const { projectGroups, projectLatestActivity } = useMemo(() => {
     const groups: Record<string, ReturnType<typeof listSidebarRootSessions>> = {}
     const latestActivity: Record<string, number> = {}

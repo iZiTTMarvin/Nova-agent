@@ -81,7 +81,10 @@ export function SubagentSection({ sessionId, subagents }: SubagentSectionProps) 
   useEffect(() => {
     if (!hasActive) return
     setNowMs(Date.now())
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      setNowMs(Date.now())
+    }, 1000)
     return () => window.clearInterval(timer)
   }, [hasActive])
 

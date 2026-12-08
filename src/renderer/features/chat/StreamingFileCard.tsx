@@ -240,11 +240,13 @@ export const StreamingFileCard: React.FC<StreamingFileCardProps> = React.memo(fu
             return (
               <div key={idx} className="streaming-card__line">
                 <span className="streaming-card__line-no">{idx + 1}</span>
-                <span className="streaming-card__line-text">
+                <span className={shouldHighlight ? 'streaming-card__line-text streaming-card__line-text--highlighted' : 'streaming-card__line-text'}>
                   {shouldHighlight
-                    ? highlightLineCached(line, filePath, highlightLine).map((token, tIdx) => (
-                        <span key={tIdx} className={`diff-token diff-token--${token.type}`}>{token.text}</span>
-                      ))
+                    ? highlightLineCached(line, filePath, highlightLine).map((token, tIdx) =>
+                        token.type === 'plain' ? token.text : (
+                          <span key={tIdx} className={`diff-token diff-token--${token.type}`}>{token.text}</span>
+                        )
+                      )
                     : line}
                 </span>
               </div>

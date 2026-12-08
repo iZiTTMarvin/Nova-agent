@@ -111,7 +111,7 @@ export function LearningComposer({
           isDisabled={disabled}
           onChange={value => setDraft(sessionId, null, value)}
           onKeyDown={handleKeyDown}
-          triggers={[fileTrigger]}
+          triggers={composerTriggers}
           hasHistory={false}
           pasteAsToken={false}
           maxRows={14}

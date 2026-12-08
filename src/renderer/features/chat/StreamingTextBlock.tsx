@@ -81,19 +81,18 @@ export const StreamingTextBlock = React.memo(function StreamingTextBlock({
     onRenderPoolTick?.()
   }, [pool.renderedLength, animating, onRenderPoolTick])
 
-  // 轮次真正结束：终态高亮（唯一走完整 highlightLine 的路径）
-  if (!isStreaming) {
-    if (!fullContent) return null
-    return <MarkdownRenderer content={fullContent} isStreaming={false} />
-  }
-
-  // 已封口块 / 暂停 / 后台 tab：直接全文展示，仍按流式路径（增量 + 无终态高亮）
-  const displayContent = animating ? pool.text : fullContent
+  // 轮次结束与流式共用同一外层 div.contents，防止根节点类型切换卸载 MarkdownRenderer
+  // 并清空 sealedCacheRef（原位保留已封口 DOM，仅封口尾段并启用终态高亮）。
+  const displayContent = !isStreaming
+    ? fullContent
+    : animating
+      ? pool.text
+      : fullContent
   if (!displayContent) return null
 
   return (
     <div className="contents">
-      <MarkdownRenderer content={displayContent} isStreaming={true} />
+      <MarkdownRenderer content={displayContent} isStreaming={isStreaming} />
     </div>
   )
 })

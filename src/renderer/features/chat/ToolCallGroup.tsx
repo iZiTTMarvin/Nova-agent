@@ -67,7 +67,7 @@ function FileBadgeOrIcon({ toolName, ext }: { toolName: string; ext: string }) {
 const FILE_TOOL_NAMES = new Set(['read', 'write', 'edit', 'save_plan'])
 
 /** 轻量文件项用于直接打开；编辑与失败项保留可展开行，展示 diff 或原因。 */
-function FileOrDirItem({
+const FileOrDirItem = React.memo(function FileOrDirItem({
   block,
   workspaceRoot
 }: {
@@ -152,7 +152,7 @@ function FileOrDirItem({
       <ChevronIcon size={12} direction="right" className="tool-call-group__item-chevron" />
     </div>
   )
-}
+})
 
 export const ToolCallGroup: React.FC<ToolCallGroupProps> = React.memo(function ToolCallGroup({
   items,

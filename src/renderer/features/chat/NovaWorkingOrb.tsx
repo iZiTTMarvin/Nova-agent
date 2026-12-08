@@ -910,38 +910,72 @@ export const NovaWorkingOrb = React.memo(function NovaWorkingOrb({
     }
 
     let rafId = 0
+    let timerId = 0
     let lastTs = performance.now()
+    const TARGET_FRAME_DELAY_MS = 12
     let pausedByVisibility = document.visibilityState === 'hidden'
+    let pausedByViewport = false
+
+    const isPaused = () => pausedByVisibility || pausedByViewport
+
+    const stopLoop = () => {
+      if (timerId !== 0) {
+        window.clearTimeout(timerId)
+        timerId = 0
+      }
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+    }
+
+    const startLoop = () => {
+      if (rafId !== 0 || timerId !== 0 || isPaused()) return
+      lastTs = performance.now()
+      rafId = window.requestAnimationFrame(tick)
+    }
 
     const tick = (now: number) => {
+      rafId = 0
+      if (isPaused()) return
       const dt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000))
       lastTs = now
       elapsedSec += dt
       renderAt(elapsedSec)
-      rafId = window.requestAnimationFrame(tick)
+      // 高刷屏按 60fps 节拍唤醒下一帧 rAF，避免 360Hz 空转触发逐帧 BeginMainFrame
+      timerId = window.setTimeout(() => {
+        timerId = 0
+        if (!isPaused()) rafId = window.requestAnimationFrame(tick)
+      }, TARGET_FRAME_DELAY_MS)
     }
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         pausedByVisibility = true
-        if (rafId !== 0) {
-          window.cancelAnimationFrame(rafId)
-          rafId = 0
-        }
+        stopLoop()
       } else if (pausedByVisibility) {
         pausedByVisibility = false
-        lastTs = performance.now()
-        rafId = window.requestAnimationFrame(tick)
+        startLoop()
       }
     }
 
+    const intersectionObserver = typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver((entries) => {
+          const entry = entries[entries.length - 1]
+          if (!entry) return
+          pausedByViewport = !entry.isIntersecting
+          if (pausedByViewport) stopLoop()
+          else startLoop()
+        }, { rootMargin: '64px' })
+      : null
+    intersectionObserver?.observe(container)
+
     document.addEventListener('visibilitychange', handleVisibilityChange)
-    if (!pausedByVisibility) {
-      rafId = window.requestAnimationFrame(tick)
-    }
+    startLoop()
 
     return () => {
-      if (rafId !== 0) window.cancelAnimationFrame(rafId)
+      stopLoop()
+      intersectionObserver?.disconnect()
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       themeObserver?.disconnect()
       colorSchemeMq?.removeEventListener('change', handleColorSchemeChange)

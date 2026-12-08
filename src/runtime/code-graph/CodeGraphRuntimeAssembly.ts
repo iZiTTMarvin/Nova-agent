@@ -75,8 +75,12 @@ export function createCodeGraphRuntimeAssembly(
   return Object.freeze({ coordinator, workspace, readerProvider, queryPort })
 }
 
+const READER_IDLE_CLOSE_MS = 15_000
+
 class LazyCodeGraphReaderProvider implements CodeGraphRuntimeReaderProvider {
   private reader: (CodeGraphReader & CodeGraphStateReader) | null = null
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private closed = false
 
   constructor(private readonly dbPath: string) {}
 
@@ -85,16 +89,40 @@ class LazyCodeGraphReaderProvider implements CodeGraphRuntimeReaderProvider {
   }
 
   async getReader(): Promise<(CodeGraphReader & CodeGraphStateReader) | null> {
-    if (this.reader) return this.reader
+    if (this.closed) return null
+    if (this.reader) {
+      this.touchIdleTimer()
+      return this.reader
+    }
     if (!existsSync(this.dbPath)) return null
     this.reader = openCodeGraphReader({ dbPath: this.dbPath })
+    this.touchIdleTimer()
     return this.reader
   }
 
   async close(): Promise<void> {
+    this.closed = true
+    this.clearIdleTimer()
     const reader = this.reader
     this.reader = null
     await reader?.close()
+  }
+
+  private touchIdleTimer(): void {
+    this.clearIdleTimer()
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      const reader = this.reader
+      this.reader = null
+      if (reader) void reader.close().catch(() => undefined)
+    }, READER_IDLE_CLOSE_MS)
+    this.idleTimer.unref()
+  }
+
+  private clearIdleTimer(): void {
+    if (!this.idleTimer) return
+    clearTimeout(this.idleTimer)
+    this.idleTimer = null
   }
 }
 

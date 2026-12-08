@@ -52,8 +52,12 @@ export function createWorkspaceSyncSlice(
         if (!result || typeof result.then !== 'function') throw new Error('load-session 返回了非预期结果')
         return assertSessionDetail(await result)
       })() : null
+      const snapshotPullPromise = sessionChanged && targetSessionId
+        ? useRunStore.getState().pullSnapshot(targetSessionId)
+        : null
       // 历史与快照并行读取，先登记拒绝观察，避免等待快照期间出现未处理拒绝。
       void detailPromise?.catch(() => undefined)
+      void snapshotPullPromise?.catch(() => undefined)
       const { useWorkspaceStore } = await import('../../useWorkspaceStore')
       if (!isHydrationEpochCurrent(hydrationEpoch)) return
       if (!targetSessionId) {
@@ -64,8 +68,8 @@ export function createWorkspaceSyncSlice(
         useWorkspaceStore.getState().setSessionLoading(true)
       }
       try {
-        if (sessionChanged) {
-          await useRunStore.getState().pullSnapshot(targetSessionId)
+        if (snapshotPullPromise) {
+          await snapshotPullPromise
         }
         if (
           !isHydrationEpochCurrent(hydrationEpoch) ||

@@ -6,7 +6,9 @@ import { sanitizeToolOutput } from '../../../shared/tool-input-sanitizer'
 import {
   flushMainDeltaCoalescer,
   pushMainTextDelta,
-  pushMainThinkingDelta
+  pushMainThinkingDelta,
+  pushMainToolCallDelta,
+  pushMainToolOutputDelta
 } from './mainDeltaCoalescer'
 
 /** 截断 recovering.snapshot，只向渲染端发送 UI 所需字段 */
@@ -44,6 +46,7 @@ export function forwardEventToRenderer(
     event.type === 'message_start' ||
     event.type === 'tool_call_start' ||
     event.type === 'tool_call' ||
+    event.type === 'tool_result' ||
     event.type === 'compaction_status' ||
     event.type === 'message_end' ||
     event.type === 'error' ||
@@ -67,7 +70,7 @@ export function forwardEventToRenderer(
       webContents.send('agent:tool-call-start', { messageId: event.messageId, toolCallId: event.toolCallId, toolName: event.toolName, sessionId: event.sessionId })
       break
     case 'tool_call_delta':
-      webContents.send('agent:tool-call-delta', { messageId: event.messageId, toolCallId: event.toolCallId, argumentsDelta: event.argumentsDelta, sessionId: event.sessionId })
+      pushMainToolCallDelta(mainWindow, event.messageId, event.toolCallId, event.argumentsDelta, event.sessionId)
       break
     case 'tool_call':
       webContents.send('agent:tool-call', {
@@ -80,14 +83,15 @@ export function forwardEventToRenderer(
       })
       break
     case 'tool_output_delta':
-      webContents.send('agent:tool-output-delta', {
-        messageId: event.messageId,
-        toolCallId: event.toolCallId,
-        toolName: event.toolName,
-        delta: event.delta,
-        ...(event.truncated ? { truncated: true } : {}),
-        sessionId: event.sessionId
-      })
+      pushMainToolOutputDelta(
+        mainWindow,
+        event.messageId,
+        event.toolCallId,
+        event.toolName,
+        event.delta,
+        event.truncated,
+        event.sessionId
+      )
       break
     case 'tool_result':
       webContents.send('agent:tool-result', {

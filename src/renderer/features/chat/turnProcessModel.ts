@@ -147,60 +147,65 @@ export function normalizeThinkingForDisplay(thinking: string): string {
         return part
       }
       if (fence !== null) return part
+      if (!part.includes('****') && !part.includes('`')) return part
 
-      let result = ''
+      const segments: string[] = []
+      let segStart = 0
       let strongOpen = false
-      for (let i = 0; i < part.length;) {
-        if (part[i] === '`') {
+      const len = part.length
+      for (let i = 0; i < len;) {
+        const ch = part.charCodeAt(i)
+        if (ch === 96) {
           let runLength = 1
-          while (part[i + runLength] === '`') runLength += 1
+          while (i + runLength < len && part.charCodeAt(i + runLength) === 96) runLength += 1
           if (inlineCodeTicks === 0) inlineCodeTicks = runLength
           else if (inlineCodeTicks === runLength) inlineCodeTicks = 0
-          result += part.slice(i, i + runLength)
           i += runLength
           continue
         }
 
-        if (
-          inlineCodeTicks === 0 &&
-          strongOpen &&
-          part.startsWith('****', i) &&
-          i > 0 &&
-          i + 4 < part.length &&
-          !/\s/.test(part[i - 1]) &&
-          !/\s/.test(part[i + 4])
-        ) {
-          result += '**\n\n**'
-          i += 4
-          continue
-        }
-
-        if (
-          inlineCodeTicks === 0 &&
-          part.startsWith('**', i) &&
-          part[i - 1] !== '*' &&
-          part[i + 2] !== '*'
-        ) {
-          const previous = part[i - 1]
-          const next = part[i + 2]
-          if (!strongOpen && next !== undefined && !/\s/.test(next)) {
-            strongOpen = true
-          } else if (
+        if (ch === 42 && inlineCodeTicks === 0 && i + 1 < len && part.charCodeAt(i + 1) === 42) {
+          if (
             strongOpen &&
-            previous !== undefined &&
-            !/\s/.test(previous)
+            i + 4 < len &&
+            part.charCodeAt(i + 2) === 42 &&
+            part.charCodeAt(i + 3) === 42 &&
+            i > 0 &&
+            !/\s/.test(part[i - 1]) &&
+            !/\s/.test(part[i + 4])
           ) {
-            strongOpen = false
+            if (i > segStart) segments.push(part.slice(segStart, i))
+            segments.push('**\n\n**')
+            i += 4
+            segStart = i
+            continue
           }
-          result += '**'
-          i += 2
-          continue
+
+          if (
+            (i === 0 || part.charCodeAt(i - 1) !== 42) &&
+            (i + 2 >= len || part.charCodeAt(i + 2) !== 42)
+          ) {
+            const previous = part[i - 1]
+            const next = part[i + 2]
+            if (!strongOpen && next !== undefined && !/\s/.test(next)) {
+              strongOpen = true
+            } else if (
+              strongOpen &&
+              previous !== undefined &&
+              !/\s/.test(previous)
+            ) {
+              strongOpen = false
+            }
+            i += 2
+            continue
+          }
         }
 
-        result += part[i]
         i += 1
       }
-      return result
+      if (segments.length === 0) return part
+      if (segStart < len) segments.push(part.slice(segStart))
+      return segments.join('')
     })
     .join('')
 }

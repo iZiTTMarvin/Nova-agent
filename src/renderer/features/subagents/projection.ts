@@ -93,12 +93,14 @@ export const useSubagentProjectionStore = create<SubagentProjectionStore>((set, 
       (session): session is Extract<Session, { kind: 'subagent' }> => session.kind === 'subagent'
     )
     const durableChildIds = new Set(subagentSessions.map((session) => session.id))
-    set(indexProjections(
-      Object.values(previous).filter((projection) => durableChildIds.has(projection.childSessionId))
-    ))
+    const prevValues = Object.values(previous)
+    const retained = prevValues.filter((projection) => durableChildIds.has(projection.childSessionId))
+    if (retained.length !== prevValues.length) {
+      set(indexProjections(retained))
+    }
 
     const knownChildIds = new Set(
-      Object.values(previous).map((projection) => projection.childSessionId)
+      retained.map((projection) => projection.childSessionId)
     )
     const parentsNeedingRefresh = new Set(
       subagentSessions

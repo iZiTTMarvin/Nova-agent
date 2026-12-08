@@ -5,7 +5,7 @@
  * 始终用初始值渲染、控件全部禁用，不涉及任何读写——流式期间的重渲染因此不碰用户状态。
  * 由流式切到可交互时原地换用已保存的变量，不重挂、不重播入场动画。
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ErrorBoundary } from '../../components/ErrorBoundary'
 import { Button } from '@astryxdesign/core/Button'
 import { Dialog } from '@astryxdesign/core/Dialog'
@@ -181,7 +181,9 @@ export const InlineUiBlock: React.FC<InlineUiBlockProps> = props => (
 
 const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interactive }) => {
   const [expanded, setExpanded] = useState(false)
-  const parseResult = useMemo(() => parseInlineUiWithDiagnostics(code), [code])
+  const deferredCode = useDeferredValue(code)
+  const effectiveCode = interactive ? code : deferredCode
+  const parseResult = useMemo(() => parseInlineUiWithDiagnostics(effectiveCode), [effectiveCode])
   const program = parseResult.program
   const stateKey = inlineUiStateKey(scope.blockKey, code)
   const [local, setLocal] = useState<{ key: string; vars: InlineUiVars } | null>(null)

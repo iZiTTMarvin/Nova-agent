@@ -68,6 +68,8 @@
 }
 
 .nova-working-indicator__copy {
+  position: relative;
+  display: inline-block;
   min-width: 0;
   max-width: min(480px, calc(100vw - 180px));
   overflow: hidden;
@@ -76,24 +78,44 @@
   font-size: 0.84rem;
   font-weight: 500;
   letter-spacing: 0.005em;
-  background: linear-gradient(
-    90deg,
-    var(--color-brand) 0%,
-    var(--color-brand) 36%,
-    light-dark(#ffffff, #f3e8ff) 50%,
-    var(--color-brand) 64%,
-    var(--color-brand) 100%
-  );
-  background-position: 83.333% 0;
-  background-size: 250% 100%;
-  background-clip: text;
-  color: transparent;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation:
-    nova-turn-status-shimmer 2.8s linear infinite,
-    nova-working-copy-fade 360ms var(--ease-out-expo) both;
+  color: var(--color-brand);
+  animation: nova-working-copy-fade 360ms var(--ease-out-expo) both;
   text-shadow: 0 0 16px rgba(139, 92, 246, 0.18);
+  contain: layout style;
+}
+
+/* 反向平移遮罩窗与高亮文本：仅驱动合成器 transform，避免 background-position 高刷主线程样式重算 */
+.nova-working-indicator__sheen {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  mask-image: linear-gradient(
+    90deg,
+    transparent 32%,
+    #000 50%,
+    transparent 68%
+  );
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent 32%,
+    #000 50%,
+    transparent 68%
+  );
+  animation: nova-turn-status-sheen-window 2.8s linear infinite;
+  will-change: transform;
+}
+
+.nova-working-indicator__sheen::before {
+  content: attr(data-text);
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: light-dark(#ffffff, #f3e8ff);
+  animation: nova-turn-status-sheen-text 2.8s linear infinite;
+  will-change: transform;
 }
 
 .nova-working-indicator__clock {
@@ -107,15 +129,27 @@
   opacity: 0.9;
 }
 
-@keyframes nova-turn-status-shimmer {
+@keyframes nova-turn-status-sheen-window {
   0%,
   15% {
-    background-position: 83.333% 0;
+    transform: translate3d(-65%, 0, 0);
     animation-timing-function: cubic-bezier(0.714, 0.121, 0.211, 0.888);
   }
   85%,
   100% {
-    background-position: 16.667% 0;
+    transform: translate3d(65%, 0, 0);
+  }
+}
+
+@keyframes nova-turn-status-sheen-text {
+  0%,
+  15% {
+    transform: translate3d(65%, 0, 0);
+    animation-timing-function: cubic-bezier(0.714, 0.121, 0.211, 0.888);
+  }
+  85%,
+  100% {
+    transform: translate3d(-65%, 0, 0);
   }
 }
 
@@ -134,18 +168,22 @@
   from {
     opacity: 0;
     transform: translateY(3px);
-    filter: blur(2px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
-    filter: blur(0);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .nova-working-orb__halo,
-  .nova-working-indicator__copy {
+  .nova-working-indicator__copy,
+  .nova-working-indicator__sheen,
+  .nova-working-indicator__sheen::before {
     animation: none;
+  }
+
+  .nova-working-indicator__sheen {
+    display: none;
   }
 }

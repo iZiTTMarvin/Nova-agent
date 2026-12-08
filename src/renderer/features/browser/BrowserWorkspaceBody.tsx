@@ -40,7 +40,9 @@ export function BrowserWorkspaceBody(): ReactNode {
   const currentSessionId = useWorkspaceStore((state) => state.currentSessionId)
   const currentMode = useWorkspaceStore((state) => state.currentMode)
   const isSessionLoading = useWorkspaceStore((state) => state.isSessionLoading)
-  const sessionKind = useChatStore((state) => state.sessions.find(session => session.id === currentSessionId)?.kind)
+  const sessionKind = useChatStore(
+    (state) => state.sessions.find(session => session.id === currentSessionId)?.kind
+  )
 
   // learn 会话走独立学习表面；会话焦点仍由主进程 Workspace Owner 决定
   const isLearnSurface = currentMode === 'learn' && currentSessionId !== null

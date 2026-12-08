@@ -517,12 +517,22 @@ export async function listNovaLearningChanges(workspaceRoot: string): Promise<Le
 export function findNovaTurnChangesForUserMessage(
   workspaceRoot: string,
   devSessionId: string,
-  userMessageId: string
+  userMessageId: string,
+  devMessageId?: string
 ): { devMessageId: string; filePaths: string[] } | null {
   const store = getSessionStore()
   const session = store.loadMetadata(devSessionId)
   if (!session || session.kind !== 'primary' || !isDevelopmentMode(session.mode)) return null
   if (normalizeWorkspaceForProject(session.workspaceRoot) !== normalizeWorkspaceForProject(workspaceRoot)) return null
+  if (devMessageId) {
+    const manifest = readManifest(store.getSessionsDir(), devSessionId, devMessageId)
+    if (!manifest || manifest.status !== 'active') return null
+    const filePaths = manifestPaths(manifest).flatMap(path => {
+      const safe = safeRelativePath(path)
+      return safe ? [safe] : []
+    })
+    return filePaths.length > 0 ? { devMessageId, filePaths } : null
+  }
   const detail = store.load(devSessionId)
   if (!detail) return null
   const assistants = detail.messages.filter(message =>

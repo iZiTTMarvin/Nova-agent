@@ -147,9 +147,10 @@ const SubagentRosterProjectionRow: React.FC<SubagentRosterProjectionRowProps> = 
 }
 
 /** 聊天汇总组与会话总览共用的子代理单行入口（支持批次未水合时的占位行形态）。 */
-export const SubagentRosterRow: React.FC<SubagentRosterRowProps> = (props) =>
+export const SubagentRosterRow: React.FC<SubagentRosterRowProps> = React.memo((props) =>
   props.placeholder ? (
     <SubagentRosterPlaceholderRow {...props} />
   ) : (
     <SubagentRosterProjectionRow {...props} />
   )
+)

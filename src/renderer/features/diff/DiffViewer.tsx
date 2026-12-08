@@ -69,7 +69,7 @@ const FileDiffPanel: React.FC<{
   reviewStatus: 'pending' | 'accepted' | 'rejected'
   onReject?: (filePath: string) => Promise<void>
   onAccept?: (filePath: string) => Promise<void>
-}> = ({ entry, messageId, reviewStatus, onReject, onAccept }) => {
+}> = React.memo(({ entry, messageId, reviewStatus, onReject, onAccept }) => {
   const [rejecting, setRejecting] = useState(false)
   const [accepting, setAccepting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -208,7 +208,7 @@ const FileDiffPanel: React.FC<{
       )}
     </div>
   )
-}
+})
 
 /** 取文件路径的首段作为目录分组键 */
 function dirOf(filePath: string): string {
@@ -221,7 +221,7 @@ function dirOf(filePath: string): string {
   return filePath.slice(0, idx)
 }
 
-export const DiffViewer: React.FC<DiffViewerProps> = ({
+export const DiffViewer: React.FC<DiffViewerProps> = React.memo(({
   diffs,
   reviews,
   sessionId,
@@ -244,6 +244,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   // 批量操作进行中
   const [batching, setBatching] = useState(false)
   const [batchError, setBatchError] = useState<string | null>(null)
+  const headerRef = useRef<HTMLDivElement>(null)
 
   // loading 状态：展示已知文件名 + spinner，不展示 +0 -0 统计避免误导
   if (isLoading) {
@@ -340,8 +341,6 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       onAccept={onAcceptFile}
     />
   )
-
-  const headerRef = useRef<HTMLDivElement>(null)
 
   // 文件列表默认收起为前几行（目录分组模式始终全量展示）
   const canToggleList = !groupByDir && visibleDiffs.length > FILE_LIST_PREVIEW_COUNT
@@ -484,7 +483,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       </div>
     </div>
   )
-}
+})
 
 /** 将字节数格式化为可读字符串 */
 function formatBytes(bytes: number): string {

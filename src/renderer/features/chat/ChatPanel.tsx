@@ -5,6 +5,7 @@ import { deriveComposerPrimaryAction } from './deriveComposerPrimaryAction'
 import { ComposerActionIcon } from './ComposerActionIcon'
 import { registerChatEscape } from '../../lib/chatEscape'
 import React, { lazy, Suspense, useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, Profiler } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { Button } from '@astryxdesign/core/Button'
 import { IconButton } from '@astryxdesign/core/IconButton'
 import {
@@ -61,8 +62,6 @@ import { CodeIndexStatusChip } from './CodeIndexStatusChip'
 import { ComposerContextBar } from '../composer-context/ComposerContextBar'
 import { ImagePreviewBar } from '../../components/ImagePreviewBar'
 import { BorderBeam } from '../../components/border-beam'
-import { AskQuestionPanel } from '../ask/AskQuestionPanel'
-import { PlanApprovalCard } from './PlanApprovalCard'
 import { AssistantPendingIndicator, describeRunPhase } from './AssistantPendingIndicator'
 import { RecoveryBanner } from './RecoveryBanner'
 import { ComposerNoticeBanner, type ComposerNotice } from './ComposerNoticeBanner'
@@ -107,8 +106,34 @@ const MaybeProfiler: React.FC<{
 }
 
 
+const ComposerPrimaryActionButton: React.FC<{
+  kind: 'send' | 'stop' | 'resume'
+  label: string
+  tooltip: string | undefined
+  disabled: boolean
+  loading: boolean
+  onAction: () => void
+}> = React.memo(({ kind, label, tooltip, disabled, loading, onAction }) => (
+  <IconButton
+    label={label}
+    tooltip={tooltip}
+    icon={<ComposerActionIcon kind={kind} />}
+    variant={kind === 'stop' ? 'destructive' : 'primary'}
+    size="md"
+    isDisabled={disabled}
+    isLoading={loading}
+    onClick={onAction}
+  />
+))
+
 const ImagePreviewDialog = lazy(() =>
   import('../../components/ImagePreviewDialog').then(m => ({ default: m.ImagePreviewDialog }))
+)
+const AskQuestionPanel = lazy(() =>
+  import('../ask/AskQuestionPanel').then(m => ({ default: m.AskQuestionPanel }))
+)
+const PlanApprovalCard = lazy(() =>
+  import('./PlanApprovalCard').then(m => ({ default: m.PlanApprovalCard }))
 )
 
 /** 距列表顶部小于此像素时触发向更早方向补载历史 */
@@ -142,8 +167,10 @@ export const ChatPanel: React.FC = () => {
   const currentSessionId = useChatStore(state => state.currentSessionId)
   const runtimeRunning = useRunStore(state => selectSessionIsRunning(state, currentSessionId))
   const isGenerating = runtimeRunning || sendInFlight
-  const currentSession = useChatStore(state =>
-    state.sessions.find((session) => session.id === state.currentSessionId)
+  const chatSessions = useChatStore(state => state.sessions)
+  const currentSession = useMemo(
+    () => chatSessions.find((session) => session.id === currentSessionId),
+    [chatSessions, currentSessionId]
   )
   const parentRunId = useRunStore(state => currentSessionId ? state.activeRunIdBySessionId[currentSessionId] : undefined)
   const waitingForSubagentRunId = useSubagentProjectionStore(state => {
@@ -243,7 +270,6 @@ export const ChatPanel: React.FC = () => {
   }, [currentSessionId, editResend])
 
   // 草稿按会话暂存：切会话、切学习表面再返回时各自原文可用
-  const chatSessions = useChatStore(state => state.sessions)
   const [inputVal, setInputVal] = useDevComposerDraft(currentSessionId)
   // 会话删除或工作区切换后清掉已不存在会话的草稿；
   // 空列表是 hydration 前状态，跳过以免把全部草稿误清
@@ -533,10 +559,6 @@ export const ChatPanel: React.FC = () => {
     }
   }, [scrollElement])
 
-  useLayoutEffect(() => {
-    followRef.current?.()
-  }, [messages, isGenerating])
-
   useEffect(() => {
     const controller = createStreamAutoScrollController(
       () => scrollToBottomInstant(),
@@ -544,21 +566,32 @@ export const ChatPanel: React.FC = () => {
       browserFrameScheduler
     )
     streamAutoScrollRef.current = controller
+    return () => {
+      controller.cancel()
+      streamAutoScrollRef.current = null
+    }
+  }, [scrollToBottomInstant, canAutoScroll])
 
+  useEffect(() => {
     const poller = createStreamingScrollPoller({
       shouldPoll: () => isGenerating && !pendingAskQuestion,
       shouldScroll: () => canAutoScroll(),
       scrollToBottom: () => scrollToBottomInstant()
     })
     streamScrollPollerRef.current = poller
-
     return () => {
-      controller.cancel()
-      streamAutoScrollRef.current = null
       poller.stop()
       streamScrollPollerRef.current = null
     }
   }, [scrollToBottomInstant, canAutoScroll, isGenerating, pendingAskQuestion])
+
+  useEffect(() => {
+    if (streamAutoScrollRef.current) {
+      streamAutoScrollRef.current.schedule()
+    } else {
+      followRef.current?.()
+    }
+  }, [messages, isGenerating])
 
   const handleScroll = useCallback(() => {
     syncBottomState()
@@ -691,6 +724,10 @@ export const ChatPanel: React.FC = () => {
     [skillTrigger, fileTrigger]
   )
 
+  const handleSelectImageClick = useCallback(() => {
+    fileInputRef.current?.click()
+  }, [])
+
   const handleTriggerSelect = useCallback((trigger: ChatComposerTrigger, item: Parameters<ChatComposerTrigger['onSelect']>[0]) => {
     const handle = composerInputHandleRef.current
     if (!handle) return
@@ -706,21 +743,44 @@ export const ChatPanel: React.FC = () => {
   const [resumingSessionId, setResumingSessionId] = useState<string | null>(null)
   const resumeTurn = useAgentStore(state => state.resumeTurn)
   const activeMessageIds = useMemo(() => new Set(messages.map(message => message.id)), [messages])
-  const latestEffectiveRun = useRunStore(state => selectLatestEffectiveRunOnActiveBranch(
-    Object.values(state.snapshotsByRunId).filter(run => run.sessionId === currentSessionId),
-    activeMessageIds
-  ))
   const undeliveredResult = useSubagentProjectionStore(state => {
     if (!currentSessionId) return undefined
     const ids = state.childRunIdsByParentSessionId[currentSessionId] ?? []
-    return ids.map(id => state.byChildRunId[id]?.undeliveredResult).find(Boolean)
+    for (const id of ids) {
+      const undelivered = state.byChildRunId[id]?.undeliveredResult
+      if (undelivered) return undelivered
+    }
+    return undefined
   })
-  const resumeAvailable = currentSession?.kind === 'primary' && canResumeSession({
-    sessionMode: currentMode,
-    latestEffectiveRunOnActiveBranch: latestEffectiveRun,
-    hasUndeliveredCompletedSubagents: undeliveredResult !== undefined,
-    hasPendingGoalConfirmation: false
-  })
+  const hasUndeliveredSubagents = undeliveredResult !== undefined
+  const latestEffectiveSummary = useRunStore(useShallow(state => {
+    if (!currentSessionId) {
+      return {
+        runId: null as string | null,
+        messageId: undefined as string | undefined,
+        canResumeFlag: false,
+        retryableFailure: false
+      }
+    }
+    const sessionRuns: Array<NonNullable<typeof state.snapshot>> = []
+    for (const run of Object.values(state.snapshotsByRunId)) {
+      if (run.sessionId === currentSessionId) sessionRuns.push(run)
+    }
+    const run = selectLatestEffectiveRunOnActiveBranch(sessionRuns, activeMessageIds)
+    return {
+      runId: run?.runId ?? null,
+      messageId: run?.messageId,
+      canResumeFlag: canResumeSession({
+        sessionMode: currentMode,
+        latestEffectiveRunOnActiveBranch: run,
+        hasUndeliveredCompletedSubagents: hasUndeliveredSubagents,
+        hasPendingGoalConfirmation: false
+      }),
+      retryableFailure: Boolean(run && isRetryableRunFailure(run))
+    }
+  }))
+  const resumeAvailable = currentSession?.kind === 'primary' && latestEffectiveSummary.canResumeFlag
+  const latestEffectiveRunId = latestEffectiveSummary.runId
   const handleResume = useCallback(async () => {
     if (!currentSessionId || resumingSessionId === currentSessionId || !resumeAvailable ||
         runtimeRunning || sendInFlight || cancellingForCurrentSession || isPausedForUserInput) return
@@ -729,7 +789,7 @@ export const ChatPanel: React.FC = () => {
     try {
       const result = await resumeTurn({
         sessionId: currentSessionId,
-        expectedLastRunId: latestEffectiveRun?.runId ?? null
+        expectedLastRunId: latestEffectiveRunId
       })
       if (result.kind === 'rejected') throw new Error(result.message)
     } catch (error) {
@@ -740,7 +800,7 @@ export const ChatPanel: React.FC = () => {
       setResumingSessionId(session => session === currentSessionId ? null : session)
     }
   }, [currentSessionId, resumingSessionId, resumeAvailable, runtimeRunning, sendInFlight,
-    cancellingForCurrentSession, isPausedForUserInput, resumeTurn, latestEffectiveRun, showToast])
+    cancellingForCurrentSession, isPausedForUserInput, resumeTurn, latestEffectiveRunId, showToast])
 
   const [escArmed, setEscArmed] = useState(false)
   const escTimer = useRef<number | null>(null)
@@ -1041,6 +1101,16 @@ export const ChatPanel: React.FC = () => {
 
   useEffect(() => () => composerMotionRef.current?.cancel(), [])
 
+  const primaryActionHandlerRef = useRef<() => void>(() => {})
+  primaryActionHandlerRef.current = () => {
+    if (primaryAction.kind === 'stop') void cancelExecution()
+    else if (primaryAction.kind === 'resume') void handleResume()
+    else void handleSend()
+  }
+  const handlePrimaryActionClick = useCallback(() => {
+    primaryActionHandlerRef.current()
+  }, [])
+
   // ── 聊天消息渲染界面 ────────────────────────────────────────
   return (
     <div
@@ -1106,8 +1176,8 @@ export const ChatPanel: React.FC = () => {
           currentMode={currentMode}
           currentSessionId={currentSessionId}
           onRegenerate={handleRegenerate}
-          resumableErrorMessageId={resumeAvailable && resumingSessionId !== currentSessionId && latestEffectiveRun && isRetryableRunFailure(latestEffectiveRun)
-            ? latestEffectiveRun.messageId
+          resumableErrorMessageId={resumeAvailable && resumingSessionId !== currentSessionId && latestEffectiveSummary.retryableFailure
+            ? latestEffectiveSummary.messageId
             : undefined}
           onResume={handleResume}
           onSwitchBranch={handleSwitchBranch}
@@ -1194,7 +1264,9 @@ export const ChatPanel: React.FC = () => {
           {/* askQuestion 工具发起的提问面板：pendingAskQuestion 为 null 时组件内自返回 null */}
           {pendingAskQuestion && (
             <div className="ask-question-dock">
-              <AskQuestionPanel />
+              <Suspense fallback={null}>
+                <AskQuestionPanel />
+              </Suspense>
             </div>
           )}
 
@@ -1223,7 +1295,9 @@ export const ChatPanel: React.FC = () => {
             {sessionLoadError || currentSession?.kind === 'subagent' ? null : planReviewForCurrentSession ? (
               /* 计划审批 dock：替换输入区（同 ZCode 形态），审批期间不再排队输入 */
               <div className="plan-approval-dock w-full">
-                <PlanApprovalCard review={planReviewForCurrentSession} />
+                <Suspense fallback={null}>
+                  <PlanApprovalCard review={planReviewForCurrentSession} />
+                </Suspense>
               </div>
             ) : (
               /* 输入栈仅在空态切换时做一次位置补间；上下文条垫在卡片正下方并与之连体 */
@@ -1279,7 +1353,7 @@ export const ChatPanel: React.FC = () => {
                     supportsVision={supportsVision}
                     fileTrigger={fileTrigger}
                     skillTrigger={skillTrigger}
-                    onSelectImage={() => fileInputRef.current?.click()}
+                    onSelectImage={handleSelectImageClick}
                     onSelectTriggerItem={handleTriggerSelect}
                   />
                   {currentSession && (
@@ -1296,19 +1370,13 @@ export const ChatPanel: React.FC = () => {
                   <ModelSelector />
                   <div className="chat-composer__primary-action">
                     {escArmed && <span className="chat-composer__esc-hint" role="status">再按一次 Esc 停止</span>}
-                    <IconButton
+                    <ComposerPrimaryActionButton
+                      kind={primaryAction.kind}
                       label={primaryLabel}
                       tooltip={primaryAction.kind === 'resume' ? resumeTooltip : undefined}
-                      icon={<ComposerActionIcon kind={primaryAction.kind} />}
-                      variant={primaryAction.kind === 'stop' ? 'destructive' : 'primary'}
-                      size="md"
-                      isDisabled={primaryAction.disabled}
-                      isLoading={primaryAction.loading}
-                      onClick={() => {
-                        if (primaryAction.kind === 'stop') void cancelExecution()
-                        else if (primaryAction.kind === 'resume') void handleResume()
-                        else void handleSend()
-                      }}
+                      disabled={primaryAction.disabled}
+                      loading={primaryAction.loading}
+                      onAction={handlePrimaryActionClick}
                     />
                   </div>
                 </div>
@@ -1324,7 +1392,7 @@ export const ChatPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* 全屏图片预览 */}
+      {/* 全屏图片预览：关闭动画结束后再清空 images 与 originEl，兼顾关闭过渡与大 base64 释放 */}
       {(previewDialog.open || previewDialog.images.length > 0) && (
         <Suspense fallback={null}>
           <ImagePreviewDialog
@@ -1333,6 +1401,7 @@ export const ChatPanel: React.FC = () => {
             isOpen={previewDialog.open}
             originElement={previewDialog.originEl ?? null}
             onClose={() => setPreviewDialog(prev => ({ ...prev, open: false }))}
+            onExited={() => setPreviewDialog(prev => (prev.open ? prev : { open: false, images: [], index: 0, originEl: null }))}
             onNavigate={(idx) => setPreviewDialog(prev => ({ ...prev, index: idx }))}
           />
         </Suspense>

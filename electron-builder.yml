@@ -40,6 +40,8 @@ asarUnpack:
   - "**/node_modules/sharp/**"
   - "**/node_modules/@img/**"
   - "**/node_modules/pyodide/**"
+  # codeGraphWorker 以独立 Node 子进程运行（ELECTRON_RUN_AS_NODE=1），无法读取 asar 内依赖
+  - "**/node_modules/web-tree-sitter/**"
   # builtin skill 目录必须真实落盘：SkillLoader 对其做 readdirSync + Dirent.isDirectory()
   # 等"目录级" fs 操作，asar 虚目录撞 Electron 拦截器会抛 ENOENT not found in app.asar。
   # prompts(base-rules.md) 与 Workflow definitions 均为只读源码，留在 asar 内。

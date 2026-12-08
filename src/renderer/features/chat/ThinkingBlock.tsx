@@ -75,10 +75,30 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = React.memo(function T
   const headerRef = useRef<HTMLButtonElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
 
+  // 折叠态仅需单行摘要（末行或首行），仅取对应单行前 512 字符规整，避免重扫长推理全文或吃掉长单行头部。
   const displayThinking = useMemo(
-    () => normalizeThinkingForDisplay(thinking),
-    [thinking]
+    () => (isOpen ? normalizeThinkingForDisplay(thinking) : ''),
+    [thinking, isOpen]
   )
+  const collapsedSummaryText = useMemo(() => {
+    if (isOpen || !thinking) return ''
+    const sliceSafeHead = (text: string, maxLen = 512): string => {
+      if (text.length <= maxLen) return text
+      const code = text.charCodeAt(maxLen - 1)
+      const end = code >= 0xd800 && code <= 0xdbff ? maxLen - 1 : maxLen
+      return text.slice(0, end)
+    }
+    if (active) {
+      const trimmed = thinking.trimEnd()
+      const lineStart = trimmed.lastIndexOf('\n') + 1
+      const lastLineRaw = trimmed.slice(lineStart).trimStart()
+      return latestLine(normalizeThinkingForDisplay(sliceSafeHead(lastLineRaw)))
+    }
+    const trimmedStart = thinking.trimStart()
+    const lineEnd = trimmedStart.indexOf('\n')
+    const firstLineRaw = lineEnd === -1 ? trimmedStart : trimmedStart.slice(0, lineEnd)
+    return firstLine(normalizeThinkingForDisplay(sliceSafeHead(firstLineRaw)))
+  }, [thinking, isOpen, active])
 
   // 与流式边界对齐：active 时确保 memory 已开工；结束时收口
   useEffect(() => {
@@ -127,10 +147,10 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = React.memo(function T
   // 进行中流式展示最新一行；结束后只给耗时，原文点开再看（缺耗时的旧消息退回首行）
   const title = active ? '思考中' : '已思考'
   const summaryText = active
-    ? latestLine(displayThinking)
+    ? (isOpen ? latestLine(displayThinking) : collapsedSummaryText)
     : displayElapsed !== null
       ? formatElapsed(displayElapsed)
-      : firstLine(displayThinking)
+      : (isOpen ? firstLine(displayThinking) : collapsedSummaryText)
 
   return (
     <div className={`thinking-block ${active ? 'thinking-block--active' : ''} ${isOpen ? 'thinking-block--open' : ''}`}>

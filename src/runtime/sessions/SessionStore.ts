@@ -912,6 +912,43 @@ export class SessionStore {
   }
 
   /**
+   * 返回当前激活分支上的全部消息 ID 集合。
+   * 优先直接查 SQLite 派生索引，避免为 RUN_GET_SNAPSHOT 等热路径整份反序列化 messages.jsonl。
+   */
+  listActiveMessageIds(sessionId: string): Set<string> | null {
+    const draft = this.drafts.get(sessionId)
+    if (draft) {
+      return new Set(getSessionActiveMessages(draft).map(message => message.id))
+    }
+    let sessionDir: string
+    try {
+      sessionDir = this.resolveSessionDir(sessionId)
+    } catch {
+      return null
+    }
+    const metadata = this.migrateSessionFileManaged(sessionId)
+    if (!metadata) return null
+    try {
+      const jsonlPath = path.join(sessionDir, SESSION_MESSAGES_FILE)
+      const fileSize = fs.existsSync(jsonlPath) ? fs.statSync(jsonlPath).size : 0
+      const leafId = metadata.currentLeafId ?? null
+      const sqlite = ensureSessionIndexFresh(sessionDir, fileSize, leafId)
+      if (sqlite.isFresh(fileSize)) {
+        const activeCount = sqlite.activeCount()
+        if (activeCount > 0 || (metadata.messageCount ?? 0) === 0) {
+          const rows = sqlite.queryActivePathRange(0, activeCount)
+          return new Set(rows.map(row => row.messageId))
+        }
+      }
+    } catch {
+      // 索引异常时回退全量读取
+    }
+    const loaded = this.load(sessionId)
+    if (!loaded) return null
+    return new Set(getSessionActiveMessages(loaded).map(message => message.id))
+  }
+
+  /**
    * 只读 session.json 元数据（走迁移入口，不读 messages.jsonl）。
    * 返回体 messages 为空，供切换/启动读取模式、思考强度与白名单前缀。
    */

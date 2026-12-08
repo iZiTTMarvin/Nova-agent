@@ -12,9 +12,26 @@
  * 保证漏注入只是「事件显示在焦点会话」，不破坏数据。
  */
 import { useChatStore } from '../stores/useChatStore'
+import type { Session } from '../../shared/session/types'
 
 /** 允许从当前会话视图穿透的后代会话事件种类（目前仅权限请求） */
 const DESCENDANT_ALLOWED_KINDS = new Set(['permission-request'])
+
+const parentByChildCache = new WeakMap<readonly Session[], Map<string, string>>()
+
+function getParentByChildMap(sessions: readonly Session[]): Map<string, string> {
+  let map = parentByChildCache.get(sessions)
+  if (!map) {
+    map = new Map<string, string>()
+    for (const session of sessions) {
+      if (session.kind === 'subagent') {
+        map.set(session.id, session.subagent.lineage.parentSessionId)
+      }
+    }
+    parentByChildCache.set(sessions, map)
+  }
+  return map
+}
 
 /**
  * 判断 childSessionId 是否 currentSessionId 的（非自身的）后代会话。
@@ -24,14 +41,12 @@ const DESCENDANT_ALLOWED_KINDS = new Set(['permission-request'])
 export function isDescendantSessionOf(childSessionId: string, ancestorSessionId: string): boolean {
   if (!childSessionId || !ancestorSessionId || childSessionId === ancestorSessionId) return false
   const { sessions } = useChatStore.getState()
-  const parentByChild = new Map<string, string>()
-  for (const session of sessions) {
-    if (session.kind === 'subagent') {
-      parentByChild.set(session.id, session.subagent.lineage.parentSessionId)
-    }
-  }
-  let current = childSessionId
-  const visited = new Set<string>()
+  const parentByChild = getParentByChildMap(sessions)
+  if (parentByChild.size === 0) return false
+  let current = parentByChild.get(childSessionId) ?? ''
+  if (!current) return false
+  if (current === ancestorSessionId) return true
+  const visited = new Set<string>([childSessionId])
   while (current && !visited.has(current)) {
     visited.add(current)
     if (current === ancestorSessionId) return true

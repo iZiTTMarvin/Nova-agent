@@ -76,6 +76,27 @@ export function clearDiffLoadingPatch(
   return { loadingDiffs }
 }
 
+const MAX_CACHED_MESSAGE_DIFFS = 64
+
+function boundMessageDiffs(
+  messageDiffs: Record<string, MessageDiffCache>,
+  protectedIds?: ReadonlySet<string>
+): Record<string, MessageDiffCache> {
+  const keys = Object.keys(messageDiffs)
+  if (keys.length <= MAX_CACHED_MESSAGE_DIFFS) return messageDiffs
+  const excess = keys.length - MAX_CACHED_MESSAGE_DIFFS
+  const next: Record<string, MessageDiffCache> = {}
+  let dropped = 0
+  for (const key of keys) {
+    if (dropped < excess && !protectedIds?.has(key)) {
+      dropped++
+      continue
+    }
+    next[key] = messageDiffs[key]!
+  }
+  return next
+}
+
 export function commitLoadedDiffPatch(
   state: DiffStateFields,
   messageId: string,
@@ -84,8 +105,13 @@ export function commitLoadedDiffPatch(
   const loadingDiffs = new Set(state.loadingDiffs)
   loadingDiffs.delete(messageId)
   const { [messageId]: _drop, ...loadingDiffPlaceholders } = state.loadingDiffPlaceholders
+  const { [messageId]: _existing, ...restMessageDiffs } = state.messageDiffs
+  const nextMessageDiffs = boundMessageDiffs(
+    { ...restMessageDiffs, [messageId]: cache },
+    new Set([messageId])
+  )
   return {
-    messageDiffs: { ...state.messageDiffs, [messageId]: cache },
+    messageDiffs: nextMessageDiffs,
     loadingDiffs,
     loadingDiffPlaceholders
   }
@@ -104,7 +130,8 @@ export function updateDiffReviewPatch(
   for (const filePath of filePaths) {
     updated = applyDiffReviewStatus(updated, filePath, status)
   }
-  return { messageDiffs: { ...state.messageDiffs, [messageId]: updated } }
+  const { [messageId]: _existing, ...rest } = state.messageDiffs
+  return { messageDiffs: { ...rest, [messageId]: updated } }
 }
 
 export function clearMessageDiffPatch(

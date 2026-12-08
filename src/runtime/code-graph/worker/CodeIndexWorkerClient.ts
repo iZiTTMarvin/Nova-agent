@@ -1,5 +1,5 @@
+import { fork, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { Worker } from 'node:worker_threads'
 import type { CodeIndexFailure } from '../types'
 import {
   CODE_INDEX_WORKER_CANCEL_GRACE_MS,
@@ -253,8 +253,120 @@ export class CodeIndexWorkerClient implements CodeIndexWorkerPort {
   }
 }
 
-function defaultThreadFactory(workerPath: string, abortFlag: Int32Array): Worker {
-  return new Worker(workerPath, { workerData: { abortFlag } })
+/**
+ * 以独立子进程运行索引 Worker，使 WASM/Tree-Sitter/SQLite 写缓存与主进程地址空间隔离，
+ * 空闲释放时由操作系统立即回收全部私有内存页。
+ */
+const WORKER_STDERR_TAIL_BYTES = 4096
+const WORKER_SIGKILL_SETTLE_MS = 1_500
+
+function defaultThreadFactory(workerPath: string, _abortFlag: Int32Array): CodeIndexWorkerThread {
+  const resolvedPath = resolveUnpackedWorkerPath(workerPath)
+  const child = fork(resolvedPath, [], {
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1'
+    },
+    execArgv: [],
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    windowsHide: true
+  })
+  return createChildProcessThreadAdapter(child)
+}
+
+function resolveUnpackedWorkerPath(workerPath: string): string {
+  const unpacked = workerPath.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1')
+  if (unpacked !== workerPath && existsSync(unpacked)) return unpacked
+  return workerPath
+}
+
+function createChildProcessThreadAdapter(child: ChildProcess): CodeIndexWorkerThread {
+  let exited = false
+  let exitCodeValue = 0
+  let stderrTail = ''
+  let resolveExit: ((code: number) => void) | null = null
+  const exitPromise = new Promise<number>((resolve) => {
+    resolveExit = resolve
+  })
+  const settleExit = (code: number): void => {
+    if (exited) return
+    exited = true
+    exitCodeValue = code
+    resolveExit?.(code)
+  }
+  child.stderr?.setEncoding('utf8')
+  child.stderr?.on('data', (chunk: string) => {
+    stderrTail = (stderrTail + chunk).slice(-WORKER_STDERR_TAIL_BYTES)
+  })
+  child.once('exit', (code) => {
+    const resolved = code ?? 0
+    if (resolved !== 0 && stderrTail.trim()) {
+      console.error(`[CodeIndexWorker] 子进程异常退出 (code=${resolved}): ${stderrTail.trim()}`)
+    }
+    settleExit(resolved)
+  })
+  child.once('error', () => {
+    settleExit(1)
+  })
+
+  const adapter: CodeIndexWorkerThread = {
+    postMessage(message: CodeIndexHostToWorkerMessage): void {
+      if (exited || !child.connected) {
+        throw new Error('Code Index Worker 子进程通道已关闭')
+      }
+      child.send(message)
+    },
+    on(event: 'message', listener: (value: unknown) => void): CodeIndexWorkerThread {
+      if (event === 'message') child.on('message', listener)
+      return adapter
+    },
+    once(
+      event: 'error' | 'exit',
+      listener: ((error: Error) => void) | ((code: number) => void)
+    ): CodeIndexWorkerThread {
+      if (event === 'error') {
+        child.once('error', listener as (error: Error) => void)
+      } else {
+        child.once('exit', (code) => {
+          ;(listener as (exitCode: number) => void)(code ?? 1)
+        })
+      }
+      return adapter
+    },
+    async terminate(): Promise<number> {
+      if (exited) return exitCodeValue
+      try {
+        child.disconnect()
+      } catch {
+        // 通道已断开时直接走终止
+      }
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        // 忽略已退出错误
+      }
+      let settleTimer: ReturnType<typeof setTimeout> | null = null
+      const forceTimer = setTimeout(() => {
+        if (!exited) {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // 忽略
+          }
+          settleTimer = setTimeout(() => settleExit(1), WORKER_SIGKILL_SETTLE_MS)
+          settleTimer.unref()
+        }
+      }, 1_000)
+      forceTimer.unref()
+      try {
+        return await exitPromise
+      } finally {
+        clearTimeout(forceTimer)
+        if (settleTimer) clearTimeout(settleTimer)
+      }
+    }
+  }
+  return adapter
 }
 
 function sameOperation(

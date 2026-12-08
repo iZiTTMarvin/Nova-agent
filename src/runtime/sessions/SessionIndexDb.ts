@@ -75,6 +75,7 @@ interface SessionIndexStore {
   countActive(): number
   getMeta(key: string): string | undefined
   setMeta(key: string, value: string): void
+  runInTransaction(fn: () => void): void
   close(): void
 }
 
@@ -132,6 +133,10 @@ class MapSessionIndexStore implements SessionIndexStore {
 
   setMeta(key: string, value: string): void {
     this.meta.set(key, value)
+  }
+
+  runInTransaction(fn: () => void): void {
+    fn()
   }
 
   close(): void {
@@ -290,6 +295,21 @@ class SqliteSessionIndexStore implements SessionIndexStore {
     this.setMetaStmt.run(key, value)
   }
 
+  runInTransaction(fn: () => void): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      fn()
+      this.db.exec('COMMIT')
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        // 忽略回滚次生错误，保留原始异常
+      }
+      throw error
+    }
+  }
+
   close(): void {
     this.db.close()
   }
@@ -372,15 +392,17 @@ export class SessionIndexDb {
     return this.getIndexedFileSize() === fileSize
   }
 
-  /** 用 MessageIndexSnapshot 全量替换（内部） */
+  /** 用 MessageIndexSnapshot 全量替换（内部），单事务提交避免逐行 WAL 同步 */
   replaceFromSnapshot(snapshot: MessageIndexSnapshot): void {
-    this.store.clear()
-    for (const [messageId, entry] of Object.entries(snapshot.entries)) {
-      this.store.upsert(entryToRow(messageId, entry, snapshot.fileSize))
-    }
-    this.store.setMeta('indexedFileSize', String(snapshot.fileSize))
-    this.store.setMeta('activeCount', String(snapshot.activeCount))
-    this.store.setMeta('currentLeafId', snapshot.currentLeafId ?? '')
+    this.store.runInTransaction(() => {
+      this.store.clear()
+      for (const [messageId, entry] of Object.entries(snapshot.entries)) {
+        this.store.upsert(entryToRow(messageId, entry, snapshot.fileSize))
+      }
+      this.store.setMeta('indexedFileSize', String(snapshot.fileSize))
+      this.store.setMeta('activeCount', String(snapshot.activeCount))
+      this.store.setMeta('currentLeafId', snapshot.currentLeafId ?? '')
+    })
   }
 
   /** 从现有 messages.index.entries.jsonl + meta 导入 */
@@ -465,6 +487,7 @@ export function openIndexDb(sessionDir: string): SessionIndexDb {
   }
   const raw = new Database(dbPath)
   const adapter = new BetterSqliteAdapter(raw)
+  adapter.exec('PRAGMA busy_timeout = 5000; PRAGMA cache_size = -1024; PRAGMA mmap_size = 0;')
   initSessionIndexSchema(adapter)
   return new SessionIndexDb(new SqliteSessionIndexStore(adapter), true)
 }

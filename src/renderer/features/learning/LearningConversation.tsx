@@ -1,4 +1,4 @@
-import React, { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import React, { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat'
 import { IconButton } from '@astryxdesign/core/IconButton'
@@ -268,23 +268,52 @@ export function LearningConversation({
     return generating?.turnStartedAt ?? generating?.timestamp
   }, [visibleMessages, currentGeneratingMessageId])
 
-  const estimateItemSize = useCallback(
-    (index: number): number => {
-      const msg = visibleMessages[index]
-      if (!msg) return 48
-      if (msg.role === 'user') return topicStarts.has(msg.id) ? 36 : 48
-      if (index === visibleMessages.length - 1 && isGenerating) return 64
-      return ESTIMATED_LEARNING_ITEM_HEIGHT_PX
-    },
-    [visibleMessages, topicStarts, isGenerating]
+  const visibleMessagesRef = useRef(visibleMessages)
+  visibleMessagesRef.current = visibleMessages
+  const scrollElementRef = useRef(scrollElement)
+  scrollElementRef.current = scrollElement
+  const topicStartsRef = useRef(topicStarts)
+  topicStartsRef.current = topicStarts
+  const isGeneratingRef = useRef(isGenerating)
+  isGeneratingRef.current = isGenerating
+
+  const getScrollElement = useCallback(() => scrollElementRef.current, [])
+  const prevVisibleIdsRef = useRef<string[]>([])
+  const idVersionRef = useRef(0)
+  const prevVisibleIds = prevVisibleIdsRef.current
+  let visibleIdsChanged = prevVisibleIds.length !== visibleMessages.length
+  if (!visibleIdsChanged) {
+    for (let i = 0; i < visibleMessages.length; i++) {
+      if (prevVisibleIds[i] !== visibleMessages[i]?.id) {
+        visibleIdsChanged = true
+        break
+      }
+    }
+  }
+  if (visibleIdsChanged) {
+    prevVisibleIdsRef.current = visibleMessages.map(m => m.id)
+    idVersionRef.current += 1
+  }
+  const idSequenceVersion = idVersionRef.current
+  const getItemKey = useCallback(
+    (index: number) => (idSequenceVersion >= 0 ? (visibleMessagesRef.current[index]?.id ?? index) : index),
+    [idSequenceVersion]
   )
+  const estimateItemSize = useCallback((index: number): number => {
+    const list = visibleMessagesRef.current
+    const msg = list[index]
+    if (!msg) return 48
+    if (msg.role === 'user') return topicStartsRef.current.has(msg.id) ? 36 : 48
+    if (index === list.length - 1 && isGeneratingRef.current) return 64
+    return ESTIMATED_LEARNING_ITEM_HEIGHT_PX
+  }, [])
 
   const virtualizer = useVirtualizer({
     count: visibleMessages.length,
-    getScrollElement: () => scrollElement,
+    getScrollElement,
     estimateSize: estimateItemSize,
     overscan: LEARNING_OVERSCAN,
-    getItemKey: useCallback((index: number) => visibleMessages[index]?.id ?? index, [visibleMessages]),
+    getItemKey,
     enabled: viewportReady && visibleMessages.length > 0
   })
 

@@ -28,8 +28,11 @@ class BetterSqliteStatement implements MemoryDbStatement {
  * MemoryDb 的 better-sqlite3 实现。
  * 记忆业务通过 MemoryIndexer / MemoryService 访问，勿在单测默认套件 import 本文件。
  */
+const MAX_PREPARED_STMT_CACHE = 128
+
 export class BetterSqliteMemoryDb implements MemoryDb {
   private readonly db: Database.Database
+  private readonly stmtCache = new Map<string, BetterSqliteStatement>()
 
   constructor(dbPath: string) {
     this.db = new Database(dbPath)
@@ -45,10 +48,28 @@ export class BetterSqliteMemoryDb implements MemoryDb {
   }
 
   prepare(sql: string): MemoryDbStatement {
-    return new BetterSqliteStatement(this.db.prepare(sql))
+    const cached = this.stmtCache.get(sql)
+    if (cached) {
+      this.stmtCache.delete(sql)
+      this.stmtCache.set(sql, cached)
+      return cached
+    }
+    const wrapped = new BetterSqliteStatement(this.db.prepare(sql))
+    if (this.stmtCache.size >= MAX_PREPARED_STMT_CACHE) {
+      const oldest = this.stmtCache.keys().next().value
+      if (oldest !== undefined) this.stmtCache.delete(oldest)
+    }
+    this.stmtCache.set(sql, wrapped)
+    return wrapped
   }
 
   close(): void {
+    this.stmtCache.clear()
+    try {
+      this.db.pragma('wal_checkpoint(TRUNCATE)')
+    } catch {
+      // 忽略关闭期 checkpoint 异常，确保底层句柄关闭
+    }
     this.db.close()
   }
 }
@@ -62,7 +83,7 @@ export function openBetterSqliteMemoryDb(dbPath: string): BetterSqliteMemoryDb {
   const db = new BetterSqliteMemoryDb(dbPath)
   try {
     // secure_delete 是连接级开关：删除行时用零覆写数据，避免已遗忘正文残留在空闲页
-    db.exec('PRAGMA secure_delete=ON')
+    db.exec('PRAGMA secure_delete=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-1024; PRAGMA mmap_size=0;')
     migrateMemorySchema(db)
   } catch (err) {
     // 失败路径必须释放句柄，宿主拿不到实例无法自行 close

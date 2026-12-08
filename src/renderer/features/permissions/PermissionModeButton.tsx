@@ -36,7 +36,7 @@ export interface PermissionModeButtonProps {
   onChange: (permissionMode: PermissionMode) => Promise<void> | void
 }
 
-export const PermissionModeButton: React.FC<PermissionModeButtonProps> = ({
+export const PermissionModeButton: React.FC<PermissionModeButtonProps> = React.memo(({
   permissionMode,
   isDisabled = false,
   onChange
@@ -133,4 +133,4 @@ export const PermissionModeButton: React.FC<PermissionModeButtonProps> = ({
       />
     </>
   )
-}
+})

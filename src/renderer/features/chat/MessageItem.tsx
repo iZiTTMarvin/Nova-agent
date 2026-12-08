@@ -233,16 +233,17 @@ function MessageItemInner({
   // 用户消息编辑态（编辑重发）：本地受控，确认后调用 onEditResend 走分叉重发
   const [isEditing, setIsEditing] = useState(false)
   const [editText, setEditText] = useState('')
-  const adjacentPendingUndoCount = useChatStore(state => {
-    if (!adjacentAssistantMessageId) return 0
-    const cache = state.messageDiffs[adjacentAssistantMessageId]
-    if (!cache) return 0
+  const adjacentDiffCache = useChatStore(state =>
+    adjacentAssistantMessageId ? state.messageDiffs[adjacentAssistantMessageId] : undefined
+  )
+  const adjacentPendingUndoCount = useMemo(() => {
+    if (!adjacentDiffCache) return 0
     let count = 0
-    for (const diff of cache.diffs) {
-      if (cache.reviews[diff.filePath] === undefined) count++
+    for (const diff of adjacentDiffCache.diffs) {
+      if (adjacentDiffCache.reviews[diff.filePath] === undefined) count++
     }
     return count
-  })
+  }, [adjacentDiffCache])
   const editBoxRef = useRef<HTMLDivElement>(null)
 
   // 按实际换行后的 scrollHeight 自动撑高，避免无换行中文长句被 rows=2 压成窄缝

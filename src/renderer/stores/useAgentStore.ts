@@ -42,6 +42,26 @@ function sameInteraction(
   return a?.requestId === b.requestId && a.runId === b.runId && a.interactionId === b.interactionId
 }
 
+function samePermissionRequest(
+  a: PendingPermissionRequest | null,
+  b: PendingPermissionRequest | null
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.requestId === b.requestId &&
+    a.runId === b.runId &&
+    a.interactionId === b.interactionId &&
+    a.version === b.version &&
+    a.sessionId === b.sessionId &&
+    a.messageId === b.messageId &&
+    a.toolName === b.toolName &&
+    a.riskLevel === b.riskLevel &&
+    a.reason === b.reason &&
+    a.pathAccess === b.pathAccess
+  )
+}
+
 async function refreshRequestSnapshot(sessionId: string | undefined): Promise<void> {
   if (!sessionId) return
   const { useRunStore } = await import('./useRunStore')
@@ -121,6 +141,14 @@ export const useAgentStore = create<AgentState>((set, get) => ({
 
   syncPermissionRequests: requests => {
     const state = get()
+    const nextPrimary = requests[0] ?? null
+    if (
+      requests.length === state.pendingPermissionRequests.length &&
+      samePermissionRequest(state.pendingPermissionRequest, nextPrimary) &&
+      requests.every((req, idx) => samePermissionRequest(state.pendingPermissionRequests[idx] ?? null, req))
+    ) {
+      return
+    }
     const activeIds = new Set(requests.map(permissionInteractionKey))
     const nextSubmitting: Record<string, boolean> = {}
     for (const [id, active] of Object.entries(state.submittingPermissionIds)) {

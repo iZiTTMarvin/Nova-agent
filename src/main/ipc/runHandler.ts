@@ -1,5 +1,4 @@
 import { selectLatestEffectiveRunOnActiveBranch } from '../../shared/run/canResume'
-import { getSessionActiveMessages } from '../../runtime/sessions/tree'
 import { getSessionStore } from '../services/SessionStoreHost'
 /**
  * Run 相关 IPC：snapshot 查询、等待徽标、强制终止
@@ -36,14 +35,18 @@ function isDescendantSessionOf(candidateSessionId: string, ancestorSessionId: st
 export function registerRunHandler(): void {
   handle(RUN_GET_SNAPSHOT, async (_event, params: { sessionId: string; runId?: string }) => {
     const coord = getRunCoordinator()
-    const snapshot = params.runId
-      ? coord.getSnapshot(params.runId)
-      : coord.getSnapshotForSession(params.sessionId)
-    const session = params.runId ? null : getSessionStore().load(params.sessionId)
-    const latestEffectiveRun = session && selectLatestEffectiveRunOnActiveBranch(
-      coord.listSnapshotsForSession(session.id),
-      new Set(getSessionActiveMessages(session).map(message => message.id))
-    )
+    let snapshot: ReturnType<typeof coord.getSnapshot>
+    let latestEffectiveRun: ReturnType<typeof coord.getSnapshot> = null
+    if (params.runId) {
+      snapshot = coord.getSnapshot(params.runId)
+    } else {
+      const sessionSnapshots = coord.listSnapshotsForSession(params.sessionId)
+      snapshot = coord.selectPrimarySnapshot(sessionSnapshots)
+      const activeMessageIds = getSessionStore().listActiveMessageIds(params.sessionId)
+      latestEffectiveRun = activeMessageIds
+        ? selectLatestEffectiveRunOnActiveBranch(sessionSnapshots, activeMessageIds)
+        : null
+    }
     const waitingSessions = coord.listWaitingSessions()
     const descendantSnapshots = params.runId
       ? []
@@ -51,9 +54,16 @@ export function registerRunHandler(): void {
           .filter(entry => isDescendantSessionOf(entry.sessionId, params.sessionId))
           .map(entry => toRendererRunSnapshot(coord.getSnapshot(entry.runId)))
           .filter((snap): snap is NonNullable<typeof snap> => snap !== null)
+    const projectedSnapshot = toRendererRunSnapshot(snapshot)
+    const projectedLatest =
+      latestEffectiveRun && snapshot &&
+      latestEffectiveRun.runId === snapshot.runId &&
+      latestEffectiveRun.sequence === snapshot.sequence
+        ? projectedSnapshot
+        : toRendererRunSnapshot(latestEffectiveRun)
     return {
-      latestEffectiveRun: toRendererRunSnapshot(latestEffectiveRun),
-      snapshot: toRendererRunSnapshot(snapshot),
+      latestEffectiveRun: projectedLatest,
+      snapshot: projectedSnapshot,
       ...(descendantSnapshots.length > 0 ? { descendantSnapshots } : {}),
       waitingSessions
     }

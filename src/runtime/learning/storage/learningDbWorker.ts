@@ -41,6 +41,10 @@ port.on('message', (value: unknown) => {
       const opened = new Database(message.dbPath)
       opened.pragma('journal_mode = WAL')
       opened.pragma('foreign_keys = ON')
+      opened.pragma('busy_timeout = 5000')
+      opened.pragma('synchronous = NORMAL')
+      opened.pragma('cache_size = -1024')
+      opened.pragma('mmap_size = 0')
       try {
         migrateLearningDatabase(opened)
         db = opened

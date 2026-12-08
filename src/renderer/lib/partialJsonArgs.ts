@@ -52,43 +52,61 @@ interface DecodedStringChunk {
 }
 
 function decodeJsonStringFrom(partial: string, start: number): DecodedStringChunk {
-  let value = ''
+  const parts: string[] = []
+  const len = partial.length
   let i = start
-  while (i < partial.length) {
-    const ch = partial[i]
-    if (ch === '\\') {
-      const next = partial[i + 1]
-      if (next === undefined) return { value, end: i, closed: false }
-      switch (next) {
-        case '"':  value += '"';  i += 2; break
-        case '\\': value += '\\'; i += 2; break
-        case '/':  value += '/';  i += 2; break
-        case 'n':  value += '\n'; i += 2; break
-        case 'r':  value += '\r'; i += 2; break
-        case 't':  value += '\t'; i += 2; break
-        case 'b':  value += '\b'; i += 2; break
-        case 'f':  value += '\f'; i += 2; break
-        case 'u': {
-          if (i + 6 > partial.length) return { value, end: i, closed: false }
-          const hex = partial.slice(i + 2, i + 6)
-          if (!/^[0-9a-fA-F]{4}$/.test(hex)) return { value, end: i, closed: false }
-          value += String.fromCharCode(parseInt(hex, 16))
-          i += 6
-          break
-        }
-        default:
-          value += next
-          i += 2
-      }
-    } else if (ch === '"') {
-      return { value, end: i + 1, closed: true }
-    } else {
-      value += ch
-      i++
-    }
+  let segStart = start
+
+  const flushSeg = (end: number): void => {
+    if (end > segStart) parts.push(partial.slice(segStart, end))
   }
-  // 字符串未闭合，返回已累积部分
-  return { value, end: i, closed: false }
+
+  while (i < len) {
+    const quoteIdx = partial.indexOf('"', i)
+    const slashIdx = partial.indexOf('\\', i)
+    if (quoteIdx === -1 && slashIdx === -1) {
+      flushSeg(len)
+      return { value: parts.length <= 1 ? (parts[0] ?? '') : parts.join(''), end: len, closed: false }
+    }
+    if (quoteIdx !== -1 && (slashIdx === -1 || quoteIdx < slashIdx)) {
+      flushSeg(quoteIdx)
+      return { value: parts.length <= 1 ? (parts[0] ?? '') : parts.join(''), end: quoteIdx + 1, closed: true }
+    }
+    // slashIdx !== -1 && (quoteIdx === -1 || slashIdx < quoteIdx)
+    flushSeg(slashIdx)
+    i = slashIdx
+    const next = partial[i + 1]
+    if (next === undefined) {
+      return { value: parts.length <= 1 ? (parts[0] ?? '') : parts.join(''), end: i, closed: false }
+    }
+    switch (next) {
+      case '"':  parts.push('"');  i += 2; break
+      case '\\': parts.push('\\'); i += 2; break
+      case '/':  parts.push('/');  i += 2; break
+      case 'n':  parts.push('\n'); i += 2; break
+      case 'r':  parts.push('\r'); i += 2; break
+      case 't':  parts.push('\t'); i += 2; break
+      case 'b':  parts.push('\b'); i += 2; break
+      case 'f':  parts.push('\f'); i += 2; break
+      case 'u': {
+        if (i + 6 > len) {
+          return { value: parts.length <= 1 ? (parts[0] ?? '') : parts.join(''), end: i, closed: false }
+        }
+        const hex = partial.slice(i + 2, i + 6)
+        if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+          return { value: parts.length <= 1 ? (parts[0] ?? '') : parts.join(''), end: i, closed: false }
+        }
+        parts.push(String.fromCharCode(parseInt(hex, 16)))
+        i += 6
+        break
+      }
+      default:
+        parts.push(next)
+        i += 2
+    }
+    segStart = i
+  }
+  return { value: parts.length <= 1 ? (parts[0] ?? '') : parts.join(''), end: len, closed: false }
 }
 
 /**
@@ -138,53 +156,59 @@ export function createPartialStringReader(key: string): { read(raw: string): str
  * - edit: path, old, new
  * - bash: command
  */
+const TOOL_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  write: ['path', 'title', 'content'],
+  save_plan: ['path', 'title', 'content'],
+  edit: ['filePath', 'path', 'oldText', 'old', 'newText', 'new'],
+  bash: ['command'],
+  present_visualization: ['title']
+}
+
+interface IncrementalToolParseCache {
+  toolName: string
+  lastRaw: string
+  readers: Map<string, ReturnType<typeof createPartialStringReader>>
+}
+
+const MAX_INCREMENTAL_CACHE = 2
+const incrementalCaches: IncrementalToolParseCache[] = []
+
+function findOrCreateIncrementalCache(toolName: string, raw: string, fields: readonly string[]): IncrementalToolParseCache {
+  for (let i = 0; i < incrementalCaches.length; i++) {
+    const entry = incrementalCaches[i]!
+    // 严格前缀相等比对：底层由 V8 C++ 内存比较完成，无稀疏指纹碰撞风险
+    if (entry.toolName === toolName && entry.lastRaw.length > 0 && raw.length >= entry.lastRaw.length && raw.startsWith(entry.lastRaw)) {
+      if (i > 0) {
+        incrementalCaches.splice(i, 1)
+        incrementalCaches.unshift(entry)
+      }
+      return entry
+    }
+  }
+  const readers = new Map<string, ReturnType<typeof createPartialStringReader>>()
+  for (const field of fields) readers.set(field, createPartialStringReader(field))
+  const created: IncrementalToolParseCache = {
+    toolName,
+    lastRaw: '',
+    readers
+  }
+  incrementalCaches.unshift(created)
+  if (incrementalCaches.length > MAX_INCREMENTAL_CACHE) incrementalCaches.pop()
+  return created
+}
+
 export function parsePartialToolArgs(toolName: string, raw: string): Record<string, unknown> {
   if (!raw) return {}
+  const fields = TOOL_FIELDS[toolName]
+  if (!fields) return {}
+
+  const cache = findOrCreateIncrementalCache(toolName, raw, fields)
+  cache.lastRaw = raw
   const args: Record<string, unknown> = {}
-
-  switch (toolName) {
-    case 'write':
-    case 'save_plan': {
-      const path = extractPartialString(raw, 'path')
-      const title = extractPartialString(raw, 'title')
-      const content = extractPartialString(raw, 'content')
-      if (path !== undefined) args.path = path
-      if (title !== undefined) args.title = title
-      if (content !== undefined) args.content = content
-      break
-    }
-    case 'edit': {
-      // 新 schema：filePath + edits[].oldText/newText；旧 schema：path + old/new。
-      // 两套字段都尝试提取，命中谁用谁，保证 edit 流式预览在新旧格式下都能显示
-      // 文件名与新内容（否则新格式下 StreamingFileCard 会一直显示「未命名文件」）。
-      const filePath = extractPartialString(raw, 'filePath')
-      const path = extractPartialString(raw, 'path')
-      const oldText = extractPartialString(raw, 'oldText')
-      const oldStr = extractPartialString(raw, 'old')
-      const newText = extractPartialString(raw, 'newText')
-      const newStr = extractPartialString(raw, 'new')
-      if (filePath !== undefined) args.filePath = filePath
-      if (path !== undefined) args.path = path
-      if (oldText !== undefined) args.oldText = oldText
-      if (oldStr !== undefined) args.old = oldStr
-      if (newText !== undefined) args.newText = newText
-      if (newStr !== undefined) args.new = newStr
-      break
-    }
-    case 'bash': {
-      const command = extractPartialString(raw, 'command')
-      if (command !== undefined) args.command = command
-      break
-    }
-    // 通用轨迹只需标题；draft 由可视化卡片交给共享编译器增量预览
-    case 'present_visualization': {
-      const title = extractPartialString(raw, 'title')
-      if (title !== undefined) args.title = title
-      break
-    }
-    default:
-      break
+  for (const field of fields) {
+    const reader = cache.readers.get(field)!
+    const value = reader.read(raw)
+    if (value !== undefined) args[field] = value
   }
-
   return args
 }

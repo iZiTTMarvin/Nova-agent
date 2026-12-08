@@ -4,8 +4,8 @@
  * 路径：{sessionsDir}/{sessionId}/artifacts/{id}
  * ID 使用短 uuid（12 位 hex），并发写入互不冲突。
  */
+import { createReadStream, constants } from 'fs'
 import { copyFile, mkdir, readFile, rename, unlink, writeFile, access, stat, open, realpath } from 'fs/promises'
-import { constants } from 'fs'
 import { join } from 'path'
 import { createHash, randomBytes } from 'crypto'
 import { EVIDENCE_ARTIFACT_MAX_BYTES, type EvidenceReference } from '../../shared/evidence'
@@ -36,10 +36,105 @@ function contentAddressedArtifactId(content: string): string {
   return `sha256-${createHash('sha256').update(content, 'utf8').digest('hex')}`
 }
 
+/** 流式统计文件行数，避免超大溢出文件整份读入 V8 堆。与 countTextLines 口径一致。 */
+async function countFileLinesStreaming(filePath: string, totalBytes: number): Promise<number> {
+  if (totalBytes === 0) return 0
+  let newlines = 0
+  await new Promise<void>((resolve, reject) => {
+    const stream = createReadStream(filePath, { highWaterMark: 64 * 1024 })
+    stream.on('data', (chunk: string | Buffer) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+      let pos = 0
+      while ((pos = buf.indexOf(0x0a, pos)) !== -1) {
+        newlines++
+        pos++
+      }
+    })
+    stream.on('end', () => resolve())
+    stream.on('error', reject)
+  })
+  return newlines + 1
+}
+
+/** 流式读取按行切片（1-based offset + limit），到达终点即中止文件读取。 */
+async function readFileLineSliceStreaming(
+  filePath: string,
+  startZeroBased: number,
+  limit: number | undefined
+): Promise<string> {
+  if (limit !== undefined && limit <= 0) {
+    await access(filePath, constants.R_OK)
+    return ''
+  }
+  const selected: string[] = []
+  let lineIndex = 0
+  let carry = ''
+  const endLineExclusive = limit !== undefined ? startZeroBased + limit : Number.POSITIVE_INFINITY
+
+  await new Promise<void>((resolve, reject) => {
+    const stream = createReadStream(filePath, { encoding: 'utf8', highWaterMark: 64 * 1024 })
+    let stopped = false
+    let settled = false
+    const settleResolve = (): void => {
+      if (settled) return
+      settled = true
+      resolve()
+    }
+    const finish = (): void => {
+      if (stopped) return
+      stopped = true
+      // 等待底层 fd 真正 close 后再 resolve，避免 Windows 上调用方紧接着删文件撞 EBUSY
+      if (stream.closed) {
+        settleResolve()
+      } else {
+        stream.once('close', settleResolve)
+        stream.destroy()
+      }
+    }
+    stream.on('data', (chunk: string | Buffer) => {
+      if (stopped) return
+      const text = carry + (typeof chunk === 'string' ? chunk : chunk.toString('utf8'))
+      let start = 0
+      let nl = text.indexOf('\n', start)
+      while (nl !== -1) {
+        if (lineIndex >= startZeroBased && lineIndex < endLineExclusive) {
+          selected.push(text.slice(start, nl))
+        }
+        lineIndex++
+        start = nl + 1
+        if (lineIndex >= endLineExclusive) {
+          carry = ''
+          finish()
+          return
+        }
+        nl = text.indexOf('\n', start)
+      }
+      carry = text.slice(start)
+    })
+    stream.on('end', () => {
+      if (stopped) return
+      if (lineIndex >= startZeroBased && lineIndex < endLineExclusive) {
+        selected.push(carry)
+      }
+      resolve()
+    })
+    stream.on('error', (err) => {
+      if (!stopped) reject(err)
+    })
+  })
+
+  return selected.join('\n')
+}
 /** 统计文本行数（空字符串为 0 行，与 split 口径一致） */
 export function countTextLines(text: string): number {
   if (text.length === 0) return 0
-  return text.split('\n').length
+  let count = 1
+  let pos = 0
+  while ((pos = text.indexOf('\n', pos)) !== -1) {
+    count++
+    pos++
+  }
+  return count
 }
 
 export class ArtifactStore {
@@ -173,14 +268,14 @@ export class ArtifactStore {
       throw new Error(`artifact 目标不是普通文件: ${destPath}`)
     }
 
-    const content = await readFile(destPath, 'utf8')
+    const totalLines = await countFileLinesStreaming(destPath, destStat.size)
     return {
       id,
       sessionId,
       toolName: meta.toolName,
       createdAt: Date.now(),
-      totalBytes: Buffer.byteLength(content, 'utf8'),
-      totalLines: countTextLines(content),
+      totalBytes: destStat.size,
+      totalLines,
       truncated: meta.truncated ?? true
     }
   }
@@ -195,15 +290,10 @@ export class ArtifactStore {
     opts?: { offset?: number; limit?: number }
   ): Promise<string> {
     const filePath = this.resolvePath(sessionId, id)
-    const content = await readFile(filePath, 'utf8')
-
     if (opts?.offset === undefined && opts?.limit === undefined) {
-      return content
+      return readFile(filePath, 'utf8')
     }
-
-    const lines = content.split('\n')
     const start = Math.max(0, (opts?.offset ?? 1) - 1)
-    const limit = opts?.limit ?? lines.length
-    return lines.slice(start, start + limit).join('\n')
+    return readFileLineSliceStreaming(filePath, start, opts?.limit)
   }
 }

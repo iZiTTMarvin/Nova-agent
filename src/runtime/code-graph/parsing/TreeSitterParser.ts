@@ -47,6 +47,7 @@ export class TreeSitterResourceError extends Error {
 export class TreeSitterParser implements StructuralParser {
   readonly signature: string
   private readonly languages = new Map<GrammarKey, Promise<Language>>()
+  private readonly parsers = new Map<GrammarKey, Parser>()
 
   private constructor(private readonly options: TreeSitterParserOptions) {
     this.signature = options.signature ?? TREE_SITTER_PARSER_SIGNATURE
@@ -69,19 +70,27 @@ export class TreeSitterParser implements StructuralParser {
       throw new Error(`源码超过 ${CODE_INDEX_MAX_SOURCE_BYTES} 字节解析上限`)
     }
 
-    const language = await this.loadLanguage(grammarKeyFor(input.language))
-    const parser = new Parser()
-    try {
-      parser.setLanguage(language)
-      const tree = parser.parse(input.source)
-      if (!tree) throw new Error('Tree-sitter 未返回语法树')
+    const grammar = grammarKeyFor(input.language)
+    const language = await this.loadLanguage(grammar)
+    // await 之后同步执行 parse/build/delete，按 grammar 复用单个 Parser 避免每文件重复分配 WASM 堆。
+    let parser = this.parsers.get(grammar)
+    if (!parser) {
+      const created = new Parser()
       try {
-        return buildParseResult(input, tree.rootNode, sizeBytes)
-      } finally {
-        tree.delete()
+        created.setLanguage(language)
+      } catch (error) {
+        created.delete()
+        throw error
       }
+      parser = created
+      this.parsers.set(grammar, parser)
+    }
+    const tree = parser.parse(input.source)
+    if (!tree) throw new Error('Tree-sitter 未返回语法树')
+    try {
+      return buildParseResult(input, tree.rootNode, sizeBytes)
     } finally {
-      parser.delete()
+      tree.delete()
     }
   }
 

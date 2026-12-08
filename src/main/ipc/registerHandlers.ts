@@ -33,6 +33,7 @@ import { getSubagentLifecycleCoordinator } from '../services/SubagentLifecycleHo
 import { getSubagentDeliveryCoordinator } from '../services/SubagentDeliveryCoordinatorHost'
 import { initSubagentProjectionServiceHost } from '../services/SubagentProjectionServiceHost'
 import { scheduleMemoryReconcileForWorkspace, setMemoryWorkspaceRootsProvider } from '../services/MemoryServiceHost'
+import { closeWorkspaceMcpHost } from '../services/McpServiceHost'
 import {
   closeCodeGraphForWorkspace,
   ensureCodeGraphForWorkspace,
@@ -141,6 +142,15 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
       void closeCodeGraphForWorkspace(previousRoot).catch((error) => {
         console.error('[CodeGraphHost] 旧工作区释放失败:', error)
       })
+      const hasActiveRunInPreviousRoot = getRunCoordinator().listActiveRuns().some((run) => {
+        const meta = getSessionStore().loadMetadata(run.sessionId)
+        return meta?.workspaceRoot === previousRoot
+      })
+      if (!hasActiveRunInPreviousRoot) {
+        void closeWorkspaceMcpHost(previousRoot).catch((error) => {
+          console.error('[McpServiceHost] 旧工作区 MCP 连接释放失败:', error)
+        })
+      }
     }
     if (!nextRoot) return
     const currentSessionId = workspaceService.getState().currentSessionId

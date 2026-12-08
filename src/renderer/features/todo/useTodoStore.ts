@@ -39,6 +39,8 @@ interface TodoStoreActions {
   reset: () => void
   /** 主动设置某会话的 todo 状态（用于 selectSession 时从持久化恢复） */
   setSessionTodos: (sessionId: string, todos: TodoItem[], meta?: TodoListMeta) => void
+  /** 回收已删除会话的待办缓存 */
+  pruneSessions: (deletedSessionIds: ReadonlySet<string>) => void
 }
 
 function summarize(todos: TodoItem[]): { completed: number; total: number } {
@@ -96,6 +98,24 @@ export const useTodoStore = create<TodoStoreState & TodoStoreActions>((set) => (
       },
       seen: { ...state.seen, [sessionId]: true }
     }))
+  },
+
+  pruneSessions: (deletedSessionIds) => {
+    if (deletedSessionIds.size === 0) return
+    set((state) => {
+      let changed = false
+      const nextBySession: Record<string, TodoSessionState> = {}
+      for (const [sid, entry] of Object.entries(state.bySession)) {
+        if (!deletedSessionIds.has(sid)) nextBySession[sid] = entry
+        else changed = true
+      }
+      const nextSeen: Record<string, true> = {}
+      for (const sid of Object.keys(state.seen)) {
+        if (!deletedSessionIds.has(sid)) nextSeen[sid] = true
+        else changed = true
+      }
+      return changed ? { bySession: nextBySession, seen: nextSeen } : state
+    })
   },
 
   reset: () => {

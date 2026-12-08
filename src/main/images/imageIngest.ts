@@ -110,7 +110,6 @@ export async function prepareImageForStorage(
   }
 
   const actualMimeType = mimeTypeFromFormat(metadata.format, decoded.mimeType)
-  const normalizedDataUrl = `data:${actualMimeType};base64,${decoded.buffer.toString('base64')}`
   const orientedWidth = metadata.orientation != null && metadata.orientation >= 5
     ? height
     : width
@@ -123,7 +122,7 @@ export async function prepareImageForStorage(
 
   if (!needsResize) {
     return {
-      dataUrl: normalizedDataUrl,
+      dataUrl: `data:${actualMimeType};base64,${decoded.buffer.toString('base64')}`,
       mimeType: actualMimeType,
       bytes: decoded.buffer.length,
       wasResized: false

@@ -75,7 +75,10 @@ import {
   getRunCoordinator,
   getRunExecutionRegistry
 } from '../../services/RunCoordinatorHost'
+import { existsSync } from 'node:fs'
+import { getManifestPath } from '../../../runtime/checkpoints/manifest'
 import {
+  deleteReadStateForSession,
   getReadStateForSession,
   isSessionTurnInProgress
 } from '../state'
@@ -364,6 +367,7 @@ function createTurnSubagentHost(
       if (status === 'failed') pauseSessionInputQueue(context.childSessionId, 'run_failed')
       agentLoopsByRunId.delete(context.runId)
       dismissPendingAskQuestionsForRun(context.runId)
+      deleteReadStateForSession(context.childSessionId)
       disposeTurnStreams(context.runId, context.executionGeneration)
       if (context.resourceOwnerRunId === context.runId) writerLeaseRegistry.release(context.runId)
     },
@@ -1128,17 +1132,26 @@ export async function sendAgentMessage(
         }
         if (outcome.status === 'completed' && isDevelopmentMode(capturedMode) && turnUserMessageId) {
           const userMessageId = turnUserMessageId
-          void import('../../learning/LearningSourceChangeHost')
-            .then(({ recordDevelopmentTurnChanges }) => recordDevelopmentTurnChanges({
-              workspaceRoot: capturedWorkspaceRoot,
-              sessionId: capturedSessionId,
-              userMessageId
-            }))
-            .catch(error => console.error('[AgentTurnService] 记录学习出处改动失败:', error))
+          const devMessageId = runRefs.runId ? runCoordinator.getSnapshot(runRefs.runId)?.messageId : undefined
+          // 本轮无活跃 checkpoint manifest 时跳过动态加载 LearningSourceChangeHost 与整会话读盘。
+          const hasManifest = devMessageId
+            ? existsSync(getManifestPath(sessionStore.getSessionsDir(), capturedSessionId, devMessageId))
+            : true
+          if (hasManifest) {
+            void import('../../learning/LearningSourceChangeHost')
+              .then(({ recordDevelopmentTurnChanges }) => recordDevelopmentTurnChanges({
+                workspaceRoot: capturedWorkspaceRoot,
+                sessionId: capturedSessionId,
+                userMessageId,
+                ...(devMessageId ? { devMessageId } : {})
+              }))
+              .catch(error => console.error('[AgentTurnService] 记录学习出处改动失败:', error))
+          }
         }
       },
       onCleanup: (context) => {
         agentLoopsByRunId.delete(context.runId)
+        dismissPendingAskQuestionsForRun(context.runId)
         planReviewWaiters.cancelForRun(context.runId)
         disposeTurnStreams(context.runId, context.executionGeneration)
         writerLeaseRegistry.release(context.resourceOwnerRunId)

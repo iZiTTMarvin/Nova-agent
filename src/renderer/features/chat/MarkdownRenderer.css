@@ -177,6 +177,7 @@
   margin: 0;
   padding: 12px 14px;
   overflow-x: auto;
+  contain: layout style;
   font-family: var(--font-mono);
   font-size: var(--text-code-size);
   line-height: var(--text-code-leading);
@@ -191,6 +192,10 @@
 
 .md-code-block__pre code {
   font-family: inherit;
+}
+
+.md-code-block--highlighted .md-code-block__pre code {
+  color: var(--code-token-plain);
 }
 
 /* 含盒绘符的框图收紧行高，使跨行竖线/树状分支连续不断裂 */

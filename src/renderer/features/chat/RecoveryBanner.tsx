@@ -55,7 +55,7 @@ const HOOK_EVENT_LABELS: Record<string, string> = {
  * 放置位置：输入框正上方（对齐 Cursor / Windsurf / Codex 的 composer 状态条模式），
  * 用户在 Agent 运行期间能一眼看到重试、上下文压缩或 Hook 警告，而不打断消息流阅读。
  */
-export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => {
+export const RecoveryBanner: React.FC<RecoveryBannerProps> = React.memo(({ messageId }) => {
   const recoveryState = useChatStore(state =>
     messageId ? state.recoveryState[messageId] : undefined
   )
@@ -183,4 +183,4 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
       )}
     </div>
   )
-}
+})

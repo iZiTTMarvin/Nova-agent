@@ -364,24 +364,16 @@ interface CodeBlockProps {
   isStreaming?: boolean
 }
 
-const CodeBlock: React.FC<CodeBlockProps> = ({ language, code, isStreaming = false }) => {
+const CodeCopyButton: React.FC<{
+  codeRef: React.RefObject<string>
+  isPlain: boolean
+}> = React.memo(({ codeRef, isPlain }) => {
   const { copied, isDecaying, copy } = useCopyFeedback()
-
   const handleCopy = useCallback(() => {
-    copy(code)
-  }, [code, copy])
+    copy(codeRef.current)
+  }, [codeRef, copy])
 
-  const normalizedLang = (language ?? '').trim().toLowerCase()
-  const isPlain = isPlainCodeLanguage(normalizedLang)
-  const canHighlight = !isPlain && detectLanguage(normalizedLang) !== 'plain'
-  const isDiagram = useMemo(() => BOX_DRAWING_PATTERN.test(code), [code])
-  const lines = useMemo(() => code.split('\n'), [code])
-  const spinePads = useMemo(
-    () => (isDiagram && !isStreaming ? computeDiagramSpineAdjustments(lines) : undefined),
-    [isDiagram, isStreaming, lines]
-  )
-
-  const copyButton = (
+  return (
     <Button
       label={copied ? '已复制' : '复制'}
       variant="ghost"
@@ -400,9 +392,84 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, code, isStreaming = fal
       tooltip="复制代码"
     />
   )
+})
+
+const CodeBlock: React.FC<CodeBlockProps> = React.memo(({ language, code, isStreaming = false }) => {
+  const codeRef = useRef(code)
+  codeRef.current = code
+
+  const normalizedLang = (language ?? '').trim().toLowerCase()
+  const isPlain = isPlainCodeLanguage(normalizedLang)
+  const canHighlight = !isPlain && detectLanguage(normalizedLang) !== 'plain'
+  const isDiagram = useMemo(() => BOX_DRAWING_PATTERN.test(code), [code])
+  const needsLineSplit = isDiagram || (!isStreaming && canHighlight)
+  const lines = useMemo(() => (needsLineSplit ? code.split('\n') : []), [code, needsLineSplit])
+  const spinePads = useMemo(
+    () => (isDiagram && !isStreaming ? computeDiagramSpineAdjustments(lines) : undefined),
+    [isDiagram, isStreaming, lines]
+  )
+  const isHighlighted = !isStreaming && canHighlight
+
+  const copyButton = <CodeCopyButton codeRef={codeRef} isPlain={isPlain} />
+
+  const highlightedNodes = useMemo(() => {
+    if (!needsLineSplit) return null
+    if (!isHighlighted) {
+      return lines.map((line, idx) => (
+        <React.Fragment key={idx}>
+          {idx > 0 && '\n'}
+          {renderDiagramLine(line, idx, spinePads?.get(idx))}
+        </React.Fragment>
+      ))
+    }
+    if (isDiagram) {
+      return lines.map((line, idx) => (
+        <React.Fragment key={idx}>
+          {idx > 0 && '\n'}
+          {highlightLineCached(line, normalizedLang, highlightLine).map((token, tIdx) => (
+            <span key={tIdx} className={`diff-token diff-token--${token.type}`}>
+              {renderDiagramSlice(token.text, `L${idx}-T${tIdx}`)}
+            </span>
+          ))}
+        </React.Fragment>
+      ))
+    }
+    // 非框图高亮：plain token 直接并入相邻纯文本节点，避免为每个标识符与空白生成冗余 span
+    const nodes: React.ReactNode[] = []
+    let plainBuf = ''
+    let spanKey = 0
+    for (let idx = 0; idx < lines.length; idx++) {
+      if (idx > 0) plainBuf += '\n'
+      const tokens = highlightLineCached(lines[idx]!, normalizedLang, highlightLine)
+      for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
+        const token = tokens[tIdx]!
+        if (token.type === 'plain') {
+          plainBuf += token.text
+        } else {
+          if (plainBuf) {
+            nodes.push(plainBuf)
+            plainBuf = ''
+          }
+          nodes.push(
+            <span key={spanKey++} className={`diff-token diff-token--${token.type}`}>
+              {token.text}
+            </span>
+          )
+        }
+      }
+    }
+    if (plainBuf) nodes.push(plainBuf)
+    return nodes
+  }, [needsLineSplit, isHighlighted, isDiagram, lines, normalizedLang, spinePads])
+
+  const rootClassName = isPlain
+    ? 'md-code-block md-code-block--plain'
+    : isHighlighted
+      ? 'md-code-block md-code-block--highlighted'
+      : 'md-code-block'
 
   return (
-    <div className={isPlain ? 'md-code-block md-code-block--plain' : 'md-code-block'}>
+    <div className={rootClassName}>
       {isPlain ? (
         copyButton
       ) : (
@@ -413,25 +480,12 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, code, isStreaming = fal
       )}
       <pre className={isDiagram ? 'md-code-block__pre md-code-block__pre--diagram' : 'md-code-block__pre'}>
         <code>
-          {lines.map((line, idx) => (
-            <React.Fragment key={idx}>
-              {idx > 0 && '\n'}
-              {isStreaming || !canHighlight
-                ? isDiagram
-                  ? renderDiagramLine(line, idx, spinePads?.get(idx))
-                  : line
-                : highlightLineCached(line, normalizedLang, highlightLine).map((token, tIdx) => (
-                    <span key={tIdx} className={`diff-token diff-token--${token.type}`}>
-                      {isDiagram ? renderDiagramSlice(token.text, `L${idx}-T${tIdx}`) : token.text}
-                    </span>
-                  ))}
-            </React.Fragment>
-          ))}
+          {needsLineSplit ? highlightedNodes : code}
         </code>
       </pre>
     </div>
   )
-}
+})
 
 interface MarkdownRendererProps {
   content: string

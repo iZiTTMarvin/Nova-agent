@@ -563,7 +563,7 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
         arr.push(delta)
       }
 
-      const nextStreaming: Record<string, string> = { ...state.streamingToolArgs }
+      let nextStreaming = state.streamingToolArgs
       let nextLiveTurn = state.liveTurn
       let messagesChanged = addedMissingMessage
       let messagesCloned = addedMissingMessage
@@ -658,6 +658,9 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
             const combined = frags.join('')
             const prevRaw = nextStreaming[toolCallId] ?? ''
             const nextRaw = prevRaw + combined
+            if (nextStreaming === state.streamingToolArgs) {
+              nextStreaming = { ...state.streamingToolArgs }
+            }
             nextStreaming[toolCallId] = nextRaw
             streamingChanged = true
 
@@ -720,6 +723,9 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
         }
       }
 
+      if (!messagesChanged && !streamingChanged && !liveTurnChanged) {
+        return state
+      }
       const patch: Partial<ChatState> = {}
       if (messagesChanged) {
         // 仅封存/补壳/工具 delta 才写 messages（并经 commitMessageList 走窗口裁剪）；

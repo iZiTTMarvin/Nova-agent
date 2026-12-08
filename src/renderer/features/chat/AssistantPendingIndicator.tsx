@@ -86,7 +86,7 @@ export interface AssistantPendingIndicatorProps {
 }
 
 /** 流尾状态指示器：在 Agent 运行时稳稳挂在整个消息流最下方。 */
-export const AssistantPendingIndicator: React.FC<AssistantPendingIndicatorProps> = ({
+export const AssistantPendingIndicator: React.FC<AssistantPendingIndicatorProps> = React.memo(({
   turnStartedAt,
   label = '正在思考',
   surface = 'dev'
@@ -105,6 +105,7 @@ export const AssistantPendingIndicator: React.FC<AssistantPendingIndicatorProps>
 
   useEffect(() => {
     const tick = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       setElapsedMs(Math.max(0, Date.now() - anchor))
     }
     tick()
@@ -115,6 +116,7 @@ export const AssistantPendingIndicator: React.FC<AssistantPendingIndicatorProps>
   useEffect(() => {
     if (reducedMotion) return undefined
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       setWorkingMessage(previous => pickNonRepeatingWorkingMessage(previous, Math.random, surface))
     }, MESSAGE_INTERVAL_MS)
     return () => window.clearInterval(timer)
@@ -135,6 +137,11 @@ export const AssistantPendingIndicator: React.FC<AssistantPendingIndicatorProps>
         aria-hidden="true"
       >
         {workingMessage}
+        <span
+          className="nova-working-indicator__sheen"
+          data-text={workingMessage}
+          aria-hidden="true"
+        />
       </span>
       {showClock && (
         <span className="nova-working-indicator__clock" aria-hidden="true">
@@ -143,4 +150,4 @@ export const AssistantPendingIndicator: React.FC<AssistantPendingIndicatorProps>
       )}
     </div>
   )
-}
+})

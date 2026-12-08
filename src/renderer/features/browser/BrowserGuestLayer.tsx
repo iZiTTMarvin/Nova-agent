@@ -15,6 +15,11 @@ interface WebviewGuest extends HTMLElement {
   getWebContentsId?: () => number
 }
 
+interface MountedGuestRecord {
+  node: WebviewGuest
+  cleanup: () => void
+}
+
 export function BrowserGuestLayer(): ReactNode {
   const sessionId = useWorkspaceStore((state) => state.currentSessionId)
   const currentMode = useWorkspaceStore((state) => state.currentMode)
@@ -24,7 +29,7 @@ export function BrowserGuestLayer(): ReactNode {
   const guests = useBrowserStore((state) => state.guests)
   const focusedBrowserId = useBrowserStore((state) => state.focusedBrowserId)
   const layerRef = useRef<HTMLDivElement>(null)
-  const guestsRef = useRef<Map<string, WebviewGuest>>(new Map())
+  const guestsRef = useRef<Map<string, MountedGuestRecord>>(new Map())
 
   const pages = pagesForSession(snapshot, sessionId)
   const focused = pickFocusedPage(pages, focusedBrowserId, snapshot?.activeBrowserId ?? null)
@@ -48,6 +53,10 @@ export function BrowserGuestLayer(): ReactNode {
   useEffect(() => {
     const layer = layerRef.current
     if (!layer) return
+    if (!paneBrowserActive || !shown || overlayBlocksGuest) {
+      layer.hidden = true
+      return
+    }
     let frame = 0
     const panel = document.querySelector<HTMLElement>('.inspector-panel')
     const apply = (): void => {
@@ -110,7 +119,8 @@ export function BrowserGuestLayer(): ReactNode {
   useEffect(() => {
     return () => {
       for (const mounted of guestsRef.current.values()) {
-        mounted.remove()
+        mounted.cleanup()
+        mounted.node.remove()
       }
       guestsRef.current.clear()
     }
@@ -128,7 +138,7 @@ export function BrowserGuestLayer(): ReactNode {
 
 function reconcileGuests(
   layer: HTMLDivElement,
-  mounted: Map<string, WebviewGuest>,
+  mounted: Map<string, MountedGuestRecord>,
   guests: readonly BrowserGuestMount[],
   shownBrowserId: string | null,
   overlayBlocksGuest: boolean
@@ -136,7 +146,8 @@ function reconcileGuests(
   const nextIds = new Set(guests.map((guest) => guest.browserId))
   for (const [browserId, current] of mounted) {
     if (!nextIds.has(browserId)) {
-      current.remove()
+      current.cleanup()
+      current.node.remove()
       mounted.delete(browserId)
     }
   }
@@ -144,17 +155,17 @@ function reconcileGuests(
   for (const spec of guests) {
     const current = mounted.get(spec.browserId)
     if (!current) {
-      const node = createGuestNode(spec)
-      mounted.set(spec.browserId, node)
-      layer.appendChild(node)
+      const record = createGuestNode(spec)
+      mounted.set(spec.browserId, record)
+      layer.appendChild(record.node)
     }
-    const node = mounted.get(spec.browserId)!
+    const record = mounted.get(spec.browserId)!
     const hide = overlayBlocksGuest || shownBrowserId !== spec.browserId
-    node.classList.toggle('is-hidden', hide)
+    record.node.classList.toggle('is-hidden', hide)
   }
 }
 
-function createGuestNode(spec: BrowserGuestMount): WebviewGuest {
+function createGuestNode(spec: BrowserGuestMount): MountedGuestRecord {
   const node = document.createElement('webview') as WebviewGuest
   node.setAttribute('partition', spec.partition)
   // 存活页面的导航由主进程负责，src 只用于首次挂载。
@@ -163,6 +174,10 @@ function createGuestNode(spec: BrowserGuestMount): WebviewGuest {
   node.setAttribute('data-browser-id', spec.browserId)
   node.className = 'browser-guest is-hidden'
   let reported = false
+  const detachListeners = (): void => {
+    node.removeEventListener('did-attach', report)
+    node.removeEventListener('dom-ready', report)
+  }
   const report = (): void => {
     if (reported) return
     let webContentsId: number | undefined
@@ -174,9 +189,10 @@ function createGuestNode(spec: BrowserGuestMount): WebviewGuest {
     }
     if (webContentsId === undefined || !Number.isInteger(webContentsId) || webContentsId < 1) return
     reported = true
+    detachListeners()
     void window.api.invoke(BROWSER_ATTACH, { browserId: spec.browserId, webContentsId })
   }
   node.addEventListener('did-attach', report)
   node.addEventListener('dom-ready', report)
-  return node
+  return { node, cleanup: detachListeners }
 }

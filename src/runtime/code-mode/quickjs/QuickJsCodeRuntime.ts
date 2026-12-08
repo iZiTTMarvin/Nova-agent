@@ -83,9 +83,31 @@ export class QuickJsCodeRuntime implements CodeRuntime {
 
   dispose(): void {
     this.disposed = true
+    this.clearIdleTimer()
     for (const wake of this.queue.splice(0)) wake()
     this.worker?.terminate()
     this.worker = null
+  }
+
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+
+  private clearIdleTimer(): void {
+    if (!this.idleTimer) return
+    clearTimeout(this.idleTimer)
+    this.idleTimer = null
+  }
+
+  private scheduleIdleTerminate(): void {
+    this.clearIdleTimer()
+    if (this.disposed || this.isBusy() || this.queue.length > 0 || !this.worker) return
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      if (this.disposed || this.isBusy() || this.queue.length > 0 || !this.worker) return
+      const worker = this.worker
+      this.worker = null
+      void worker.terminate()
+    }, 60_000)
+    this.idleTimer.unref()
   }
 
   private isBusy(): boolean {
@@ -96,7 +118,11 @@ export class QuickJsCodeRuntime implements CodeRuntime {
   private pump(): void {
     if (this.disposed || this.isBusy()) return
     const next = this.queue.shift()
-    if (!next) return
+    if (!next) {
+      this.scheduleIdleTerminate()
+      return
+    }
+    this.clearIdleTimer()
     this.handoffInProgress = true
     next()
   }
@@ -266,6 +292,7 @@ export class QuickJsCodeRuntime implements CodeRuntime {
   }
 
   private ensureWorker(): Worker {
+    this.clearIdleTimer()
     if (this.worker) return this.worker
     this.abortFlag = new Int32Array(new SharedArrayBuffer(4))
     this.worker = new Worker(this.options.workerPath, {
@@ -297,4 +324,9 @@ let sharedWorkerRuntime: QuickJsCodeRuntime | null = null
 export function getSharedQuickJsCodeRuntime(workerPath: string): QuickJsCodeRuntime {
   sharedWorkerRuntime ??= new QuickJsCodeRuntime({ workerPath })
   return sharedWorkerRuntime
+}
+
+export function disposeSharedQuickJsCodeRuntime(): void {
+  sharedWorkerRuntime?.dispose()
+  sharedWorkerRuntime = null
 }

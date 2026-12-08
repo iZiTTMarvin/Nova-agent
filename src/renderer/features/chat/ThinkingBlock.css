@@ -120,6 +120,7 @@
   max-height: 240px;
   overflow-y: auto;
   overflow-x: hidden;
+  contain: layout style;
   padding: 8px 12px;
   scrollbar-width: thin;
   scrollbar-gutter: stable;

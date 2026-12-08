@@ -534,19 +534,43 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
     } catch {
       return true
     }
-    return Promise.race([
-      new Promise<boolean>((resolve) => {
-        const onDestroyed = (): void => resolve(true)
+    let onDestroyed: (() => void) | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+    try {
+      const destroyedPromise = new Promise<boolean>((resolve) => {
+        onDestroyed = (): void => resolve(true)
         guest.on('destroyed', onDestroyed)
-      }),
-      delay(BROWSER_DESTROY_CONFIRM_MS).then(() => {
-        try {
-          return guest.isDestroyed()
-        } catch {
-          return true
-        }
       })
-    ])
+      const timeoutPromise = deps.delay
+        ? delay(BROWSER_DESTROY_CONFIRM_MS).then(() => {
+            try {
+              return guest.isDestroyed()
+            } catch {
+              return true
+            }
+          })
+        : new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => {
+              timer = null
+              try {
+                resolve(guest.isDestroyed())
+              } catch {
+                resolve(true)
+              }
+            }, BROWSER_DESTROY_CONFIRM_MS)
+            timer.unref?.()
+          })
+      return await Promise.race([destroyedPromise, timeoutPromise])
+    } finally {
+      if (timer) clearTimeout(timer)
+      if (onDestroyed) {
+        try {
+          guest.off('destroyed', onDestroyed)
+        } catch {
+          // guest 可能已销毁
+        }
+      }
+    }
   }
 
   function bindGuest(
@@ -861,32 +885,45 @@ export function createBrowserSessionHost(deps: BrowserSessionHostDeps): BrowserS
       record.attachWaiters.push(resolve)
     })
     const browserId = issued.value.browserId
-    const mounted = await Promise.race([
-      attached,
-      delay(BROWSER_ATTACH_TIMEOUT_MS).then((): BrowserAttachResult => {
-        const current = pages.get(browserId)
-        if (current !== record) {
-          return browserNotApplied('page_closed', '页面记录已不存在')
-        }
-        if (record.lifecycle === 'opening' && record.guest === null) {
-          record.lifecycle = 'failed'
-          record.halted = true
-          record.loading = false
-          previewGrants.release(browserId)
-          const timeout = browserNotApplied('timeout', '页面未能在时限内挂载')
-          failAttachWaiters(record, timeout)
-          // 从未挂载的页面不成页：退役身份并归还名额，否则失败一次就永久占掉一个 AI 页槽
-          ledger.retire(browserId)
-          pages.delete(browserId)
-          void deps.releasePartition?.(browserId).catch((error) => {
-            console.error('浏览器隔离资料槽归还失败:', error)
-          })
-          emit()
-          return timeout
-        }
-        return browserNotApplied('timeout', '页面未能在时限内挂载')
-      })
-    ])
+    let attachTimer: ReturnType<typeof setTimeout> | null = null
+    const handleAttachTimeout = (): BrowserAttachResult => {
+      const current = pages.get(browserId)
+      if (current !== record) {
+        return browserNotApplied('page_closed', '页面记录已不存在')
+      }
+      if (record.lifecycle === 'opening' && record.guest === null) {
+        record.lifecycle = 'failed'
+        record.halted = true
+        record.loading = false
+        previewGrants.release(browserId)
+        const timeout = browserNotApplied('timeout', '页面未能在时限内挂载')
+        failAttachWaiters(record, timeout)
+        // 从未挂载的页面不成页：退役身份并归还名额，否则失败一次就永久占掉一个 AI 页槽
+        ledger.retire(browserId)
+        pages.delete(browserId)
+        void deps.releasePartition?.(browserId).catch((error) => {
+          console.error('浏览器隔离资料槽归还失败:', error)
+        })
+        emit()
+        return timeout
+      }
+      return browserNotApplied('timeout', '页面未能在时限内挂载')
+    }
+    const timeoutPromise = deps.delay
+      ? delay(BROWSER_ATTACH_TIMEOUT_MS).then(handleAttachTimeout)
+      : new Promise<BrowserAttachResult>((resolve) => {
+          attachTimer = setTimeout(() => {
+            attachTimer = null
+            resolve(handleAttachTimeout())
+          }, BROWSER_ATTACH_TIMEOUT_MS)
+          attachTimer.unref?.()
+        })
+    let mounted: BrowserAttachResult
+    try {
+      mounted = await Promise.race([attached, timeoutPromise])
+    } finally {
+      if (attachTimer) clearTimeout(attachTimer)
+    }
     if (mounted.status !== 'applied' || !context.authority) return mounted
     return settleAgentOpen(browserId, record, context, mounted)
   }

@@ -114,6 +114,12 @@ export function appendLiveToolOutputBuffer(
   maxBytes = MAX_LIVE_TOOL_OUTPUT_BYTES
 ): LiveToolOutputEntry {
   const combined = (current?.text ?? '') + delta
+  if (combined.length * 3 <= maxBytes) {
+    return {
+      text: combined,
+      truncated: Boolean(current?.truncated || deltaTruncated)
+    }
+  }
   const encoded = utf8Encoder.encode(combined)
   if (encoded.byteLength <= maxBytes) {
     return {
@@ -127,6 +133,67 @@ export function appendLiveToolOutputBuffer(
     text: utf8Decoder.decode(encoded.subarray(start)),
     truncated: true
   }
+}
+
+const MAX_RETAINED_TERMINAL_SNAPSHOTS = 48
+
+function pruneTerminalSnapshots(
+  snapshotsByRunId: Record<string, RunSnapshot>,
+  activeRunIdBySessionId: Record<string, string>,
+  lastSequenceByRunId: Record<string, number>,
+  keepRunId: string,
+  selectedSessionId: string | null
+): {
+  snapshotsByRunId: Record<string, RunSnapshot>
+  lastSequenceByRunId: Record<string, number>
+} {
+  const keys = Object.keys(snapshotsByRunId)
+  if (keys.length <= MAX_RETAINED_TERMINAL_SNAPSHOTS) {
+    return { snapshotsByRunId, lastSequenceByRunId }
+  }
+  const protectedIds = new Set<string>(Object.values(activeRunIdBySessionId))
+  protectedIds.add(keepRunId)
+  const evictable: RunSnapshot[] = []
+  for (const key of keys) {
+    if (protectedIds.has(key)) continue
+    const snap = snapshotsByRunId[key]
+    if (!snap || !isTerminalRunStatus(snap.status)) continue
+    // 保留当前选中会话的历史终态快照，避免恢复/重试横幅依赖的 latestEffectiveRun 被误裁
+    if (selectedSessionId && snap.sessionId === selectedSessionId) continue
+    evictable.push(snap)
+  }
+  const excess = keys.length - MAX_RETAINED_TERMINAL_SNAPSHOTS
+  if (evictable.length === 0 || excess <= 0) {
+    return { snapshotsByRunId, lastSequenceByRunId }
+  }
+  evictable.sort((a, b) => a.updatedAt - b.updatedAt)
+  const toRemove = new Set(evictable.slice(0, excess).map(s => s.runId))
+  const nextSnapshots: Record<string, RunSnapshot> = {}
+  for (const [id, snap] of Object.entries(snapshotsByRunId)) {
+    if (!toRemove.has(id)) nextSnapshots[id] = snap
+  }
+  const nextSeqs: Record<string, number> = {}
+  for (const [id, seq] of Object.entries(lastSequenceByRunId)) {
+    if (!toRemove.has(id)) nextSeqs[id] = seq
+  }
+  return { snapshotsByRunId: nextSnapshots, lastSequenceByRunId: nextSeqs }
+}
+
+let cachedChatStoreModule: typeof import('./useChatStore') | null = null
+let cachedAgentEventGateModule: typeof import('../lib/agentEventGate') | null = null
+
+async function getChatStoreModule(): Promise<typeof import('./useChatStore')> {
+  if (!cachedChatStoreModule) {
+    cachedChatStoreModule = await import('./useChatStore')
+  }
+  return cachedChatStoreModule
+}
+
+async function getAgentEventGateModule(): Promise<typeof import('../lib/agentEventGate')> {
+  if (!cachedAgentEventGateModule) {
+    cachedAgentEventGateModule = await import('../lib/agentEventGate')
+  }
+  return cachedAgentEventGateModule
 }
 
 export interface RunViewState {
@@ -160,6 +227,7 @@ export interface RunViewState {
   appendLiveToolOutput: (sessionId: string, toolCallId: string, delta: string, truncated?: boolean) => void
   clearLiveToolOutput: (sessionId: string, toolCallId: string) => void
   clearSessionLiveToolOutputs: (sessionId: string) => void
+  pruneDeletedSessions: (validSessionIds: ReadonlySet<string>) => void
   resetForTests: () => void
 }
 
@@ -333,12 +401,20 @@ export const useRunStore = create<RunViewState>((set, get) => ({
     const active = selectSessionSnapshot(state, snapshot.sessionId)
     const isLatestRun = !active || active.runId === snapshot.runId || snapshot.createdAt >= active.createdAt
     const isSelected = isLatestRun && state.selectedSessionId === snapshot.sessionId
+    const nextActiveBySession = isLatestRun
+      ? { ...state.activeRunIdBySessionId, [snapshot.sessionId]: snapshot.runId }
+      : state.activeRunIdBySessionId
+    const pruned = pruneTerminalSnapshots(
+      { ...state.snapshotsByRunId, [snapshot.runId]: snapshot },
+      nextActiveBySession,
+      { ...state.lastSequenceByRunId, [snapshot.runId]: snapshot.sequence },
+      snapshot.runId,
+      state.selectedSessionId
+    )
     set({
-      snapshotsByRunId: { ...state.snapshotsByRunId, [snapshot.runId]: snapshot },
-      activeRunIdBySessionId: isLatestRun
-        ? { ...state.activeRunIdBySessionId, [snapshot.sessionId]: snapshot.runId }
-        : state.activeRunIdBySessionId,
-      lastSequenceByRunId: { ...state.lastSequenceByRunId, [snapshot.runId]: snapshot.sequence },
+      snapshotsByRunId: pruned.snapshotsByRunId,
+      activeRunIdBySessionId: nextActiveBySession,
+      lastSequenceByRunId: pruned.lastSequenceByRunId,
       ...(isSelected ? { snapshot, lastSequence: snapshot.sequence } : {})
     })
     if (get().cancelling && snapshotResolvesCancelling(get(), snapshot)) {
@@ -355,7 +431,7 @@ export const useRunStore = create<RunViewState>((set, get) => ({
       get().clearSessionLiveToolOutputs(snapshot.sessionId)
     }
     void (async () => {
-      const { useChatStore } = await import('./useChatStore')
+      const { useChatStore } = await getChatStoreModule()
       const latest = selectSessionSnapshot(get(), snapshot.sessionId)
       const chat = useChatStore.getState()
       if (latest?.runId === snapshot.runId && chat.currentSessionId === snapshot.sessionId) {
@@ -373,26 +449,26 @@ export const useRunStore = create<RunViewState>((set, get) => ({
   },
 
   refreshInteractionProjection: async () => {
-    const { useChatStore } = await import('./useChatStore')
-    const { isDescendantSessionOf } = await import('../lib/agentEventGate')
+    const [{ useChatStore }, { isDescendantSessionOf }] = await Promise.all([
+      getChatStoreModule(),
+      getAgentEventGateModule()
+    ])
     const sessionId = get().selectedSessionId
     if (!sessionId || useChatStore.getState().currentSessionId !== sessionId) return
     const state = get()
     const descendantSnapshotsById = new Map<string, RunSnapshot>()
     for (const s of useChatStore.getState().sessions) {
+      if (s.kind !== 'subagent') continue
       if (!isDescendantSessionOf(s.id, sessionId)) continue
       const snapshot = selectSessionSnapshot(state, s.id)
       if (snapshot) descendantSnapshotsById.set(snapshot.runId, snapshot)
     }
     // 兼顾尚未进入会话列表缓存但已通过 run:get-snapshot / run:snapshot 到达的后代快照
-    for (const snap of Object.values(state.snapshotsByRunId)) {
-      if (snap.sessionId === sessionId) continue
-      if (isDescendantSessionOf(snap.sessionId, sessionId)) {
-        const active = selectSessionSnapshot(state, snap.sessionId)
-        if (active && active.runId === snap.runId) {
-          descendantSnapshotsById.set(snap.runId, active)
-        }
-      }
+    for (const [sid, runId] of Object.entries(state.activeRunIdBySessionId)) {
+      if (sid === sessionId) continue
+      if (!isDescendantSessionOf(sid, sessionId)) continue
+      const active = state.snapshotsByRunId[runId]
+      if (active) descendantSnapshotsById.set(active.runId, active)
     }
     projectInteractionsToAgentStore(
       selectSessionSnapshot(state, sessionId),
@@ -510,10 +586,57 @@ export const useRunStore = create<RunViewState>((set, get) => ({
     })
   },
 
+  pruneDeletedSessions: (deletedSessionIds) => {
+    if (deletedSessionIds.size === 0) return
+    const state = get()
+    let changed = false
+    const nextSnapshots: Record<string, RunSnapshot> = {}
+    const removedRunIds = new Set<string>()
+    const sessionsWithRetainedRuns = new Set<string>()
+    for (const [runId, snap] of Object.entries(state.snapshotsByRunId)) {
+      if (!deletedSessionIds.has(snap.sessionId) || !isTerminalRunStatus(snap.status)) {
+        nextSnapshots[runId] = snap
+        sessionsWithRetainedRuns.add(snap.sessionId)
+      } else {
+        removedRunIds.add(runId)
+        changed = true
+      }
+    }
+    const nextActive: Record<string, string> = {}
+    for (const [sid, runId] of Object.entries(state.activeRunIdBySessionId)) {
+      if (!deletedSessionIds.has(sid) || nextSnapshots[runId]) {
+        nextActive[sid] = runId
+      } else {
+        changed = true
+      }
+    }
+    const nextPullTokens: Record<string, number> = {}
+    for (const [sid, token] of Object.entries(state.pullTokenBySessionId)) {
+      if (!deletedSessionIds.has(sid) || pullInFlightBySession.has(sid) || sessionsWithRetainedRuns.has(sid)) {
+        nextPullTokens[sid] = token
+      } else {
+        changed = true
+      }
+    }
+    if (!changed) return
+    const nextSeqs: Record<string, number> = {}
+    for (const [runId, seq] of Object.entries(state.lastSequenceByRunId)) {
+      if (!removedRunIds.has(runId)) nextSeqs[runId] = seq
+    }
+    set({
+      snapshotsByRunId: nextSnapshots,
+      activeRunIdBySessionId: nextActive,
+      lastSequenceByRunId: nextSeqs,
+      pullTokenBySessionId: nextPullTokens
+    })
+  },
+
   resetForTests: () => {
     clearCancelGraceTimer()
     pullInFlightBySession.clear()
     dismissedMalformedInteractions.clear()
+    cachedChatStoreModule = null
+    cachedAgentEventGateModule = null
     refreshWaitingBadgesSeq++
     set({
       snapshot: null, lastSequence: 0, snapshotsByRunId: {}, activeRunIdBySessionId: {},

@@ -11,7 +11,7 @@ import {
   type InspectorViewKey
 } from '../../stores/useLayoutStore'
 const ReviewTab = lazy(() => import('./ReviewTab').then(m => ({ default: m.ReviewTab })))
-import { FilesTab } from './FilesTab'
+const FilesTab = lazy(() => import('./FilesTab').then(m => ({ default: m.FilesTab })))
 import { PlanInspectorView } from './PlanInspectorView'
 import { BrowserPanel } from '../browser/BrowserPanel'
 import { InspectorLauncher, InspectorOpenMenu } from './InspectorLauncher'
@@ -147,7 +147,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ onDragSessionCha
       case 'review':
         return <Suspense fallback={INSPECTOR_FALLBACK}><ReviewTab /></Suspense>
       case 'files':
-        return <FilesTab />
+        return <Suspense fallback={INSPECTOR_FALLBACK}><FilesTab /></Suspense>
       case 'browser':
         return <BrowserPanel />
       case 'outline':

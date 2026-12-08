@@ -18,11 +18,71 @@ import { useSettingsStore } from './useSettingsStore'
 import { useAgentStore } from './useAgentStore'
 import { useSubagentProjectionStore } from '../features/subagents/projection'
 import { useCodeIndexStore } from './useCodeIndexStore'
+import { useRunStore } from './useRunStore'
 import { useFileTreeStore } from '../features/inspector/useFileTreeStore'
+import { useTodoStore } from '../features/todo/useTodoStore'
+import { useBackgroundTaskStore } from '../features/background-tasks/useBackgroundTaskStore'
+import { pruneInterfaceStateSessions } from '../lib/interfaceStateOutbox'
 
 /** 上一次处理的 currentSessionId，用于判断是否需要 resetAgentRuntime */
 let lastDispatchedSessionId: string | null | undefined = undefined
+let lastDispatchedState: WorkspaceState | null = null
 let activeCleanup: (() => void) | null = null
+
+function sameWorkspaceState(a: WorkspaceState | null, b: WorkspaceState): boolean {
+  if (!a || !b || !Array.isArray(b.availableSessions)) return false
+  if (
+    a.currentProjectPath !== b.currentProjectPath ||
+    a.currentSessionId !== b.currentSessionId ||
+    a.defaultWorkspacePath !== b.defaultWorkspacePath ||
+    a.currentMode !== b.currentMode ||
+    a.reasoningEffortOverride !== b.reasoningEffortOverride ||
+    a.activeModelRef?.providerId !== b.activeModelRef?.providerId ||
+    a.activeModelRef?.modelEntryId !== b.activeModelRef?.modelEntryId ||
+    a.messagesRevision !== b.messagesRevision ||
+    a.availableSessions.length !== b.availableSessions.length
+  ) {
+    return false
+  }
+  for (let i = 0; i < a.availableSessions.length; i++) {
+    const sa = a.availableSessions[i]!
+    const sb = b.availableSessions[i]!
+    if (
+      sa.id !== sb.id ||
+      sa.kind !== sb.kind ||
+      sa.workspaceRoot !== sb.workspaceRoot ||
+      sa.createdAt !== sb.createdAt ||
+      sa.updatedAt !== sb.updatedAt ||
+      sa.title !== sb.title ||
+      sa.pinned !== sb.pinned ||
+      sa.mode !== sb.mode ||
+      sa.permissionMode !== sb.permissionMode ||
+      sa.messageCount !== sb.messageCount ||
+      sa.memoryOptOut !== sb.memoryOptOut ||
+      sa.loadError !== sb.loadError ||
+      sa.memorySnapshot?.capturedAt !== sb.memorySnapshot?.capturedAt ||
+      sa.memorySnapshot?.globalCoreCount !== sb.memorySnapshot?.globalCoreCount ||
+      sa.memorySnapshot?.projectCoreCount !== sb.memorySnapshot?.projectCoreCount ||
+      sa.memorySnapshot?.omittedCoreCount !== sb.memorySnapshot?.omittedCoreCount
+    ) {
+      return false
+    }
+    if (sa.kind === 'primary' && sb.kind === 'primary') {
+      if (sa.isDraft !== sb.isDraft) return false
+    } else if (sa.kind === 'subagent' && sb.kind === 'subagent') {
+      if (
+        sa.subagent.lineage.parentSessionId !== sb.subagent.lineage.parentSessionId ||
+        sa.subagent.lineage.depth !== sb.subagent.lineage.depth ||
+        sa.subagent.profile.profileId !== sb.subagent.profile.profileId ||
+        sa.subagent.profile.name !== sb.subagent.profile.name ||
+        sa.subagent.profile.permissionCeiling !== sb.subagent.profile.permissionCeiling
+      ) {
+        return false
+      }
+    }
+  }
+  return true
+}
 
 /**
  * 分发工作区状态变更到各职责 store。
@@ -34,7 +94,13 @@ let activeCleanup: (() => void) | null = null
  * - agent: 会话切换时清空挂起的权限弹窗
  */
 export function dispatchWorkspaceChange(state: WorkspaceState): void {
+  if (!state) return
   const wasInitialized = useWorkspaceStore.getState().initialized
+  if (wasInitialized && sameWorkspaceState(lastDispatchedState, state)) {
+    return
+  }
+  const previousSessions = lastDispatchedState?.availableSessions
+  lastDispatchedState = state
   const sessionChanged = lastDispatchedSessionId !== state.currentSessionId
   const previousWorkspaceRoot = useCodeIndexStore.getState().currentWorkspaceRoot
   const workspaceChanged = previousWorkspaceRoot !== state.currentProjectPath
@@ -43,6 +109,22 @@ export function dispatchWorkspaceChange(state: WorkspaceState): void {
   useWorkspaceStore.setState({ ...state, initialized: true, initError: null })
   useSubagentProjectionStore.getState().syncSessionList(state.availableSessions)
   if (workspaceChanged) useFileTreeStore.getState().reset()
+
+  // 精确按「从前一份列表中消失的会话 ID」回收缓存，既覆盖删建并发，也不误伤尚未入表的新子代理
+  if (Array.isArray(previousSessions) && previousSessions.length > 0 && Array.isArray(state.availableSessions)) {
+    const nextIds = new Set(state.availableSessions.map(s => s.id))
+    if (state.currentSessionId) nextIds.add(state.currentSessionId)
+    const deletedIds = new Set<string>()
+    for (const prev of previousSessions) {
+      if (!nextIds.has(prev.id)) deletedIds.add(prev.id)
+    }
+    if (deletedIds.size > 0) {
+      useRunStore.getState().pruneDeletedSessions(deletedIds)
+      useTodoStore.getState().pruneSessions(deletedIds)
+      useBackgroundTaskStore.getState().pruneSessions(deletedIds)
+      pruneInterfaceStateSessions(deletedIds)
+    }
+  }
 
   // 1. chat store：同步 sessions + currentSessionId（内部按需重载消息）
   useChatStore.getState().syncFromWorkspace({
@@ -94,6 +176,7 @@ export function startWorkspaceDispatcher(): () => void {
 /** 重置 dispatcher 内部状态。供测试使用。 */
 export function resetWorkspaceDispatcherForTests(): void {
   lastDispatchedSessionId = undefined
+  lastDispatchedState = null
   if (activeCleanup) {
     activeCleanup()
     activeCleanup = null

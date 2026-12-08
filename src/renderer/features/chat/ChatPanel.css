@@ -120,6 +120,8 @@
   overflow-y: auto;
   overflow-x: hidden;
   overflow-anchor: none;
+  /* 尺寸完全由外层 flex 布局决定；隔离内部尺寸变化，不阻断 top-layer popover 的 anchor-name */
+  contain: size style;
   padding: 24px 16px;
   display: flex;
   flex-direction: column;
@@ -145,7 +147,6 @@
 .chat-messages {
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
-  transition: scrollbar-color var(--transition-normal);
 }
 
 .chat-messages:hover {
@@ -270,6 +271,7 @@ html[data-pane-dragging='true'] .chat-workspace :is(
 .chat-messages__virtual-row {
   width: 100%;
   min-width: 0;
+  contain: style;
 }
 
 /* 回到底部：绝对悬浮在 composer 栈顶上方；实心底 + 边框 + 阴影，
@@ -728,12 +730,12 @@ html[data-pane-dragging='true'] .chat-workspace :is(
 
 /* metadata 槽外层是组件库无 class 的裸 div（flex item 会缩成内容宽），
    拉满整行后内部 margin-inline-start:auto 才能把右侧时间戳推到消息右缘 */
-.chat-msg-row div:has(> .chat-msg__footer--assistant) {
+.chat-msg-row > div > div:has(> .chat-msg__footer--assistant) {
   align-self: stretch;
 }
 
 /* 气泡 metadata 槽自带的 16px 内边距会把按钮簇从气泡右缘内推，去掉以对齐气泡边缘 */
-.chat-msg-row div:has(> .chat-msg__footer--user) {
+.chat-msg--user + div:has(> .chat-msg__footer--user) {
   padding-inline: 0;
 }
 

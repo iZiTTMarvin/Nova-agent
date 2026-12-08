@@ -70,6 +70,20 @@ export const ProcessTraceList: React.FC<ProcessTraceListProps> = React.memo(func
     setTraceOpen(previous => (previous[key] === open ? previous : { ...previous, [key]: open }))
   }, [])
 
+  const activeThinkingIndex =
+    isTurnActiveForThisMsg &&
+    !isPausedForInput &&
+    blocks.length > 0 &&
+    isActiveThinkingBlock(
+      blocks,
+      blocks.length - 1,
+      true,
+      messageId,
+      messageId
+    )
+      ? blocks.length - 1
+      : -1
+
   const renderThinking = useCallback((item: Extract<ActivityItem, { kind: 'block' }>, key?: string) => {
     const { block, index } = item
     return (
@@ -79,16 +93,10 @@ export const ProcessTraceList: React.FC<ProcessTraceListProps> = React.memo(func
         messageId={messageId}
         blockIndex={index >= 0 ? index : 0}
         durationMs={block.durationMs}
-        active={isActiveThinkingBlock(
-          blocks,
-          index >= 0 ? index : blocks.length - 1,
-          isTurnActiveForThisMsg && !isPausedForInput,
-          messageId,
-          isTurnActiveForThisMsg ? messageId : null
-        )}
+        active={activeThinkingIndex >= 0 && index === activeThinkingIndex}
       />
     )
-  }, [blocks, isPausedForInput, isTurnActiveForThisMsg, messageId])
+  }, [activeThinkingIndex, messageId])
 
   return (
     <div className="turn-process-trace-list">

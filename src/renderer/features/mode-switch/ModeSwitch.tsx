@@ -72,7 +72,7 @@ const MODE_OPTIONS: ModeOption[] = [
   }
 ]
 
-export const ModeSwitch: React.FC<ModeSwitchProps> = ({
+export const ModeSwitch: React.FC<ModeSwitchProps> = React.memo(({
   supportsVision = false,
   fileTrigger,
   skillTrigger,
@@ -324,4 +324,4 @@ export const ModeSwitch: React.FC<ModeSwitchProps> = ({
       </div>
     </div>
   )
-}
+})

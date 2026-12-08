@@ -16,6 +16,7 @@ export interface UseScrollFadeMaskOptions {
 }
 
 const EDGE_TOLERANCE_PX = 2
+const lastFadeState = new WeakMap<HTMLElement, { topPx: number; bottomPx: number; active: boolean }>()
 
 export function updateScrollFadeMaskVars(el: HTMLElement, fadeSize = 24): void {
   const { scrollTop, scrollHeight, clientHeight } = el
@@ -23,9 +24,21 @@ export function updateScrollFadeMaskVars(el: HTMLElement, fadeSize = 24): void {
   const topPx = canScroll && scrollTop > EDGE_TOLERANCE_PX ? fadeSize : 0
   const bottomPx =
     canScroll && scrollTop + clientHeight < scrollHeight - EDGE_TOLERANCE_PX ? fadeSize : 0
+  const active = topPx > 0 || bottomPx > 0
+  const prev = lastFadeState.get(el)
+  if (
+    prev &&
+    prev.topPx === topPx &&
+    prev.bottomPx === bottomPx &&
+    prev.active === active &&
+    el.classList.contains('scroll-fade-y--active') === active
+  ) {
+    return
+  }
+  lastFadeState.set(el, { topPx, bottomPx, active })
   el.style.setProperty('--scroll-fade-top', `${topPx}px`)
   el.style.setProperty('--scroll-fade-bottom', `${bottomPx}px`)
-  el.classList.toggle('scroll-fade-y--active', topPx > 0 || bottomPx > 0)
+  el.classList.toggle('scroll-fade-y--active', active)
 }
 
 function isRefObject(
@@ -49,14 +62,22 @@ export function useScrollFadeMask(
     if (!scroller) return
 
     scroller.classList.add('scroll-fade-y')
-    const sync = () => updateScrollFadeMaskVars(scroller, fadeSize)
-    sync()
+    let rafId = 0
+    const syncNow = () => {
+      rafId = 0
+      updateScrollFadeMaskVars(scroller, fadeSize)
+    }
+    const scheduleSync = () => {
+      if (rafId !== 0) return
+      rafId = requestAnimationFrame(syncNow)
+    }
+    syncNow()
 
-    scroller.addEventListener('scroll', sync, { passive: true })
+    scroller.addEventListener('scroll', scheduleSync, { passive: true })
 
     let ro: ResizeObserver | null = null
     if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(sync)
+      ro = new ResizeObserver(scheduleSync)
       ro.observe(scroller)
       if (scroller.firstElementChild instanceof HTMLElement) {
         ro.observe(scroller.firstElementChild)
@@ -64,8 +85,10 @@ export function useScrollFadeMask(
     }
 
     return () => {
-      scroller.removeEventListener('scroll', sync)
+      if (rafId !== 0) cancelAnimationFrame(rafId)
+      scroller.removeEventListener('scroll', scheduleSync)
       ro?.disconnect()
+      lastFadeState.delete(scroller)
     }
   }, [target, directElement, fadeSize, selector, enabled])
 }
