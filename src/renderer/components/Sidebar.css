@@ -217,8 +217,8 @@
 }
 
 /*
- * 项目级表面切换：开发 | 学习（液态玻璃胶囊）
- * 轨道半透 + 顶部受光内边缘；激活段由滑动 thumb 指示（弹簧回弹），
+ * 项目级表面切换：开发 | 学习（烟熏折射玻璃胶囊）
+ * 暗槽底托 + 底缘微反光，激活滑块以方向性折射细环替代整圈实线边框；
  * 未激活段折叠为纯图标。--switch-icon-w 必须等于折叠段渲染宽度
  * （横向 padding * 2 + 图标宽），thumb 位移量据此 calc 得出。
  */
@@ -234,33 +234,59 @@
   gap: var(--switch-gap);
   margin: 0 0 4px;
   padding: var(--switch-pad);
-  border: 1px solid var(--border-subtle);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--surface-card) 55%, transparent);
-  box-shadow: inset 0 1px 0 var(--glass-top-light);
-  -webkit-backdrop-filter: blur(14px) saturate(1.5);
-  backdrop-filter: blur(14px) saturate(1.5);
+  isolation: isolate;
+  background: light-dark(rgba(255, 255, 255, 0.42), rgba(8, 8, 12, 0.55));
+  box-shadow:
+    inset 0 1px 2.5px light-dark(rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.6)),
+    inset 0 -0.5px 0 light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.075)),
+    inset 0 0 0 0.5px light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.04));
 }
 
-/* 滑块：激活段背后的玻璃 pill，位移与宽度分用不同弹性，带轻微拉伸感 */
+/* 滑块：激活段背后的烟熏玻璃 pill，位移与宽度分用不同弹性，带轻微拉伸感 */
 .sidebar-surface-switch__thumb {
   position: absolute;
   top: var(--switch-pad);
   bottom: var(--switch-pad);
   left: var(--switch-pad);
   width: calc(100% - var(--switch-pad) * 2 - var(--switch-icon-w) - var(--switch-gap));
-  border: 1px solid var(--border-brand);
   border-radius: 999px;
   background:
-    linear-gradient(180deg, var(--glass-top-light), transparent 55%),
-    var(--surface-brand);
+    linear-gradient(
+      168deg,
+      light-dark(rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.09)) 0%,
+      light-dark(rgba(248, 249, 252, 0.92), rgba(255, 255, 255, 0.025)) 42%,
+      light-dark(rgba(244, 246, 250, 0.88), rgba(0, 0, 0, 0.16)) 100%
+    ),
+    light-dark(#ffffff, #1e1e26);
   box-shadow:
-    inset 0 1px 0 var(--glass-top-light),
-    0 2px 6px light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.4));
+    0 2px 8px light-dark(rgba(15, 23, 42, 0.09), rgba(0, 0, 0, 0.52)),
+    0 0.5px 1.5px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.35));
   pointer-events: none;
   transition:
     transform 0.45s var(--switch-ease),
     width 0.45s cubic-bezier(0.34, 1.15, 0.55, 1);
+}
+
+/* 方向性折射细环：上缘受光清透，两侧与底缘自然衰减，避免全周亮边显塑料感 */
+.sidebar-surface-switch__thumb::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 0.75px;
+  background: linear-gradient(
+    168deg,
+    light-dark(rgba(255, 255, 255, 1), rgba(255, 255, 255, 0.28)) 0%,
+    light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.09)) 34%,
+    light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.025)) 72%,
+    light-dark(rgba(0, 0, 0, 0.11), rgba(255, 255, 255, 0.09)) 100%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
 }
 
 .sidebar-surface-switch[data-surface='learn'] .sidebar-surface-switch__thumb {
@@ -279,15 +305,14 @@
   height: 26px;
   padding: 0 8px;
   border-radius: 999px;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   cursor: pointer;
   transition:
     padding 0.4s var(--switch-ease),
-    color var(--transition-fast),
-    background-color var(--transition-fast);
+    color var(--transition-fast);
 }
 
 .sidebar-surface-switch__btn svg {
@@ -311,7 +336,6 @@
 
 .sidebar-surface-switch__btn:hover:not(:disabled) {
   color: var(--text-primary);
-  background: var(--surface-hover);
 }
 
 .sidebar-surface-switch__btn:focus-visible {
@@ -331,7 +355,7 @@
 .sidebar-surface-switch__btn--active .sidebar-surface-switch__label {
   max-width: 3em;
   margin-left: 6px;
-  font-weight: 600;
+  font-weight: 500;
   opacity: 1;
   transform: none;
 }
