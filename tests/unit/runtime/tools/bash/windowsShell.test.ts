@@ -5,10 +5,18 @@
 import { describe, it, expect } from 'vitest'
 import { existsSync } from 'fs'
 import { join } from 'path'
+import iconv from 'iconv-lite'
 import { getShellConfig, spawnShell, waitForChildProcess } from '@runtime/tools/bash/shell'
 import { resolveOutputEncoding } from '@runtime/tools/bash/consoleCodePage'
 import { StreamOutputSanitizer } from '@runtime/tools/bash/outputSanitizer'
 import type { ShellConfig } from '@runtime/tools/bash/types'
+
+/** 英文 Windows 常见 437，写不出中文，源头会变成 '?'。样本必须能在当前码页无损往返。 */
+const OUTPUT_SAMPLES = ['中文测试', 'café ñ'] as const
+
+function sampleRepresentableIn(encoding: string): string | undefined {
+  return OUTPUT_SAMPLES.find(sample => iconv.decode(iconv.encode(sample, encoding), encoding) === sample)
+}
 
 const systemRoot = process.env['SystemRoot'] ?? 'C:/Windows'
 const powershell5 = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
@@ -48,10 +56,17 @@ for (const shell of [powershell5, pwsh7]) {
 describe.skipIf(!isWindows || !existsSync(powershell5))('Windows PowerShell 5.1 真实进程', () => {
   const config = () => getShellConfig(powershell5)
 
-  it('中文输出按控制台活动代码页解码，不是乱码', async () => {
-    const result = await runShell(config(), "Write-Output '中文测试'")
+  it('非 ASCII 输出按控制台活动代码页解码，不是乱码', async ({ skip }) => {
+    const encoding = await resolveOutputEncoding(config().name)
+    const sample = sampleRepresentableIn(encoding)
+    if (!sample) {
+      // 当前活动代码页表示不了任何候选非 ASCII 样本，源头会写成 '?'，断言没有意义
+      skip()
+      return
+    }
+    const result = await runShell(config(), `Write-Output '${sample}'`)
     expect(result.exitCode).toBe(0)
-    expect(result.out).toContain('中文测试')
+    expect(result.out).toContain(sample)
   }, 20_000)
 
   it('退出码包装不破坏纯 cmdlet、尾部注释与命令自带的 exit', async () => {
