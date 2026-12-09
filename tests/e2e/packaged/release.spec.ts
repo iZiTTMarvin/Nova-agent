@@ -3,7 +3,7 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { launchNova, packagedExecutablePath } from '../fixtures/nova'
 import { assertWindowsNovaIcon } from '../fixtures/appIcon'
-import { BROWSER_CLOSE, BROWSER_OPEN, CODEINDEX_GET_STATUS, LEARNING_GET_SURFACE, WORKSPACE_SET_PERMISSION_MODE } from '../../../src/shared/ipc/channels'
+import { BROWSER_CLOSE, BROWSER_OPEN, CHECK_APP_UPDATE, CODEINDEX_GET_STATUS, GET_APP_UPDATE_STATE, LEARNING_GET_SURFACE, WORKSPACE_SET_PERMISSION_MODE } from '../../../src/shared/ipc/channels'
 
 function hasCodeContextTool(tools: unknown): boolean {
   if (!Array.isArray(tools)) return false
@@ -185,6 +185,32 @@ test('Windows unpacked release 使用 Nova 窗口与任务栏图标', async ({},
 
   try {
     await assertWindowsNovaIcon(nova, testInfo)
+  } finally {
+    await nova.cleanup()
+  }
+})
+
+test('Windows unpacked release 能加载自身更新器并对配置的更新源完成检查', async ({}, testInfo) => {
+  test.skip(process.platform !== 'win32', 'packaged release gate runs on Windows')
+  test.setTimeout(120_000)
+
+  const nova = await launchNova(testInfo, { executablePath: packagedExecutablePath() })
+
+  try {
+    // 启动 15s 后会自动检查；已在 checking 时手动 check 会立刻返回当前快照，故以 get-state 轮询终态。
+    let snapshot = await nova.invoke(CHECK_APP_UPDATE)
+    await expect.poll(async () => {
+      snapshot = await nova.invoke(GET_APP_UPDATE_STATE)
+      return snapshot.status !== 'idle' && snapshot.status !== 'checking'
+    }, {
+      // GitHub Releases 拉取 latest.yml，CI 上可能偏慢
+      timeout: 60_000
+    }).toBe(true)
+    expect(
+      snapshot.status === 'up-to-date' || snapshot.status === 'available',
+      JSON.stringify(snapshot)
+    ).toBe(true)
+    expect(nova.pageErrors).toEqual([])
   } finally {
     await nova.cleanup()
   }
