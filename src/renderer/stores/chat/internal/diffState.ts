@@ -29,19 +29,6 @@ export function captureDiffGeneration(): number {
 export function isDiffGenerationCurrent(generation: number): boolean {
   return generation === diffGeneration
 }
-
-/** 分叉后磁盘基线已变化，只清除 diff 投影；回滚错误仍由对应操作维护。 */
-function clearDiffProjectionPatch(): Pick<
-  DiffStateFields,
-  'messageDiffs' | 'loadingDiffs' | 'loadingDiffPlaceholders'
-> {
-  return {
-    messageDiffs: {},
-    loadingDiffs: new Set(),
-    loadingDiffPlaceholders: {}
-  }
-}
-
 /** active path 已改变时，同时让此前已发出的 diff IPC 结果失效。 */
 /** 把单条 diff 文件标记为某个 review 状态（若该文件尚未进入 diffs 列表则先追加占位）。 */
 function applyDiffReviewStatus(

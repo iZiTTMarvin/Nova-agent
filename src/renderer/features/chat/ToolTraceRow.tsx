@@ -62,10 +62,6 @@ export interface ToolTraceRowProps {
   sessionId?: string | null
 }
 
-/** 兼容既有测试：流式入场已改为纯 CSS，常量仅作门控文档 */
-export const LIVE_ENTER_SPRING = { type: 'spring' as const, stiffness: 300, damping: 30, mass: 0.8 }
-export const NO_ANIMATION = { duration: 0 }
-
 /** 授权请求锚定在 toolCallIds 的最后一项，只会有一行（或一组）承载它。 */
 export function selectAnchoredRequest(
   request: PendingPermissionRequest | null,

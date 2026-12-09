@@ -54,22 +54,26 @@ function sanitizeVars(raw: unknown): StoredVars | null {
   return out
 }
 
-function load(): Map<string, StoredVars> {
-  if (store) return store
-  store = new Map()
-  const raw = storage()?.getItem(STORAGE_KEY)
-  if (!raw) return store
+function loadPersistedMap<T>(storageKey: string, sanitize: (raw: unknown) => T | null): Map<string, T> {
+  const map = new Map<string, T>()
+  const raw = storage()?.getItem(storageKey)
+  if (!raw) return map
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return store
+    if (!Array.isArray(parsed)) return map
     for (const entry of parsed.slice(-MAX_ENTRIES)) {
       if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue
-      const vars = sanitizeVars(entry[1])
-      if (vars) store.set(entry[0], vars)
+      const clean = sanitize(entry[1])
+      if (clean) map.set(entry[0], clean)
     }
   } catch {
-    // 损坏的持久化数据整体丢弃，只影响组件恢复初始值
+    // 损坏的持久化数据整体丢弃
   }
+  return map
+}
+
+function load(): Map<string, StoredVars> {
+  if (!store) store = loadPersistedMap(STORAGE_KEY, sanitizeVars)
   return store
 }
 
@@ -109,21 +113,7 @@ function sanitizeViewState(raw: unknown): StoredViewState | null {
 }
 
 function loadViewStore(): Map<string, StoredViewState> {
-  if (viewStore) return viewStore
-  viewStore = new Map()
-  const raw = storage()?.getItem(VIEW_STATE_STORAGE_KEY)
-  if (!raw) return viewStore
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return viewStore
-    for (const entry of parsed.slice(-MAX_ENTRIES)) {
-      if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue
-      const value = sanitizeViewState(entry[1])
-      if (value) viewStore.set(entry[0], value)
-    }
-  } catch {
-    // 损坏的视图持久化数据整体丢弃
-  }
+  if (!viewStore) viewStore = loadPersistedMap(VIEW_STATE_STORAGE_KEY, sanitizeViewState)
   return viewStore
 }
 

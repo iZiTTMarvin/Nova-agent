@@ -385,10 +385,6 @@ export class ModelClientPool implements ModelClient {
     return this.slots.length - 1
   }
 
-  /** 是否启用了 fallback（至少配置了一个） */
-  hasFallback(): boolean {
-    return this.slots.length > 1
-  }
 
   /** 当前 active provider 信息（供 UI 展示与日志） */
   getActiveProvider(): ActiveProviderInfo {

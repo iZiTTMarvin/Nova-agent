@@ -6,7 +6,6 @@ import { join } from 'path'
 import { homedir } from 'os'
 import {
   SkillLoader,
-  resolveDevBuiltinDir,
   type SkillLoaderOptions
 } from './SkillLoader'
 import type { LoadError, SkillManifest, SkillSource } from './types'

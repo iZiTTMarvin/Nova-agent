@@ -1,3 +1,4 @@
+import { readBoundedString as readBounded } from './command'
 import { LEARNING_MAX_REFERENCES, LEARNING_MAX_TEXT_LENGTH } from './limits'
 
 /** 停点创建时冻结的核对判据；持久化后不可修改。 */
@@ -23,17 +24,6 @@ export interface LearningAssessSubmission {
   readonly verdict: LearningAssessVerdict
   readonly summary: string
   readonly factReferences: readonly LearningFactReference[]
-}
-
-function readBounded(value: unknown, field: string, max: number): string {
-  if (typeof value !== 'string') {
-    throw new Error(`learning: ${field} 必须是字符串`)
-  }
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.length > max) {
-    throw new Error(`learning: ${field} 长度无效`)
-  }
-  return trimmed
 }
 
 export function parseFrozenCheckpointRubric(raw: unknown): FrozenCheckpointRubric {

@@ -9,7 +9,7 @@
  * 项目记录始终存储在 Nova 用户配置目录并按规范化真实路径隔离。
  */
 import { existsSync, mkdirSync, readFileSync } from 'fs'
-import { isAbsolute, join, parse } from 'path'
+import { isAbsolute, join } from 'path'
 import {
   computePermissionRuleId,
   createPermissionRule,
@@ -24,7 +24,7 @@ import type {
 import { atomicWriteFileSync } from '../storage/atomicFile'
 import { getNovaHomeDir } from '../settings/novaSettings'
 import {
-  canonicalizeTargetPath,
+  canonicalizeAbsolutePath,
   canonicalWorkspaceKey,
   deriveWorkspaceKeyHash
 } from './pathAccess'
@@ -42,23 +42,9 @@ function resolveGlobalFile(options?: PermissionStorageOptions): { dir: string; f
   return { dir, filePath: join(dir, 'permissions.json') }
 }
 
-function stripTrailingSeparator(normalizedPath: string): string {
-  const root = parse(normalizedPath).root
-  let current = normalizedPath
-  while (current.length > root.length && (current.endsWith('/') || current.endsWith('\\'))) {
-    current = current.slice(0, -1)
-  }
-  return current
-}
-
 /** 规范化绝对项目路径；非绝对或空路径返回 null */
 export function canonicalizePermissionProjectPath(projectPath: string | null | undefined): string | null {
-  if (typeof projectPath !== 'string') return null
-  const trimmed = projectPath.trim()
-  if (!trimmed || !isAbsolute(trimmed)) return null
-  const canon = canonicalizeTargetPath(trimmed)
-  if (!canon.ok) return null
-  return stripTrailingSeparator(canon.path)
+  return canonicalizeAbsolutePath(projectPath)
 }
 
 /** 计算指定项目在用户配置目录下的权限文件路径 */

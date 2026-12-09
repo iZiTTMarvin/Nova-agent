@@ -11,7 +11,6 @@ import { extractTextFromContent } from '../model/types'
 import type { AgentState, AgentLoopConfig } from './types'
 import { ToolRegistry } from '../tools/ToolRegistry'
 import type { CheckpointManager } from '../checkpoints'
-import type { PermissionManager } from '../permissions/PermissionManager'
 import {
   PermissionCoordinator,
   type ToolAuthorizationPolicy
@@ -803,9 +802,6 @@ export class AgentLoop {
     return 'redirect'
   }
 
-  setPlanReviewHandler(handler: NonNullable<ToolContext['requestPlanReview']>): void {
-    this.planReviewHandler = handler
-  }
 
   setSwitchModeHandler(handler: NonNullable<ToolContext['switchMode']>): void {
     this.switchModeHandler = handler
@@ -838,10 +834,6 @@ export class AgentLoop {
     this.assertExecutionCurrent = assertCurrent
   }
 
-  /** 获取当前 readState（供 toolBatchExecutor 注入到 ToolContext） */
-  getReadState(): ReadState {
-    return this.ctx.readState
-  }
 
   /** 获取当前状态 */
   getState(): AgentState {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ProcessSummary } from '../../../shared/process'
 import { useLayoutStore } from '../../stores/useLayoutStore'
 import { formatDurationMs } from '../chat/turnSummaryDisplay'

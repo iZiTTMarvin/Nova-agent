@@ -6,7 +6,6 @@
  */
 import type {
   Message,
-  MessageBlock,
   TextBlock,
   ThinkingBlock,
   ToolBlock,

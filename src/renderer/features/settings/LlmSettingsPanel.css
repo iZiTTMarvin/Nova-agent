@@ -158,10 +158,6 @@ dialog.llm-picker {
   font-variant-numeric: tabular-nums;
 }
 
-.llm-row__chevron {
-  color: var(--text-muted);
-}
-
 .llm-row .llm-row__remove {
   color: var(--color-error);
 }

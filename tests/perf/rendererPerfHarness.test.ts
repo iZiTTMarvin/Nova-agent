@@ -21,8 +21,7 @@ import {
   type PerfSampleReport
 } from './perfBudget'
 import {
-  estimateParseCostChars,
-  splitIncrementalMarkdown
+  advanceIncrementalMarkdownBoundary
 } from '../../src/renderer/features/chat/incrementalMarkdown'
 
 describe('Electron perf harness（骨架）', () => {
@@ -44,9 +43,9 @@ describe('Electron perf harness（骨架）', () => {
 
     for (const chunk of chunks) {
       content += chunk
-      const split = splitIncrementalMarkdown(content, false, sealedEnd)
-      sealedEnd = split.sealedEndOffset
-      reparseSamples.push(estimateParseCostChars(split).reparseChars)
+      const boundary = advanceIncrementalMarkdownBoundary(content, false, sealedEnd)
+      sealedEnd = boundary.sealedEndOffset
+      reparseSamples.push(content.length - sealedEnd)
     }
 
     expect(content.length).toBeGreaterThanOrEqual(100_000)

@@ -220,12 +220,6 @@ export function resolveCacheProfile(
 
   return profile
 }
-
-/** 按 marker 取档案（供仅知 marker 的测试/兼容路径） */
-export function profileForMarker(marker: CacheMarker): CacheProfile {
-  return marker === 'cache_control' ? PROFILES.anthropic : PROFILES.generic
-}
-
 /** 导出只读档案表，便于单测断言字段完整性 */
 export function getCacheProfileCatalog(): Readonly<Record<CacheProfileId, CacheProfile>> {
   return PROFILES

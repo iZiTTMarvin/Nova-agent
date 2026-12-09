@@ -1,8 +1,6 @@
 import { Worker } from 'node:worker_threads'
-import { join } from 'node:path'
 import type { LearningDbHostMessage, LearningDbWorkerMessage } from './protocol'
 import type { LearningDbWorkerOp } from './workerCommand'
-import { parseLearningDbWorkerResult } from './workerCommand'
 
 type Pending = {
   resolve: (result: unknown) => void
@@ -30,9 +28,6 @@ export class LearningDbWorkerClient {
     private readonly userLearningRoot: string | null = null
   ) {}
 
-  static defaultWorkerPath(): string {
-    return join(__dirname, 'learningDbWorker.js')
-  }
 
   async start(): Promise<void> {
     if (this.worker) return
@@ -133,10 +128,4 @@ export class LearningDbWorkerClient {
       this.worker!.postMessage(outbound)
     })
   }
-}
-
-export function unwrapWorkerInvoke<T>(result: unknown): T {
-  const parsed = parseLearningDbWorkerResult(result)
-  if (!parsed.ok) throw new Error(parsed.message)
-  return parsed.result as T
 }

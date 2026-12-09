@@ -272,42 +272,6 @@ export class RunTreeBudgetLedger {
     return this.snapshotOf(state)
   }
 
-  /** 独立记录工具执行步数（不绑定模型请求时使用）。 */
-  recordStep(treeRootRunId: string, runId: string, steps = 1): BudgetReserveResult {
-    const state = this.trees.get(treeRootRunId)
-    if (!state) {
-      return {
-        allowed: true,
-        snapshot: {
-          treeRootRunId,
-          limit: {},
-          usedTokens: 0,
-          reservedTokens: 0,
-          usedRequests: 0,
-          inflightRequests: 0,
-          usedSteps: 0,
-          exhausted: false,
-          exhaustedReason: null,
-          byRunId: {}
-        }
-      }
-    }
-    const delta = Math.max(0, Math.floor(steps))
-    if (state.exhausted && state.exhaustedReason) {
-      return { allowed: false, reason: state.exhaustedReason, snapshot: this.snapshotOf(state) }
-    }
-    if (state.limit.maxSteps !== undefined && state.usedSteps + delta > state.limit.maxSteps) {
-      this.markExhausted(state, 'steps_exceeded')
-      return { allowed: false, reason: 'steps_exceeded', snapshot: this.snapshotOf(state) }
-    }
-    state.usedSteps += delta
-    const perRun = state.byRunId.get(runId) ?? { tokens: 0, requests: 0, steps: 0 }
-    perRun.steps += delta
-    state.byRunId.set(runId, perRun)
-    this.evaluateExhausted(state)
-    return { allowed: true, snapshot: this.snapshotOf(state) }
-  }
-
   getSnapshot(treeRootRunId: string): RunTreeBudgetSnapshot | null {
     const state = this.trees.get(treeRootRunId)
     return state ? this.snapshotOf(state) : null

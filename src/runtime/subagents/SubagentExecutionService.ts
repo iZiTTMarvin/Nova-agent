@@ -44,7 +44,6 @@ import {
   type SubagentExecutionResult,
   type SubagentFailureCode,
   type SubagentLineage,
-  type SubagentOrigin,
   type SubagentPresentation,
   type SubagentProfileSnapshot,
   type SubagentSessionHeader,

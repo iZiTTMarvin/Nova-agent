@@ -12,16 +12,6 @@ export interface InlineUiComponentDescriptor {
   readonly paramSlots: Readonly<Record<string, number>>
 }
 
-export interface InlineUiFunctionDescriptor {
-  readonly name: string
-  readonly signature: string
-}
-
-export interface InlineUiActionDescriptor {
-  readonly name: string
-  readonly signature: string
-}
-
 export const INLINE_UI_COMPONENT_CATALOG = [
   // Layout
   {

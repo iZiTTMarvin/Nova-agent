@@ -81,9 +81,6 @@ export class RunStore {
     }
   }
 
-  getRunsRoot(): string {
-    return this.runsRoot
-  }
 
   private runDir(runId: string): string {
     assertSafeRunId(runId)

@@ -560,16 +560,6 @@ function readNumber(row: unknown, key: string): number {
   }
   return value
 }
-
-function readNullableNumber(row: unknown, key: string): number | null {
-  const value = readRecord(row)[key]
-  if (value === null) return null
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new Error(`Code Graph 字段 ${key} 不是可空数字`)
-  }
-  return value
-}
-
 const SYMBOL_KINDS = [
   'module', 'class', 'interface', 'function', 'method', 'constructor', 'property',
   'variable', 'constant', 'type', 'enum', 'enum_member'

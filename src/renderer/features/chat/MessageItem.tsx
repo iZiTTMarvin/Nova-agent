@@ -38,7 +38,7 @@ import { TurnProcessTree } from './TurnProcessTree'
 import { buildTurnRenderModel, resolveTurnPhase, type TurnBuildCache } from './turnProcessModel'
 import type { PendingPlanReview } from '../../../shared/planReview'
 import type { Mode } from '../../../shared/session/types'
-import type { ExtendedMessage, RendererMessageBlock } from '../../stores/types'
+import type { ExtendedMessage } from '../../stores/types'
 import type { MessageRenderMode } from './messageRenderTier'
 
 export interface MessageItemProps {

@@ -8,11 +8,6 @@ import type {
 } from '../../shared/subagents'
 import type { TurnTruncationReason } from '../../shared/run/types'
 import type { ToolResult } from '../tools/types'
-
-export function failure(error: string): ToolResult {
-  return { success: false, output: '', error }
-}
-
 /**
  * 格式化面向父模型的子代理结果表头。
  * 保留「会话 <id> /」片段以兼容中断结算的会话 id 解析；旧子会话无 nickname 时沿用原格式。

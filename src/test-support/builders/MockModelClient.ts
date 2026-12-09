@@ -13,7 +13,7 @@ export interface MockResponse {
 export class MockModelClient implements ModelClient {
   private responses: MockResponse[] = []
   private callIndex = 0
-  private config: ModelClientConfig = { baseUrl: '', apiKey: '', modelId: '' }
+  config: ModelClientConfig = { baseUrl: '', apiKey: '', modelId: '' }
 
   /** 预设下一次 chat 调用的响应 */
   addResponse(response: MockResponse): this {

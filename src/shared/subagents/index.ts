@@ -41,8 +41,7 @@ export type {
   BatchSubagentInput,
   BatchSubagentItem,
   BatchSubagentItemResult,
-  BatchSubagentModelOverride,
-  BatchSubagentOutput
+  BatchSubagentModelOverride
 } from './batch'
 export {
   BATCH_ITEM_ID_MAX_LENGTH,
@@ -70,6 +69,5 @@ export {
 export type {
   PickSubagentNicknameOptions,
   SubagentAssignedHue,
-  SubagentLexiconNickname,
   SubagentNicknameHue
 } from './presentation'

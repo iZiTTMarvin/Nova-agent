@@ -157,12 +157,6 @@ export function drainAndPersistSync(sessionId: string, workspaceRoot: string): v
     console.error(`[MemoryConsolidation] 退出落盘失败 session=${sessionId}:`, err)
   }
 }
-
-/** 仅 drain 清空 buffer，不写盘 */
-export function drainSessionBufferOnly(sessionId: string): void {
-  getObservationCaptureForSession(sessionId).drainWorkingBuffer(sessionId)
-}
-
 /** buffer 超限：同步 drain 后 fire-and-forget 落盘 */
 export function handleBufferOverflow(sessionId: string, workspaceRoot: string): void {
   if (isMemoryExcludedSession(sessionId)) {

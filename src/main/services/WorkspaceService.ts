@@ -18,7 +18,7 @@ import { getSessionMemorySnapshotSummary } from '../../runtime/sessions/memorySn
 import type { SessionControlIntent, SessionData, SessionSummary } from '../../runtime/sessions/types'
 import { clampSessionTitle } from '../../shared/session/title'
 import { getSessionActiveMessages, buildChildrenIndex, ensureMessageParentChain, findSubtreeLeaf, computeActivePath } from '../../runtime/sessions/tree'
-import type { Mode, PermissionMode, SessionDetail } from '../../shared/session'
+import type { Mode, PermissionMode } from '../../shared/session'
 import { assertSessionModeMutable, isAgentSwitchableMode, parseStrictMode } from '../../shared/session/mode'
 import type { LlmRegistry, ReasoningEffort, ActiveModelRef } from '../../shared/config/llmRegistry'
 import { normalizeReasoningEffort } from '../../shared/config'

@@ -86,10 +86,3 @@ export function notifyOnSnapshot(snapshot: RunSnapshot): RunNotificationTrigger 
   }
   return trigger
 }
-
-export function resetNotificationsForTests(): void {
-  lastSnapshots.clear()
-  getMainWindowRef = null
-  sessionTitleLookup = null
-  targetSessionResolver = null
-}

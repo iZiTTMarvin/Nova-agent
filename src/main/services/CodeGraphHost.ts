@@ -9,7 +9,6 @@ import type {
   CodeGraphCacheGcResult,
   CodeIndexCoordinator,
   CodeIndexWorkerWorkspace,
-  CodeGraphStateReaderProvider,
   CodeIndexSnapshot,
   WorkspaceChangeSource,
   CodeGraphRuntimeReaderProvider

@@ -14,8 +14,7 @@
  * action 不直接 setState（避免与广播双写产生歧义）。
  */
 import { create } from 'zustand'
-import type { Mode, PermissionMode, Session, BranchMeta } from '../../shared/session/types'
-import type { WorkspaceState } from '../../shared/workspace/types'
+import type { Mode, PermissionMode, Session } from '../../shared/session/types'
 import type { ActiveModelRef, ReasoningEffort } from '../../shared/config/llmRegistry'
 
 export interface WorkspaceStoreState {
@@ -66,12 +65,8 @@ export interface WorkspaceStoreState {
   setReasoningEffortOverride: (effort: ReasoningEffort | null) => Promise<void>
   /** 设置当前会话模型；ref 为 null 清除会话覆盖 */
   setSessionModel: (ref: ActiveModelRef | null) => Promise<void>
-  /** 重新生成助手消息的分叉准备 */
   /** 切换到兄弟分支 */
   switchBranch: (sessionId: string, targetMessageId: string) => Promise<void>
-  /** 递增 messagesRevision，触发同会话消息重拉 */
-  bumpMessagesRevision: () => Promise<void>
-  /** 编辑用户消息并重发的分叉准备（undo 文件 + 倒回 currentLeafId 到分叉点） */
 }
 
 let reasoningEffortRequestVersion = 0
@@ -239,12 +234,6 @@ export const useWorkspaceStore = create<WorkspaceStoreState>(() => ({
 
   switchBranch: async (sessionId: string, targetMessageId: string) => {
     const state = await window.api.invoke('workspace:switch-branch', { sessionId, targetMessageId })
-    const { dispatchWorkspaceChange } = await import('./workspaceDispatcher')
-    dispatchWorkspaceChange(state)
-  },
-
-  bumpMessagesRevision: async () => {
-    const state = await window.api.invoke('workspace:bump-messages-revision')
     const { dispatchWorkspaceChange } = await import('./workspaceDispatcher')
     dispatchWorkspaceChange(state)
   }

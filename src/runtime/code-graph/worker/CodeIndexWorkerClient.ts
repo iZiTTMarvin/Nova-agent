@@ -55,7 +55,7 @@ export class CodeIndexWorkerClient implements CodeIndexWorkerPort {
   private terminalMessage: string | null = null
   private readonly terminalListeners = new Set<(failure: CodeIndexFailure) => void>()
 
-  constructor(private readonly options: CodeIndexWorkerClientOptions) {
+  constructor(options: CodeIndexWorkerClientOptions) {
     if (!options.createThread && !existsSync(options.workerPath)) {
       throw new CodeIndexWorkerMissingError(
         `Code Index Worker 产物不存在：${options.workerPath}`

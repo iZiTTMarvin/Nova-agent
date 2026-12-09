@@ -89,7 +89,7 @@ describe('useChatStore recovery / hookError handlers', () => {
 
   it('handleError 应保留已流式 blocks，并附加错误文案（不得清空回复）', async () => {
     useChatStore.getState().handleMessageStart('msg_keep')
-    useChatStore.getState().handleTextDelta('msg_keep', '项目进展顺利。')
+    useChatStore.getState().applyStreamDeltas([{ kind: 'text', messageId: 'msg_keep', delta: '项目进展顺利。' }])
     useChatStore.getState().handleToolCall('msg_keep', 'tc_keep', 'ls', { path: '.' })
     useChatStore.getState().handleToolResult('msg_keep', 'tc_keep', 'ls', 'src/')
 

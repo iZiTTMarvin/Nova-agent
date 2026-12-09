@@ -3,20 +3,24 @@
  *
  * Action 用短英文动词（对齐 Cursor / Codex 轨迹观感），Target 为路径/命令/关键词等核心参数。
  */
-import { countLines } from './toolDisplay'
 import { isContentSummary } from '../../../shared/tool-input-sanitizer'
+
+function countLines(text: unknown): number {
+  if (typeof text === 'string') {
+    if (!text) return 0
+    return text.replace(/\n$/, '').split('\n').length
+  }
+  if (isContentSummary(text)) {
+    return text.content_lines
+  }
+  return 0
+}
 
 const TARGET_MAX = 72
 
 function truncateTarget(text: string, maxLen = TARGET_MAX): string {
   if (text.length <= maxLen) return text
   return text.slice(0, maxLen - 3) + '...'
-}
-
-function basenameFromPath(path: string): string {
-  const normalized = path.replace(/\\/g, '/')
-  const parts = normalized.split('/')
-  return parts[parts.length - 1] || path
 }
 
 /**
@@ -554,149 +558,6 @@ export function getEditDiffSummary(toolName: string, result?: string): EditDiffS
     additions,
     deletions,
     firstChangedLine: firstChangedLineText ? Number(firstChangedLineText) : null
-  }
-}
-
-export interface ToolGroupHeaderInfo {
-  kind: ToolGroupKind
-  title: string
-  summaryText: string
-  fullSummary: string
-}
-
-/** 结构化提取聚合组头部信息（标题、统计与分类） */
-export function getToolGroupHeaderInfo(
-  blocks: Array<{ toolName?: string }>,
-  fallbackToolName?: string
-): ToolGroupHeaderInfo | null {
-  if (blocks.length === 0) return null
-  const names = blocks.map(block => block.toolName ?? fallbackToolName ?? '')
-  const groupKind = names.length > 0 ? getToolGroupKind(names[0]) : null
-  if (!groupKind || !names.every(name => getToolGroupKind(name) === groupKind)) {
-    return null
-  }
-
-  if (groupKind === 'web') {
-    const summaryText = `${blocks.length} 次`
-    return { kind: 'web', title: '读取网页', summaryText, fullSummary: `读取网页 ${summaryText}` }
-  }
-
-  // 纯网页搜索组直接按次数表达；混有文件、目录或本地搜索时仍分类计数
-  if (groupKind === 'explore' && names.every(name => name === 'web_search')) {
-    const summaryText = `${blocks.length} 次`
-    return { kind: 'explore', title: '搜索', summaryText, fullSummary: `搜索 ${summaryText}` }
-  }
-
-  if (groupKind === 'explore') {
-    const fileCount = names.filter(name => name === 'read').length
-    const directoryCount = names.filter(name => name === 'ls').length
-    const searchCount = names.filter(
-      name => name === 'grep' || name === 'find' || name === 'web_search'
-    ).length
-    const parts: string[] = []
-    if (searchCount > 0) parts.push(`${searchCount} 搜索`)
-    if (fileCount > 0) parts.push(`${fileCount} 文件`)
-    if (directoryCount > 0) parts.push(`${directoryCount} 目录`)
-    const summaryText = parts.join(' ') || `${blocks.length} 项探索`
-    const title = '探索'
-    const fullSummary = `${title} ${summaryText}`
-    return { kind: 'explore', title, summaryText, fullSummary }
-  }
-
-  if (groupKind === 'write') {
-    const writeCount = names.filter(name => name === 'write').length
-    const editCount = names.filter(name => name === 'edit').length
-    const parts: string[] = []
-    if (writeCount > 0) parts.push(`${writeCount} 写入`)
-    if (editCount > 0) parts.push(`${editCount} 编辑`)
-    const summaryText = parts.join(' ') || `${blocks.length} 文件`
-    const title = '写入'
-    const fullSummary = `${title} ${summaryText}`
-    return { kind: 'write', title, summaryText, fullSummary }
-  }
-
-  const title = '运行'
-  const summaryText = `${blocks.length} 条命令`
-  const fullSummary = `${title} ${summaryText}`
-  return { kind: 'command', title, summaryText, fullSummary }
-}
-
-/** 摘要组折叠头：整句中文，展开后仍用各行英文短动词。 */
-export function getToolGroupHeadline(
-  blocks: Array<{ toolName?: string }>,
-  fallbackToolName?: string
-): string | null {
-  const info = getToolGroupHeaderInfo(blocks, fallbackToolName)
-  return info ? info.fullSummary : null
-}
-
-/** 聚合行：整句中文摘要进 action；无摘要时回退到单工具 L3 文案。 */
-export function getToolGroupTraceParts(
-  toolName: string,
-  blocks: Array<{ toolName?: string; arguments?: Record<string, unknown> }>
-): { action: string; target: string; suffix: string } {
-  const info = getToolGroupHeaderInfo(blocks, toolName)
-  if (info) {
-    return {
-      action: info.title,
-      target: info.summaryText,
-      suffix: ''
-    }
-  }
-
-  const count = blocks.length
-  const firstArgs = blocks[0]?.arguments ?? {}
-  const action = getToolTraceAction(toolName)
-
-  switch (toolName) {
-    case 'read': {
-      const path = (firstArgs.path as string) || ''
-      const name = path ? basenameFromPath(path) : 'file'
-      return {
-        action,
-        target: name,
-        suffix: count >= 2 ? `等 ${count} 个文件` : ''
-      }
-    }
-    case 'grep': {
-      const pattern = (firstArgs.pattern as string) || ''
-      return {
-        action,
-        target: pattern ? truncateTarget(pattern, 40) : 'pattern',
-        suffix: count >= 2 ? `等 ${count} 次` : ''
-      }
-    }
-    case 'find': {
-      const pattern = (firstArgs.pattern as string) || ''
-      return {
-        action,
-        target: pattern ? truncateTarget(pattern, 40) : 'files',
-        suffix: count >= 2 ? `等 ${count} 次` : ''
-      }
-    }
-    case 'ls': {
-      const path = (firstArgs.path as string) || ''
-      const name = path ? basenameFromPath(path) : '.'
-      return {
-        action,
-        target: name,
-        suffix: count >= 2 ? `等 ${count} 个目录` : ''
-      }
-    }
-    case 'web_search': {
-      const query = (firstArgs.query as string) || ''
-      return {
-        action,
-        target: query ? truncateTarget(query, 40) : 'query',
-        suffix: count >= 2 ? `等 ${count} 次` : ''
-      }
-    }
-    default:
-      return {
-        action,
-        target: '',
-        suffix: count >= 2 ? `等 ${count} 次` : ''
-      }
   }
 }
 

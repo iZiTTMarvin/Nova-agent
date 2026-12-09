@@ -4,7 +4,6 @@ import { ImageStore } from '../../runtime/storage/ImageStore'
 import { handle } from './secureIpc'
 import { PING } from '../../shared/ipc/channels'
 import { registerConfigHandler } from './configHandler'
-import { registerModeHandler } from './modeHandler'
 import { registerSessionHandler } from './sessionHandler'
 import { registerSkillHandler } from './skillHandler'
 import { registerSettingsHandler } from './settingsHandler'
@@ -25,7 +24,6 @@ import { registerRunHandler } from './runHandler'
 import { registerCodeIndexHandler } from './codeIndexHandler'
 import { registerSubagentProjectionHandler } from './subagentProjectionHandler'
 import { registerProcessHandler } from './processHandler'
-import { registerPlanFileHandler } from './planFileHandler'
 import { initWorkspaceService } from '../services/WorkspaceService'
 import { disposeIdleLoopForSession } from '../agent/turn'
 import { getRunCoordinator, initRunCoordinatorHost, convergeRunProtocolTailsOnStartup, reconcileRunCoordinatorOnStartup } from '../services/RunCoordinatorHost'
@@ -81,9 +79,6 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
 
   // 注册模型配置存取 IPC
   registerConfigHandler()
-
-  // 注册运行模式切换 IPC
-  registerModeHandler()
 
   // 注册会话管理与回退操作 IPC（必须在 workspaceHandler 之前，初始化 SessionStore）
   registerSessionHandler()
@@ -174,8 +169,6 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
   registerWorkspaceHandler(getMainWindow)
   // Git 上下文（Composer 分支 chip）：依赖已初始化的 WorkspaceService
   registerGitHandler()
-  // 打开 active plan 文件（复用 WorkspaceService 的路径边界校验）
-  registerPlanFileHandler()
 
   // 存储治理 IPC（WS3 后端）
   registerStorageHandler()

@@ -23,7 +23,6 @@ import {
   WORKSPACE_READ_ACTIVE_PLAN,
   WORKSPACE_OPEN_DIRECTORY,
   WORKSPACE_SWITCH_BRANCH,
-  WORKSPACE_BUMP_MESSAGES_REVISION,
   WORKSPACE_SELECT_DEFAULT,
   WORKSPACE_GET_TRUST,
   WORKSPACE_SET_TRUST,
@@ -158,10 +157,6 @@ export function registerWorkspaceHandler(getMainWindow: () => BrowserWindow | nu
 
   handle(WORKSPACE_SWITCH_BRANCH, async (_event, params: { sessionId: string; targetMessageId: string }) => {
     return service.switchBranch(params)
-  })
-
-  handle(WORKSPACE_BUMP_MESSAGES_REVISION, async () => {
-    return service.bumpMessagesRevision()
   })
 
   handle(WORKSPACE_SELECT_DEFAULT, async () => {

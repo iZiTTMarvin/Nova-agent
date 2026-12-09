@@ -13,17 +13,6 @@
  * 3. 全文结束（isFinal=true）时把剩余 tail 一并封口
  */
 
-export interface IncrementalMarkdownSplit {
-  /** 已封口的完整块（按出现顺序） */
-  sealedParts: string[]
-  /** 尚未封口的活动尾部 */
-  activeTail: string
-  /** sealed 部分在原文中的结束偏移（= sealedParts 拼接长度） */
-  sealedEndOffset: number
-  /** 未闭合 fence 起点；无则 -1。供下一帧增量扫描复用 */
-  openFenceStart: number
-}
-
 export interface IncrementalMarkdownBoundary {
   /** sealed 部分在原文中的结束偏移 */
   sealedEndOffset: number
@@ -227,90 +216,5 @@ export function advanceIncrementalMarkdownBoundary(
     sealedEndOffset: sealedEnd,
     openFenceStart: openFence,
     scannedBytes: scannedBytes + boundaryScan
-  }
-}
-
-/**
- * 把流式 Markdown 拆成 sealed + activeTail。
- *
- * @param content 当前完整（或打字机已放出）文本
- * @param isFinal 轮次结束时为 true，强制封口全部剩余
- * @param prevSealedEnd 上一帧已封口偏移；只允许前进，避免回退导致重复解析
- */
-export function splitIncrementalMarkdown(
-  content: string,
-  isFinal = false,
-  prevSealedEnd = 0,
-  prevContentLength = 0,
-  prevOpenFenceStart = -1
-): IncrementalMarkdownSplit & { scannedBytes: number } {
-  if (!content) {
-    return { sealedParts: [], activeTail: '', sealedEndOffset: 0, openFenceStart: -1, scannedBytes: 0 }
-  }
-
-  if (isFinal) {
-    return {
-      sealedParts: content.length > 0 ? [content] : [],
-      activeTail: '',
-      sealedEndOffset: content.length,
-      openFenceStart: -1,
-      scannedBytes: 0
-    }
-  }
-
-  const { sealedEndOffset: sealedEnd, openFenceStart: openFence, scannedBytes } =
-    advanceIncrementalMarkdownBoundary(content, false, prevSealedEnd, prevContentLength, prevOpenFenceStart)
-
-  const sealedText = content.slice(0, sealedEnd)
-  const activeTail = content.slice(sealedEnd)
-
-  // 把 sealedText 按空行切成多段，便于各自 memo；若无空行则整段一块
-  const sealedParts = sealedText.length === 0
-    ? []
-    : splitSealedIntoParts(sealedText)
-
-  return {
-    sealedParts,
-    activeTail,
-    sealedEndOffset: sealedEnd,
-    openFenceStart: openFence,
-    scannedBytes
-  }
-}
-
-/** 将已封口前缀按空行切成稳定块（每块内容不再变化） */
-function splitSealedIntoParts(sealedText: string): string[] {
-  const parts: string[] = []
-  const boundaries = findBlankLineBoundaries(sealedText, 0, sealedText.length)
-  let start = 0
-  for (const end of boundaries) {
-    if (end <= start) continue
-    const part = sealedText.slice(start, end)
-    if (part.length > 0) parts.push(part)
-    start = end
-  }
-  if (start < sealedText.length) {
-    const rest = sealedText.slice(start)
-    if (rest.length > 0) parts.push(rest)
-  }
-  return parts.length > 0 ? parts : [sealedText]
-}
-
-/**
- * 估算「本帧若重解析全文」与「只解析 tail」的相对成本比。
- * 供测试与 perf harness 断言：tail 成本不随全文线性上升。
- */
-export function estimateParseCostChars(split: IncrementalMarkdownSplit): {
-  sealedChars: number
-  activeChars: number
-  /** 本帧需要重解析的字符数（仅 activeTail） */
-  reparseChars: number
-} {
-  const sealedChars = split.sealedParts.reduce((n, p) => n + p.length, 0)
-  const activeChars = split.activeTail.length
-  return {
-    sealedChars,
-    activeChars,
-    reparseChars: activeChars
   }
 }

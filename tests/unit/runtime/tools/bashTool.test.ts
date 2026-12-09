@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { existsSync, mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { bashTool } from '../../../../src/runtime/tools/bashTool'
+import { bashTool } from '../../../../src/runtime/tools/bash'
 import {
   setBashYieldBoundaryForTests,
   setPersistentShellEnabled

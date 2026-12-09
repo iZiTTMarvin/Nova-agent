@@ -62,10 +62,6 @@ export class CheckpointManager {
     return this.config.checkpointDir
   }
 
-  /** 获取会话 ID */
-  getSessionId(): string {
-    return this.config.sessionId
-  }
 
   /** 开始一条新消息的事务边界 */
   beginMessage(messageId: string): void {

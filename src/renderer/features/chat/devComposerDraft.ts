@@ -51,11 +51,6 @@ export function useDevComposerDraft(sessionId: string | null): readonly [string,
   }, [sessionId])
   return [text, setText]
 }
-
-export function readDevComposerDraft(sessionId: string): string {
-  return useDevDraftStore.getState().drafts[sessionId] ?? ''
-}
-
 export function retainDevComposerDrafts(sessionIds: readonly string[]): void {
   useDevDraftStore.getState().retain(sessionIds)
 }

@@ -165,12 +165,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .thinking-block__title--shimmer {
-    color: var(--text-muted);
-    background: none;
-    -webkit-text-fill-color: currentColor;
-    animation: none;
-  }
   .thinking-block__collapsible {
     transition: none;
   }

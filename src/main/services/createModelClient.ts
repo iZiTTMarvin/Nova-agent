@@ -12,11 +12,6 @@ const providerCircuitBreaker = new ProviderCircuitBreaker()
 export function getProviderCircuitBreaker(): ProviderCircuitBreaker {
   return providerCircuitBreaker
 }
-
-export function resetProviderCircuitBreakerForTests(): void {
-  providerCircuitBreaker.clear()
-}
-
 export function createModelClient(config: ModelClientConfig): OpenAICompatibleModelClient {
   return new OpenAICompatibleModelClient(config, { fetchImpl: electronTransportFetch })
 }

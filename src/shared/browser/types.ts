@@ -75,9 +75,6 @@ export type BrowserLifecycleStatus =
   | 'failed'
   | 'crashed'
   | 'closing'
-
-export type BrowserControlHolder = 'none' | 'user' | 'agent'
-
 export interface BrowserAuthority {
   readonly sessionId: string
   readonly runId: string
@@ -453,11 +450,6 @@ export interface BrowserGuestMountSnapshot {
   readonly sequence: number
   readonly guests: readonly BrowserGuestMount[]
 }
-
-export function isBrowserErrorCode(value: string): value is BrowserErrorCode {
-  return (BROWSER_ERROR_CODES as readonly string[]).includes(value)
-}
-
 export function browserNotApplied(code: BrowserErrorCode, detail: string): BrowserNotApplied {
   return { status: 'not_applied', code, detail }
 }

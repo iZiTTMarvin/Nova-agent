@@ -1023,8 +1023,6 @@ export class RunCoordinator {
       interrupted.push(cloneSnapshot(snap))
     }
 
-    // 扫描终态 run 的未完成 outbox，供 handler 注册后 drain
-    this.pendingOutboxOnStartup = this.collectPendingOutboxKeys()
     this.cancelLegacyStageReviewInteractions()
     return interrupted
   }
@@ -1062,30 +1060,6 @@ export class RunCoordinator {
       this.indexSession(snap.sessionId, snap.runId)
       this.commit(snap, 'reconcile_legacy_plan_review', { reason: 'xforge_removed' })
     }
-  }
-
-  /** 启动时发现的 pending outbox keys，供 drainPendingOutbox 使用 */
-  private pendingOutboxOnStartup: string[] = []
-
-  private collectPendingOutboxKeys(): string[] {
-    const keys: string[] = []
-    for (const runId of this.store.listRunIds()) {
-      let snap: RunSnapshot | null
-      try {
-        snap = this.runs.get(runId) ?? this.store.loadSnapshot(runId)
-      } catch (err) {
-        console.error(`[RunCoordinator] 跳过腐坏 run 记录 runId=${runId}:`, err)
-        continue
-      }
-      if (!snap?.terminalOutbox) continue
-      this.runs.set(runId, snap)
-      for (const e of snap.terminalOutbox) {
-        if (e.status === 'pending' || e.status === 'failed' || e.status === 'delivering') {
-          keys.push(e.key)
-        }
-      }
-    }
-    return keys
   }
 
   // ── Terminal hooks（exactly-once） ────────────────────────

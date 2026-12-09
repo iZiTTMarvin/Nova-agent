@@ -23,7 +23,6 @@ import type { ModelClient } from '../../../../src/runtime/model/ModelClient'
 import type { ChatEvent } from '../../../../src/runtime/model/types'
 import { ToolRegistry } from '../../../../src/runtime/tools/ToolRegistry'
 import { PermissionManager } from '../../../../src/runtime/permissions/PermissionManager'
-import { getToolDisplayName } from '../../../../src/renderer/features/chat/toolDisplay'
 
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>()
@@ -281,8 +280,7 @@ describe('MCP 工具接入：配置发现、桌面/CLI 生产闭环、隔离、�
       'mcp__local__inspect_env'
     ])
 
-    // 1. UI 名称与扁平 Schema 契约（剥离 oneOf/anyOf/allOf）
-    expect(getToolDisplayName('mcp__local__echo')).toBe('MCP 工具 · local/echo')
+    // 1. 扁平 Schema 契约（剥离 oneOf/anyOf/allOf）
     const echoDef = reg.registered.find(t => t.remoteName === 'echo')!
     expect(JSON.stringify(echoDef.parameters)).not.toContain('anyOf')
 

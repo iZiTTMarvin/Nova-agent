@@ -3,7 +3,7 @@ import type { NormalizedUsage } from '../../shared/model/types'
 import { parseRequestBudgetAnchor, type RequestBudgetAnchor } from '../model/requestBudget'
 import { parseStructuredHandoff, renderStructuredHandoff } from './handoffState'
 import { classifyLedgerRestore, durableCompactionPrefixLength } from './ledgerValidation'
-import { buildConversationContext, type BuildConversationContextOptions } from './conversationContext'
+import { type BuildConversationContextOptions } from './conversationContext'
 import { buildActiveHistory, type ActiveTurnDraft } from './activeHistory'
 import type { ChatMessage } from '../model/types'
 import type { ToolDeliveryTarget } from '../../shared/session/types'
@@ -75,7 +75,7 @@ import {
 } from './migrations'
 import { SessionFileError } from './sessionFileError'
 import { decodeSessionMessageLine, inspectSessionMessages, readSessionHistory, requireReadableMessages } from './messageJsonl'
-import type { SessionLoadError, SessionLoadErrorCategory } from '../../shared/session/loadError'
+import type { SessionLoadError } from '../../shared/session/loadError'
 import {
   computeActivePath,
   computeMessageCount,
@@ -2678,19 +2678,6 @@ function writeMessagesJsonl(sessionDir: string, messages: SessionMessage[]): voi
   const lines = messages.map(m => JSON.stringify(m)).join('\n')
   atomicWriteFileSync(filePath, lines + '\n', 'utf8')
 }
-
-/**
- * 追加消息到 messages.jsonl。
- * 文件不存在时自动创建。
- */
-function appendMessagesJsonl(sessionDir: string, messages: SessionMessage[]): void {
-  if (messages.length === 0) return
-
-  const filePath = path.join(sessionDir, SESSION_MESSAGES_FILE)
-  const lines = messages.map(m => JSON.stringify(m)).join('\n') + '\n'
-  fs.appendFileSync(filePath, lines, 'utf8')
-}
-
 
 /**
  * 在已解析的消息数组上按游标切片（时间正序）。

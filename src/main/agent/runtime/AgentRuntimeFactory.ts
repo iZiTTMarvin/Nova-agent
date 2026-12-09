@@ -105,7 +105,6 @@ import {
   type SpawnSubagentPort
 } from '../../../runtime/subagents'
 import type { CodeContextQueryPort } from '../../../runtime/code-graph'
-import { writerLeaseRegistry } from '../../../runtime/workspace'
 import { getBrowserSessionHost } from '../../browser/hostRef'
 
 export interface AgentRuntimeRunRefs {

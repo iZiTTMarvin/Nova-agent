@@ -16,7 +16,6 @@ import type {
   CodeGraphIncrementalUpdate,
   CodeGraphMetadata,
   CodeGraphRepository,
-  CodeGraphSymbolInput,
   CodeGraphUnresolvedModuleRecord
 } from './CodeGraphRepository'
 import {
@@ -29,7 +28,6 @@ import {
   readNextCodeGraphGeneration
 } from './CodeGraphStateProjection'
 
-export const CODE_GRAPH_DB_FILE = 'index.db'
 export const CODE_GRAPH_DOC_EXCERPT_MAX_CHARS = 512
 
 export interface BetterSqliteCodeGraphOptions {

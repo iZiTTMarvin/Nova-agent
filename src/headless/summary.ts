@@ -5,9 +5,6 @@
  */
 import type { IncompleteReason } from '../runtime/agent/turn'
 import type { AgentEvent, RepairDiagnosticKind } from '../runtime/agent/types'
-
-export type HeadlessStatus = 'completed' | 'incomplete' | 'failed' | 'cancelled'
-
 export type HeadlessTurnReport =
   | { status: 'completed'; deadlineReached: boolean }
   | { status: 'incomplete'; reason: IncompleteReason; deadlineReached: boolean }

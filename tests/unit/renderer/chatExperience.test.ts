@@ -10,7 +10,6 @@ import type { ExtendedMessage } from '../../../src/renderer/stores/types'
 import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChatPanel } from '../../../src/renderer/features/chat/ChatPanel'
-import { StreamingFileCard } from '../../../src/renderer/features/chat/StreamingFileCard'
 import { ThinkingBlock } from '../../../src/renderer/features/chat/ThinkingBlock'
 import type { ModelConfig } from '../../../src/shared/config'
 import { sanitizeToolInput } from '../../../src/shared/tool-input-sanitizer'
@@ -156,34 +155,6 @@ describe('聊天体验回归', () => {
       'Drafting detailed implementation plan'
     ])
     expect(renderer.container.innerHTML).not.toContain('****')
-
-    renderer.unmount()
-  })
-
-  it('流式文件卡片完成后自动折叠，减少大段代码占用的视口', () => {
-    const args = {
-      path: 'src/example.ts',
-      content: 'export const value = 1\nexport const next = 2'
-    }
-    const renderer = renderDom(React.createElement(StreamingFileCard, {
-      toolCallId: 'tc_1',
-      toolName: 'write',
-      status: 'running',
-      args
-    }))
-
-    // running 时自动展开
-    expect(renderer.container.querySelectorAll('.streaming-card__body')).toHaveLength(1)
-
-    renderer.render(React.createElement(StreamingFileCard, {
-      toolCallId: 'tc_1',
-      toolName: 'write',
-      status: 'success',
-      args
-    }))
-
-    // 完成后自动折叠，不再保持展开
-    expect(renderer.container.querySelectorAll('.streaming-card__body')).toHaveLength(0)
 
     renderer.unmount()
   })

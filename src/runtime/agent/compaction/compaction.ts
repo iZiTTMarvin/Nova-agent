@@ -7,15 +7,7 @@ import { alignToUserInputBoundary } from '../../request-projection'
 import type { CompactionLedger, LedgerEntry } from '../../sessions'
 import type { CacheProfile } from '../../model/cacheProfile'
 import { CHARS_PER_TOKEN, estimateChatMessageTokens, estimateContextTokens, estimateTokens } from '../tokenEstimator'
-import { formatPointerStub, renderCompactedSystem, renderLedgerEntry } from '../core/renderHandoffPacket'
-
-/** 触发压缩的 token 阈值（默认 120K），当未提供 contextWindow 时作为 fallback */
-export const COMPACTION_THRESHOLD = 120_000
-
-/** 压缩指令消息的内部标记，用于 UI 过滤和缓存断点跳过 */
-export const COMPACTION_MARKER = '__compaction_instruction__'
-
-/**
+import { formatPointerStub, renderCompactedSystem, renderLedgerEntry } from '../core/renderHandoffPacket'/**
  * 计算动态压缩阈值：模型上下文窗口的 80%
  */
 export function getCompactionThreshold(contextWindow: number): number {

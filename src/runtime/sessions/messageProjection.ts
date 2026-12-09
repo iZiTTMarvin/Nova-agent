@@ -9,7 +9,7 @@ import { serializeToolArguments } from '../request-projection'
  * 旧会话：加载时 normalizeMessageToBlocksSource 按需构造 blocks，不强制启动全量重写。
  * 迁移器骨架：migrations.migrateV7ToV8 + 本模块；保留至少一个发布周期。
  */
-import { decodeRuntimeInputBlock, type MessageBlock, type ToolCall } from '../../shared/session'
+import { decodeRuntimeInputBlock, type MessageBlock } from '../../shared/session'
 import type { SessionMessage, SessionToolCall, SerializableContentBlock } from './types'
 import { extractTextFromSerializableContent } from './types'
 import { isToolFailureText } from '../../shared/toolResultStatus'
@@ -318,21 +318,4 @@ export function projectAssistantFieldsFromBlocks(blocks: MessageBlock[]): {
     toolCalls: projectToolCallsFromBlocks(blocks),
     blocks
   }
-}
-
-/** shared ToolCall[] 投影（渲染层用） */
-export function projectSharedToolCallsFromBlocks(
-  blocks: MessageBlock[] | undefined
-): ToolCall[] | undefined {
-  if (!blocks) return undefined
-  const list: ToolCall[] = []
-  for (const b of blocks) {
-    if (b.type !== 'tool') continue
-    list.push({
-      id: b.toolCallId,
-      name: b.toolName,
-      arguments: b.arguments ?? {}
-    })
-  }
-  return list.length > 0 ? list : undefined
 }

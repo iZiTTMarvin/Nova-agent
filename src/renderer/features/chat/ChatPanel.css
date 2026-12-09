@@ -397,187 +397,14 @@ html[data-pane-dragging='true'] .chat-workspace :is(
   font-size: 0.86rem;
 }
 
-.assistant-pending__dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 16px;
-}
-
-.assistant-pending__dots span {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background-color: var(--color-brand);
-  opacity: 0.35;
-  animation: assistant-pending-dot 1.2s ease-in-out infinite;
-}
-
-.assistant-pending__dots span:nth-child(2) {
-  animation-delay: 0.16s;
-}
-
-.assistant-pending__dots span:nth-child(3) {
-  animation-delay: 0.32s;
-}
-
 .assistant-pending__label {
   font-size: 0.82rem;
   color: var(--text-muted);
 }
 
-.assistant-pending__text {
-  display: inline-flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.assistant-pending__log {
-  font-size: 0.75rem;
-  color: var(--text-secondary);
-  max-width: 420px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-@keyframes assistant-pending-dot {
-  0%, 80%, 100% {
-    transform: translateY(0);
-    opacity: 0.3;
-  }
-  40% {
-    transform: translateY(-3px);
-    opacity: 0.9;
-  }
-}
-
-/* ──────────────────────────────────────────────────────────
-   Tool Call Box (工具调用展示卡片)
-   ────────────────────────────────────────────────────────── */
-.tool-box {
-  background-color: var(--bg-sidebar);
-  border: 1px solid var(--border-warm);
-  border-radius: var(--radius-md);
-  margin: 12px 0;
-  overflow: hidden;
-  box-shadow: 0 1px 4px rgba(20, 20, 19, 0.02);
-  max-width: 100%;
-  min-width: 0;
-}
-
-.tool-box__header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
-  cursor: pointer;
-  user-select: none;
-  background-color: var(--bg-card);
-  transition: background-color var(--transition-fast);
-}
-
-.tool-box__header:hover {
-  background-color: var(--bg-sand);
-}
-
-.tool-box__status-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.tool-box__status-icon--running {
-  color: var(--color-brand);
-  animation: spin 1.5s linear infinite;
-}
-
 @keyframes spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
-}
-
-.tool-box__status-icon--success {
-  color: var(--color-success);
-}
-
-.tool-box__status-icon--error {
-  color: var(--color-error);
-}
-
-.tool-box__title {
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--text-charcoal);
-  flex-shrink: 0;
-}
-
-.tool-box__summary {
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-  flex: 1;
-}
-
-.tool-box__arrow {
-  color: var(--text-muted);
-}
-
-.tool-box__body {
-  padding: 12px 14px;
-  border-top: 1px solid var(--border-cream);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  background-color: var(--bg-sidebar);
-}
-
-/* 内联放行容器：位于卡片底部，承载 InlinePermissionBar */
-.tool-box__permission {
-  padding: 0 14px 12px;
-}
-
-.tool-box__section {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.tool-box__sec-title {
-  font-size: 0.75rem;
-  font-weight: 700;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.tool-box__content {
-  font-family: var(--font-mono);
-  font-size: 0.8rem;
-  padding: 8px 10px;
-  background-color: var(--bg-card);
-  border: 1px solid var(--border-cream);
-  border-radius: var(--radius-sm);
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 200px;
-  overflow-y: auto;
-  color: var(--text-primary);
-}
-
-.tool-box__truncation-hint {
-  font-size: 0.75rem;
-  color: var(--text-muted);
-  padding: 4px 2px 6px;
-  line-height: 1.4;
 }
 
 /* 虚拟列表已经限制历史消息 DOM 数量。正文不能再使用 content-visibility，
@@ -1167,25 +994,6 @@ button.code-index-status-chip:hover {
   font-variant-numeric: tabular-nums;
 }
 
-.context-popover__divider {
-  height: 1px;
-  background: var(--border-warm);
-  margin: 10px 0 8px;
-}
-
-.context-popover__footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.context-popover__hitrate {
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-  font-weight: 500;
-}
 
 .context-usage {
   margin-top: 10px;
@@ -1240,25 +1048,6 @@ button.code-index-status-chip:hover {
   height: 100%;
 }
 
-.context-usage__grid {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 6px 12px;
-  align-items: center;
-}
-
-.context-usage__label {
-  color: var(--text-secondary);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.context-usage__value {
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-}
 
 .context-usage__profile {
   margin-top: 8px;
@@ -1323,19 +1112,6 @@ button.code-index-status-chip:hover {
   color: var(--text-secondary);
 }
 
-.usage-stats__sep {
-  color: var(--border-warm);
-}
-
-.usage-stats__total {
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-}
-
-.usage-stats__write {
-  font-variant-numeric: tabular-nums;
-  color: var(--color-focus);
-}
 
 /* ── 拖拽高亮遮罩 ────────────────────────────────────────── */
 .chat-panel__drag-overlay {
@@ -1669,22 +1445,6 @@ html[data-theme='dark'] .chat-composer__primary-action > button[aria-label='发�
 
 
 
-/* ──────────────────────────────────────────────────────────
-   Tool Box Live Enter（流式期间的入场动画）
-
-   仅用 CSS opacity 做入场（96ms，64% 处 opacity 1），走合成器、开销极低。
-   历史上 scale 由 framer-motion spring 驱动，但其 JS 动画每帧写内联 transform，
-   会触发主线程 Recalculate style，bash/流式期间大量卡片叠加巨大 DOM 时拖垮合成循环，
-   已移除（见 ToolBox.tsx）。
-
-   注意：这里不再加 will-change。will-change 会为每张 live 卡片常驻一个合成层，
-   卡片一多会显著抬高 Layerize 成本；而 96ms 的 opacity 动画并不需要持久提层。
-   ────────────────────────────────────────────────────────── */
-
-.tool-box--live-enter {
-  animation: tool-box-live-enter 96ms ease-out both;
-}
-
 @keyframes tool-box-live-enter {
   0% {
     opacity: 0;
@@ -1694,12 +1454,6 @@ html[data-theme='dark'] .chat-composer__primary-action > button[aria-label='发�
   }
   100% {
     opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .tool-box--live-enter {
-    animation: none;
   }
 }
 

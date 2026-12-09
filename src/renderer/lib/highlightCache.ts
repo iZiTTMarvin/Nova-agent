@@ -40,8 +40,3 @@ export function highlightLineCached(
   cache.set(key, result)
   return result
 }
-
-/** 清空缓存（测试用） */
-export function clearHighlightCache(): void {
-  cache.clear()
-}

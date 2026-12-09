@@ -75,13 +75,6 @@ const MCP_EXTERNAL_TOOL_DESCRIPTOR: ToolPermissionDescriptor = {
 export function isMcpToolName(toolName: string): boolean {
   return MCP_QUALIFIED_TOOL_PATTERN.test(toolName)
 }
-
-export function parseMcpToolName(toolName: string): { serverId: string; remoteName: string } | null {
-  const match = MCP_QUALIFIED_TOOL_PATTERN.exec(toolName)
-  if (!match) return null
-  return { serverId: match[1]!, remoteName: match[2]! }
-}
-
 export function getToolPermissionDescriptor(
   toolName: string
 ): ToolPermissionDescriptor | undefined {

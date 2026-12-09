@@ -16,7 +16,6 @@ import {
   SESSION_EXPORT_MARKDOWN,
   LOAD_SESSION,
   LOAD_SESSION_MESSAGES,
-  CREATE_SESSION,
   ACCEPT_FILE,
   REJECT_FILE,
   ACCEPT_ALL_FILES,
@@ -29,7 +28,6 @@ import {
 } from '../services/DiffWorkerHost'
 import type { MessageDiffsState } from '../../shared/diff/types'
 import type { SessionDetail, Message, BranchMeta } from '../../shared/session'
-import type { Mode } from '../../shared/session'
 import type { SessionUsageSnapshot } from '../../shared/session/usage'
 import {
   extractTextFromSerializableContent,
@@ -239,19 +237,6 @@ export function registerSessionHandler(): void {
       }
     }
   )
-
-  // 创建新会话
-  handle(CREATE_SESSION, async (_event, params: { workspaceRoot: string; mode?: Mode }) => {
-    const state = getWorkspaceService().createSession({
-      workspaceRoot: params.workspaceRoot,
-      mode: params.mode ?? 'default'
-    })
-    const data = state.currentSessionId ? sessionStore.load(state.currentSessionId) : null
-    if (!data) {
-      throw new Error('新会话创建后无法读取')
-    }
-    return toSessionDetail(data, { isDraft: sessionStore.isDraft(data.id) })
-  })
 
   // 接受文件改动：标记为已审查（委托 WorkspaceService → DiffReviewService）
   handle(ACCEPT_FILE, async (

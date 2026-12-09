@@ -13,7 +13,7 @@
  * - allow 直接放行
  * - 无匹配返回 no-match，由调用方走 mode-based 决策
  */
-import type { PermissionRule, PermissionBehavior } from './PermissionRule'
+import type { PermissionRule } from './PermissionRule'
 import { canonicalWorkspaceKey } from './pathAccess'
 
 export type MatcherDecision = 'allow' | 'deny' | 'no-match'
@@ -121,20 +121,4 @@ export function matchPermission(rules: PermissionRule[], input: MatchInput): Mat
   }
 
   return { decision: 'no-match', reason: '无匹配规则' }
-}
-
-/** 便捷：判断决策是否为最终放行（不再走 mode 逻辑） */
-export function isAllow(decision: MatcherDecision): boolean {
-  return decision === 'allow'
-}
-
-/** 便捷：判断决策是否为最终拒绝（不再走 mode 逻辑） */
-export function isDeny(decision: MatcherDecision): boolean {
-  return decision === 'deny'
-}
-
-/** 把 MatcherDecision 转为 PermissionBehavior（no-match 时返回 undefined） */
-export function toBehavior(decision: MatcherDecision): PermissionBehavior | undefined {
-  if (decision === 'allow' || decision === 'deny') return decision
-  return undefined
 }

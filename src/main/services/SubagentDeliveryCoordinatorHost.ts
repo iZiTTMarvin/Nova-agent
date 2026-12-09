@@ -36,10 +36,3 @@ export function getSubagentDeliveryCoordinator(): SubagentDeliveryCoordinator {
 export function setIdleRelayCallback(callback: ((sessionId: string) => void) | null): void {
   idleRelayCallback = callback
 }
-
-export function resetSubagentDeliveryCoordinatorHostForTests(): void {
-  for (const dispose of unsubscribe) dispose()
-  unsubscribe = []
-  coordinator = null
-  owner = null
-}

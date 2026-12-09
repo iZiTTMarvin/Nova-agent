@@ -1,4 +1,3 @@
-import React from 'react'
 
 /** 状态浮窗头部标识图标：默认展示静态清单追踪图标，全部任务完成时展示勾选徽标，不做误导性常驻旋转。 */
 export function StatusSprite({ complete }: { complete: boolean }) {

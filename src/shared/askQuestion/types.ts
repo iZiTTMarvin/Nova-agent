@@ -36,13 +36,6 @@ export interface AskQuestionItem {
    */
   custom?: boolean
 }
-
-/** 工具输入参数 */
-export interface AskQuestionParams {
-  /** 问题列表（支持多问题向导，逐题问） */
-  questions: AskQuestionItem[]
-}
-
 /** 单个问题的答案 */
 export interface AskQuestionAnswer {
   /** 用户选中的选项 label 列表（多选时多个，单选时一个） */
@@ -52,13 +45,6 @@ export interface AskQuestionAnswer {
   /** 用户是否点击了 Dismiss/Cancel（绕过所有问题） */
   dismissed?: boolean
 }
-
-/** 工具返回的整体结果 */
-export interface AskQuestionResult {
-  /** 每个问题的答案（与 questions 顺序对应） */
-  answers: AskQuestionAnswer[]
-}
-
 /** renderer 端接收到的 IPC 事件 payload */
 export interface AskQuestionRequest {
   requestId: string

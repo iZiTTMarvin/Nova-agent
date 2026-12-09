@@ -62,8 +62,6 @@ export interface RunNotificationCopy {
   body: string
 }
 
-/** 截断上限与 Electron 桌面通知展示规格对齐 */
-const TITLE_MAX = 80
 const BODY_MAX = 160
 
 function clamp(text: string, max: number): string {

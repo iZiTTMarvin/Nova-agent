@@ -9,18 +9,6 @@ import { Button } from '@astryxdesign/core/Button'
 import { NumberInput } from '@astryxdesign/core/NumberInput'
 import { Switch } from '@astryxdesign/core/Switch'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import {
-  BellIcon,
-  ClockIcon,
-  CompassIcon,
-  ContrastIcon,
-  DownloadIcon,
-  EyeOffIcon,
-  FolderIcon,
-  ShieldIcon,
-  SlidersIcon,
-  TerminalIcon
-} from '../../components/Icons'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import {
   APP_UPDATE_STATE_CHANGED,

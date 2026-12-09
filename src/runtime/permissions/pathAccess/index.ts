@@ -1,8 +1,8 @@
 export {
   CanonicalPathCache,
   canonicalWorkspaceKey,
+  canonicalizeAbsolutePath,
   canonicalizeExistingPath,
-  canonicalizeExistingPathAsync,
   canonicalizeTargetPath,
   createCanonicalPathCache,
   deriveWorkspaceKeyHash,

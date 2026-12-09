@@ -1,7 +1,7 @@
 /**
  * Skill zip 解压、打包与目录发现
  */
-import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
+import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'fs'
 import type { WriteStream } from 'fs'
 import { dirname, join, normalize, sep } from 'path'
 import { tmpdir } from 'os'

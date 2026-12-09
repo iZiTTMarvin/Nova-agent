@@ -2,7 +2,7 @@
  * 设置壳的未保存守卫：草稿仍由各面板持有，面板只登记“是否有未保存修改”的查询，
  * 壳层在离开设置前统一询问。脱离设置壳单独渲染面板时守卫为空操作。
  */
-import React, { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { confirmDialog } from '../confirm/confirmDialog'
 
 type DirtyQuery = () => boolean

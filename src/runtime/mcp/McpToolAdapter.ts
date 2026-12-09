@@ -192,10 +192,6 @@ export class McpApprovalLedger {
     this.approvedByKey.set(this.key(workspaceRoot, qualifiedName), definitionHash)
   }
 
-  revoke(workspaceRoot: string, qualifiedName: string): void {
-    this.approvedByKey.delete(this.key(workspaceRoot, qualifiedName))
-  }
-
   verify(workspaceRoot: string, qualifiedName: string, currentHash: string): McpApprovalCheckResult {
     const approvedHash = this.approvedByKey.get(this.key(workspaceRoot, qualifiedName))
     if (!approvedHash) {

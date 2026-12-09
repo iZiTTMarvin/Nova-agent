@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { SubagentActivityProjection } from '../../../shared/subagents'
 import { useLayoutStore } from '../../stores/useLayoutStore'
 import { isSubagentActive } from '../subagents/projection'

@@ -69,9 +69,6 @@ export class OutputAccumulator {
   /** 滚动尾窗口：保存最近 ~2*maxBytes 的解码文本。 */
   private tailText = ''
 
-  /** 尾部窗口起点是否恰好在行边界上（行边界安全标记）。 */
-  private tailStartsAtLineBoundary = true
-
   /** 累计已写出的字节数（按 UTF-8 字节）。 */
   private totalBytes = 0
 
@@ -278,7 +275,6 @@ export class OutputAccumulator {
     const splitAt = candidate + 1 // 包含换行符
     this.headText += this.tailText.slice(0, splitAt)
     this.tailText = this.tailText.slice(splitAt)
-    this.tailStartsAtLineBoundary = true
   }
 
   /** 把已收集内容落盘到临时文件，后续 chunk 直接追加。 */

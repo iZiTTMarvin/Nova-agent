@@ -22,7 +22,3 @@ export function getSubagentProjectionService(): SubagentProjectionService {
   }
   return projectionService
 }
-
-export function resetSubagentProjectionServiceHostForTests(): void {
-  projectionService = null
-}

@@ -110,19 +110,3 @@ export interface StreamRunParams {
    */
   requestOverflowImageDegradation?: () => boolean
 }
-
-/**
- * StreamProcessor 契约（PRD §6.3）。
- *
- * 实现：内部封装 dialect 策略选择、scanner 生命周期、三层兜底解析、
- * RecoveryStateMachine 重试、FallbackDecider 降级、context_overflow 压缩重试。
- * 所有流式事件由内部经 deps.emit 发射，时机与现状 §4.2 一致。
- *
- * 关键约定（PRD §6.3）：run 返回 retry 等价于现状的 shouldRetryChat=true; continue；
- * 返回 error 等价于现状在流内 return 的终态；返回 assistant 后由 runAgentLoop 接管。
- *
- * 本阶段仅为类型占位，StreamProcessor 类在后续创建。
- */
-export interface StreamProcessorLike {
-  run(params: StreamRunParams): Promise<TurnStreamResult>
-}

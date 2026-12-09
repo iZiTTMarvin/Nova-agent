@@ -44,11 +44,6 @@ export interface BatchSubagentItemResult {
 export function batchItemToolCallIdPrefix(parentToolCallId: string): string {
   return `${parentToolCallId}:batch:`
 }
-
-export interface BatchSubagentOutput {
-  readonly results: readonly BatchSubagentItemResult[]
-}
-
 export interface BatchDecodeIssue {
   readonly field?: string
   readonly message: string

@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { isVisualizationThemeTokenValue } from '../../../src/shared/visualization/contracts'
 
 const mainEntry = readFileSync(
   new URL('../../../src/renderer/main.tsx', import.meta.url),
@@ -123,15 +122,16 @@ describe('主题 token 层契约', () => {
     }
   })
 
-  it('字体栈显式包含中西文字体且符合可视化主题 token 长度契约', () => {
+  it('字体栈显式包含中西文字体且不含破坏 CSS 声明的字符', () => {
     const fontSans = globalCss.match(/--font-sans:\s*([^;]+);/)?.[1]?.trim() ?? ''
     const fontMono = globalCss.match(/--font-mono:\s*([^;]+);/)?.[1]?.trim() ?? ''
+    const safeTokenValue = /^[\p{L}\p{N}\s#%(),./"'+_-]{1,200}$/u
     expect(fontSans).toContain('"Segoe UI Variable Text"')
     expect(fontSans).toContain('"PingFang SC"')
     expect(fontSans).toContain('"Microsoft YaHei"')
     expect(fontMono).toContain('"PingFang SC"')
     expect(fontMono).toContain('"Microsoft YaHei"')
-    expect(isVisualizationThemeTokenValue(fontSans)).toBe(true)
-    expect(isVisualizationThemeTokenValue(fontMono)).toBe(true)
+    expect(safeTokenValue.test(fontSans)).toBe(true)
+    expect(safeTokenValue.test(fontMono)).toBe(true)
   })
 })

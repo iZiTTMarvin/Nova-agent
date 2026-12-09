@@ -6,11 +6,11 @@
  * 信任状态独立于工具权限规则：信任动作本身不授予任何工具许可。
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'fs'
-import { isAbsolute, join, parse } from 'path'
+import { isAbsolute, join } from 'path'
 import type { WorkspaceTrustStatus } from '../../shared/workspace/types'
 import { getNovaHomeDir } from '../settings/novaSettings'
 import { atomicWriteFileSync } from '../storage/atomicFile'
-import { canonicalizeTargetPath, canonicalWorkspaceKey } from '../permissions/pathAccess'
+import { canonicalizeAbsolutePath as canonicalizeRoot, canonicalWorkspaceKey } from '../permissions/pathAccess'
 
 export interface WorkspaceTrustStorageOptions {
   novaHomeDir?: string
@@ -32,24 +32,6 @@ interface PersistedTrustFile {
 function resolveTrustFile(options?: WorkspaceTrustStorageOptions): { dir: string; filePath: string } {
   const dir = options?.novaHomeDir ?? getNovaHomeDir()
   return { dir, filePath: join(dir, 'trusted-workspaces.json') }
-}
-
-function stripTrailingSeparator(normalizedPath: string): string {
-  const root = parse(normalizedPath).root
-  let current = normalizedPath
-  while (current.length > root.length && (current.endsWith('/') || current.endsWith('\\'))) {
-    current = current.slice(0, -1)
-  }
-  return current
-}
-
-function canonicalizeRoot(workspaceRoot: string | null | undefined): string | null {
-  if (typeof workspaceRoot !== 'string') return null
-  const trimmed = workspaceRoot.trim()
-  if (!trimmed || !isAbsolute(trimmed)) return null
-  const canon = canonicalizeTargetPath(trimmed)
-  if (!canon.ok) return null
-  return stripTrailingSeparator(canon.path)
 }
 
 function readTrustFile(options?: WorkspaceTrustStorageOptions): PersistedTrustFile {

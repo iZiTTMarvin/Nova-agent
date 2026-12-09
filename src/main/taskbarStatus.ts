@@ -6,7 +6,6 @@
  * - 存在运行中后台任务：显示不确定进度条；
  * - 全部闲置或窗口关闭：清除进度条与闪烁，聚焦时立即停止闪烁。
  */
-import type { BrowserWindow } from 'electron'
 
 export interface ActiveRunSummary {
   runningCount: number
@@ -190,7 +189,3 @@ export class TaskbarStatusController {
 }
 
 export const taskbarStatusController = new TaskbarStatusController()
-
-export function bindTaskbarWindow(win: BrowserWindow | null, currentSummary?: ActiveRunSummary): void {
-  taskbarStatusController.bindWindow(win, currentSummary)
-}

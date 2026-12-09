@@ -130,14 +130,6 @@ export function canonicalizeTargetPath(
     current = parent
   }
 }
-
-export async function canonicalizeExistingPathAsync(
-  inputPath: string,
-  cache?: CanonicalPathCache
-): Promise<CanonicalResult> {
-  return canonicalizeExistingPath(inputPath, cache)
-}
-
 /** 去除非根路径的尾部斜杠，避免 `D:\repo\` 与 `D:\repo` 形成不同键。 */
 function stripTrailingSeparator(normalizedPath: string): string {
   const root = parse(normalizedPath).root
@@ -146,6 +138,16 @@ function stripTrailingSeparator(normalizedPath: string): string {
     current = current.slice(0, -1)
   }
   return current
+}
+
+/** 规范化绝对路径并去掉非根尾分隔符；非绝对或空路径返回 null */
+export function canonicalizeAbsolutePath(inputPath: string | null | undefined): string | null {
+  if (typeof inputPath !== 'string') return null
+  const trimmed = inputPath.trim()
+  if (!trimmed || !isAbsolute(trimmed)) return null
+  const canon = canonicalizeTargetPath(trimmed)
+  if (!canon.ok) return null
+  return stripTrailingSeparator(canon.path)
 }
 
 /**

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { CheckIcon, ChevronIcon } from '../../components/Icons'
 import type { TodoArchiveReason } from '../../../shared/todo/types'
 import type { TodoSessionState } from '../todo/useTodoStore'

@@ -10,7 +10,6 @@ import {
   getToolTraceAction,
   getToolTraceActionChinese,
   getToolTraceTarget,
-  getToolGroupTraceParts,
   resolveDirectoryTarget,
   splitFilePath
 } from '../../../src/renderer/features/chat/toolTraceDisplay'
@@ -248,20 +247,6 @@ describe('resolveDirectoryTarget', () => {
       dir: 'src/'
     })
     expect(resolveDirectoryTarget('/', 'D:\\work\\nova_web').isRoot).toBe(false)
-  })
-})
-
-describe('getToolGroupTraceParts', () => {
-  it('探索摘要显示文件数量', () => {
-    const parts = getToolGroupTraceParts('read', [
-      { arguments: { path: 'src/foo.ts' } },
-      { arguments: { path: 'b.ts' } }
-    ])
-    expect(parts).toEqual({
-      action: '探索',
-      target: '2 文件',
-      suffix: ''
-    })
   })
 })
 

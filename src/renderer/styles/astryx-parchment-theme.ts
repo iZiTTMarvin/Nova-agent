@@ -109,5 +109,3 @@ export const parchmentTheme = defineTheme({
     }
   }
 })
-
-export const clineTheme = parchmentTheme

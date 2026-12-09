@@ -1,4 +1,3 @@
-import React from 'react'
 import { ChevronIcon, PlanIcon } from '../../components/Icons'
 import type { ActivePlanDocument } from '../../../shared/workspace/types'
 import type { PlanTarget } from '../../stores/useLayoutStore'

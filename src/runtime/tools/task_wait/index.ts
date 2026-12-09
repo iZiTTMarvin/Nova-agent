@@ -5,8 +5,12 @@ import {
   type RunStatus
 } from '../../../shared/run/types'
 import type { RunCoordinator } from '../../run'
-import type { SessionData, SessionStore } from '../../sessions'
-import { isSubagentNotificationEligible, projectSubagentExecutionResult } from '../../subagents'
+import type { SessionStore } from '../../sessions'
+import {
+  isDescendantSubagentSession as isDescendantSession,
+  isSubagentNotificationEligible,
+  projectSubagentExecutionResult
+} from '../../subagents'
 import type { ToolContext, ToolExecutor, ToolResult } from '../types'
 
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -82,24 +86,6 @@ function collectAncestorRunIds(
     current = snap?.dispatch?.parentRunId
   }
   return ancestors
-}
-
-/** 判断 candidate session 是否是 current session 的后代（沿 lineage.parentSessionId 上溯）。 */
-function isDescendantSession(
-  store: SessionStore,
-  candidate: SessionData,
-  ancestorSessionId: string
-): boolean {
-  let current: SessionData | null = candidate
-  const seen = new Set<string>()
-  while (current?.kind === 'subagent') {
-    if (seen.has(current.id)) return false
-    seen.add(current.id)
-    const parentId = current.subagent.lineage.parentSessionId
-    if (parentId === ancestorSessionId) return true
-    current = store.load(parentId)
-  }
-  return false
 }
 
 /**

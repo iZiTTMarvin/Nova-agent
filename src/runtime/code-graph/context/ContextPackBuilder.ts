@@ -1,6 +1,5 @@
 import { EMPTY_CODE_INDEX_COVERAGE } from '../types'
 import type {
-  CodeContextIntent,
   CodeContextRequestedIntent,
   CodeEvidenceConfidence,
   CodeFileEdgeKind,

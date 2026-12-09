@@ -1,9 +1,8 @@
 import { registerChatEscape } from '../../lib/chatEscape'
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { shallow } from 'zustand/shallow'
 import type { ActivePlanDocument } from '../../../shared/workspace/types'
-import { useChatStore } from '../../stores/useChatStore'
 import { useLayoutStore } from '../../stores/useLayoutStore'
 import { selectSessionIsRunning, selectSessionSnapshot, useRunStore } from '../../stores/useRunStore'
 import { selectSessionTodoState, useTodoStore } from '../todo/useTodoStore'
@@ -86,7 +85,6 @@ export function SessionStatusPanel({
   const [wide, setWide] = useState(true)
   const [fallbackSlot, setFallbackSlot] = useState<HTMLElement | null>(null)
 
-  const manuallyCollapsed = Boolean(manuallyCollapsedBySession[sessionId])
   const hasUnseenUpdate = Boolean(unseenUpdateBySession[sessionId]) && !wantsExpanded
 
   const total = todoState?.total ?? 0

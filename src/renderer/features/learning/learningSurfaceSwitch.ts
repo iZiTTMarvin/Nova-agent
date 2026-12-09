@@ -108,7 +108,3 @@ export async function switchToDevSurface(): Promise<void> {
   }
   await workspace.createSession(projectPath, 'default')
 }
-
-export function activeSurfaceOfMode(mode: string): 'dev' | 'learn' {
-  return mode === 'learn' ? 'learn' : 'dev'
-}

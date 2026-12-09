@@ -1,4 +1,3 @@
-import React from 'react'
 import { FolderIcon, GlobeIcon, UserCheckIcon } from '../../components/Icons'
 import { useLayoutStore } from '../../stores/useLayoutStore'
 import { buildLauncherItems } from '../inspector/InspectorLauncher'

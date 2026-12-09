@@ -109,20 +109,9 @@ export function forwardEventToRenderer(
       })
       break
     case 'permission_request':
-      webContents.send('agent:permission-request', {
-        messageId: event.messageId,
-        requestId: event.requestId,
-        toolName: event.toolName,
-        args: event.args,
-        riskLevel: event.riskLevel,
-        reason: event.reason,
-        commands: event.commands,
-        toolCallIds: event.toolCallIds,
-        sessionId: event.sessionId,
-        ...(event.parentSessionId ? { parentSessionId: event.parentSessionId } : {}),
-        ...(event.externalPaths ? { externalPaths: event.externalPaths } : {}),
-        ...(event.pathAccess ? { pathAccess: event.pathAccess } : {})
-      })
+    case 'ask_question_request':
+    case 'ask_question_resolved':
+      // 待审批与提问状态已统一由 run:snapshot 投影到渲染层，不再发送独立广播。
       break
     case 'diff_update':
       webContents.send('agent:diff-update', {
@@ -139,22 +128,6 @@ export function forwardEventToRenderer(
         todos: event.todos,
         view: event.view,
         ...(event.meta ? { meta: event.meta } : {})
-      })
-      break
-    case 'ask_question_request':
-      webContents.send('agent:ask-question-request', {
-        requestId: event.requestId,
-        questions: event.questions,
-        ...(event.sessionId ? { sessionId: event.sessionId } : {}),
-        ...(event.messageId ? { messageId: event.messageId } : {}),
-        ...(event.runId ? { runId: event.runId } : {}),
-        ...(event.interactionId ? { interactionId: event.interactionId } : {}),
-        ...(event.version !== undefined ? { version: event.version } : {})
-      })
-      break
-    case 'ask_question_resolved':
-      webContents.send('agent:ask-question-resolved', {
-        requestId: event.requestId
       })
       break
     case 'usage':

@@ -26,7 +26,7 @@ import { randomUUID } from 'crypto'
 import type { UsageSource } from '../../../shared/model/types'
 import { metricUsageAdoption } from '../../../shared/diagnostics/metrics'
 import { encodeModelFailureError } from '../../../shared/model/failureKinds'
-import type { ChatEvent, ChatMessage, ChatToolCall, ContentBlock } from '../../model/types'
+import type { ChatEvent, ChatToolCall } from '../../model/types'
 import { resolveCacheProfile } from '../../model/cacheProfile'
 import {
   classifyThrownError,

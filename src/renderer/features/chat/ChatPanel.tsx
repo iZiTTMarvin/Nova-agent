@@ -26,7 +26,6 @@ import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { selectSupportsVisionFromConfig } from '../../stores/selectors'
 import {
-  NovaLogo,
   ChevronIcon,
   CloseIcon
 } from '../../components/Icons'

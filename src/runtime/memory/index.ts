@@ -4,14 +4,11 @@
  */
 
 export type { MemoryDb, MemoryDbStatement } from './MemoryDb'
-export { verifyTrigramFts5 } from './spikeVerify'
-export type { TrigramSpikeResult } from './spikeVerify'
 export {
   computeWorkspaceHash,
   getMemoryRoot,
   getProjectMemoryDir,
   getMemoryMdPath,
-  getMemoryDbPath,
   parseScopeIdFromMemoryMdPath,
   parseScopeIdFromDirName,
   normalizeWorkspaceRoot,
@@ -188,7 +185,6 @@ export type {
   MemoryCandidate,
   MemoryPolicyRelatedRecord,
   MemoryPolicyContext,
-  MemoryPolicyOperation,
   MemoryPolicyReason,
   MemoryPolicyRecordDraft,
   MemoryPolicyDecision

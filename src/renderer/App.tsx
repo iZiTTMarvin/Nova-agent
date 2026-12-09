@@ -1,9 +1,9 @@
-import React, { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import React, { lazy, Suspense, useEffect, useState } from 'react'
 import { Theme } from '@astryxdesign/core/theme'
 import { AppShell } from '@astryxdesign/core/AppShell'
 import { registerIcons } from '@astryxdesign/core/Icon'
 import { neutralIconRegistry } from '@astryxdesign/theme-neutral'
-import { clineTheme } from './styles/cline-theme'
+import { parchmentTheme } from './styles/parchment'
 import { useChatStore } from './stores/useChatStore'
 import { useSettingsStore } from './stores/useSettingsStore'
 import { useWorkspaceStore } from './stores/useWorkspaceStore'
@@ -55,7 +55,7 @@ function App(): React.ReactNode {
   const workspaceInitFailed = useWorkspaceStore(state => state.initError !== null)
 
   // settings：仅稳定 action
-  const loadModelConfig = useSettingsStore(state => state.loadModelConfig)
+  const loadLlmRegistry = useSettingsStore(state => state.loadLlmRegistry)
   const loadTheme = useSettingsStore(state => state.loadTheme)
   const loadStreamSmoothness = useSettingsStore(state => state.loadStreamSmoothness)
   const theme = useSettingsStore(state => state.theme)
@@ -79,7 +79,7 @@ function App(): React.ReactNode {
   //    startWorkspaceDispatcher 订阅 workspace:changed 并分发到 chat/settings/agent。
   useEffect(() => {
     installStreamingPerfMonitor()
-    loadModelConfig()
+    loadLlmRegistry()
     void loadTheme()
     void loadStreamSmoothness()
     // 启动工作区分发器（订阅 workspace:changed）
@@ -95,7 +95,7 @@ function App(): React.ReactNode {
       stopDispatcher()
       stopBrowser()
     }
-  }, [loadModelConfig, loadTheme, loadStreamSmoothness])
+  }, [loadLlmRegistry, loadTheme, loadStreamSmoothness])
 
   // 自动更新只在发现版本后等待用户决定，不在后台静默下载。
   useEffect(() => {
@@ -387,7 +387,7 @@ function App(): React.ReactNode {
   }, [])
 
   return (
-    <Theme theme={clineTheme} mode={theme}>
+    <Theme theme={parchmentTheme} mode={theme}>
       {/*
         壳结构由 AppShell 拥有：sideNav=Sidebar；无贯穿顶栏（topNav 缺省），
         左右两栏各自通顶——侧栏顶行在 Sidebar 内，内容区壳顶栏是 ContentTopBar

@@ -5,7 +5,6 @@
  * 避免泄露给普通 Shell 子进程或外部诊断环境。
  * CLI/headless 未注册主进程托管态时，保持按显式环境变量 TAVILY_API_KEY 读取。
  */
-import { loadNovaSettings } from './novaSettings'
 
 let managedByMain = false
 let runtimeTavilyApiKey: string | undefined
@@ -34,12 +33,4 @@ export function resolveTavilyApiKey(): string | undefined {
   }
   const envKey = process.env.TAVILY_API_KEY?.trim()
   return envKey ? envKey : undefined
-}
-
-/**
- * 兼容入口：仅在未由主进程托管时把设置中的值同步至内存端口，不再写入 process.env。
- */
-export function syncTavilyApiKeyFromSettings(): void {
-  const key = loadNovaSettings().webSearchTavilyApiKey?.trim()
-  setRuntimeTavilyApiKey(key || undefined)
 }

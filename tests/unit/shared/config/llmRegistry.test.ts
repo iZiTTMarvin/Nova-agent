@@ -10,9 +10,10 @@ import {
   groupSelectableModels,
   resolveActiveModelAfterSave,
   removeProviderFromRegistry,
-  getActiveModelReasoningEffort,
+  resolveModelReasoningEffort,
   resolveBackgroundModelConfig,
   resolveBackgroundModelRef,
+  getModelDirectory,
   PRESET_PROVIDERS
 } from '../../../../src/shared/config/llmRegistry'
 import type { LlmRegistry, ModelConfig, ProviderConfig } from '../../../../src/shared/config'
@@ -224,25 +225,10 @@ describe('llmRegistry', () => {
     }
   })
 
-  it('getActiveModelReasoningEffort 返回活跃模型默认强度', () => {
+  it('resolveModelReasoningEffort 返回模型默认强度，不支持时归一为 auto', () => {
     const provider = createProviderFromPreset('deepseek', 'key')
     provider.models[0].reasoningEffort = 'high'
-    const registry = {
-      version: 2 as const,
-      providers: [provider],
-      activeModel: { providerId: provider.id, modelEntryId: provider.models[0].id }
-    }
-    expect(getActiveModelReasoningEffort(registry)).toBe('high')
-  })
-
-  it('getActiveModelReasoningEffort 未配置或模型不存在时视为 auto', () => {
-    const provider = createProviderFromPreset('deepseek', 'key')
-    const registry = {
-      version: 2 as const,
-      providers: [provider],
-      activeModel: { providerId: provider.id, modelEntryId: 'no-such-entry' }
-    }
-    expect(getActiveModelReasoningEffort(registry)).toBe('auto')
+    expect(resolveModelReasoningEffort(provider.models[0])).toBe('high')
   })
 
   it('已知不支持的模型档位会归一为 auto，不进入运行配置', () => {
@@ -258,7 +244,7 @@ describe('llmRegistry', () => {
       activeModel: { providerId: provider.id, modelEntryId: 'glm53' }
     }
 
-    expect(getActiveModelReasoningEffort(registry)).toBe('auto')
+    expect(resolveModelReasoningEffort(provider.models[0])).toBe('auto')
     const resolved = resolveModelReference(registry)
     expect(resolved.status).toBe('available')
     if (resolved.status === 'available') {
@@ -413,5 +399,33 @@ describe('backgroundModel', () => {
     expect(kept.valid && kept.registry.backgroundModel).toEqual({ providerId: 'p-cheap', modelEntryId: 'm-cheap' })
     const dropped = validateLlmRegistry({ ...base, backgroundModel: { providerId: 'p-gone', modelEntryId: 'm-gone' } })
     expect(dropped.valid && 'backgroundModel' in dropped.registry).toBe(false)
+  })
+})
+
+describe('getModelDirectory', () => {
+  it('stable sort, bounded, no sensitive fields, unavailable reason consistent', () => {
+    const glm = createProviderFromPreset('glm', 'key-glm')
+    glm.id = 'glm'
+    glm.name = 'GLM'
+    const ds = createProviderFromPreset('deepseek', '')
+    ds.id = 'deepseek'
+    ds.name = 'DeepSeek'
+    ds.models[0]!.retired = true
+    const registry: LlmRegistry = {
+      version: 2,
+      providers: [glm, ds],
+      activeModel: { providerId: glm.id, modelEntryId: glm.models[0]!.id }
+    }
+    const dir = getModelDirectory(registry, { limit: 50, maxChars: 20_000 })
+    expect(dir.total).toBe(glm.models.length + ds.models.length)
+    expect(dir.entries.length).toBeLessThanOrEqual(50)
+    const raw = JSON.stringify(dir.entries)
+    expect(raw).not.toContain('baseUrl')
+    expect(raw).not.toContain('apiKey')
+    const unavailable = dir.entries.find(entry => entry.availability === 'unavailable')
+    expect(unavailable?.reason).toBe('model_retired')
+    expect(unavailable?.supportedEfforts).toBeNull()
+    const names = dir.entries.map(entry => entry.providerName)
+    expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)))
   })
 })

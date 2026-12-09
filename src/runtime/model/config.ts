@@ -23,20 +23,7 @@ import { atomicWriteFileSync } from '../storage/atomicFile'
 import { decryptRegistryFromDisk, encryptRegistryForDisk } from './registryCrypto'
 
 /** 配置文件相对路径（相对于 AppData 根目录） */
-const CONFIG_RELATIVE_PATH = path.join('settings', 'model.json')
-
-/** 校验错误：字段名 → 错误信息 */
-export interface ConfigValidationError {
-  field: 'baseUrl' | 'apiKey' | 'modelId' | 'toolDialect'
-  message: string
-}
-
-/** 校验结果：成功时返回 config，失败时返回错误列表 */
-export type ConfigValidationResult =
-  | { valid: true; config: ModelConfig }
-  | { valid: false; errors: ConfigValidationError[] }
-
-// 重导出 v1 校验（测试与兼容）
+const CONFIG_RELATIVE_PATH = path.join('settings', 'model.json')// 重导出 v1 校验（测试与兼容）
 export { validateModelConfig } from './configLegacy'
 
 /**

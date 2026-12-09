@@ -4,10 +4,6 @@
   --iu-success-text: light-dark(#15803d, #6cc58a);
   --iu-danger-text: light-dark(#b91c1c, #f09088);
   --iu-gap: 12px;
-  --iu-space-tight: 4px;
-  --iu-space-sm: 8px;
-  --iu-space-md: 12px;
-  --iu-space-lg: 16px;
   margin: 14px 0;
   color: var(--text-primary);
   container-type: inline-size;
@@ -509,10 +505,6 @@
   padding-right: 0;
 }
 
-.inline-ui__table-row--highlight td {
-  background: color-mix(in srgb, var(--iu-accent) 10%, transparent);
-  font-weight: 600;
-}
 
 /* ---------- 条形与图表 ---------- */
 .inline-ui__bars { display: flex; flex-direction: column; gap: 6px; }
@@ -533,23 +525,13 @@
 
 .inline-ui__chart svg { display: block; width: 100%; height: auto; overflow: visible; }
 
-.inline-ui__chart-grid line { stroke: var(--border-subtle); stroke-width: 1; }
-.inline-ui__chart-grid text,
-.inline-ui__chart-xlabel { fill: var(--text-muted); font-size: 12px; }
-.inline-ui__chart-value { fill: var(--text-secondary); font-size: 12px; font-family: var(--font-mono); }
-
 .inline-ui__chart-bar {
   transform-box: fill-box;
   transform-origin: center bottom;
   transition: y 320ms ease, height 320ms ease, opacity 150ms ease;
 }
 
-.inline-ui__chart-bar:hover,
-.inline-ui__pie-slice:hover { opacity: 0.82; }
-
-.inline-ui__chart-line { fill: none; stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; transition: d 320ms ease; }
-.inline-ui__chart-area { opacity: 0.16; transition: d 320ms ease; }
-.inline-ui__chart-point { stroke: var(--bg-card); stroke-width: 1.5; transition: cx 320ms ease, cy 320ms ease; }
+.inline-ui__chart-bar:hover { opacity: 0.82; }
 
 .inline-ui__pie {
   display: flex;
@@ -559,24 +541,6 @@
 }
 
 .inline-ui__pie svg { width: 160px; height: 160px; flex: 0 0 auto; }
-.inline-ui__pie-slice { stroke: var(--bg-card); stroke-width: 1.5; transform-origin: 100px 100px; transition: opacity 150ms ease; }
-.inline-ui__pie-hole { fill: var(--bg-card); }
-.inline-ui__pie-total { fill: var(--text-primary); font-size: 18px; font-weight: 600; font-family: var(--font-mono); }
-
-.inline-ui__legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.inline-ui__legend--stacked { flex-direction: column; margin-top: 0; }
-.inline-ui__legend-item { display: inline-flex; align-items: center; gap: 6px; }
-.inline-ui__legend-dot { width: 8px; height: 8px; border-radius: 2px; flex: 0 0 auto; }
-.inline-ui__legend-label { color: var(--text-primary); }
-.inline-ui__legend-value { font-family: var(--font-mono); }
 
 /* ---------- 流程与步骤 ---------- */
 .inline-ui__flow { display: flex; flex-direction: column; align-self: stretch; gap: 12px; width: 100%; min-width: 0; }
@@ -3183,22 +3147,6 @@ button.inline-ui__flow-node:not(:disabled):hover { border-color: var(--iu-accent
   animation-delay: calc(100ms + var(--iu-i, 0) * 50ms);
 }
 
-.inline-ui--animate .inline-ui__chart-line {
-  stroke-dasharray: 1;
-  animation: inline-ui-draw 900ms cubic-bezier(0.4, 0, 0.2, 1) both;
-  animation-delay: 120ms;
-}
-
-.inline-ui--animate .inline-ui__chart-area { animation: inline-ui-fade 700ms ease both; animation-delay: 300ms; }
-
-.inline-ui--animate .inline-ui__chart-point,
-.inline-ui--animate .inline-ui__pie-slice {
-  animation: inline-ui-pop 420ms cubic-bezier(0.3, 1.4, 0.5, 1) both;
-  animation-delay: calc(200ms + var(--iu-i, 0) * 60ms);
-}
-
-.inline-ui--animate .inline-ui__chart-point { transform-box: fill-box; transform-origin: center; }
-
 .inline-ui--animate .inline-ui__flow-step {
   animation: inline-ui-enter 320ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
   animation-delay: calc(var(--iu-i, 0) * 90ms);
@@ -3235,16 +3183,6 @@ button.inline-ui__flow-node:not(:disabled):hover { border-color: var(--iu-accent
 @keyframes inline-ui-grow-y {
   from { transform: scaleY(0); }
   to { transform: scaleY(1); }
-}
-
-@keyframes inline-ui-draw {
-  from { stroke-dashoffset: 1; }
-  to { stroke-dashoffset: 0; }
-}
-
-@keyframes inline-ui-pop {
-  from { opacity: 0; transform: scale(0.6); }
-  to { opacity: 1; transform: none; }
 }
 
 @keyframes inline-ui-shimmer {

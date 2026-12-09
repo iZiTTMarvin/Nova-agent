@@ -2,7 +2,7 @@
  * MarkdownRenderer — 模型文本输出的 Markdown 渲染器（Astryx 内核）
  *
  * 职责分层：
- * 1. 流式算法是 Nova 两阶段增量（sealed + tail，splitIncrementalMarkdown）：
+ * 1. 流式算法是 Nova 两阶段增量（sealed + tail，advanceIncrementalMarkdownBoundary）：
  *    已封口 prefix 冻结只渲染一次，活动 tail 每帧低成本重解析。打字机节奏、
  *    暂停、后台降频由 StreamingTextBlock + render pool 拥有，本组件不引入
  *    第二份放出状态。

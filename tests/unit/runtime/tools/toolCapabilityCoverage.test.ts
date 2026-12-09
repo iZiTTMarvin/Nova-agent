@@ -24,7 +24,6 @@ import { registerBuiltinTools } from '../../../../src/main/agent/runtime/registe
 import { registerLearningTools } from '../../../../src/main/agent/runtime/registerLearningTools'
 import type { BuiltinToolRegistrationDeps } from '../../../../src/main/agent/runtime/registerBuiltinTools'
 import { getModeVisibleTools } from '../../../../src/shared/session/toolVisibility'
-import { getToolDisplayName } from '../../../../src/renderer/features/chat/toolDisplay'
 import { getToolPermissionDescriptor } from '../../../../src/shared/permissions/toolEffects'
 import { resolvePermissionEffects } from '../../../../src/runtime/permissions/effectResolver'
 
@@ -123,16 +122,6 @@ describe('工具能力分类 / 显示名全覆盖守卫', () => {
       if (hit) problems.push(`${def.name}: 含组合 schema ${hit}`)
     }
     expect(problems).toEqual([])
-  })
-
-  it('每个已注册工具都有专属 UI 显示名（不得落到兜底「运行自动化工具」）', () => {
-    const fallback = toolNames.filter(name =>
-      getToolDisplayName(name).startsWith('运行自动化工具')
-    )
-    expect(
-      fallback,
-      `以下已注册工具缺少 toolDisplay.getToolDisplayName 映射，UI 标题会显示成兜底文案：${fallback.join(', ')}`
-    ).toEqual([])
   })
 })
 

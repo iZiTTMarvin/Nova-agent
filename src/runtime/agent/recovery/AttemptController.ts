@@ -97,13 +97,7 @@ export class AttemptController {
     return this.providerAttempt
   }
 
-  getTotalAttempts(): number {
-    return this.totalAttempts
-  }
 
-  getCurrentAttemptId(): string | null {
-    return this.currentAttemptId
-  }
 
   /**
    * 每次模型调用开始前调用：分配唯一 attemptId。

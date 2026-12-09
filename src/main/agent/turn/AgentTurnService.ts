@@ -26,10 +26,7 @@ import {
   resolveAgentTurnRoute
 } from '../../../runtime/agent/turn'
 import { resolveRunTreeBudgetLimit } from '../../../runtime/run'
-import {
-  type SpawnSubagentPort,
-  type SubagentEventContext
-} from '../../../runtime/subagents'
+import { type SpawnSubagentPort } from '../../../runtime/subagents'
 import { loadModelConfig } from '../../../runtime/model/config'
 import { loadLlmRegistry } from '../../../runtime/model/config'
 import { resolveSupportsVision } from '../../../shared/config/types'
@@ -784,7 +781,7 @@ export async function sendAgentMessage(
   })
   // 本 turn 专属 AgentLoop（局部变量，不污染模块级状态，并发 turn 各自独立）
   const loopForRun = prepared.agentLoop
-  const { eventBus, modelPool, runRefs, frozenPrompt } = prepared
+  const { eventBus, runRefs, frozenPrompt } = prepared
   const deliveryCoordinator = getSubagentDeliveryCoordinator()
   const previous = !branch && session.mode !== 'learn' && !params.internalRelay
     ? selectLatestEffectiveRunOnActiveBranch(

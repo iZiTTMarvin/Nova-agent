@@ -1,4 +1,3 @@
-import type { Session } from '../../../../shared/session/types'
 import type { ChatSliceCreator, SessionSliceState } from '../types'
 
 export function initialSessionState(): Pick<
@@ -13,17 +12,8 @@ export function initialSessionState(): Pick<
  * （workspace:changed → syncFromWorkspace），本 slice 的 CRUD 只转发到
  * workspace store，不直接改写 currentSessionId。
  */
-export const createSessionSlice: ChatSliceCreator<SessionSliceState> = (set) => ({
+export const createSessionSlice: ChatSliceCreator<SessionSliceState> = () => ({
   ...initialSessionState(),
-
-  loadSessions: async () => {
-    try {
-      const sessions: Session[] = await window.api.invoke('load-sessions')
-      set({ sessions })
-    } catch (err) {
-      console.error('加载会话列表出错:', err)
-    }
-  },
 
   selectSession: async (sessionId: string) => {
     // 会话切换统一走 workspace store（单一事实源），由主进程广播 workspace:changed
