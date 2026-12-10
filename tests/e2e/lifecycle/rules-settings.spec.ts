@@ -1,4 +1,5 @@
 import { realpath } from 'node:fs/promises'
+import { basename } from 'node:path'
 import { WORKSPACE_SET_TRUST } from '../../../src/shared/ipc/channels'
 import { expect, test } from '../fixtures/nova'
 
@@ -50,10 +51,12 @@ test('设置新建的项目规则进入新会话请求，已有会话继续使�
   }
   const next = await nova.createSession()
   expect(next.currentSessionId).not.toBe(original)
+  await expect(page.getByRole('button', { name: `${basename(nova.workspacePath)} / 新会话`, exact: true })).toBeVisible()
   await nova.runTurnToCompletion({ prompt: '使用新项目规则', text: '新会话已执行' })
   expect(systemPrompt().includes(marker)).toBe(true)
 
   await nova.selectSession(original)
+  await expect(page.getByText('冻结原始会话规则', { exact: true })).toBeVisible()
   await nova.runTurnToCompletion({ prompt: '继续原始会话', text: '原始会话已继续' })
   expect(systemPrompt().includes(marker)).toBe(false)
   expect(nova.pageErrors).toEqual([])

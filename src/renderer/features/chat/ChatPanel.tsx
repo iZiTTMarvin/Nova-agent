@@ -1115,7 +1115,6 @@ export const ChatPanel: React.FC = () => {
     <div
       ref={rootRef}
       className="chat-panel relative flex flex-col h-full"
-      data-session-id={currentSessionId ?? undefined}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}

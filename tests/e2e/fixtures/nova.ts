@@ -265,9 +265,8 @@ export async function launchNova(
   }
 
   const sendPrompt = async (text: string): Promise<void> => {
-    const { currentSessionId } = await getWorkspace()
-    if (!currentSessionId) throw new Error('Missing session for chat prompt')
-    const input = page.locator(`.chat-panel[data-session-id="${currentSessionId}"]`).getByLabel('消息输入')
+    const input = page.getByLabel('消息输入')
+    await expect(input).toBeVisible()
     await input.fill(text)
     await page.getByRole('button', { name: '发送', exact: true }).click()
   }

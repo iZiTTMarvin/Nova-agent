@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
 import { launchNova } from '../fixtures/nova'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { SETTINGS_SET, WORKSPACE_SELECT_PROJECT } from '../../../src/shared/ipc/channels'
 import type { Page } from '@playwright/test'
 
@@ -70,6 +70,7 @@ test('干净 profile 经设置 UI 配置模型：错 Key 401 → 修正后写文
   // 工作区按既有类型化 IPC 选择；权限设 auto 避免 bash 审批打断
   await nova.invoke(SETTINGS_SET, { defaultPermissionMode: 'auto' })
   await nova.invoke(WORKSPACE_SELECT_PROJECT, { path: nova.workspacePath })
+  await expect(nova.page.getByRole('button', { name: `${basename(nova.workspacePath)} / 新会话`, exact: true })).toBeVisible()
 
   // 错 Key：模型请求被 fake 打回 401，UI 出现错误、run 失败、输入框仍可用
   await nova.sendPrompt('你好')
