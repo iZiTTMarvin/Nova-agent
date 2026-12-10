@@ -168,7 +168,10 @@ const RESTRICTED_SHELL_ENV_ALLOWLIST = new Set([
   'all_proxy',
   'git_terminal_prompt',
   'force_color',
-  'no_color'
+  'no_color',
+  // Windows PowerShell 5.1 的 Get-Content 等 cmdlet 会做模块分析。
+  // 宿主提供了缓存路径时必须传给子进程，否则在无控制台环境下可能一直不返回。
+  'psmoduleanalysiscachepath'
 ])
 
 /** 无论工作区是否信任都不向普通 Shell 子进程传播的 Nova 内部凭据变量 */
