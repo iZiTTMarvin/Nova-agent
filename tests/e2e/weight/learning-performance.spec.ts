@@ -17,8 +17,9 @@ function explanation(index: number): string {
 test('长学习会话记录真实挂载节点与滚动帧耗时', async ({ nova }, testInfo) => {
   test.setTimeout(180_000)
   const sessionId = await createLearnSession(nova)
-  for (let index = 0; index < 16; index++) {
-    nova.provider.enqueue({ kind: 'text', text: explanation(index + 1) })
+  const replies = Array.from({ length: 24 }, (_, index) => explanation(index + 1))
+  for (const [index, text] of replies.entries()) {
+    nova.provider.enqueue({ kind: 'text', text })
     await sendLearningPrompt(nova, `继续讲第 ${index + 1} 轮`)
     await waitLearnTurnSettled(nova, sessionId)
   }
@@ -29,11 +30,8 @@ test('长学习会话记录真实挂载节点与滚动帧耗时', async ({ nova 
     const serialized = typeof message.content === 'string' ? message.content : JSON.stringify(message.content)
     return total + (serialized.match(/```openui/g) ?? []).length
   }, 0)
-  expect(assistantMessages).toHaveLength(16)
-  expect(inlineWidgets).toBe(32)
-  expect(assistantMessages.map(message => message.content)).toEqual(
-    Array.from({ length: 16 }, (_, index) => explanation(index + 1))
-  )
+  expect(assistantMessages.map(message => message.content)).toEqual(replies)
+  expect(inlineWidgets).toBe(48)
   const scroller = nova.page.locator('.chat-messages')
   await expect(scroller).toBeVisible()
   const measurement = await scroller.evaluate(async element => {
