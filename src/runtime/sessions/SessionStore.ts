@@ -395,9 +395,20 @@ interface CachedSessionEntry {
   readonly metaPath: string
   readonly jsonlPath: string
   readonly metaStamp: FileStamp
+  readonly metaHash: string
   readonly jsonlStamp: FileStamp | null
   readonly metadata: SessionData
   readonly summary: InternalSessionSummary | null
+}
+
+/**
+ * 测试探针：把 stat 戳视为始终命中。
+ * Windows 上同尺寸改写可能不更新时间戳，单测用它稳定复现那条路径。
+ */
+let metadataStampAlwaysMatchesForTests = false
+
+export function __setMetadataStampAlwaysMatchesForTests(value: boolean): void {
+  metadataStampAlwaysMatchesForTests = value
 }
 
 function readFileStamp(filePath: string): FileStamp | null {
@@ -410,13 +421,37 @@ function matchesFileStamp(filePath: string, expected: FileStamp | null): boolean
   const stat = fs.statSync(filePath, { throwIfNoEntry: false })
   if (!stat || !stat.isFile()) return expected === null
   if (!expected) return false
+  if (metadataStampAlwaysMatchesForTests) return true
   return stat.mtimeMs === expected.mtimeMs && stat.ctimeMs === expected.ctimeMs && stat.size === expected.size
+}
+
+function hashMetadataContent(content: string | Buffer): string {
+  return createHash('sha256').update(content).digest('hex')
+}
+
+/** 内容身份核对。不计入解析读盘计数：热路径只靠它确认字节没变，不解析、不迁移。 */
+function hashMetadataFile(filePath: string): string | null {
+  try {
+    return hashMetadataContent(fs.readFileSync(filePath))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * stat 戳相同还不够：Windows 对同尺寸改写可能不更新时间戳。
+ * 戳命中后再核对内容，缓存才代表当前 session.json。
+ */
+function metadataCacheIsCurrent(cached: CachedSessionEntry, filePath: string): boolean {
+  if (!matchesFileStamp(filePath, cached.metaStamp)) return false
+  const hash = hashMetadataFile(filePath)
+  return hash !== null && hash === cached.metaHash
 }
 
 export class SessionStore {
   private readonly sessionsDir: string
   private readonly drafts = new Map<string, SessionData>()
-  /** 会话元数据与列表摘要索引：由 SessionStore 统一写入与失效，凭 stat 戳校验外部修改。 */
+  /** 会话元数据与列表摘要索引：由 SessionStore 统一写入与失效。外部修改先看 stat 戳，戳相同再核对内容。 */
   private readonly summaryCache = new Map<string, CachedSessionEntry>()
   // 写盘失败的意图仅用于维持本进程冻结；重试仍须真正提交，不能作为持久回执。
   private readonly unpersistedControlIntents = new Map<string, SessionControlIntent>()
@@ -493,14 +528,21 @@ export class SessionStore {
   private writeMetadataAtomic(sessionId: string, session: SessionData, filePath?: string): void {
     const dir = this.resolveSessionDir(sessionId)
     const target = filePath ?? path.join(dir, SESSION_DATA_FILE)
-    const metadata = this.toMetadata(session)
-    atomicWriteFileSync(target, JSON.stringify(metadata, null, 2), 'utf8')
+    const payload = JSON.stringify(this.toMetadata(session), null, 2)
+    atomicWriteFileSync(target, payload, 'utf8')
+    this.replaceSummaryCache(sessionId, session, target, hashMetadataContent(payload))
+  }
 
-    const metaStamp = readFileStamp(target)
+  /**
+   * 用刚落盘的元数据覆盖摘要索引。metaHash 必须是这次写入的字节，不能沿用旧缓存。
+   */
+  private replaceSummaryCache(sessionId: string, session: SessionData, metaPath: string, metaHash: string): void {
+    const metaStamp = readFileStamp(metaPath)
     if (!metaStamp) {
       this.summaryCache.delete(sessionId)
       return
     }
+    const dir = this.resolveSessionDir(sessionId)
     const cleanMetadata: SessionData = { ...session, schemaVersion: CURRENT_SESSION_SCHEMA_VERSION, messages: [] }
     const jsonlPath = path.join(dir, SESSION_MESSAGES_FILE)
     const count = typeof cleanMetadata.messageCount === 'number' ? cleanMetadata.messageCount : null
@@ -513,9 +555,10 @@ export class SessionStore {
       ? this.buildInternalSummary(cleanMetadata, count)
       : null
     this.summaryCache.set(sessionId, {
-      metaPath: target,
+      metaPath,
       jsonlPath,
       metaStamp,
+      metaHash,
       jsonlStamp,
       metadata: structuredClone(cleanMetadata),
       summary
@@ -843,7 +886,7 @@ export class SessionStore {
 
   private readMetadataRawOrCached(sessionId: string, filePath: string): unknown {
     const cached = this.summaryCache.get(sessionId)
-    if (cached && matchesFileStamp(filePath, cached.metaStamp)) {
+    if (cached && metadataCacheIsCurrent(cached, filePath)) {
       return cached.metadata
     }
     if (!fs.existsSync(filePath)) return undefined
@@ -959,7 +1002,7 @@ export class SessionStore {
       const dir = this.resolveSessionDir(sessionId)
       const filePath = path.join(dir, SESSION_DATA_FILE)
       const cached = this.summaryCache.get(sessionId)
-      if (cached && matchesFileStamp(filePath, cached.metaStamp)) {
+      if (cached && metadataCacheIsCurrent(cached, filePath)) {
         return structuredClone({ ...cached.metadata, messages: [] })
       }
       const metaStamp = readFileStamp(filePath)
@@ -972,14 +1015,20 @@ export class SessionStore {
         ?? ((__metadataDiskReads += 1), migrateSessionData(JSON.parse(fs.readFileSync(filePath, 'utf8'))) as SessionData)
       const freshStamp = readFileStamp(filePath) ?? metaStamp
       const cleanMetadata: SessionData = { ...metadata, messages: [] }
-      this.summaryCache.set(sessionId, {
-        metaPath: filePath,
-        jsonlPath: path.join(dir, SESSION_MESSAGES_FILE),
-        metaStamp: freshStamp,
-        jsonlStamp: null,
-        metadata: structuredClone(cleanMetadata),
-        summary: null
-      })
+      const metaHash = hashMetadataFile(filePath)
+      if (metaHash) {
+        this.summaryCache.set(sessionId, {
+          metaPath: filePath,
+          jsonlPath: path.join(dir, SESSION_MESSAGES_FILE),
+          metaStamp: freshStamp,
+          metaHash,
+          jsonlStamp: null,
+          metadata: structuredClone(cleanMetadata),
+          summary: null
+        })
+      } else {
+        this.summaryCache.delete(sessionId)
+      }
       return cleanMetadata
     } catch (err) {
       this.summaryCache.delete(sessionId)
@@ -1117,24 +1166,30 @@ export class SessionStore {
 
       try {
         const cached = this.summaryCache.get(sessionId)
-        if (cached && matchesFileStamp(cached.metaPath, cached.metaStamp)) {
+        if (cached && metadataCacheIsCurrent(cached, cached.metaPath)) {
           if (cached.summary && matchesFileStamp(cached.jsonlPath, cached.jsonlStamp)) {
             summaries.push(cached.summary)
             continue
           }
-          // 元数据戳未变但尚无摘要或消息文件已变动：复用内存元数据重算计数，不重读 session.json
+          // 内容未变但尚无摘要或消息文件已变动：复用内存元数据重算计数，不重解析 session.json
           const messageCount = this.resolveMessageCountForList(sessionId, cached.metadata)
           const summary = this.buildInternalSummary(cached.metadata, messageCount)
           const freshMetaStamp = readFileStamp(cached.metaPath) ?? cached.metaStamp
+          const freshMetaHash = hashMetadataFile(cached.metaPath)
           const freshJsonlStamp = readFileStamp(cached.jsonlPath)
-          this.summaryCache.set(sessionId, {
-            metaPath: cached.metaPath,
-            jsonlPath: cached.jsonlPath,
-            metaStamp: freshMetaStamp,
-            jsonlStamp: freshJsonlStamp,
-            metadata: structuredClone({ ...cached.metadata, messageCount, messages: [] }),
-            summary
-          })
+          if (freshMetaHash) {
+            this.summaryCache.set(sessionId, {
+              metaPath: cached.metaPath,
+              jsonlPath: cached.jsonlPath,
+              metaStamp: freshMetaStamp,
+              metaHash: freshMetaHash,
+              jsonlStamp: freshJsonlStamp,
+              metadata: structuredClone({ ...cached.metadata, messageCount, messages: [] }),
+              summary
+            })
+          } else {
+            this.summaryCache.delete(sessionId)
+          }
           summaries.push(summary)
           continue
         }
@@ -1151,16 +1206,20 @@ export class SessionStore {
         const metaPath = path.join(dir, SESSION_DATA_FILE)
         const jsonlPath = path.join(dir, SESSION_MESSAGES_FILE)
         const freshMetaStamp = readFileStamp(metaPath)
-        if (freshMetaStamp) {
+        const freshMetaHash = hashMetadataFile(metaPath)
+        if (freshMetaStamp && freshMetaHash) {
           const freshJsonlStamp = readFileStamp(jsonlPath)
           this.summaryCache.set(sessionId, {
             metaPath,
             jsonlPath,
             metaStamp: freshMetaStamp,
+            metaHash: freshMetaHash,
             jsonlStamp: freshJsonlStamp,
             metadata: structuredClone({ ...data, messageCount, messages: [] }),
             summary
           })
+        } else {
+          this.summaryCache.delete(sessionId)
         }
         summaries.push(summary)
       } catch (error) {

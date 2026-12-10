@@ -1708,7 +1708,7 @@ describe('SessionStore', () => {
   })
 
   describe('热路径摘要缓存与失效', () => {
-    it('热 list() 与 loadMetadata() 命中缓存时不触发同步读盘', () => {
+    it('热 list() 与 loadMetadata() 命中缓存时不重新解析元数据', () => {
       const writer = new SessionStore(tmpDir)
       const ids: string[] = []
       for (let i = 0; i < 8; i++) {

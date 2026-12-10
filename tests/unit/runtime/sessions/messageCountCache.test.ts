@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
-import { SessionStore } from '../../../../src/runtime/sessions/SessionStore'
+import { SessionStore, __setMetadataStampAlwaysMatchesForTests } from '../../../../src/runtime/sessions/SessionStore'
 import { computeMessageCount } from '../../../../src/runtime/sessions/tree'
 import { CURRENT_SESSION_SCHEMA_VERSION } from '../../../../src/runtime/sessions/migrations'
 import type { SessionMessage } from '../../../../src/runtime/sessions/types'
@@ -34,6 +34,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  __setMetadataStampAlwaysMatchesForTests(false)
   resetSessionIndexHostForTests()
   fs.rmSync(tmpDir, { recursive: true, force: true })
 })
@@ -140,6 +141,8 @@ describe('messageCount 缓存对照', () => {
     meta.messageCount = 0
     fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2))
 
+    // 同尺寸改写在 Windows 上经常不更新时间戳。这里强制戳命中，避免只在撞戳时才暴露。
+    __setMetadataStampAlwaysMatchesForTests(true)
     const loaded = store.load(session.id)!
     const expected = legacyListMessageCount(store, session.id, loaded.currentLeafId)
     expect(store.list()[0].messageCount).toBe(expected)
