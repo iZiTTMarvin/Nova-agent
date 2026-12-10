@@ -119,6 +119,12 @@ async function prepareWorkspace(codeFileCount = 0): Promise<string> {
   return workspacePath
 }
 
+export async function waitForInspectorWidth(page: Page): Promise<void> {
+  await expect.poll(() => page.locator('.inspector-panel').evaluate((panel: HTMLElement) =>
+    Math.abs(panel.getBoundingClientRect().width - Number.parseFloat(panel.style.width))
+  )).toBeLessThan(0.1)
+}
+
 function isolatedElectronEnv(profileRoot: string): Record<string, string> {
   const inherited = Object.fromEntries(
     Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
@@ -259,8 +265,9 @@ export async function launchNova(
   }
 
   const sendPrompt = async (text: string): Promise<void> => {
-    const input = page.getByLabel('消息输入')
-    await expect(input).toBeVisible()
+    const { currentSessionId } = await getWorkspace()
+    if (!currentSessionId) throw new Error('Missing session for chat prompt')
+    const input = page.locator(`.chat-panel[data-session-id="${currentSessionId}"]`).getByLabel('消息输入')
     await input.fill(text)
     await page.getByRole('button', { name: '发送', exact: true }).click()
   }

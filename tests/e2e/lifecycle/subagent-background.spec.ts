@@ -27,7 +27,7 @@ import {
   type SubagentActivityProjection
 } from '../../../src/shared/subagents'
 import type { RunSnapshot } from '../../../src/shared/run/types'
-import { expect, launchNova, test, type NovaHarness } from '../fixtures/nova'
+import { expect, launchNova, test, waitForInspectorWidth, type NovaHarness } from '../fixtures/nova'
 
 const PARENT_TEXT_AFTER_SPAWN = 'NOVA_E2E_BG_PARENT_AFTER_SPAWN'
 const RELAY_ANSWER = 'NOVA_E2E_BG_RELAY_ANSWER'
@@ -127,7 +127,8 @@ async function expandTurnProcess(nova: NovaHarness, turnText: string): Promise<v
 
 async function openStatus(nova: NovaHarness): Promise<void> {
   const capsule = nova.page.locator('.session-status__topbar-capsule')
-  await expect(capsule).toBeVisible()
+  await waitForInspectorWidth(nova.page)
+  await capsule.click({ trial: true })
   if ((await capsule.getAttribute('aria-expanded')) !== 'true') await capsule.click()
   await expect(capsule).toHaveAttribute('aria-expanded', 'true')
 }

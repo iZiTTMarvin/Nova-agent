@@ -8,9 +8,8 @@ function explanation(index: number): string {
     `第 ${index} 轮从 src/runtime/agent/AgentLoop.ts:64 开始，模型输出先进入消息流。`,
     `接下来 tools 目录执行工具，结果回到同一个循环${'，并保留同一会话上下文'.repeat(24)}`,
     '这一步用“接力”理解：模型决定下一棒，工具完成具体动作，再把结果交回来。',
-    '```openui\nroot = Stat("模型 → 工具", "消息接力")\n```',
+    '```openui\nroot = Col([Stat("模型 → 工具", "消息接力"), Stat("AgentLoop", "模型 → 工具 → 结果")])\n```',
     '```openui\nroot = Col([Stat("1", "发送"), Stat("2", "工具"), Stat("3", "回传")])\n```',
-    '```openui\nroot = Stat("AgentLoop", "模型 → 工具 → 结果")\n```',
     '接下来：想一想，如果工具结果丢失，下一轮还能依据什么继续？'
   ].join('\n\n')
 }
@@ -31,7 +30,10 @@ test('长学习会话记录真实挂载节点与滚动帧耗时', async ({ nova 
     return total + (serialized.match(/```openui/g) ?? []).length
   }, 0)
   expect(assistantMessages).toHaveLength(16)
-  expect(inlineWidgets).toBe(48)
+  expect(inlineWidgets).toBe(32)
+  expect(assistantMessages.map(message => message.content)).toEqual(
+    Array.from({ length: 16 }, (_, index) => explanation(index + 1))
+  )
   const scroller = nova.page.locator('.chat-messages')
   await expect(scroller).toBeVisible()
   const measurement = await scroller.evaluate(async element => {

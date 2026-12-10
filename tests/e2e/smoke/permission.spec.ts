@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { WORKSPACE_SET_TRUST } from '../../../src/shared/ipc/channels'
-import { expect, test } from '../fixtures/nova'
+import { expect, test, waitForInspectorWidth } from '../fixtures/nova'
 
 const HIGH_RISK_COMMAND = 'Remove-Item -Recurse -Force perm-e2e-target'
 
@@ -49,6 +49,8 @@ test('1200 × 800 左右栏同时展开时，模式出现不改变加号与权�
   await nova.invoke('workspace:set-mode', { mode: 'default' })
   await nova.invoke('workspace:set-permission-mode', { permissionMode: 'full_access' })
   await nova.page.getByRole('button', { name: '审阅、文件与浏览面板', exact: true }).click()
+  await expect(nova.page.locator('.inspector-panel')).toHaveAttribute('aria-hidden', 'false')
+  await waitForInspectorWidth(nova.page)
   const add = nova.page.getByRole('button', { name: '添加', exact: true })
   const shield = nova.page.locator('.permission-mode__trigger')
   await expect(shield).toContainText('完全访问')

@@ -1,6 +1,6 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { SAVE_MODEL_CONFIG } from '../../../src/shared/ipc/channels'
+import { SAVE_MODEL_CONFIG, WORKSPACE_SET_TRUST } from '../../../src/shared/ipc/channels'
 import type { NovaSkillApi } from '../../../src/shared/skills/types'
 import { expect, launchNova, test } from '../fixtures/nova'
 
@@ -88,6 +88,7 @@ test('领航的 Skill 许可阻断模型自动调用和未许可 Slash，历史�
     const body = 'PILOT_DOMAIN_BODY_PERSISTED'
     await mkdir(skillDir, { recursive: true })
     await writeFile(path.join(skillDir, 'SKILL.md'), `---\nname: pilot-domain\ndescription: PILOT_DOMAIN_DISCOVERY\n---\n${body}`)
+    await nova.invoke(WORKSPACE_SET_TRUST, { workspaceRoot: nova.workspacePath, trusted: true })
     await nova.invoke('skill:reload', nova.workspacePath)
     const candidates = await nova.invoke('skill:list', { mode: 'default' })
     const selected = candidates.skills.find(skill => skill.name === 'pilot-domain')

@@ -364,8 +364,8 @@ test('内置浏览器可以阅读、填写、在替换节点后定位、导航�
       action: { kind: 'scroll', direction: 'down', amount: 'page' }
     }) as { status: string; summary?: string; detail?: string }
     expect(scrolled.status, scrolled.detail).toBe('applied')
-    const afterScroll = await observePage(nova, doc.sessionId, doc.browserId)
-    expect(afterScroll.snapshot.dom).toMatch(/scrollpos:[1-9]/)
+    await expect.poll(async () => (await observePage(nova, doc.sessionId, doc.browserId)).snapshot.dom)
+      .toMatch(/scrollpos:[1-9]/)
 
     await nova.invoke(BROWSER_NAVIGATE, {
       sessionId: doc.sessionId,

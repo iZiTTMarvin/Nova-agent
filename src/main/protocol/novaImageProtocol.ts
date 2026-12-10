@@ -61,7 +61,8 @@ export function registerNovaImageHandler(imageStore: ImageStore): void {
     return new Response(webStream, {
       headers: {
         'Content-Type': resolved.mimeType,
-        'Cache-Control': 'private, max-age=3600, immutable'
+        // A session or its screenshot can be removed while the renderer is open.
+        'Cache-Control': 'no-store'
       }
     })
   })

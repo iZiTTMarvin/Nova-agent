@@ -49,6 +49,7 @@ async function expectProviderConfigured(page: Page): Promise<void> {
   const row = page.locator('.llm-row').filter({ hasText: '自定义服务商' })
   await expect(row.getByRole('img', { name: '已配置' })).toBeVisible()
   await page.getByRole('button', { name: '返回应用' }).click()
+  await expect(page.getByRole('dialog', { name: '设置' })).toBeHidden()
 }
 
 test('干净 profile 经设置 UI 配置模型：错 Key 401 → 修正后写文件并跑脚本', async ({}, testInfo) => {
@@ -114,7 +115,7 @@ test('干净 profile 经设置 UI 配置模型：错 Key 401 → 修正后写文
   // 工具轨迹默认收在「已工作 X 秒」折叠头里；write 与 bash 相邻，再收进同一个活动组
   await nova.page.locator('.turn-process-tree__header').last().click()
   const activityHeader = nova.page.locator('.tool-call-group__header').last()
-  await expect(activityHeader).toContainText('写入 1 个文件，运行 1 条命令')
+  await expect(activityHeader).toContainText('写入了 1 个文件，执行了 1 次工具调用')
   await activityHeader.click()
   const bashRow = nova.page.locator('.tool-trace-row').filter({ hasText: 'node hello.js' }).first()
   await bashRow.locator('.tool-trace-row__header').click()
