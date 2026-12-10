@@ -253,6 +253,8 @@ export const LlmSettingsPanel: React.FC = () => {
         <div className="llm-panel__column">
           <ul className="llm-list" aria-label="模型服务商">
             {rows.map(row => {
+              // 新建行拥有编辑器，折叠结束后才把位置交给已保存的行。
+              if (editing?.isNew && editing.rowKey === row.key) return null
               const { provider } = row
               const configured = Boolean(provider?.apiKey.trim() && provider.enabled)
               const isEditing = editing?.rowKey === row.key
