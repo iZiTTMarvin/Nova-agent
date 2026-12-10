@@ -30,6 +30,7 @@ export interface PermissionRequestMeta {
   command?: string
   riskReason?: string
   externalPaths?: string[]
+  protectedPaths?: string[]
   pathAccess?: PathAccessKind
 }
 

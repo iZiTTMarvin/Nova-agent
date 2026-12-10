@@ -5,8 +5,8 @@
  * 监听函数并以可信伪造 event 直接调用。Git 真源由 gitService 单测覆盖，这里只保护
  * 「目录校验 fail-closed」「同工作区有会话运行时不执行分支变更」两条边界。
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, rmSync } from 'fs'
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync, symlinkSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import type { IpcMainInvokeEvent } from 'electron'
@@ -22,7 +22,8 @@ const { mockState, handlers, fakeMainFrame, fakeWebContents, fakeWindow } = vi.h
   return {
     mockState: {
       sessions: [] as Array<{ id: string; workspaceRoot: string }>,
-      busyIds: new Set<string>()
+      busyIds: new Set<string>(),
+      registeredRoots: [] as string[]
     },
     handlers: new Map<string, (event: IpcMainInvokeEvent, params: unknown) => unknown>(),
     fakeMainFrame,
@@ -51,7 +52,8 @@ vi.mock('../../../src/main/mainWindowRef', () => ({
 
 vi.mock('../../../src/main/services/WorkspaceService', () => ({
   getWorkspaceService: () => ({
-    getState: () => ({ availableSessions: mockState.sessions })
+    getState: () => ({ availableSessions: mockState.sessions }),
+    getRegisteredWorkspaceRoots: () => mockState.registeredRoots
   })
 }))
 
@@ -63,37 +65,63 @@ import { registerGitHandler } from '../../../src/main/ipc/gitHandler'
 
 describe('gitHandler 守卫', () => {
   let workspaceDir: string
+  let unregisteredDir: string
+  let otherRegisteredDir: string
 
   beforeEach(() => {
     workspaceDir = mkdtempSync(join(tmpdir(), 'nova-git-handler-'))
+    unregisteredDir = mkdtempSync(join(tmpdir(), 'nova-git-unreg-'))
+    otherRegisteredDir = mkdtempSync(join(tmpdir(), 'nova-git-other-'))
     mockState.sessions = []
     mockState.busyIds = new Set()
+    mockState.registeredRoots = [workspaceDir, otherRegisteredDir]
     handlers.clear()
     registerGitHandler()
   })
 
-  it('工作区路径缺失或不存在时拒绝（fail-closed）', async () => {
+  afterEach(() => {
+    rmSync(workspaceDir, { recursive: true, force: true })
+    rmSync(unregisteredDir, { recursive: true, force: true })
+    rmSync(otherRegisteredDir, { recursive: true, force: true })
+  })
+
+  it('工作区路径缺失、不存在或未登记时拒绝（fail-closed）', async () => {
     const switchHandler = handlers.get('git:switch-branch')!
+    const statusHandler = handlers.get('git:get-status')!
     await expect(switchHandler(makeTrustedEvent(), { workspaceRoot: '' })).rejects.toThrow(
       '缺少工作区路径'
     )
     await expect(
       switchHandler(makeTrustedEvent(), { workspaceRoot: join(workspaceDir, 'missing') })
     ).rejects.toThrow('工作区目录不存在或不可访问')
+    await expect(
+      statusHandler(makeTrustedEvent(), { workspaceRoot: unregisteredDir })
+    ).rejects.toThrow('工作区目录未在 Nova 中打开')
 
-    rmSync(workspaceDir, { recursive: true, force: true })
+    const externalAlias = join(workspaceDir, 'ext-alias')
+    try {
+      symlinkSync(unregisteredDir, externalAlias, process.platform === 'win32' ? 'junction' : 'dir')
+      await expect(
+        statusHandler(makeTrustedEvent(), { workspaceRoot: externalAlias })
+      ).rejects.toThrow('工作区目录未在 Nova 中打开')
+    } catch {
+      // 环境不支持目录链接时略过链接分支
+    }
   })
 
-  it('同工作区有会话运行时返回 workspace-busy，且不执行分支变更', async () => {
+  it('同工作区有会话运行时返回 workspace-busy（含别名路径），合法只读接口仍可用', async () => {
     mockState.sessions = [
       { id: 's1', workspaceRoot: workspaceDir },
-      { id: 's2', workspaceRoot: '/other/ws' }
+      { id: 's2', workspaceRoot: otherRegisteredDir }
     ]
     mockState.busyIds = new Set(['s1'])
 
     const switchHandler = handlers.get('git:switch-branch')!
+    const aliasPath = process.platform === 'win32'
+      ? `${workspaceDir.replace(/\\/g, '/').toUpperCase()}/`
+      : `${workspaceDir}/`
     const result = await switchHandler(makeTrustedEvent(), {
-      workspaceRoot: workspaceDir,
+      workspaceRoot: aliasPath,
       branchName: 'main'
     })
     expect(result).toEqual({ ok: false, issue: { code: 'workspace-busy' } })
@@ -105,14 +133,16 @@ describe('gitHandler 守卫', () => {
     })
     expect(createResult).toEqual({ ok: false, issue: { code: 'workspace-busy' } })
 
-    rmSync(workspaceDir, { recursive: true, force: true })
+    const statusHandler = handlers.get('git:get-status')!
+    await expect(statusHandler(makeTrustedEvent(), { workspaceRoot: workspaceDir })).resolves.toBeDefined()
+    const listHandler = handlers.get('git:list-branches')!
+    await expect(listHandler(makeTrustedEvent(), { workspaceRoot: workspaceDir })).resolves.toBeDefined()
   })
 
-  it('其他工作区的忙碌会话不阻塞当前目录', async () => {
-    mockState.sessions = [{ id: 's2', workspaceRoot: '/other/ws' }]
+  it('其他已登记工作区的忙碌会话不阻塞当前目录', async () => {
+    mockState.sessions = [{ id: 's2', workspaceRoot: otherRegisteredDir }]
     mockState.busyIds = new Set(['s2'])
 
-    // 非仓库目录：守卫放行后由 gitService 判定 not-a-repository，而不是 workspace-busy
     const switchHandler = handlers.get('git:switch-branch')!
     const result = (await switchHandler(makeTrustedEvent(), {
       workspaceRoot: workspaceDir,
@@ -120,7 +150,5 @@ describe('gitHandler 守卫', () => {
     })) as { ok: boolean; issue?: { code: string } }
     expect(result.ok).toBe(false)
     expect(result.issue?.code).toBe('not-a-repository')
-
-    rmSync(workspaceDir, { recursive: true, force: true })
   })
 })

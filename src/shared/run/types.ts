@@ -291,10 +291,6 @@ export type InteractionAnswerResult =
       firstApplied: boolean
       duplicate?: boolean
     }
-
-/** 每次子 run 的版本化派遣关联；SubagentExecutionService 是唯一写入方。 */
-export const SUBAGENT_RUN_DISPATCH_VERSION = 1
-
 export type SubagentRunDispatchCallKind = 'task' | 'batch_task' | 'task_followup' | 'skill_fork' | 'direct_resume' | 'direct_followup'
 
 export interface SubagentRunDispatch {
@@ -355,7 +351,8 @@ export function decodeSubagentRunDispatch(
     throw new Error(`dispatch: invalid execution "${execution}"`)
   }
   const writeScope: unknown = d.writeScope
-  if ((writeScope !== undefined || execution === 'background_write') && !isSubagentWriteScope(writeScope)) {
+  const requiresWriteScope = execution === 'background_write' && callKind !== 'direct_followup'
+  if ((writeScope !== undefined || requiresWriteScope) && !isSubagentWriteScope(writeScope)) {
     throw new Error('dispatch: invalid writeScope')
   }
   const strFields: Array<keyof SubagentRunDispatch> = [

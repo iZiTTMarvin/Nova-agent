@@ -116,6 +116,8 @@ export class BetterSqliteCodeGraphReader implements CodeGraphReader {
       db.pragma('query_only = ON')
       db.pragma('foreign_keys = ON')
       db.pragma('busy_timeout = 5000')
+      db.pragma('cache_size = -1024')
+      db.pragma('mmap_size = 0')
       return new BetterSqliteCodeGraphReader(db)
     } catch (error) {
       db.close()
@@ -153,6 +155,11 @@ export class BetterSqliteCodeGraphReader implements CodeGraphReader {
       )
       const unresolved = this.readUnresolved(snapshot.activeGeneration, anchors)
       this.db.exec('COMMIT')
+      try {
+        this.db.pragma('shrink_memory')
+      } catch {
+        // 忽略只读回收提示错误
+      }
       return Object.freeze({
         snapshot,
         anchors: Object.freeze(anchors),
@@ -553,16 +560,6 @@ function readNumber(row: unknown, key: string): number {
   }
   return value
 }
-
-function readNullableNumber(row: unknown, key: string): number | null {
-  const value = readRecord(row)[key]
-  if (value === null) return null
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new Error(`Code Graph 字段 ${key} 不是可空数字`)
-  }
-  return value
-}
-
 const SYMBOL_KINDS = [
   'module', 'class', 'interface', 'function', 'method', 'constructor', 'property',
   'variable', 'constant', 'type', 'enum', 'enum_member'

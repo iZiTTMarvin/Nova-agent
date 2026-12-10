@@ -98,6 +98,17 @@ export interface UseStreamingRenderPoolOptions {
 const defaultRequestFrame = (cb: () => void): number => requestAnimationFrame(cb)
 const defaultCancelFrame = (handle: number): void => cancelAnimationFrame(handle)
 
+const initialGlobalRaf = typeof globalThis.requestAnimationFrame === 'function'
+  ? globalThis.requestAnimationFrame
+  : null
+
+function shouldPaceWithTimer(usesCustomScheduler: boolean): boolean {
+  if (usesCustomScheduler || typeof window === 'undefined') return false
+  const currentRaf = globalThis.requestAnimationFrame
+  if (typeof currentRaf !== 'function' || currentRaf !== initialGlobalRaf) return false
+  return Function.prototype.toString.call(currentRaf).includes('[native code]')
+}
+
 /**
  * useStreamingRenderPool — 流式文本渲染池 hook
  *
@@ -136,6 +147,8 @@ export function useStreamingRenderPool(
   const renderedLengthRef = useRef<number>(isStreaming ? 0 : targetLength)
   const lastTickAtRef = useRef<number>(0)
   const rafRef = useRef<number | null>(null)
+  const delayTimerRef = useRef<number | null>(null)
+  const usesCustomScheduler = options.requestFrame !== undefined || options.cancelFrame !== undefined
 
   // fullText 变化时同步 targetLength；如果非流式，立即把 renderedLength 拉到末尾
   useEffect(() => {
@@ -157,13 +170,14 @@ export function useStreamingRenderPool(
   configRef.current = config
   useEffect(() => {
     if (!isStreaming) return
-    if (rafRef.current !== null) return
+    if (rafRef.current !== null || delayTimerRef.current !== null) return
     if (targetLengthRef.current <= renderedLengthRef.current) return
 
     // 从空闲重新启动：重新开始计时
     lastTickAtRef.current = 0
 
     const tick = (): void => {
+      rafRef.current = null
       const frameConfig = configRef.current
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
       const elapsedMs = lastTickAtRef.current > 0
@@ -182,19 +196,35 @@ export function useStreamingRenderPool(
       }
 
       if (targetLengthRef.current > renderedLengthRef.current) {
-        rafRef.current = requestFrame(tick)
-      } else {
-        rafRef.current = null
+        if (!shouldPaceWithTimer(usesCustomScheduler)) {
+          rafRef.current = requestFrame(tick)
+        } else {
+          const remaining = Math.max(0, frameConfig.frameIntervalMs - (now - lastTickAtRef.current) - 2)
+          if (remaining > 4) {
+            delayTimerRef.current = window.setTimeout(() => {
+              delayTimerRef.current = null
+              if (targetLengthRef.current > renderedLengthRef.current) {
+                rafRef.current = requestFrame(tick)
+              }
+            }, remaining)
+          } else {
+            rafRef.current = requestFrame(tick)
+          }
+        }
       }
     }
 
     rafRef.current = requestFrame(tick)
-  }, [isStreaming, requestFrame, targetLength])
+  }, [isStreaming, requestFrame, targetLength, usesCustomScheduler])
 
   // 流式结束或卸载时才停掉循环
   useEffect(() => {
     if (!isStreaming) return
     return () => {
+      if (delayTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(delayTimerRef.current)
+        delayTimerRef.current = null
+      }
       if (rafRef.current !== null) {
         cancelFrame(rafRef.current)
         rafRef.current = null

@@ -50,6 +50,8 @@ export const LEARNING_COMMAND = 'learning:command' as const
 export const LEARNING_BUILD = 'learning:build' as const
 export const LEARNING_CANCEL_BUILD = 'learning:cancel-build' as const
 export const LEARNING_GET_SOURCE = 'learning:get-source' as const
+export const LEARNING_GET_WORKSPACE_SLICE = 'learning:get-workspace-slice' as const
+export const LEARNING_RUN_PYTHON = 'learning:run-python' as const
 export const LEARNING_UPDATE_PROFILE = 'learning:update-profile' as const
 export const LEARNING_CLEAR_PROFILE = 'learning:clear-profile' as const
 export const LEARNING_DISMISS_PROFILE_ONBOARDING = 'learning:dismiss-profile-onboarding' as const
@@ -73,13 +75,11 @@ export const RUN_LIST_WAITING = 'run:list-waiting' as const
 /** 强制终止仍未退出的 run（grace 超时后） */
 export const RUN_FORCE_TERMINATE = 'run:force-terminate' as const
 export const SAVE_MODEL_CONFIG = 'save-model-config' as const
-export const LOAD_MODEL_CONFIG = 'load-model-config' as const
 /** LLM 多服务商注册表 */
 export const LOAD_LLM_REGISTRY = 'load-llm-registry' as const
 export const SAVE_LLM_REGISTRY = 'save-llm-registry' as const
 export const SET_ACTIVE_MODEL = 'set-active-model' as const
 export const FETCH_PROVIDER_MODELS = 'fetch-provider-models' as const
-export const SET_MODE = 'set-mode' as const
 export const ACCEPT_FILE = 'accept-file' as const
 export const REJECT_FILE = 'reject-file' as const
 export const RESPOND_PERMISSION = 'respond-permission' as const
@@ -88,8 +88,6 @@ export const RESPOND_ASK_QUESTION = 'respond-ask-question' as const
 export const LOAD_SESSIONS = 'load-sessions' as const
 export const LOAD_SESSION = 'load-session' as const
 export const LOAD_SESSION_MESSAGES = 'load-session-messages' as const
-export const CREATE_SESSION = 'create-session' as const
-export const DELETE_SESSION = 'delete-session' as const
 export const SUBAGENT_LIST_PROJECTIONS = 'subagent:list-projections' as const
 export const SUBAGENT_LIST_PROJECTION_SUMMARIES = 'subagent:list-projection-summaries' as const
 export const SUBAGENT_GET_PROJECTION = 'subagent:get-projection' as const
@@ -133,18 +131,16 @@ export const WORKSPACE_SET_REASONING_EFFORT = 'workspace:set-reasoning-effort' a
 export const WORKSPACE_SET_SESSION_MODEL = 'workspace:set-session-model' as const
 /** 读取当前会话 active plan 的完整 Markdown，用于计划审阅卡 */
 export const WORKSPACE_READ_ACTIVE_PLAN = 'workspace:read-active-plan' as const
-/** 在系统默认应用中打开当前会话 active plan 文件 */
-export const WORKSPACE_OPEN_ACTIVE_PLAN = 'workspace:open-active-plan' as const
 /** 在系统文件管理器中打开指定目录（项目根目录） */
 export const WORKSPACE_OPEN_DIRECTORY = 'workspace:open-directory' as const
-/** 重新生成助手消息（分叉准备：undo 文件 + 倒回 currentLeafId 到父 user） */
 /** 切换兄弟分支（LCA 文件 undo + setCurrentLeaf） */
 export const WORKSPACE_SWITCH_BRANCH = 'workspace:switch-branch' as const
-/** 递增 messagesRevision，触发 renderer 同会话重拉（分叉完成补 branch 元信息 / desync 纠正） */
-export const WORKSPACE_BUMP_MESSAGES_REVISION = 'workspace:bump-messages-revision' as const
-/** 编辑用户消息并重发（分叉准备：undo 文件 + 倒回 currentLeafId 到分叉点） */
 /** 使用 Nova 默认工作区（未选项目时的固定目录），自动创建会话 */
 export const WORKSPACE_SELECT_DEFAULT = 'workspace:select-default' as const
+/** 查询当前或指定已登记工作区的信任状态 */
+export const WORKSPACE_GET_TRUST = 'workspace:get-trust' as const
+/** 切换当前或指定已登记工作区的信任状态（可撤销） */
+export const WORKSPACE_SET_TRUST = 'workspace:set-trust' as const
 // ── Git 上下文（Composer 分支 chip） ──────────────────────
 /** 当前工作区 Git 摘要（分支 / 未提交数） */
 export const GIT_GET_STATUS = 'git:get-status' as const
@@ -166,6 +162,8 @@ export const PERMISSION_UPSERT = 'permission:upsert' as const
 export const PERMISSION_DELETE = 'permission:delete' as const
 export const PERMISSION_GRANT_SESSION_SCOPE = 'permission:grant-session-scope' as const
 export const PERMISSION_GRANT_SESSION_PATH = 'permission:grant-session-path' as const
+export const PERMISSION_INSPECT_LEGACY = 'permission:inspect-legacy' as const
+export const PERMISSION_IMPORT_LEGACY = 'permission:import-legacy' as const
 // ── DiffViewer 批量审阅（PRD §5.3） ──────────────────────
 export const ACCEPT_ALL_FILES = 'accept-all-files' as const
 export const REJECT_ALL_FILES = 'reject-all-files' as const
@@ -217,27 +215,7 @@ export const BROWSER_CAPTURE = 'browser:capture' as const
 
 // ── main → renderer（事件推送） ──────────────────────
 
-export const AGENT_MESSAGE_START = 'agent:message-start' as const
-export const AGENT_TEXT_DELTA = 'agent:text-delta' as const
-export const AGENT_TOOL_CALL_START = 'agent:tool-call-start' as const
-export const AGENT_TOOL_CALL_DELTA = 'agent:tool-call-delta' as const
-export const AGENT_TOOL_CALL = 'agent:tool-call' as const
-export const AGENT_TOOL_RESULT = 'agent:tool-result' as const
-export const AGENT_PERMISSION_REQUEST = 'agent:permission-request' as const
-export const AGENT_ASK_QUESTION_REQUEST = 'agent:ask-question-request' as const
-export const AGENT_ASK_QUESTION_RESOLVED = 'agent:ask-question-resolved' as const
-export const AGENT_DIFF_UPDATE = 'agent:diff-update' as const
-export const AGENT_TODOS_UPDATED = 'agent:todos-updated' as const
-export const AGENT_ERROR = 'agent:error' as const
 export const AGENT_MESSAGE_END = 'agent:message-end' as const
-export const AGENT_THINKING_DELTA = 'agent:thinking-delta' as const
-export const AGENT_USAGE = 'agent:usage' as const
-export const AGENT_CONTEXT_BREAKDOWN = 'agent:context-breakdown' as const
-export const AGENT_HOOK_ERROR = 'agent:hook-error' as const
-export const AGENT_RECOVERY_STATE = 'agent:recovery-state' as const
-export const AGENT_MODEL_SWITCHED = 'agent:model-switched' as const
-/** 某次模型 attempt 失败（将重试/切 fallback）；renderer 应丢弃该 attempt 临时流式块 */
-export const AGENT_ATTEMPT_FAILED = 'agent:attempt-failed' as const
 /** RunCoordinator 权威快照推送（带 sequence） */
 export const RUN_SNAPSHOT = 'run:snapshot' as const
 /** 工作区代码索引状态投影（带单调 sequence） */
@@ -248,7 +226,6 @@ export const SUBAGENT_LINKED = 'subagent:linked' as const
 export const PROCESS_CHANGED = 'process:changed' as const
 /** 学习投影失效通知；Renderer 收到后按 sessionId 重拉权威投影。 */
 export const LEARNING_SURFACE_CHANGED = 'learning:surface-changed' as const
-export const WINDOW_MAXIMIZE_CHANGE = 'window:maximize-change' as const
 export const SKILL_CHANGED = 'skill:changed' as const
 /** 工作区状态变更广播（PRD §5.1） */
 export const WORKSPACE_CHANGED = 'workspace:changed' as const

@@ -1,5 +1,4 @@
 /** Agent kernel 真实消费的运行时回调契约。 */
-import type { ChatMessage } from '../../model/types'
 import type { ActiveToolResultPrunePolicy, SummaryProjection } from '../../request-projection'
 import type { ToolControlSignal } from '../../tools/types'
 
@@ -36,7 +35,8 @@ export type { StopPolicyReason as StopReason } from '../../../shared/run/types'
 export type StopDecision =
   | {
       stop: true
-      reason: StopReason
+      /** 缺省表示用户确认后的正常收尾（终态 completed），非异常截断。 */
+      reason?: StopReason
       notice: string
       instruction?: never
     }
@@ -58,6 +58,8 @@ export interface AssistantCompletionArgs {
 
 export interface AssistantContinuationDecision {
   instruction: string
+  /** 为 true 时，下一次主请求允许跳过软阈值（compact）压缩，但硬预算与溢出恢复仍持续生效。 */
+  suppressThresholdCompaction?: boolean
 }
 
 export type AssistantCompletionPolicy = (

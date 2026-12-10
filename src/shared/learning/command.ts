@@ -33,7 +33,7 @@ export type LearningCommandReceipt =
   | { ok: true; commandId: string; cursorVersion: number; applied: boolean }
   | { ok: false; code: 'stale' | 'busy' | 'invalid' | 'unavailable'; message: string }
 
-function readBoundedString(
+export function readBoundedString(
   value: unknown,
   field: string,
   maxLength: number

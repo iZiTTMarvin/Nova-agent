@@ -75,6 +75,21 @@ describe('shell', () => {
       const firstSeg = (env[pathKey] ?? '').split(process.platform === 'win32' ? ';' : ':')[0]
       expect(firstSeg.toLowerCase()).not.toBe('relative/path')
     })
+
+    it('受限工作区保留 PowerShell 模块分析缓存路径，仍剥离凭据', () => {
+      const env = getShellEnv([], {
+        workspaceTrusted: false,
+        baseEnv: {
+          PATH: '/usr/bin',
+          PSModuleAnalysisCachePath: 'C:\\PSModuleAnalysisCachePath\\ModuleAnalysisCache',
+          GH_TOKEN: 'ghp_fake_token',
+          TAVILY_API_KEY: 'tvly-fake'
+        }
+      })
+      expect(env.PSModuleAnalysisCachePath).toBe('C:\\PSModuleAnalysisCachePath\\ModuleAnalysisCache')
+      expect(env.GH_TOKEN).toBeUndefined()
+      expect(env.TAVILY_API_KEY).toBeUndefined()
+    })
   })
 
   // 进程终止测试在 Windows 上跑 taskkill，需要 child 进程存在

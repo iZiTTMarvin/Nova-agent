@@ -17,6 +17,9 @@ export function hasSubstantiveContinuationOutput(blocks: readonly MessageBlock[]
     if (block.type === 'runtime_input') {
       return block.inputKind !== 'turn_aborted' && block.inputKind !== 'interrupted_subagents'
     }
+    if (block.type === 'compaction') {
+      return block.status === 'completed'
+    }
     return true
   })
 }
@@ -86,7 +89,9 @@ export function recoverSessionTurnDrafts(
       coordinator.clearTurnDraft(snapshot.runId)
       continue
     }
-    const settledBlocks = draft.blocks.map(block => {
+    const settledBlocks = draft.blocks
+      .filter(block => !(block.type === 'compaction' && block.status !== 'completed'))
+      .map(block => {
       if (block.type !== 'tool' || block.status !== 'running') return block
       if (!settle) return { ...block, status: 'error' as const, result: '工具执行被中断' }
       try {

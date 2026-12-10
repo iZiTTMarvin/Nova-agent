@@ -74,11 +74,13 @@ function rescanOnRendererReload(
   }
 }
 
-/** 确保单例 registry 对齐指定工作区并返回（发送 preflight 与 runtime 装配共用） */
+/** 确保单例 registry 对齐指定工作区与实时信任态并返回（发送 preflight 与 runtime 装配共用） */
 export function ensureSkillRegistryForWorkspace(workspaceRoot: string): SkillRegistry {
   const service = getSkillService()
   if (service.getWorkspaceRoot() !== workspaceRoot) {
     service.load(workspaceRoot)
+  } else if (!service.isProjectTrustStateAligned()) {
+    service.reload()
   }
   return service.getRegistry()
 }

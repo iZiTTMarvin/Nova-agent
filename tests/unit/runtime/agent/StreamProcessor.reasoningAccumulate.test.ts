@@ -491,4 +491,57 @@ describe('AgentLoop：reasoningContent 进入 runtime context', () => {
 
     loop.dispose()
   })
+
+  it('Anthropic 原生 usage 的总输入量（含 cacheWriteTokens）完整传递到预算校准与上下文展示', async () => {
+    const client = new MockModelClient()
+    client.addResponse({
+      events: [
+        { type: 'text_delta', delta: 'ok' },
+        {
+          type: 'usage',
+          usage: {
+            uncachedInputTokens: 1000,
+            cacheReadTokens: 7000,
+            cacheWriteTokens: 2000,
+            outputTokens: 200,
+            rawUsage: {
+              input_tokens: 1000,
+              output_tokens: 200,
+              cache_read_input_tokens: 7000,
+              cache_creation_input_tokens: 2000
+            },
+            usageDialect: 'anthropic',
+            cacheReadReport: 'reported',
+            promptTokens: 8000,
+            completionTokens: 200,
+            cachedTokens: 7000
+          }
+        },
+        { type: 'message_end', finishReason: 'stop' }
+      ]
+    })
+    const breakdownCalls: number[] = []
+    const stubConfig: ModelConfig = {
+      baseUrl: 'http://test',
+      apiKey: 'test',
+      modelId: 'claude-sonnet-4'
+    }
+    const processor = new StreamProcessor({
+      modelPool: new ModelClientPool({ primary: client, primaryConfig: stubConfig }),
+      recovery: new RecoveryStateMachine(),
+      cacheDiagnostics: new CacheDiagnostics(),
+      emit: () => {},
+      emitContextBreakdown: (_id, tokens) => {
+        breakdownCalls.push(tokens)
+      },
+      runOverflowCompaction: async () => false,
+      hookManager: new HookManager()
+    })
+
+    const result = await runOnce(processor)
+    expect(result.kind).toBe('assistant')
+    if (result.kind !== 'assistant') return
+    expect(result.promptTokens).toBe(10000)
+    expect(breakdownCalls).toContain(10000)
+  })
 })

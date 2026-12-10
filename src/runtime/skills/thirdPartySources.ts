@@ -17,9 +17,6 @@ const SOURCES: ReadonlyArray<{ id: ThirdPartySkillSourceId; label: string; dirNa
   { id: 'agents', label: '.agents', dirName: '.agents' },
   { id: 'claude', label: '.claude', dirName: '.claude' }
 ]
-
-export const DEFAULT_THIRD_PARTY_SKILL_SOURCES: ThirdPartySkillSources = { agents: false, claude: false }
-
 function locationsFor(
   dirName: string,
   workspaceRoot: string | null,

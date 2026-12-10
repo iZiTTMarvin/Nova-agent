@@ -31,26 +31,64 @@ export function findStatusPlan(messages: readonly ExtendedMessage[], sessionId: 
   return null
 }
 
+const entryChangesCache = new WeakMap<DiffEntry, { additions: number; deletions: number }>()
+const timeFormatter = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' })
+const formattedMinuteCache = new Map<number, string>()
+const MAX_FORMATTED_MINUTE_CACHE = 256
+
+function getCachedEntryChanges(diff: DiffEntry): { additions: number; deletions: number } {
+  const cached = entryChangesCache.get(diff)
+  if (cached) return cached
+  const computed = countEntryChanges(diff)
+  entryChangesCache.set(diff, computed)
+  return computed
+}
+
+function formatMinuteTime(timestamp: number): string {
+  if (!Number.isFinite(timestamp)) return ''
+  const minuteBucket = Math.floor(timestamp / 60_000)
+  const cached = formattedMinuteCache.get(minuteBucket)
+  if (cached !== undefined) return cached
+  const formatted = timeFormatter.format(new Date(minuteBucket * 60_000))
+  if (formattedMinuteCache.size >= MAX_FORMATTED_MINUTE_CACHE) {
+    const oldest = formattedMinuteCache.keys().next().value
+    if (oldest !== undefined) formattedMinuteCache.delete(oldest)
+  }
+  formattedMinuteCache.set(minuteBucket, formatted)
+  return formatted
+}
+
 export function buildStatusDiffTurns(
   messages: readonly ExtendedMessage[],
   sessionId: string,
   caches: Record<string, MessageDiffCache>,
-  placeholders: Record<string, Array<Pick<DiffEntry, 'filePath' | 'status'>>>
+  placeholders: Record<
+    string,
+    Array<Pick<DiffEntry, 'filePath' | 'status'> & { added?: number; removed?: number }>
+  >
 ): StatusDiffTurn[] {
   const turns: StatusDiffTurn[] = []
   for (const message of messages) {
     if (message.sessionId !== sessionId || message.role !== 'assistant') continue
     const cache = caches[message.id]
-    const files = cache?.diffs ?? placeholders[message.id] ?? []
+    const liveFiles = placeholders[message.id] ?? []
+    const files = cache?.diffs ?? liveFiles
     if (files.length === 0 && !cache?.skippedFiles?.length) continue
     let added = 0
     let removed = 0
-    for (const diff of cache?.diffs ?? []) {
-      const counts = countEntryChanges(diff)
-      added += counts.additions
-      removed += counts.deletions
+    if (cache?.diffs) {
+      for (const diff of cache.diffs) {
+        const counts = getCachedEntryChanges(diff)
+        added += counts.additions
+        removed += counts.deletions
+      }
+    } else {
+      for (const item of liveFiles) {
+        added += item.added ?? 0
+        removed += item.removed ?? 0
+      }
     }
-    const time = new Date(message.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    const time = formatMinuteTime(message.timestamp)
     turns.push({ messageId: message.id, label: `${time}，${files.length} 个文件`, cache, files, added, removed })
   }
   return turns.reverse()

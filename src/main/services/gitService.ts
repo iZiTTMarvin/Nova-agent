@@ -7,7 +7,7 @@
  */
 import { execFile } from 'child_process'
 import { existsSync } from 'fs'
-import { isAbsolute, resolve } from 'path'
+import { dirname, isAbsolute, join, resolve } from 'path'
 import { promisify } from 'util'
 import {
   LARGE_CHANGE_FILE_THRESHOLD,
@@ -50,10 +50,24 @@ interface GitCommandResult {
   binaryMissing: boolean
 }
 
-async function runGit(args: string[], cwd: string): Promise<GitCommandResult> {
+/** 应用发起的 Git 调用固定注入的受限配置，阻止仓库自定义 fsmonitor、ext 协议或外部 diff 执行任意命令。 */
+export const SAFE_GIT_CONFIG_ARGS = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'protocol.ext.allow=never',
+  '-c',
+  'diff.external='
+] as const
+
+export function buildSafeGitArgs(args: readonly string[]): string[] {
+  return [...SAFE_GIT_CONFIG_ARGS, ...args]
+}
+
+async function runGit(args: string[], cwd?: string): Promise<GitCommandResult> {
   try {
-    const { stdout, stderr } = await execFileAsync('git', args, {
-      cwd,
+    const { stdout, stderr } = await execFileAsync('git', buildSafeGitArgs(args), {
+      ...(cwd ? { cwd } : {}),
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: GIT_MAX_BUFFER,
       windowsHide: true
@@ -232,28 +246,79 @@ function toSummary(parsed: ParsedGitStatus): GitStatusSummary {
   }
 }
 
+let cachedGitBinaryState: { available: boolean; checkedAt: number } | null = null
+const GIT_MISSING_CACHE_TTL_MS = 30_000
+
+async function isGitBinaryAvailable(): Promise<boolean> {
+  if (cachedGitBinaryState) {
+    if (cachedGitBinaryState.available) return true
+    if (Date.now() - cachedGitBinaryState.checkedAt < GIT_MISSING_CACHE_TTL_MS) return false
+  }
+  // 不传工作区 cwd 探测 git，避免不存在的工作区目录触发 ENOENT 误判为未安装 git
+  const probe = await runGit(['--version'])
+  cachedGitBinaryState = { available: !probe.binaryMissing, checkedAt: Date.now() }
+  return cachedGitBinaryState.available
+}
+
+/** 沿父目录向上检查是否存在 `.git` 文件或目录，非仓库目录避免反复拉起 git 子进程。 */
+function hasDotGitInAncestors(workspaceRoot: string): boolean {
+  let current = resolve(workspaceRoot)
+  for (let depth = 0; depth < 32; depth += 1) {
+    if (existsSync(join(current, '.git'))) return true
+    const parent = dirname(current)
+    if (parent === current) return false
+    current = parent
+  }
+  return false
+}
+
 /** 当前工作区 Git 摘要（chip 展示用） */
 export async function getGitStatus(workspaceRoot: string): Promise<GitStatusSummary> {
-  const probe = await runGit(['rev-parse', '--is-inside-work-tree'], workspaceRoot)
-  if (probe.binaryMissing) {
+  if (!existsSync(workspaceRoot) || !hasDotGitInAncestors(workspaceRoot)) {
     return {
-      isGitAvailable: false,
+      isGitAvailable: await isGitBinaryAvailable(),
       isRepository: false,
       branchName: null,
       headRefType: 'branch',
       dirtyFileCount: 0
     }
   }
-  if (!probe.ok || probe.stdout.trim() !== 'true') {
+  let result = await runGit(
+    ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z'],
+    workspaceRoot
+  )
+  if (result.binaryMissing) {
+    const available = await isGitBinaryAvailable()
     return {
-      isGitAvailable: true,
+      isGitAvailable: available,
       isRepository: false,
       branchName: null,
       headRefType: 'branch',
       dirtyFileCount: 0
     }
   }
-  return toSummary(await readRepositoryStatus(workspaceRoot))
+  cachedGitBinaryState = { available: true, checkedAt: Date.now() }
+  if (result.bufferExceeded) {
+    result = await runGit(
+      ['status', '--porcelain=v2', '--branch', '--untracked-files=normal', '-z'],
+      workspaceRoot
+    )
+  }
+  if (!result.ok) {
+    const probe = await runGit(['rev-parse', '--is-inside-work-tree'], workspaceRoot)
+    if (!probe.ok || probe.stdout.trim() !== 'true') {
+      return {
+        isGitAvailable: true,
+        isRepository: false,
+        branchName: null,
+        headRefType: 'branch',
+        dirtyFileCount: 0
+      }
+    }
+    const message = result.stderr.trim() || result.stdout.trim() || '未知原因'
+    throw new Error(`git status 执行失败：${message}`)
+  }
+  return toSummary(parsePorcelainV2Status(result.stdout))
 }
 
 /** 本地分支列表（与摘要同一次快照）；非仓库返回空列表 */

@@ -206,11 +206,12 @@ export function SubagentTranscript({
 }: SubagentTranscriptProps): React.ReactElement {
   const { childSessionId } = projection
   const { messages, liveMessageId, loadState } = useSubagentTranscript(projection)
-  const permission = useAgentStore(state =>
-    state.pendingPermissionRequest?.sessionId === childSessionId
-      ? state.pendingPermissionRequest
-      : null
-  )
+  const permission = useAgentStore(state => {
+    const pool = state.pendingPermissionRequests.length > 0
+      ? state.pendingPermissionRequests
+      : state.pendingPermissionRequest ? [state.pendingPermissionRequest] : []
+    return pool.find(item => item.sessionId === childSessionId) ?? null
+  })
   const scrollerRef = useRef<HTMLDivElement>(null)
   const lastLocatedRef = useRef<HTMLElement | null>(null)
 

@@ -39,8 +39,24 @@ export { BUILTIN_SUBAGENTS, getSubAgentSpec, listSubAgents } from './core/SubAge
 export type { SubAgentSpec } from './core/SubAgentConfig'
 export {
   createAssistantCompletionPolicy,
+  composeAssistantCompletionPolicies,
+  createPostWriteVerificationTracker,
+  createPostWriteVerificationPolicy,
+  createAcceptanceClosurePolicy,
+  createInlineUiRepairPolicy,
+  inspectInlineUiFences,
+  detectProjectVerificationCommand,
+  isDocOnlyFilePath,
+  isVerificationBashCommand,
   ASSISTANT_CONTINUATION_INSTRUCTION,
-  HEADLESS_CONTINUATION_INSTRUCTION
+  HEADLESS_CONTINUATION_INSTRUCTION,
+  type PostWriteVerifyOutcome,
+  type PostWriteVerificationSnapshot,
+  type PostWriteVerificationTracker,
+  type PostWriteVerificationPolicyDeps,
+  type PostTurnAdvisoryPolicy,
+  type ClosureAdjudicationChoice,
+  type AcceptanceClosurePolicyDeps
 } from './assistantCompletionPolicy'
 export {
   resolveTaskPolicy,

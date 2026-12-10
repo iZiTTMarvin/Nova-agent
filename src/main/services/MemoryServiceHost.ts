@@ -220,12 +220,6 @@ export function scheduleMemoryReconcileForWorkspace(workspaceRoot: string | null
   const scopeId = computeWorkspaceHash(workspaceRoot)
   scheduleMemoryScopeReconcile(scopeId, workspaceRoot)
 }
-
-/** @deprecated 使用 scheduleMemoryScopeReconcile；保留供迁移期引用 */
-export function ensureMemoryScopeInitialized(scopeId: string): void {
-  scheduleMemoryScopeReconcile(scopeId)
-}
-
 /** 应用退出时关闭 DB 连接 */
 export function closeMemoryService(): void {
   memoryService?.close()
@@ -245,14 +239,4 @@ export function closeMemoryService(): void {
 /** 单测或特殊场景重置单例 */
 export function resetMemoryServiceForTests(): void {
   closeMemoryService()
-}
-
-/** 测试辅助：查询 scope 是否已完成 reconcile */
-export function isMemoryScopeInitializedForTests(scopeId: string): boolean {
-  return initializedScopes.has(scopeId)
-}
-
-/** 测试辅助：查询 scope 是否正在 reconcile */
-export function isMemoryScopeReconcilingForTests(scopeId: string): boolean {
-  return reconcilingScopes.has(scopeId)
 }

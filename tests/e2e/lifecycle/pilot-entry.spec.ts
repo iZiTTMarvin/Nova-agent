@@ -1,6 +1,6 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { SAVE_MODEL_CONFIG } from '../../../src/shared/ipc/channels'
+import { SAVE_MODEL_CONFIG, WORKSPACE_SET_TRUST } from '../../../src/shared/ipc/channels'
 import type { NovaSkillApi } from '../../../src/shared/skills/types'
 import { expect, launchNova, test } from '../fixtures/nova'
 
@@ -61,7 +61,7 @@ test('干净安装默认领航，经受保护方法读取工作流，删除最�
 test('已有普通会话重启后优先保留自身模式，新会话沿用当前选择', async ({}, testInfo) => {
   let nova = await launchNova(testInfo)
   try {
-    await nova.page.getByRole('button', { name: '添加', exact: true }).click()
+    await nova.page.getByTestId('mode-switch-trigger').click()
     await nova.page.getByRole('option', { name: /默认模式/ }).click()
     await expect.poll(async () => (await nova.getWorkspace()).currentMode).toBe('default')
     await nova.runTurnToCompletion({ prompt: '保存普通会话', text: 'NOVA_DEFAULT_SESSION_KEPT' })
@@ -88,6 +88,7 @@ test('领航的 Skill 许可阻断模型自动调用和未许可 Slash，历史�
     const body = 'PILOT_DOMAIN_BODY_PERSISTED'
     await mkdir(skillDir, { recursive: true })
     await writeFile(path.join(skillDir, 'SKILL.md'), `---\nname: pilot-domain\ndescription: PILOT_DOMAIN_DISCOVERY\n---\n${body}`)
+    await nova.invoke(WORKSPACE_SET_TRUST, { workspaceRoot: nova.workspacePath, trusted: true })
     await nova.invoke('skill:reload', nova.workspacePath)
     const candidates = await nova.invoke('skill:list', { mode: 'default' })
     const selected = candidates.skills.find(skill => skill.name === 'pilot-domain')

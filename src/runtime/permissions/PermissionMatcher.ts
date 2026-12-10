@@ -13,7 +13,8 @@
  * - allow 直接放行
  * - 无匹配返回 no-match，由调用方走 mode-based 决策
  */
-import type { PermissionRule, PermissionBehavior } from './PermissionRule'
+import type { PermissionRule } from './PermissionRule'
+import { canonicalWorkspaceKey } from './pathAccess'
 
 export type MatcherDecision = 'allow' | 'deny' | 'no-match'
 
@@ -40,10 +41,12 @@ function ruleMatches(rule: PermissionRule, input: MatchInput): boolean {
     return false
   }
 
-  // 2. 项目级规则只对绑定的项目生效
+  // 2. 项目级规则只对绑定的项目生效（按规范化路径键比对，消除盘符大小写、斜杠和链接别名差异）
   if (rule.scope === 'project') {
     if (!rule.projectPath || !input.currentProjectPath) return false
-    if (rule.projectPath !== input.currentProjectPath) return false
+    if (canonicalWorkspaceKey(rule.projectPath) !== canonicalWorkspaceKey(input.currentProjectPath)) {
+      return false
+    }
   }
 
   // 3. bash 命令匹配：commandPrefix 或 commandRegex
@@ -118,20 +121,4 @@ export function matchPermission(rules: PermissionRule[], input: MatchInput): Mat
   }
 
   return { decision: 'no-match', reason: '无匹配规则' }
-}
-
-/** 便捷：判断决策是否为最终放行（不再走 mode 逻辑） */
-export function isAllow(decision: MatcherDecision): boolean {
-  return decision === 'allow'
-}
-
-/** 便捷：判断决策是否为最终拒绝（不再走 mode 逻辑） */
-export function isDeny(decision: MatcherDecision): boolean {
-  return decision === 'deny'
-}
-
-/** 把 MatcherDecision 转为 PermissionBehavior（no-match 时返回 undefined） */
-export function toBehavior(decision: MatcherDecision): PermissionBehavior | undefined {
-  if (decision === 'allow' || decision === 'deny') return decision
-  return undefined
 }

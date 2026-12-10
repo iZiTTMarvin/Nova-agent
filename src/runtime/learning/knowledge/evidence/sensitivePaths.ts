@@ -13,8 +13,7 @@ const SENSITIVE_SUFFIXES = ['.pem', '.key', '.p12', '.pfx']
 
 export function isSensitiveRelativePath(relPath: string): boolean {
   const normalized = relPath.replace(/\\/g, '/')
-  const base = normalized.split('/').pop() ?? normalized
+  const base = (normalized.split('/').pop() ?? normalized).toLowerCase()
   if (SENSITIVE_BASENAMES.has(base)) return true
-  const lower = base.toLowerCase()
-  return SENSITIVE_SUFFIXES.some(suffix => lower.endsWith(suffix))
+  return SENSITIVE_SUFFIXES.some(suffix => base.endsWith(suffix))
 }

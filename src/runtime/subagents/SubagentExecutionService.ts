@@ -44,7 +44,6 @@ import {
   type SubagentExecutionResult,
   type SubagentFailureCode,
   type SubagentLineage,
-  type SubagentOrigin,
   type SubagentPresentation,
   type SubagentProfileSnapshot,
   type SubagentSessionHeader,
@@ -295,9 +294,11 @@ export class SubagentExecutionService implements SpawnSubagentPort {
       return { kind: 'rejected', code: 'stale_run', message: '子任务轮次已变化或需要原地续跑' }
     }
     const runId = randomUUID()
+    const inheritedWriteScope = source.writeScope
     const started = await this.followupOnce({
       parentSessionId, parentRunId: source.parentRunId, parentMessageId: source.parentMessageId,
-      previousChildSessionId: childSessionId, task: content, background: true, writeScope: ['.']
+      previousChildSessionId: childSessionId, task: content, background: true,
+      ...(inheritedWriteScope ? { writeScope: inheritedWriteScope } : {})
     }, {}, { spawnKey: runId, spawnRunId: runId }, images)
     void started.completion.catch(error => console.error('[SubagentExecutionService] 追问失败:', error))
     return { kind: 'accepted', runId }
@@ -392,6 +393,7 @@ export class SubagentExecutionService implements SpawnSubagentPort {
 
   private async withWriteReservation(input: {
     execution: SubagentRunDispatch['execution']
+    callKind?: SubagentRunDispatch['callKind']
     writeScope?: readonly string[]
     workspaceRoot: string
     rootRunId: string
@@ -404,7 +406,8 @@ export class SubagentExecutionService implements SpawnSubagentPort {
     if (isDetachedSubagentDispatch(input.existingRun?.dispatch) && this.deps.scheduler.hasRequest(ownerRunId)) {
       throw new Error(`child run ${ownerRunId} 已持有或正在等待执行名额`)
     }
-    const paths = input.execution === 'background_write' || input.writeScope
+    const requiresScope = input.execution === 'background_write' && input.callKind !== 'direct_followup'
+    const paths = requiresScope || input.writeScope
       ? resolveWriteScope(input.workspaceRoot, input.writeScope) : undefined
     if (input.execution === 'background_write' && paths) {
       const overlaps = writerLeaseRegistry.reserve({
@@ -808,7 +811,7 @@ export class SubagentExecutionService implements SpawnSubagentPort {
     // 指令先落子会话历史再执行：后续 followup 恢复上下文与详情弹窗都要看到
     // 当初的追加指令。硬终态重放路径不写——重放的是旧执行，不引入新指令。
     return this.withWriteReservation({
-      execution, writeScope, existingRun, identity, rootRunId: lineageBase.rootRunId,
+      execution, callKind: dispatch.callKind, writeScope, existingRun, identity, rootRunId: lineageBase.rootRunId,
       workspaceRoot: targetChild.workspaceRoot, ownerName: profile.name
     }, async writePaths => {
       const userMessageId = deriveFollowupUserMessageId(identity.spawnKey)

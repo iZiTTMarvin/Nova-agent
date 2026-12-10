@@ -143,4 +143,20 @@ describe('OutputAccumulator 非 UTF-8 控制台代码页', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('溢出 maxBytes 后继续输出时，snapshot 仍持续滚动保留最新尾部报错行', async () => {
+    const acc = new OutputAccumulator({ maxBytes: 1024 })
+    for (let i = 0; i < 80; i++) {
+      acc.append(Buffer.from(`verbose-line-${String(i).padStart(3, '0')}-${'x'.repeat(60)}\n`, 'utf8'))
+    }
+    acc.append(Buffer.from('TAIL_ROOT_CAUSE: final assertion failed\n', 'utf8'))
+    acc.finish()
+    const snap = acc.snapshot()
+    await acc.closeTempFile()
+
+    expect(snap.truncated).toBe(true)
+    expect(snap.content).toContain('TAIL_ROOT_CAUSE: final assertion failed')
+    expect(snap.totalBytes).toBeGreaterThan(5000)
+    expect(snap.outputBytes).toBeLessThanOrEqual(1024)
+  })
 })

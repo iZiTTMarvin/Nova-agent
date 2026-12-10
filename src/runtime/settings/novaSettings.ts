@@ -56,7 +56,8 @@ export const DEFAULT_NOVA_SETTINGS: NovaSettings = {
   memoryReconcileOnSearch: false,
   memoryCaptureEnabled: true,
   memoryEpisodicSummaryEnabled: true,
-  memoryAutoExtractEnabled: false
+  memoryAutoExtractEnabled: false,
+  runTreeBudget: null
 }
 
 /** 返回 ~/.nova 目录路径 */
@@ -226,8 +227,26 @@ function migrateAndFill(raw: unknown): NovaSettings {
   if (typeof obj.memoryAutoExtractEnabled === 'boolean') {
     result.memoryAutoExtractEnabled = obj.memoryAutoExtractEnabled
   }
+  const budget = normalizeRunTreeBudget(obj.runTreeBudget)
+  if (budget !== undefined) {
+    result.runTreeBudget = budget
+  }
 
   return result
+}
+
+function normalizeRunTreeBudget(value: unknown): NovaSettings['runTreeBudget'] | undefined {
+  if (value === null) return null
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const rec = value as Record<string, unknown>
+  const out: NonNullable<NovaSettings['runTreeBudget']> = {}
+  for (const key of ['maxTotalTokens', 'maxRequests', 'maxSteps', 'maxConcurrentInflight'] as const) {
+    const raw = rec[key]
+    if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1) {
+      out[key] = raw
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null
 }
 
 function normalizeThirdPartySkillSources(value: unknown): ThirdPartySkillSources | null {
@@ -385,6 +404,19 @@ function validatePatch(patch: Partial<NovaSettings>): string[] {
   if ('memoryAutoExtractEnabled' in patch && patch.memoryAutoExtractEnabled !== undefined) {
     if (typeof patch.memoryAutoExtractEnabled !== 'boolean') {
       errors.push('memoryAutoExtractEnabled 必须是布尔值')
+    }
+  }
+  if ('runTreeBudget' in patch && patch.runTreeBudget !== undefined && patch.runTreeBudget !== null) {
+    if (typeof patch.runTreeBudget !== 'object' || Array.isArray(patch.runTreeBudget)) {
+      errors.push('runTreeBudget 必须是对象或 null')
+    } else {
+      const rec = patch.runTreeBudget as Record<string, unknown>
+      for (const key of ['maxTotalTokens', 'maxRequests', 'maxSteps', 'maxConcurrentInflight'] as const) {
+        const val = rec[key]
+        if (val !== undefined && (typeof val !== 'number' || !Number.isInteger(val) || val < 1)) {
+          errors.push(`runTreeBudget.${key} 必须是正整数`)
+        }
+      }
     }
   }
   return errors

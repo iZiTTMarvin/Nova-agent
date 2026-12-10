@@ -33,17 +33,6 @@ export interface MessageIndexSnapshot {
 
 export const SESSION_MESSAGE_INDEX_FILE = 'messages.index.json'
 
-/** 空索引 */
-export function emptyMessageIndex(fileSize = 0): MessageIndexSnapshot {
-  return {
-    version: 1,
-    currentLeafId: null,
-    activeCount: 0,
-    fileSize,
-    entries: {}
-  }
-}
-
 /**
  * 从已解析的消息数组重建索引。
  * offsets 需与 jsonl 实际字节布局一致（每行 JSON.stringify(msg) + '\\n'）。
@@ -87,40 +76,6 @@ export function buildMessageIndex(
     currentLeafId,
     activeCount: activeIds.length,
     fileSize: offset,
-    entries
-  }
-}
-
-/**
- * 活跃分支热追加：O(1) 更新索引（不扫全图）。
- * 新消息挂在 currentLeaf 下，activeDepth = previousActiveCount。
- *
- * 注意：返回新对象，但 entries 采用「拷贝引用 + 单条插入」而非整表深拷贝字符串化前的
- * 全量重建；真正的常数级落盘由 saveMessageIndexIncremental 负责。
- */
-export function appendActiveIndexEntry(
-  index: MessageIndexSnapshot,
-  message: SessionMessage,
-  lineBytes: number
-): MessageIndexSnapshot {
-  const parentId = message.parentId ?? null
-  const activeDepth = index.activeCount
-  const offset = index.fileSize
-
-  // 复用原 entries 对象并原地追加，避免每次 {...entries} 复制全部键
-  const entries = index.entries
-  entries[message.id] = {
-    offset,
-    length: lineBytes,
-    parentId,
-    activeDepth
-  }
-
-  return {
-    version: index.version,
-    currentLeafId: message.id,
-    activeCount: index.activeCount + 1,
-    fileSize: index.fileSize + lineBytes,
     entries
   }
 }
@@ -171,61 +126,6 @@ export function loadMessageIndex(sessionDir: string): MessageIndexSnapshot | nul
     return raw
   } catch {
     return null
-  }
-}
-
-/**
- * 热路径索引落盘：写小体积 sidecar（leaf/fileSize/activeCount）+ 追加一条 entry 行。
- * 完整 JSON 仅在重建时写入；日常追加不再 stringify 全部 entries。
- */
-export function saveMessageIndex(sessionDir: string, index: MessageIndexSnapshot): void {
-  const metaPath = path.join(sessionDir, 'messages.index.meta.json')
-  const entriesPath = path.join(sessionDir, 'messages.index.entries.jsonl')
-  const legacyPath = path.join(sessionDir, SESSION_MESSAGE_INDEX_FILE)
-
-  const meta = {
-    version: 1 as const,
-    currentLeafId: index.currentLeafId,
-    activeCount: index.activeCount,
-    fileSize: index.fileSize
-  }
-  fs.writeFileSync(metaPath, JSON.stringify(meta), 'utf8')
-
-  // 若 entries.jsonl 不存在或与 meta 不同步，回退写完整 legacy（一次性）
-  const needFullRewrite =
-    !fs.existsSync(entriesPath) ||
-    !fs.existsSync(metaPath)
-
-  if (needFullRewrite || shouldRewriteFullIndex(sessionDir, index)) {
-    fs.writeFileSync(legacyPath, JSON.stringify(index), 'utf8')
-    // 同步重建 entries.jsonl
-    const lines: string[] = []
-    for (const [id, entry] of Object.entries(index.entries)) {
-      lines.push(JSON.stringify({ id, ...entry }))
-    }
-    fs.writeFileSync(entriesPath, lines.length ? lines.join('\n') + '\n' : '', 'utf8')
-    return
-  }
-
-  // 增量：只追加最新 leaf 对应的 entry（调用方保证刚 append 的是 currentLeaf）
-  const leafId = index.currentLeafId
-  if (leafId && index.entries[leafId]) {
-    const line = JSON.stringify({ id: leafId, ...index.entries[leafId] }) + '\n'
-    fs.appendFileSync(entriesPath, line, 'utf8')
-  }
-}
-
-/** 当 entries.jsonl 行数与 activeCount 严重偏离时强制全量重写 */
-function shouldRewriteFullIndex(sessionDir: string, index: MessageIndexSnapshot): boolean {
-  const entriesPath = path.join(sessionDir, 'messages.index.entries.jsonl')
-  try {
-    if (!fs.existsSync(entriesPath)) return true
-    const raw = fs.readFileSync(entriesPath, 'utf8')
-    const lines = raw.split('\n').filter(l => l.trim().length > 0)
-    // 分叉会产生非激活条目，允许 entries >= activeCount；若少了则重建
-    return lines.length < index.activeCount
-  } catch {
-    return true
   }
 }
 

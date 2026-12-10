@@ -16,7 +16,25 @@ interface MessageDeltaBucket {
   sessionId?: string
 }
 
+interface ToolCallDeltaBucket {
+  messageId: string
+  toolCallId: string
+  argumentsDelta: string
+  sessionId?: string
+}
+
+interface ToolOutputDeltaBucket {
+  messageId: string
+  toolCallId: string
+  toolName: string
+  delta: string
+  truncated: boolean
+  sessionId?: string
+}
+
 let buckets = new Map<string, MessageDeltaBucket>()
+let toolCallDeltaBuckets = new Map<string, ToolCallDeltaBucket>()
+let toolOutputDeltaBuckets = new Map<string, ToolOutputDeltaBucket>()
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 let pendingWindow: BrowserWindow | null = null
 
@@ -35,9 +53,15 @@ function canSendToWindow(win: BrowserWindow | null): win is BrowserWindow {
   return true
 }
 
+function clearAllBuckets(): void {
+  buckets.clear()
+  toolCallDeltaBuckets.clear()
+  toolOutputDeltaBuckets.clear()
+}
+
 function sendCoalescedDeltas(win: BrowserWindow): void {
   if (!canSendToWindow(win)) {
-    buckets.clear()
+    clearAllBuckets()
     return
   }
 
@@ -50,7 +74,29 @@ function sendCoalescedDeltas(win: BrowserWindow): void {
       webContents.send('agent:text-delta', { messageId, delta: bucket.text, sessionId: bucket.sessionId })
     }
   }
-  buckets.clear()
+  for (const bucket of toolCallDeltaBuckets.values()) {
+    if (bucket.argumentsDelta) {
+      webContents.send('agent:tool-call-delta', {
+        messageId: bucket.messageId,
+        toolCallId: bucket.toolCallId,
+        argumentsDelta: bucket.argumentsDelta,
+        sessionId: bucket.sessionId
+      })
+    }
+  }
+  for (const bucket of toolOutputDeltaBuckets.values()) {
+    if (bucket.delta || bucket.truncated) {
+      webContents.send('agent:tool-output-delta', {
+        messageId: bucket.messageId,
+        toolCallId: bucket.toolCallId,
+        toolName: bucket.toolName,
+        delta: bucket.delta,
+        ...(bucket.truncated ? { truncated: true } : {}),
+        sessionId: bucket.sessionId
+      })
+    }
+  }
+  clearAllBuckets()
 }
 
 function scheduleFlush(win: BrowserWindow): void {
@@ -77,7 +123,7 @@ export function flushMainDeltaCoalescer(win: BrowserWindow | null): void {
   if (win) {
     sendCoalescedDeltas(win)
   } else {
-    buckets.clear()
+    clearAllBuckets()
   }
 }
 
@@ -103,6 +149,45 @@ export function pushMainTextDelta(
   scheduleFlush(win)
 }
 
+export function pushMainToolCallDelta(
+  win: BrowserWindow | null,
+  messageId: string,
+  toolCallId: string,
+  argumentsDelta: string,
+  sessionId?: string
+): void {
+  if (!argumentsDelta || !canSendToWindow(win)) return
+  const key = `${messageId}\0${toolCallId}`
+  let bucket = toolCallDeltaBuckets.get(key)
+  if (!bucket) {
+    bucket = { messageId, toolCallId, argumentsDelta: '', sessionId }
+    toolCallDeltaBuckets.set(key, bucket)
+  }
+  bucket.argumentsDelta += argumentsDelta
+  scheduleFlush(win)
+}
+
+export function pushMainToolOutputDelta(
+  win: BrowserWindow | null,
+  messageId: string,
+  toolCallId: string,
+  toolName: string,
+  delta: string,
+  truncated: boolean | undefined,
+  sessionId?: string
+): void {
+  if ((!delta && !truncated) || !canSendToWindow(win)) return
+  const key = `${messageId}\0${toolCallId}`
+  let bucket = toolOutputDeltaBuckets.get(key)
+  if (!bucket) {
+    bucket = { messageId, toolCallId, toolName, delta: '', truncated: false, sessionId }
+    toolOutputDeltaBuckets.set(key, bucket)
+  }
+  if (delta) bucket.delta += delta
+  if (truncated) bucket.truncated = true
+  scheduleFlush(win)
+}
+
 /** 测试重置内部状态 */
 export function resetMainDeltaCoalescerForTests(): void {
   if (flushTimer !== null) {
@@ -110,5 +195,5 @@ export function resetMainDeltaCoalescerForTests(): void {
     flushTimer = null
   }
   pendingWindow = null
-  buckets.clear()
+  clearAllBuckets()
 }

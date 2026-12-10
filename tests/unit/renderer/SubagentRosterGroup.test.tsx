@@ -540,6 +540,7 @@ describe('SubagentRosterGroup', () => {
     )
     act(() => reviewView.container.querySelector<HTMLButtonElement>('.subagent-diff-card__review-btn')!.click())
     await flushAsync()
+    await act(async () => { await vi.dynamicImportSettled() })
     await waitFor(() => reviewView.container.querySelector('.diff-viewer') !== null)
     act(() => reviewView.container.querySelector<HTMLButtonElement>('.diff-action-btn--accept')!.click())
     await flushAsync()

@@ -6,7 +6,9 @@ import { sanitizeToolOutput } from '../../../shared/tool-input-sanitizer'
 import {
   flushMainDeltaCoalescer,
   pushMainTextDelta,
-  pushMainThinkingDelta
+  pushMainThinkingDelta,
+  pushMainToolCallDelta,
+  pushMainToolOutputDelta
 } from './mainDeltaCoalescer'
 
 /** 截断 recovering.snapshot，只向渲染端发送 UI 所需字段 */
@@ -44,6 +46,8 @@ export function forwardEventToRenderer(
     event.type === 'message_start' ||
     event.type === 'tool_call_start' ||
     event.type === 'tool_call' ||
+    event.type === 'tool_result' ||
+    event.type === 'compaction_status' ||
     event.type === 'message_end' ||
     event.type === 'error' ||
     event.type === 'attempt_failed'
@@ -66,7 +70,7 @@ export function forwardEventToRenderer(
       webContents.send('agent:tool-call-start', { messageId: event.messageId, toolCallId: event.toolCallId, toolName: event.toolName, sessionId: event.sessionId })
       break
     case 'tool_call_delta':
-      webContents.send('agent:tool-call-delta', { messageId: event.messageId, toolCallId: event.toolCallId, argumentsDelta: event.argumentsDelta, sessionId: event.sessionId })
+      pushMainToolCallDelta(mainWindow, event.messageId, event.toolCallId, event.argumentsDelta, event.sessionId)
       break
     case 'tool_call':
       webContents.send('agent:tool-call', {
@@ -77,6 +81,17 @@ export function forwardEventToRenderer(
         sessionId: event.sessionId,
         ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {})
       })
+      break
+    case 'tool_output_delta':
+      pushMainToolOutputDelta(
+        mainWindow,
+        event.messageId,
+        event.toolCallId,
+        event.toolName,
+        event.delta,
+        event.truncated,
+        event.sessionId
+      )
       break
     case 'tool_result':
       webContents.send('agent:tool-result', {
@@ -94,20 +109,9 @@ export function forwardEventToRenderer(
       })
       break
     case 'permission_request':
-      webContents.send('agent:permission-request', {
-        messageId: event.messageId,
-        requestId: event.requestId,
-        toolName: event.toolName,
-        args: event.args,
-        riskLevel: event.riskLevel,
-        reason: event.reason,
-        commands: event.commands,
-        toolCallIds: event.toolCallIds,
-        sessionId: event.sessionId,
-        ...(event.parentSessionId ? { parentSessionId: event.parentSessionId } : {}),
-        ...(event.externalPaths ? { externalPaths: event.externalPaths } : {}),
-        ...(event.pathAccess ? { pathAccess: event.pathAccess } : {})
-      })
+    case 'ask_question_request':
+    case 'ask_question_resolved':
+      // 待审批与提问状态已统一由 run:snapshot 投影到渲染层，不再发送独立广播。
       break
     case 'diff_update':
       webContents.send('agent:diff-update', {
@@ -122,23 +126,8 @@ export function forwardEventToRenderer(
       webContents.send('agent:todos-updated', {
         sessionId: event.sessionId,
         todos: event.todos,
-        view: event.view
-      })
-      break
-    case 'ask_question_request':
-      webContents.send('agent:ask-question-request', {
-        requestId: event.requestId,
-        questions: event.questions,
-        ...(event.sessionId ? { sessionId: event.sessionId } : {}),
-        ...(event.messageId ? { messageId: event.messageId } : {}),
-        ...(event.runId ? { runId: event.runId } : {}),
-        ...(event.interactionId ? { interactionId: event.interactionId } : {}),
-        ...(event.version !== undefined ? { version: event.version } : {})
-      })
-      break
-    case 'ask_question_resolved':
-      webContents.send('agent:ask-question-resolved', {
-        requestId: event.requestId
+        view: event.view,
+        ...(event.meta ? { meta: event.meta } : {})
       })
       break
     case 'usage':
@@ -164,6 +153,21 @@ export function forwardEventToRenderer(
         ...(event.budget ? { budget: event.budget } : {}),
         capturedAt: event.capturedAt,
         contextLimit: event.contextLimit
+      })
+      break
+    case 'compaction_status':
+      webContents.send('agent:compaction-status', {
+        sessionId: event.sessionId,
+        messageId: event.messageId,
+        compactionId: event.compactionId,
+        phase: event.phase,
+        trigger: event.trigger,
+        ...(event.beforePercent !== undefined ? { beforePercent: event.beforePercent } : {}),
+        ...(event.afterPercent !== undefined ? { afterPercent: event.afterPercent } : {}),
+        ...(event.beforeTokens !== undefined ? { beforeTokens: event.beforeTokens } : {}),
+        ...(event.afterTokens !== undefined ? { afterTokens: event.afterTokens } : {}),
+        ...(event.contextWindow !== undefined ? { contextWindow: event.contextWindow } : {}),
+        createdAt: event.createdAt
       })
       break
     case 'cache_diagnostic':

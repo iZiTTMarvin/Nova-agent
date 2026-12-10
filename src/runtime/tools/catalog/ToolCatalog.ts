@@ -149,13 +149,6 @@ export function getCatalogEntry(toolName: string): ToolCatalogEntry | null {
 export function getToolGroup(toolName: string): string | null {
   return deferredToolGroup.get(toolName) ?? null
 }
-
-/** 是否常驻工具（不随组激活变化）；未登记工具返回 false，由清洁度校验负责拦截 */
-export function isCoreTool(toolName: string): boolean {
-  const entry = entryByName.get(toolName)
-  return entry !== undefined && entry.exposure !== 'deferred'
-}
-
 export function getDeferredGroupMeta(groupId: string): DeferredToolGroupMeta | null {
   return groupById.get(groupId) ?? null
 }

@@ -166,4 +166,32 @@ describe('Renderer 按 run/session 隔离权威投影', () => {
     expect(useChatStore.getState().messages.map(message => message.content)).toEqual(['新输入'])
   })
 
+  it('运行中终端瞬态缓冲按 sessionId 与 toolCallId 隔离、封顶 64 KiB 并在终态自动清理', async () => {
+    const { liveToolOutputKey, MAX_LIVE_TOOL_OUTPUT_BYTES } = await import('../../../src/renderer/stores/useRunStore')
+    const store = useRunStore.getState()
+    focus('sessA')
+    publish(makeSnap('runA', 'sessA', 1, 'running'))
+
+    // 推入超过 64 KiB 的中英文混合流
+    store.appendLiveToolOutput('sessA', 'tc-1', '头部'.repeat(25_000))
+    store.appendLiveToolOutput('sessA', 'tc-1', 'TAIL_OK')
+    store.appendLiveToolOutput('sessB', 'tc-1', 'OTHER_SESSION')
+
+    const keyA = liveToolOutputKey('sessA', 'tc-1')
+    const keyB = liveToolOutputKey('sessB', 'tc-1')
+    const entryA = useRunStore.getState().liveToolOutputByKey[keyA]!
+    const entryB = useRunStore.getState().liveToolOutputByKey[keyB]!
+
+    expect(entryA.truncated).toBe(true)
+    expect(new TextEncoder().encode(entryA.text).byteLength).toBeLessThanOrEqual(MAX_LIVE_TOOL_OUTPUT_BYTES)
+    expect(entryA.text.endsWith('TAIL_OK')).toBe(true)
+    expect(entryA.text).not.toContain('\uFFFD')
+    expect(entryB.text).toBe('OTHER_SESSION')
+
+    // sessA 进入终态只清理 sessA，不影响 sessB
+    publish(makeSnap('runA', 'sessA', 2, 'completed'))
+    expect(useRunStore.getState().liveToolOutputByKey[keyA]).toBeUndefined()
+    expect(useRunStore.getState().liveToolOutputByKey[keyB]?.text).toBe('OTHER_SESSION')
+  })
+
 })

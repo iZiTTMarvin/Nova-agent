@@ -2,10 +2,51 @@ import { createHash } from 'crypto'
 import { extractTextFromContent, isSameMessageOrigin, type ChatMessage } from '../../model/types'
 import { hasHandoffFactSource, parseStructuredHandoff, type HandoffFact, type StructuredHandoff } from '../../sessions'
 
-function parseCandidate(text: string): StructuredHandoff | null {
+function parseRawCandidateObject(text: string): Record<string, unknown> | null {
   const trimmed = text.trim()
   const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed)
-  try { return parseStructuredHandoff(JSON.parse(fenced ? fenced[1] : trimmed)) } catch { return null }
+  try {
+    const parsed: unknown = JSON.parse(fenced ? fenced[1] : trimmed)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null
+  } catch {
+    return null
+  }
+}
+
+function parseCandidate(text: string): StructuredHandoff | null {
+  const obj = parseRawCandidateObject(text)
+  return obj ? parseStructuredHandoff(obj) : null
+}
+
+/** 从单次压缩 JSON 候选中提取可选的折叠条目简报；缺省或非法时返回 null（不阻塞结构化交接校验）。 */
+export function extractEntryStubFromCandidate(text: string): string | null {
+  const obj = parseRawCandidateObject(text)
+  if (!obj) return null
+  const stub = obj.entryStub
+  if (typeof stub !== 'string') return null
+  const trimmed = stub.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+/** 模型未输出 entryStub 时的确定性提取降级，避免发起第二次摘要请求并保留条目 touchedFiles 渲染。 */
+export function buildFallbackEntryStub(
+  messages: readonly ChatMessage[],
+  handoff: StructuredHandoff
+): string | null {
+  const pick = (text: string | undefined, maxChars: number): string => {
+    const trimmed = text?.trim().replace(/\s+/g, ' ') ?? ''
+    if (!trimmed || trimmed === '(none)' || trimmed === '·') return ''
+    return trimmed.slice(0, maxChars)
+  }
+  const summary = pick(handoff.progress, 80) || pick(handoff.goal, 80)
+  if (summary) return summary
+  const firstUser = messages.find(
+    m => m.role === 'user' && !m.internal && !m.contextInstruction
+  )
+  const userSnippet = firstUser ? pick(extractTextFromContent(firstUser.content), 80) : ''
+  return userSnippet || null
 }
 
 /** 必需原句由程序填入；模型提供的事实仍须逐项核验，不覆盖冲突字段。 */

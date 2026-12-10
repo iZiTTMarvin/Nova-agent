@@ -14,11 +14,17 @@ import {
   createRequestProjectionArchiveCache,
   projectRequestMessages
 } from '../../request-projection'
-import { ARCHIVE_READ_MAX_RESPONSE_CHARS } from '../archiveRead'
+import { ARCHIVE_READ_MAX_LINE_CHARS, ARCHIVE_READ_MAX_RESPONSE_CHARS } from '../archiveRead'
 
 export const HISTORY_READ_MAX_RESPONSE_CHARS = ARCHIVE_READ_MAX_RESPONSE_CHARS
 export const HISTORY_READ_DEFAULT_LIMIT = 4000
 export const HISTORY_READ_MAX_LIMIT = 6000
+
+function clampHistoryLine(line: string): string {
+  return line.length > ARCHIVE_READ_MAX_LINE_CHARS
+    ? `${line.slice(0, ARCHIVE_READ_MAX_LINE_CHARS)}...[截断]`
+    : line
+}
 
 const TOOL_NAME = 'history_read'
 const TOOL_DESCRIPTION =
@@ -224,7 +230,7 @@ const historyReadTool: ToolExecutor = {
       const matches: Array<{ line: number; content: string }> = []
       for (let i = 0; i < lines.length; i++) {
         if (lines[i]!.toLowerCase().includes(needle)) {
-          matches.push({ line: i + 1, content: lines[i]! })
+          matches.push({ line: i + 1, content: clampHistoryLine(lines[i]!) })
         }
       }
       const build = (maxMatches: number) => JSON.stringify({
@@ -267,7 +273,7 @@ const historyReadTool: ToolExecutor = {
         return JSON.stringify({
           ok: true,
           operation: 'read',
-          lines: lines.slice(start, end),
+          lines: lines.slice(start, end).map(clampHistoryLine),
           offset,
           limit,
           nextOffset: end < lines.length ? end + 1 : null,

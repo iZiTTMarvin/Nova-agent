@@ -6,15 +6,17 @@ import { join } from 'path'
 import { homedir } from 'os'
 import {
   SkillLoader,
-  resolveDevBuiltinDir,
   type SkillLoaderOptions
 } from './SkillLoader'
 import type { LoadError, SkillManifest, SkillSource } from './types'
 import { createSkillId } from '../../shared/skills/identity'
+import { isWorkspaceTrusted } from '../workspace/WorkspaceTrustStore'
 
 export interface SkillRegistryLoadOptions extends SkillLoaderOptions {
-  /** 工作区根目录，自动解析 projectDir = <root>/.nova/skills */
+  /** 工作区根目录，已信任时解析 projectDir = <root>/.nova/skills */
   workspaceRoot?: string
+  /** 是否允许加载项目级 Skill；未显式传入且通过 workspaceRoot 加载时按工作区信任态决定 */
+  allowProjectSkills?: boolean
   /** @deprecated 使用 projectDir 或 workspaceRoot */
   projectDir?: string
 }
@@ -32,9 +34,18 @@ export class SkillRegistry {
    * 扫描多源技能目录并构建注册表
    */
   static load(opts: SkillRegistryLoadOptions = {}): SkillRegistry {
-    const projectDir =
-      opts.projectDir ??
-      (opts.workspaceRoot ? join(opts.workspaceRoot, '.nova', 'skills') : undefined)
+    const allowProject =
+      opts.allowProjectSkills !== undefined
+        ? opts.allowProjectSkills
+        : opts.projectDir !== undefined
+          ? true
+          : opts.workspaceRoot !== undefined
+            ? isWorkspaceTrusted(opts.workspaceRoot)
+            : false
+
+    const projectDir = allowProject
+      ? (opts.projectDir ?? (opts.workspaceRoot ? join(opts.workspaceRoot, '.nova', 'skills') : undefined))
+      : undefined
 
     const loaderOpts: SkillLoaderOptions = {
       // builtin 仅显式传入时扫描（生产由 agentHandler 注入 app 路径；开发可传 resolveDevBuiltinDir()）
@@ -54,7 +65,7 @@ export class SkillRegistry {
     const opts = { ...this.lastOpts }
     if (workspaceRoot) {
       opts.workspaceRoot = workspaceRoot
-      opts.projectDir = join(workspaceRoot, '.nova', 'skills')
+      delete opts.projectDir
     }
     return SkillRegistry.load(opts)
   }

@@ -34,7 +34,7 @@ export type AgentDispatch = Extract<
 export type AgentTurnRoute =
   | { kind: 'agent'; dispatch: AgentDispatch }
   | { kind: 'skill_fork'; skill: SkillManifest; args: string }
-  | { kind: 'compact' }
+  | { kind: 'compact'; focus?: string }
   | { kind: 'plan' }
   | { kind: 'slash_rejected'; rejection: SkillSlashRejection | NativeCommandRejection }
 

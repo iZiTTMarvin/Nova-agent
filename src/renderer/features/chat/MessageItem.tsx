@@ -14,6 +14,7 @@ import { IconButton } from '@astryxdesign/core/IconButton'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { Thumbnail } from '@astryxdesign/core/Thumbnail'
 import { ThinkingBlock } from './ThinkingBlock'
+import { CompactionDivider } from './CompactionDivider'
 import { StreamingTextBlock } from './StreamingTextBlock'
 import { isActiveThinkingBlock } from './renderingPolicy'
 import { MarkdownRenderer } from './MarkdownRenderer'
@@ -37,7 +38,7 @@ import { TurnProcessTree } from './TurnProcessTree'
 import { buildTurnRenderModel, resolveTurnPhase, type TurnBuildCache } from './turnProcessModel'
 import type { PendingPlanReview } from '../../../shared/planReview'
 import type { Mode } from '../../../shared/session/types'
-import type { ExtendedMessage, RendererMessageBlock } from '../../stores/types'
+import type { ExtendedMessage } from '../../stores/types'
 import type { MessageRenderMode } from './messageRenderTier'
 
 export interface MessageItemProps {
@@ -68,8 +69,10 @@ export interface MessageItemProps {
   regenerateBlocked?: boolean
   /** 切换到兄弟分支（翻页器） */
   onSwitchBranch?: (targetMessageId: string) => void
-  /** 编辑用户消息并重发：分叉出新分支（保留旧分支），随后流式生成新回答 */
-  onEditResend?: (messageId: string, newContent: string) => Promise<boolean>
+  /** 编辑用户消息并重发：分叉出新分支（保留旧分支），按需先安全撤销紧邻一轮改动 */
+  onEditResend?: (messageId: string, newContent: string, options?: { undoTurnMessageId?: string }) => Promise<boolean>
+  /** 紧邻在用户消息之后的助手消息 ID，用于判断是否可提供「撤销后重发」 */
+  adjacentAssistantMessageId?: string
   onRenderPoolTick: () => void
   turnProcessOpen?: boolean
   onTurnProcessOpenChange?: (messageId: string, open: boolean) => void
@@ -170,6 +173,8 @@ function renderMessageUnit(
             onRenderPoolTick={handleRenderPoolTick}
           />
         )
+      case 'compaction':
+        return <CompactionDivider key={block.compactionId} block={block} />
       case 'image':
         return null
       default:
@@ -208,6 +213,7 @@ function MessageItemInner({
   rollbackError,
   onSwitchBranch,
   onEditResend,
+  adjacentAssistantMessageId,
   onRenderPoolTick,
   turnProcessOpen,
   onTurnProcessOpenChange,
@@ -227,6 +233,17 @@ function MessageItemInner({
   // 用户消息编辑态（编辑重发）：本地受控，确认后调用 onEditResend 走分叉重发
   const [isEditing, setIsEditing] = useState(false)
   const [editText, setEditText] = useState('')
+  const adjacentDiffCache = useChatStore(state =>
+    adjacentAssistantMessageId ? state.messageDiffs[adjacentAssistantMessageId] : undefined
+  )
+  const adjacentPendingUndoCount = useMemo(() => {
+    if (!adjacentDiffCache) return 0
+    let count = 0
+    for (const diff of adjacentDiffCache.diffs) {
+      if (adjacentDiffCache.reviews[diff.filePath] === undefined) count++
+    }
+    return count
+  }, [adjacentDiffCache])
   const editBoxRef = useRef<HTMLDivElement>(null)
 
   // 按实际换行后的 scrollHeight 自动撑高，避免无换行中文长句被 rows=2 压成窄缝
@@ -417,12 +434,16 @@ function MessageItemInner({
       : null
   const historyLocked = historyLockReason !== null
 
-  // 发送接口要等整轮结束才返回：提交后立即收起编辑框，被拒时再展开并保留草稿以显示原因。
-  const submitEdit = () => {
+  // 发送接口要等整轮结束才返回：提交后立即收起编辑框，被拒或撤销失败时再展开并保留草稿以显示原因。
+  const submitEdit = (undoAdjacent = false) => {
     const text = editText.trim()
     if (!text || historyLocked) return
     setIsEditing(false)
-    void onEditResend?.(msg.id, text).then(accepted => { if (!accepted) setIsEditing(true) })
+    const options =
+      undoAdjacent && adjacentAssistantMessageId
+        ? { undoTurnMessageId: adjacentAssistantMessageId }
+        : undefined
+    void onEditResend?.(msg.id, text, options).then(accepted => { if (!accepted) setIsEditing(true) })
   }
 
   /* 兄弟分支翻页器：‹ k/n ›，随操作按钮一起落在消息末尾的 footer 里 */
@@ -460,9 +481,16 @@ function MessageItemInner({
   const timestampEl = (
     <span className="chat-msg__timestamp">{formatFullTimestamp(msg.timestamp)}</span>
   )
-  // 只有正在流式生成的那条回答不显示 footer，保持流尾布局；其余历史消息常驻
+  // 只有正在流式生成的那条回答不显示 footer，保持流尾布局；纯压缩分隔线消息也不显示操作栏
   const isGeneratingThisRow = isAssistant && isGenerating && msg.id === currentGeneratingMessageId
-  const showMessageFooter = (isAssistant || isUser) && !isGeneratingThisRow && !isEditing
+  const isPureCompactionRow =
+    isAssistant &&
+    (renderBlocks?.length ?? 0) > 0 &&
+    renderBlocks!.every(block => block.type === 'compaction') &&
+    !msg.content.trim() &&
+    !msg.isError &&
+    !noticeText
+  const showMessageFooter = (isAssistant || isUser) && !isGeneratingThisRow && !isEditing && !isPureCompactionRow
   const messageFooter = showMessageFooter ? (
     <div className={`chat-msg__footer ${isUser ? 'chat-msg__footer--user' : 'chat-msg__footer--assistant'}`}>
       {isUser && timestampEl}
@@ -498,6 +526,9 @@ function MessageItemInner({
           onClick={() => {
             setEditText(typeof textContent === 'string' ? textContent : '')
             setIsEditing(true)
+            if (adjacentAssistantMessageId && currentSessionId) {
+              void useChatStore.getState().loadMessageDiffs(currentSessionId, adjacentAssistantMessageId)
+            }
           }}
           isDisabled={historyLocked}
           tooltip={
@@ -572,13 +603,32 @@ function MessageItemInner({
                     size="sm"
                     onClick={() => setIsEditing(false)}
                   />
-                  <Button
-                    label="重发"
-                    variant="primary"
-                    size="sm"
-                    isDisabled={!editText.trim() || historyLocked}
-                    onClick={submitEdit}
-                  />
+                  {adjacentPendingUndoCount > 0 && adjacentAssistantMessageId ? (
+                    <>
+                      <Button
+                        label="仅重发"
+                        variant="secondary"
+                        size="sm"
+                        isDisabled={!editText.trim() || historyLocked}
+                        onClick={() => submitEdit(false)}
+                      />
+                      <Button
+                        label="撤销后重发"
+                        variant="primary"
+                        size="sm"
+                        isDisabled={!editText.trim() || historyLocked}
+                        onClick={() => submitEdit(true)}
+                      />
+                    </>
+                  ) : (
+                    <Button
+                      label="重发"
+                      variant="primary"
+                      size="sm"
+                      isDisabled={!editText.trim() || historyLocked}
+                      onClick={() => submitEdit(false)}
+                    />
+                  )}
                 </div>
               </div>
             )}
@@ -673,6 +723,7 @@ export function areEqual(prev: MessageItemProps, next: MessageItemProps): boolea
     prev.msg.branch?.index === next.msg.branch?.index &&
     prev.msg.branch?.total === next.msg.branch?.total &&
     prev.onEditResend === next.onEditResend &&
+    prev.adjacentAssistantMessageId === next.adjacentAssistantMessageId &&
     prev.onRenderPoolTick === next.onRenderPoolTick &&
     prev.turnProcessOpen === next.turnProcessOpen &&
     prev.onTurnProcessOpenChange === next.onTurnProcessOpenChange &&

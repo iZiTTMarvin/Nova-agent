@@ -20,7 +20,12 @@ export { computeCacheHitRate } from '../../shared/model/types'
  * 网关不兼容后被会话级禁用的请求能力（协议适配层概念，唯一类型来源）。
  * 每次因降级而重发都是一次新的物理 attempt，不得藏在同一次派发下。
  */
-export type DowngradeCapability = 'prompt_cache_key' | 'reasoning_content' | 'clear_thinking'
+export type DowngradeCapability =
+  | 'prompt_cache_key'
+  | 'reasoning_content'
+  | 'clear_thinking'
+  | 'reasoning_effort'
+  | 'thinking'
 
 // ── 消息格式 ──────────────────────────────────────────────
 

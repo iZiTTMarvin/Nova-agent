@@ -191,6 +191,7 @@ export class ObservationCapture {
   private readonly privacyOptions: PrivacyFilterOptions | undefined
   private readonly now: () => number
   private readonly localRoots: Omit<LocalPathRoots, 'workspaceRoot'>
+  private workspaceRoot: string | undefined
   private normalizePaths: (text: string) => string
 
   /** sessionId → working buffer */
@@ -213,7 +214,12 @@ export class ObservationCapture {
 
   /** 主进程：绑定会话工作区，之后采集的标题、事实与文件路径中的工作区根归一为 <workspace> */
   setWorkspaceRoot(workspaceRoot: string | undefined): void {
+    this.workspaceRoot = workspaceRoot
     this.normalizePaths = createLocalPathNormalizer({ ...this.localRoots, workspaceRoot })
+  }
+
+  getWorkspaceRoot(): string | undefined {
+    return this.workspaceRoot
   }
 
   onToolCall(params: {
@@ -433,6 +439,10 @@ export class ObservationCapture {
 
 /** 按 session 复用的采集器注册表（主进程内存） */
 const sessionCaptures = new Map<string, ObservationCapture>()
+
+export function hasObservationCaptureForSession(sessionId: string): boolean {
+  return sessionCaptures.has(sessionId)
+}
 
 export function getObservationCaptureForSession(
   sessionId: string,

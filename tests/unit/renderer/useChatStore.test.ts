@@ -119,11 +119,13 @@ describe('useChatStore Zustand Store', () => {
     // 先开始消息
     useChatStore.getState().handleMessageStart(testMsgId)
     // 触发两次文本追加
-    useChatStore.getState().handleTextDelta(testMsgId, '你好')
-    useChatStore.getState().handleTextDelta(testMsgId, '，我是 Nova。')
+    useChatStore.getState().applyStreamDeltas([
+      { kind: 'text', messageId: testMsgId, delta: '你好' },
+      { kind: 'text', messageId: testMsgId, delta: '，我是 Nova。' }
+    ])
 
     const state = useChatStore.getState()
-    expect(state.messages[0].content).toBe('你好，我是 Nova。')
+    expect(state.liveTurn[testMsgId]).toEqual({ type: 'text', content: '你好，我是 Nova。' })
   })
 
   it('应该能正确处理只读工具调用的流式插入与结果更新', () => {
@@ -778,29 +780,31 @@ describe('useChatStore Zustand Store', () => {
       expect(state.messageIndexById['msg_b']).toBe(1)
     })
 
-    it('handleThinkingDelta 应通过索引定位消息，不影响其他消息', () => {
+    it('applyStreamDeltas (thinking) 应通过索引定位消息，不影响其他消息', () => {
       useChatStore.getState().handleMessageStart('msg_first')
       useChatStore.getState().handleMessageStart('msg_second')
 
-      useChatStore.getState().handleThinkingDelta('msg_second', '思考中...')
+      useChatStore.getState().applyStreamDeltas([
+        { kind: 'thinking', messageId: 'msg_second', delta: '思考中...' }
+      ])
 
       const state = useChatStore.getState()
-      // 第二条消息应该更新
-      expect(state.messages[1].thinking).toBe('思考中...')
-      // 第一条消息应保持不变
-      expect(state.messages[0].thinking).toBe('')
+      expect(state.liveTurn['msg_second']).toEqual({ type: 'thinking', content: '思考中...' })
+      expect(state.liveTurn['msg_first']).toBeUndefined()
     })
 
-    it('handleTextDelta 应通过索引定位消息，不影响其他消息', () => {
+    it('applyStreamDeltas (text) 应通过索引定位消息，不影响其他消息', () => {
       useChatStore.getState().handleMessageStart('msg_text_1')
       useChatStore.getState().handleMessageStart('msg_text_2')
 
-      useChatStore.getState().handleTextDelta('msg_text_2', '你好')
-      useChatStore.getState().handleTextDelta('msg_text_1', '世界')
+      useChatStore.getState().applyStreamDeltas([
+        { kind: 'text', messageId: 'msg_text_2', delta: '你好' },
+        { kind: 'text', messageId: 'msg_text_1', delta: '世界' }
+      ])
 
       const state = useChatStore.getState()
-      expect(state.messages[0].content).toBe('世界')
-      expect(state.messages[1].content).toBe('你好')
+      expect(state.liveTurn['msg_text_1']).toEqual({ type: 'text', content: '世界' })
+      expect(state.liveTurn['msg_text_2']).toEqual({ type: 'text', content: '你好' })
     })
 
     it('handleToolCall 应通过索引定位消息并正确追加工具调用', () => {
@@ -853,8 +857,10 @@ describe('useChatStore Zustand Store', () => {
       useChatStore.getState().handleMessageStart('msg_exists')
       const before = useChatStore.getState().messages.length
 
-      useChatStore.getState().handleThinkingDelta('msg_nonexistent', '不会出现')
-      useChatStore.getState().handleTextDelta('msg_nonexistent', '不会出现')
+      useChatStore.getState().applyStreamDeltas([
+        { kind: 'thinking', messageId: 'msg_nonexistent', delta: '不会出现' },
+        { kind: 'text', messageId: 'msg_nonexistent', delta: '不会出现' }
+      ])
       useChatStore.getState().handleToolCall('msg_nonexistent', 'tc_x', 'ls', {})
 
       const after = useChatStore.getState()

@@ -97,13 +97,7 @@ export class AttemptController {
     return this.providerAttempt
   }
 
-  getTotalAttempts(): number {
-    return this.totalAttempts
-  }
 
-  getCurrentAttemptId(): string | null {
-    return this.currentAttemptId
-  }
 
   /**
    * 每次模型调用开始前调用：分配唯一 attemptId。
@@ -181,18 +175,20 @@ export class AttemptController {
     })
 
     if (fallbackDecision.shouldFallback && fallbackDecision.nextFallbackIndex !== undefined) {
-      const nextIndex = fallbackDecision.nextFallbackIndex
-      this.modelPool.switchToFallback(nextIndex)
-      // 新 provider 独立计数；全 run 总预算保留
-      this.providerAttempt = 0
-      const provider = this.modelPool.getActiveProvider()
-      return {
-        action: 'fallback',
-        attemptId: this.currentAttemptId ?? '',
-        nextFallbackIndex: nextIndex,
-        reason: fallbackDecision.reason,
-        modelId: provider.modelId,
-        fallbackIndex: provider.fallbackIndex
+      const nextIndex = this.modelPool.findNextFallbackIndex(this.modelPool.getActiveFallbackIndex())
+      if (nextIndex !== null) {
+        this.modelPool.switchToFallback(nextIndex, { source: 'fallback' })
+        // 新 provider 独立计数；全 run 总预算保留
+        this.providerAttempt = 0
+        const provider = this.modelPool.getActiveProvider()
+        return {
+          action: 'fallback',
+          attemptId: this.currentAttemptId ?? '',
+          nextFallbackIndex: nextIndex,
+          reason: fallbackDecision.reason,
+          modelId: provider.modelId,
+          fallbackIndex: provider.fallbackIndex
+        }
       }
     }
 

@@ -119,7 +119,7 @@ function summarySteps(message: SessionMessage): string[] {
 function summarizeResult(message: SessionMessage | undefined, childSessionId: string, runId: string, status: SubagentExecutionStatus, limit: number): string {
   if (limit <= 0) return ''
   const steps = message ? summarySteps(message) : []
-  if (steps.length === 0) return boundText(fallbackSummary(status), limit)
+  if (steps.length === 0) return boundText(fallbackSubagentSummary(status), limit)
   const summary = steps.join('\n\n')
   if (summary.length <= limit) return summary
 
@@ -154,7 +154,7 @@ function toExecutionStatus(run: RunSnapshot): SubagentExecutionStatus {
   throw new Error(`child run 尚未终止: ${run.status}`)
 }
 
-function fallbackSummary(status: SubagentExecutionStatus): string {
+export function fallbackSubagentSummary(status: SubagentExecutionStatus): string {
   switch (status) {
     case 'accepted':
       return '子代理任务已接纳，后台执行中'

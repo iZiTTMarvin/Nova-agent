@@ -2,6 +2,7 @@
  * 工作区文件搜索：@ 引用候选的排序与来源降级。
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { execFileSync } from 'child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -67,5 +68,42 @@ describe('searchWorkspaceFiles（非 git 降级）', () => {
   it('无命中返回空列表', async () => {
     const result = await searchWorkspaceFiles(root, 'zzz-not-exist')
     expect(result.files).toEqual([])
+  })
+})
+
+describe('searchWorkspaceFiles（git 仓库：含新建未跟踪、中文空格与忽略规则）', () => {
+  let gitRoot: string
+
+  beforeAll(() => {
+    gitRoot = mkdtempSync(join(tmpdir(), 'nova-file-search-git-'))
+    execFileSync('git', ['init'], { cwd: gitRoot, stdio: 'ignore' })
+    writeFileSync(join(gitRoot, '.gitignore'), '*.log\nignored-dir/\n', 'utf8')
+    mkdirSync(join(gitRoot, 'src'), { recursive: true })
+    mkdirSync(join(gitRoot, '文档'), { recursive: true })
+    mkdirSync(join(gitRoot, 'ignored-dir'), { recursive: true })
+    writeFileSync(join(gitRoot, 'src', 'tracked.ts'), 'export const a = 1\n', 'utf8')
+    execFileSync('git', ['add', '.gitignore', 'src/tracked.ts'], { cwd: gitRoot, stdio: 'ignore' })
+    // 新建但未 git add 的文件（含中文与空格）及应被忽略的文件
+    writeFileSync(join(gitRoot, 'src', 'untracked-new.ts'), 'export const b = 2\n', 'utf8')
+    writeFileSync(join(gitRoot, '文档', '新建 说明.md'), '# 测试\n', 'utf8')
+    writeFileSync(join(gitRoot, 'debug.log'), 'skip\n', 'utf8')
+    writeFileSync(join(gitRoot, 'ignored-dir', 'secret.ts'), 'skip\n', 'utf8')
+  })
+
+  afterAll(() => {
+    rmSync(gitRoot, { recursive: true, force: true })
+  })
+
+  it('同时返回已跟踪和新建未跟踪文件（含中文与空格路径），并遵守 .gitignore', async () => {
+    const all = await searchWorkspaceFiles(gitRoot, '')
+    expect(all.source).toBe('git')
+    expect(all.files).toContain('src/tracked.ts')
+    expect(all.files).toContain('src/untracked-new.ts')
+    expect(all.files).toContain('文档/新建 说明.md')
+    expect(all.files).not.toContain('debug.log')
+    expect(all.files.some(f => f.startsWith('ignored-dir/'))).toBe(false)
+
+    const zh = await searchWorkspaceFiles(gitRoot, '新建')
+    expect(zh.files).toEqual(['文档/新建 说明.md'])
   })
 })

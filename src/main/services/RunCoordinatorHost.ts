@@ -14,6 +14,7 @@ import type { RunEventRecord, RunSnapshot } from '../../shared/run/types'
 import { toRendererRunSnapshot } from '../../shared/run/rendererProjection'
 import { SnapshotBroadcastCoalescer } from './runSnapshotBroadcast'
 import { initNotifications, notifyOnSnapshot } from '../notifications'
+import { taskbarStatusController } from '../taskbarStatus'
 
 let coordinator: RunCoordinator | null = null
 let executionRegistry: RunExecutionRegistry | null = null
@@ -49,14 +50,25 @@ function guardWindowLifetime(win: BrowserWindow): void {
 }
 
 function broadcastSnapshot(snapshot: RunSnapshot, event: RunEventRecord): void {
-  notifyOnSnapshot(snapshot)
-  const win = getMainWindowRef?.()
+  const trigger = notifyOnSnapshot(snapshot)
+  const win = getMainWindowRef?.() ?? null
+  if (coordinator) {
+    taskbarStatusController.sync(coordinator.getActiveRunSummary(), {
+      win,
+      hasNewWaiting: trigger?.kind === 'pendingInteraction'
+    })
+  }
   if (!win || win.isDestroyed() || win.webContents.isDestroyed()) {
     snapshotBroadcast.cancel()
     return
   }
   guardWindowLifetime(win)
   snapshotBroadcast.push(snapshot, event)
+}
+
+/** 供窗口创建与重建时绑定任务栏进度控制器，同步当前权威活跃状态。 */
+export function syncTaskbarWindow(win: BrowserWindow | null): void {
+  taskbarStatusController.bindWindow(win, coordinator?.getActiveRunSummary())
 }
 
 /**
@@ -66,14 +78,16 @@ function broadcastSnapshot(snapshot: RunSnapshot, event: RunEventRecord): void {
  */
 export function initRunCoordinatorHost(
   getMainWindow: () => BrowserWindow | null,
-  lookupSessionTitle?: (sessionId: string) => string | undefined
+  lookupSessionTitle?: (sessionId: string) => string | undefined,
+  resolveTargetSession?: (sessionId: string) => string
 ): { coordinator: RunCoordinator } {
   getMainWindowRef = getMainWindow
-  initNotifications(getMainWindow, lookupSessionTitle ?? (() => undefined))
+  initNotifications(getMainWindow, lookupSessionTitle ?? (() => undefined), resolveTargetSession)
   if (!coordinator) {
     const runsRoot = join(app.getPath('userData'), 'runs')
     coordinator = createRunCoordinator(runsRoot, broadcastSnapshot)
   }
+  taskbarStatusController.bindWindow(getMainWindow(), coordinator.getActiveRunSummary())
   return { coordinator }
 }
 
@@ -105,6 +119,9 @@ export function reconcileRunCoordinatorOnStartup(): RunSnapshot[] {
       `[RunCoordinator] 启动对账：${interrupted.length} 个未终态 run 已标记为 interrupted`
     )
   }
+  if (coordinator) {
+    taskbarStatusController.sync(coordinator.getActiveRunSummary(), { win: getMainWindowRef?.() ?? null })
+  }
   return interrupted
 }
 
@@ -126,6 +143,7 @@ export function getRunExecutionRegistry(): RunExecutionRegistry {
 /** 测试用：重置单例 */
 export function resetRunCoordinatorHostForTests(): void {
   snapshotBroadcast.cancel()
+  taskbarStatusController.resetForTests()
   coordinator = null
   executionRegistry = null
   getMainWindowRef = null

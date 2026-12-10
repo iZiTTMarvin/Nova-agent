@@ -136,6 +136,8 @@ export function scrollContainerToBottom(
   container: HTMLElement,
   behavior: ScrollBehavior = 'auto'
 ): void {
+  const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight)
+  if (behavior === 'auto' && Math.abs(container.scrollTop - maxScrollTop) <= 1) return
   container.scrollTo({ top: container.scrollHeight, behavior })
 }
 

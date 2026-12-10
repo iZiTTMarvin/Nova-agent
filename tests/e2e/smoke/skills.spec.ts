@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { SAVE_MODEL_CONFIG, WORKSPACE_SELECT_PROJECT } from '../../../src/shared/ipc/channels'
+import { SAVE_MODEL_CONFIG, WORKSPACE_SELECT_PROJECT, WORKSPACE_SET_TRUST } from '../../../src/shared/ipc/channels'
 import { expect, test, type NovaHarness } from '../fixtures/nova'
 import type { Locator } from '@playwright/test'
 
@@ -37,7 +37,16 @@ test('/ 触发显示项目技能，点击或键盘选中后插入技能芯片；
   await writeProjectSkill(nova.workspacePath, 'e2e-demo', 'E2E 演示技能')
   await reloadRenderer(nova)
 
+  // 未信任工作区默认不加载项目级技能
   const input = nova.page.getByLabel('消息输入')
+  await input.fill('/e2e')
+  await expect(nova.page.getByText('没有匹配的技能')).toBeVisible()
+
+  // 信任工作区后立即刷新并加载项目技能
+  await nova.invoke(WORKSPACE_SET_TRUST, { workspaceRoot: nova.workspacePath, trusted: true })
+  await expect.poll(async () => (await nova.invoke('skill:list')).skills.map(s => s.name))
+    .toContain('e2e-demo')
+  await input.fill('')
   await input.fill('/e2e')
   const item = nova.page.locator('.composer-skill-trigger__item', { hasText: 'e2e-demo' })
   await expect(item).toBeVisible()
@@ -158,7 +167,6 @@ test('/compact 提交真实压缩账本，后续模型请求使用摘要而非�
   expect(nova.provider.requests).toHaveLength(10)
 
   nova.provider.enqueue(
-    { kind: 'text', text: '历史摘要：十轮旧对话已折叠。\nanchor-old' },
     {
       kind: 'text',
       text: JSON.stringify({
@@ -168,6 +176,7 @@ test('/compact 提交真实压缩账本，后续模型请求使用摘要而非�
         keyContext: '(none)',
         progress: '(none)',
         decisions: '(none)',
+        entryStub: '历史摘要：十轮旧对话已折叠。\nanchor-old',
         facts: []
       })
     },
@@ -175,10 +184,13 @@ test('/compact 提交真实压缩账本，后续模型请求使用摘要而非�
   )
 
   await nova.sendPrompt('/compact')
-  await expect(nova.page.getByText('当前会话上下文已压缩。', { exact: true })).toBeVisible()
+  const compactionDivider = nova.page.locator('[data-testid="compaction-divider"][data-status="completed"]').last()
+  await expect(compactionDivider).toBeVisible()
+  await expect(compactionDivider).toContainText('上下文已压缩')
   await nova.waitUntilIdle()
   expect((await nova.getRunSnapshot())?.status).toBe('completed')
-  expect(nova.provider.requests).toHaveLength(12)
+  // 合并 stub 与 state 为单次摘要请求：10 轮历史 + 1 次手动压缩
+  expect(nova.provider.requests).toHaveLength(11)
 
   await nova.sendPrompt('继续')
   await expect(nova.page.getByText('NOVA_E2E_AFTER_COMPACT', { exact: true })).toBeVisible()
@@ -224,6 +236,7 @@ test('无效 slash 在发送边界本地拒绝：保留草稿并展示原因', a
 
 test('技能可导出为 zip，切换工作区后目录跟随新项目', async ({ nova }, testInfo) => {
   await writeProjectSkill(nova.workspacePath, 'e2e-export', 'E2E 导出技能')
+  await nova.invoke(WORKSPACE_SET_TRUST, { workspaceRoot: nova.workspacePath, trusted: true })
   await nova.invoke('skill:reload', nova.workspacePath)
 
   const zipDest = testInfo.outputPath('e2e-export.zip')
@@ -237,6 +250,7 @@ test('技能可导出为 zip，切换工作区后目录跟随新项目', async (
   try {
     await writeProjectSkill(workspace2, 'e2e-ws2', 'E2E 第二工作区技能')
     await nova.invoke(WORKSPACE_SELECT_PROJECT, { path: workspace2 })
+    await nova.invoke(WORKSPACE_SET_TRUST, { workspaceRoot: workspace2, trusted: true })
     await reloadRenderer(nova)
 
     const snapshot = await nova.invoke('skill:list')

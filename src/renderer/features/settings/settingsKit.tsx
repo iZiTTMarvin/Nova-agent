@@ -4,7 +4,6 @@
  */
 import type { ComponentProps, CSSProperties, KeyboardEvent, ReactNode } from 'react'
 import { Heading } from '@astryxdesign/core/Heading'
-import { Item } from '@astryxdesign/core/Item'
 import { Selector } from '@astryxdesign/core/Selector'
 import { Text } from '@astryxdesign/core/Text'
 import { SettingsHelpTip } from './SettingsHelpTip'
@@ -66,45 +65,6 @@ export function SettingsSection(props: {
       </div>
     </section>
   )
-}
-
-export function SettingsRow(props: {
-  label: ReactNode
-  description?: ReactNode
-  /** 行首图标，渲染在统一的图标块内 */
-  icon?: ReactNode
-  /** 行右侧控件簇，限宽并可换行，避免压扁 label 列 */
-  end?: ReactNode
-  align?: 'center' | 'start'
-}) {
-  return (
-    <Item
-      density="balanced"
-      align={props.align}
-      startContent={
-        props.icon == null ? undefined : (
-          <span className="settings-row-icon" aria-hidden="true">
-            {props.icon}
-          </span>
-        )
-      }
-      label={props.label}
-      description={props.description == null ? undefined : <>{props.description}</>}
-      endContent={
-        props.end == null ? undefined : <span className="settings-row-end">{props.end}</span>
-      }
-    />
-  )
-}
-
-/** 行组内的全宽表单块（输入区、预览等），与行共享分隔节奏 */
-export function SettingsField(props: { className?: string; children: ReactNode }) {
-  return <div className={cx('settings-field', props.className)}>{props.children}</div>
-}
-
-/** 行组尾部的按钮簇 */
-export function SettingsActions(props: { className?: string; children: ReactNode }) {
-  return <div className={cx('settings-field settings-actions', props.className)}>{props.children}</div>
 }
 
 /** 玻璃面板根：自带玻璃变量与静态柔和底光，内容放在其上方 */

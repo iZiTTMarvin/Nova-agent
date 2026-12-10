@@ -16,7 +16,12 @@ import {
   xmlToolDisclosureCovers,
   getSubAgentSpec,
   listSubAgents,
+  composeAssistantCompletionPolicies,
+  createAcceptanceClosurePolicy,
   createAssistantCompletionPolicy,
+  createInlineUiRepairPolicy,
+  createPostWriteVerificationPolicy,
+  createPostWriteVerificationTracker,
   normalizeFrozenSystemPrompt
 } from '../../../runtime/agent'
 import { SystemPromptBuilder } from '../../../runtime/agent/promptBuilder/SystemPromptBuilder'
@@ -29,7 +34,7 @@ import type { ModelConfig } from '../../../shared/config'
 import { preferredToolDialect } from '../../../runtime/model/dialect'
 import { resolveCacheProfile } from '../../../runtime/model/cacheProfile'
 import type { OpenAICompatibleModelClient } from '../../../runtime/model/OpenAICompatibleModelClient'
-import { createModelClient } from '../../services/createModelClient'
+import { createModelClient, getProviderCircuitBreaker } from '../../services/createModelClient'
 import { ModelClientPool } from '../../../runtime/model/ModelClientPool'
 import { ToolRegistry } from '../../../runtime/tools/ToolRegistry'
 import { ToolAvailability, resolveToolEconomyMode } from '../../../runtime/tools/availability'
@@ -47,6 +52,12 @@ import {
 } from '../../../runtime/permissions/PermissionManager'
 import type { ToolAuthorizationPolicy } from '../../../runtime/permissions/PermissionCoordinator'
 import { listPermissionRules } from '../../../runtime/permissions/PermissionService'
+import { isWorkspaceTrusted } from '../../../runtime/workspace'
+import {
+  registerPreparedMcpTools,
+  type McpApprovalLedger,
+  type PreparedMcpServerTools
+} from '../../../runtime/mcp'
 import {
   CheckpointManager,
   collectTouchedFilesForSession
@@ -94,7 +105,6 @@ import {
   type SpawnSubagentPort
 } from '../../../runtime/subagents'
 import type { CodeContextQueryPort } from '../../../runtime/code-graph'
-import { writerLeaseRegistry } from '../../../runtime/workspace'
 import { getBrowserSessionHost } from '../../browser/hostRef'
 
 export interface AgentRuntimeRunRefs {
@@ -161,7 +171,8 @@ export function buildModelPoolWithFallbacks(
     return new ModelClientPool({
       primary,
       primaryConfig: cfg,
-      fallbacks: fallbackSlots.map((s) => ({ config: s.config, client: s.client }))
+      fallbacks: fallbackSlots.map((s) => ({ config: s.config, client: s.client })),
+      circuitBreaker: getProviderCircuitBreaker()
     })
   } catch (err) {
     console.error('[AgentRuntimeFactory] 构建 fallback pool 失败，回退单 client:', err)
@@ -192,6 +203,11 @@ export interface PrepareAgentRuntimeInput {
   getSpawnSubagentPort?: () => SpawnSubagentPort | undefined
   /** 只读索引查询端由 Main Host 按 workspace 提供；缺席时工具返回可恢复状态。 */
   getCodeContextQueryPort?: () => CodeContextQueryPort | null
+  /** 主进程按工作区预先拉起并发现的 MCP 工具与审批账本（可信且非学习会话生效）。 */
+  mcpTools?: {
+    readonly servers: readonly PreparedMcpServerTools[]
+    readonly approvalLedger: McpApprovalLedger
+  }
 }
 
 export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAgentRuntime {
@@ -211,7 +227,8 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
     promptCacheKey,
     onIdleSettled,
     getSpawnSubagentPort,
-    getCodeContextQueryPort
+    getCodeContextQueryPort,
+    mcpTools
   } = input
 
   const runRefs: AgentRuntimeRunRefs = {
@@ -232,9 +249,12 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
     persistedConfig?.supportsVision
   )
 
+  const workspaceTrusted = isWorkspaceTrusted(projectPath)
   const skillRegistry = ensureSkillRegistryForWorkspace(projectPath)
 
-  const projectRules = resolveSessionRuleText(projectPath, session.frozenSystemPrompt)
+  const projectRules = resolveSessionRuleText(projectPath, session.frozenSystemPrompt, {
+    trusted: workspaceTrusted
+  })
 
   // 记忆层为固定 policy 文本：记忆数据变化不改变稳定 system prefix（缓存前缀契约）；
   // 动态记忆通过 memory_search 工具结果进入追加式历史。learn 会话不进入通用记忆体系。
@@ -302,6 +322,39 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
     sessionId,
     projectPath
   })
+
+  const mcpRegisteredByName = new Map<string, { workspaceRoot: string; definitionHash: string }>()
+  if (mcpTools && mcpTools.servers.length > 0) {
+    const mcpRes = registerPreparedMcpTools({
+      registry: toolRegistry,
+      preparedServers: mcpTools.servers,
+      trustedWorkspace: workspaceTrusted,
+      mode: session.mode,
+      permissionMode: session.permissionMode,
+      permissionManager,
+      approvalLedger: mcpTools.approvalLedger,
+      requestReapproval: async ({ toolName, args, reason, messageId, toolCallId }) => {
+        if (!loop) return false
+        return loop.requestExplicitToolApproval({
+          toolName,
+          args,
+          reason,
+          messageId,
+          toolCallId,
+          riskLevel: 'high'
+        })
+      }
+    })
+    for (const tool of mcpRes.registered) {
+      const server = mcpTools.servers.find(s => s.client.serverId === tool.serverId)
+      if (server) {
+        mcpRegisteredByName.set(tool.qualifiedName, {
+          workspaceRoot: server.client.workspaceRoot,
+          definitionHash: tool.definitionHash
+        })
+      }
+    }
+  }
 
   const promptProfile = sessionBinding.buildPromptProfile({
     sessionStore,
@@ -476,7 +529,63 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
       collectTouchedFilesForSession(sessionsDir, sessionId, messageIds)
   })
   loop = agentLoop
-  agentLoop.setAssistantCompletionPolicy(createAssistantCompletionPolicy())
+  if (mcpTools && mcpRegisteredByName.size > 0) {
+    agentLoop.onToolApproved((toolName) => {
+      const meta = mcpRegisteredByName.get(toolName)
+      if (!meta) return
+      const existing = mcpTools.approvalLedger.verify(
+        meta.workspaceRoot,
+        toolName,
+        meta.definitionHash
+      )
+      if (existing.status === 'unapproved') {
+        mcpTools.approvalLedger.approve(meta.workspaceRoot, toolName, meta.definitionHash)
+      }
+    })
+  }
+  const postWriteVerificationTracker = createPostWriteVerificationTracker()
+  let observedTodoState: {
+    todos: readonly import('../../../shared/todo/types').TodoItem[]
+    runId?: string | null
+    archivedReason?: import('../../../shared/todo/types').TodoArchiveReason
+  } = {
+    todos: session.todos ?? [],
+    runId: session.todoMeta?.runId ?? null,
+    archivedReason: session.todoMeta?.archivedReason
+  }
+  eventBus.on(event => {
+    postWriteVerificationTracker.recordEvent(event)
+    if (event.type === 'todos_updated' && event.sessionId === sessionId) {
+      observedTodoState = {
+        todos: event.todos,
+        runId: event.meta?.runId,
+        archivedReason: event.meta?.archivedReason
+      }
+    }
+  })
+  agentLoop.setAssistantCompletionPolicy(
+    composeAssistantCompletionPolicies(
+      createAssistantCompletionPolicy(),
+      createPostWriteVerificationPolicy({
+        tracker: postWriteVerificationTracker,
+        getWorkspaceRoot: () => projectPath,
+        isWorkspaceTrusted: () => isWorkspaceTrusted(projectPath),
+        getMode: () => agentLoop.getMode()
+      }),
+      createInlineUiRepairPolicy({
+        getMode: () => agentLoop.getMode()
+      })
+    )
+  )
+  agentLoop.setPostTurnAdvisoryPolicy(
+    createAcceptanceClosurePolicy({
+      tracker: postWriteVerificationTracker,
+      getMode: () => agentLoop.getMode(),
+      getCurrentRunId: () => runRefs.runId,
+      getTodoState: () => observedTodoState,
+      adjudicateClosure: rounds => agentLoop.adjudicateAcceptanceClosure(rounds)
+    })
+  )
 
   agentLoop.setWorkingDir(projectPath)
   // 工作区根供写者租约按工作区分桶；runId 在 startRun 后由 AgentTurnService 注入
@@ -578,7 +687,7 @@ export function prepareAgentRuntime(input: PrepareAgentRuntimeInput): PreparedAg
 
   // fork skill 与 task 共用 durable child 执行基座。
   agentLoop.setTurnDispatcher(new TurnDispatcher({
-    compactRunner: signal => agentLoop.compactNow(signal),
+    compactRunner: (signal, focus) => agentLoop.compactNow(signal, focus),
     skillForkRunner: (request) =>
       runSkillFork(
         {

@@ -15,6 +15,8 @@ export interface LearningStoreState {
   error: string | null
   projection: LearningSurfaceProjection | null
   commandPending: boolean
+  /** 每次用户主动发起学习命令递增；滚动跟底只监听此唯一信号，避免各按钮遗漏复位。 */
+  commandSeq: number
   /** 最近一次被拒的命令回执；由本 store 独占写入，横幅文案由 learningCopy 映射。 */
   commandError: LearningCommandRejection | null
   drafts: Record<string, SessionDrafts>
@@ -33,7 +35,7 @@ export const useLearningStore = create<LearningStoreState>((set, get) => {
 
   return {
     sessionId: null, status: 'idle', error: null, projection: null,
-    commandPending: false, commandError: null, drafts: {},
+    commandPending: false, commandSeq: 0, commandError: null, drafts: {},
 
     setDraft(sessionId, checkpointId, text) {
       const previous = get().drafts[sessionId] ?? { message: '', answers: {} }
@@ -82,7 +84,7 @@ export const useLearningStore = create<LearningStoreState>((set, get) => {
       if (get().sessionId !== sessionId || commands.has(sessionId)) return null
       const generation = epoch
       commands.add(sessionId)
-      set({ commandPending: true, commandError: null })
+      set(state => ({ commandPending: true, commandError: null, commandSeq: state.commandSeq + 1 }))
       // 自由文本动作顺带交出用户在交互组件上调过的值；命令未被接受时放回待发箱
       let interfaceClaim: InterfaceStateClaim | null = null
       let action = requested

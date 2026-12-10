@@ -98,22 +98,6 @@ function readAsDataURL(file: File): Promise<string> {
     reader.readAsDataURL(file)
   })
 }
-
-/**
- * 从 ClipboardData 中提取图片文件列表
- */
-export function getPastedImageFiles(dataTransfer: DataTransfer | null): File[] {
-  if (!dataTransfer) return []
-  const files: File[] = []
-  for (const item of Array.from(dataTransfer.items)) {
-    if (item.kind === 'file' && item.type.startsWith('image/')) {
-      const file = item.getAsFile()
-      if (file) files.push(file)
-    }
-  }
-  return files
-}
-
 /**
  * 从 DataTransfer（拖拽）中提取图片文件列表
  */

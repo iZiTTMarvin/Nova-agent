@@ -58,7 +58,6 @@ vi.mock('../../../src/renderer/components/Icons', () => ({
   ShieldIcon: () => null,
   CheckSmallIcon: () => null
 }))
-vi.mock('framer-motion', () => import('./_framerMotionMock'))
 
 function defaultInvokeMock(channel: string): unknown {
   if (channel === 'input-queue:command') return Promise.resolve({ kind: 'view', view: { sessionId: 'sess_1', items: [], paused: null } })

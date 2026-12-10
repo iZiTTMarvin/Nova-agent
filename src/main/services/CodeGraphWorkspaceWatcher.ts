@@ -5,6 +5,8 @@ import type {
   WorkspaceChangeListener,
   WorkspaceChangeSource
 } from '../../runtime/code-graph'
+import { watch as fsWatch, type FSWatcher } from 'node:fs'
+import { lstat, readdir } from 'node:fs/promises'
 import { watch as chokidarWatch } from 'chokidar'
 import * as path from 'node:path'
 import { toWorkspaceRelativePath as toCanonicalWorkspaceRelativePath } from '../../runtime/permissions/pathAccess'
@@ -180,8 +182,165 @@ function defaultChokidarWatch(
   workspaceRoot: string,
   options: ChokidarWatchOptions
 ): ChokidarWatcher {
+  // Windows/macOS 支持内核级单句柄递归 fs.watch，避免 chokidar 在 Windows 上按单文件扇出数百至数万个句柄。
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    return createNativeRecursiveWatcher(workspaceRoot, options)
+  }
   // 禁止轮询兜底；递归监听失败必须由上层进入 degraded，而不是制造高 CPU 主路径。
   return chokidarWatch(workspaceRoot, options)
+}
+
+function createNativeRecursiveWatcher(
+  workspaceRoot: string,
+  options: ChokidarWatchOptions
+): ChokidarWatcher {
+  const changeListeners: Record<ChokidarEvent, Set<(filePath: string) => void>> = {
+    add: new Set(),
+    change: new Set(),
+    unlink: new Set()
+  }
+  const errorListeners = new Set<(error: Error) => void>()
+  const readyListeners = new Set<() => void>()
+  let closed = false
+  let readyFired = false
+  let watcher: FSWatcher | null = null
+
+  const emitError = (error: Error): void => {
+    for (const listener of errorListeners) listener(error)
+  }
+
+  const emitDirectoryFiles = async (dirPath: string): Promise<void> => {
+    const stack = [dirPath]
+    let emitted = 0
+    const MAX_WALK_FILES = 2000
+    while (stack.length > 0 && !closed && emitted < MAX_WALK_FILES) {
+      const current = stack.pop()!
+      let entries
+      try {
+        entries = await readdir(current, { withFileTypes: true })
+      } catch {
+        continue
+      }
+      for (const entry of entries) {
+        if (closed || emitted >= MAX_WALK_FILES) return
+        if (entry.isSymbolicLink()) continue
+        const childPath = path.join(current, entry.name)
+        if (options.ignored(childPath)) continue
+        if (entry.isDirectory()) {
+          stack.push(childPath)
+        } else if (entry.isFile()) {
+          emitted += 1
+          for (const listener of changeListeners.add) listener(childPath)
+        }
+      }
+    }
+  }
+
+  try {
+    watcher = fsWatch(
+      workspaceRoot,
+      { recursive: true, persistent: false },
+      (eventType, filename) => {
+        if (closed || !filename) return
+        const rel = typeof filename === 'string' ? filename : String(filename)
+        if (!rel) return
+        const fullPath = path.resolve(workspaceRoot, rel)
+        if (options.ignored(fullPath)) return
+        if (eventType === 'change') {
+          // 过滤目录与符号链接的内核 change，避免被忽略文件引起父目录变更误唤醒索引且维持 followSymlinks=false
+          void lstat(fullPath).then(
+            (stat) => {
+              if (closed || stat.isSymbolicLink() || stat.isDirectory()) return
+              for (const listener of changeListeners.change) listener(fullPath)
+            },
+            () => undefined
+          )
+          return
+        }
+        // rename 在内核事件里同时涵盖新增、删改与移动；异步 lstat 判定并维持 followSymlinks=false。
+        void lstat(fullPath).then(
+          (stat) => {
+            if (closed || stat.isSymbolicLink()) return
+            if (stat.isDirectory()) {
+              void emitDirectoryFiles(fullPath)
+              return
+            }
+            for (const listener of changeListeners.add) listener(fullPath)
+          },
+          (err: NodeJS.ErrnoException) => {
+            if (closed) return
+            if (err && err.code === 'ENOENT') {
+              for (const listener of changeListeners.unlink) listener(fullPath)
+            }
+          }
+        )
+      }
+    )
+    watcher.on('error', (error) => {
+      if (!closed) emitError(normalizeError(error))
+    })
+    queueMicrotask(() => {
+      if (closed || readyFired) return
+      readyFired = true
+      for (const listener of readyListeners) listener()
+      readyListeners.clear()
+    })
+  } catch (error) {
+    const normalized = normalizeError(error)
+    queueMicrotask(() => {
+      if (!closed) emitError(normalized)
+    })
+  }
+
+  const adapter: ChokidarWatcher = {
+    on(event: ChokidarEvent | 'error' | 'ready', listener: ((arg: never) => void)): ChokidarWatcher {
+      if (event === 'ready') {
+        const fn = listener as unknown as () => void
+        if (readyFired && !closed) {
+          queueMicrotask(fn)
+        } else if (!closed) {
+          readyListeners.add(fn)
+        }
+        return adapter
+      }
+      if (event === 'error') {
+        errorListeners.add(listener as unknown as (error: Error) => void)
+        return adapter
+      }
+      changeListeners[event].add(listener as unknown as (filePath: string) => void)
+      return adapter
+    },
+    async close(): Promise<void> {
+      if (closed) return
+      closed = true
+      readyListeners.clear()
+      errorListeners.clear()
+      changeListeners.add.clear()
+      changeListeners.change.clear()
+      changeListeners.unlink.clear()
+      const activeWatcher = watcher
+      watcher = null
+      if (!activeWatcher) return
+      await new Promise<void>((resolve) => {
+        let settled = false
+        const done = () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolve()
+        }
+        const timer = setTimeout(done, 200)
+        timer.unref()
+        activeWatcher.once('close', done)
+        try {
+          activeWatcher.close()
+        } catch {
+          done()
+        }
+      })
+    }
+  }
+  return adapter
 }
 
 function createIgnoredMatcher(

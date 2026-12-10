@@ -51,6 +51,7 @@ test('展开工具详情时标题留在原位，上滚后展开不被拉回底�
   // 位置记录点：用户点击的标题，展开前后在视口中的位置应保持
   await page.locator('.chat-messages').evaluate(el => { el.scrollTop = el.scrollHeight })
   await group.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await group.click({ trial: true })
   const groupBefore = await topOf(page, '.tool-call-group__header')
   if ((await group.getAttribute('aria-expanded')) !== 'true') await group.click()
   await expect(group).toHaveAttribute('aria-expanded', 'true')
@@ -59,7 +60,7 @@ test('展开工具详情时标题留在原位，上滚后展开不被拉回底�
   expect(Math.abs(groupAfter - groupBefore)).toBeLessThanOrEqual(3)
 
   const item = page.locator('.tool-call-group .tool-trace-row__header').first()
-  await expect(item).toBeVisible()
+  await item.click({ trial: true })
   const itemBefore = await item.evaluate(el => el.getBoundingClientRect().top)
   await item.click()
   await expect(item).toHaveAttribute('aria-expanded', 'true')

@@ -39,6 +39,7 @@ export type AgentEvent =
   | { type: 'tool_call_start'; messageId: string; toolCallId: string; toolName: string; sessionId?: string }
   | { type: 'tool_call_delta'; messageId: string; toolCallId: string; argumentsDelta: string; sessionId?: string }
   | { type: 'tool_call'; messageId: string; toolCallId: string; toolName: string; args: Record<string, unknown>; sessionId?: string; parentToolCallId?: string }
+  | { type: 'tool_output_delta'; messageId: string; toolCallId: string; toolName: string; delta: string; truncated?: boolean; sessionId?: string }
   | { type: 'tool_result'; messageId: string; toolCallId: string; toolName: string; result: string; resultImages?: import('../../shared/tools/types').ImageContent[]; evidence?: import('../../shared/evidence').EvidenceReference[]; failed?: boolean; artifactId?: string; truncationMeta?: ToolTruncationMeta; sessionId?: string; parentToolCallId?: string; processOutcome?: import('../../shared/tools/types').ToolProcessOutcome; processHandle?: ToolProcessHandle; subagentNotificationIds?: string[] }
   | { type: 'permission_request'; messageId: string; requestId: string; toolName: string; args: Record<string, unknown>; riskLevel: 'low' | 'high'; reason: string; commands?: string[]; toolCallIds?: string[]; sessionId?: string; parentSessionId?: string; externalPaths?: string[]; pathAccess?: 'read' | 'write' }
   | {
@@ -52,7 +53,7 @@ export type AgentEvent =
        *        emitLiveDiffUpdate 不会再发 final，保留枚举值供未来扩展。
        */
       phase: 'live' | 'final'
-      diffs: Array<{ filePath: string; status: 'added' | 'modified' | 'deleted' }>
+      diffs: Array<{ filePath: string; status: 'added' | 'modified' | 'deleted'; added?: number; removed?: number }>
       reviews: Record<string, DiffReviewStatus>
     }
   | { type: 'usage'; messageId: string; usage: NormalizedUsage; cacheProfileId: string; sessionId?: string }
@@ -66,6 +67,20 @@ export type AgentEvent =
       sessionId?: string
     }
   | ({ type: 'context_breakdown' } & import('../../shared/agent/contextBreakdown').ContextBreakdown)
+  | {
+      type: 'compaction_status'
+      messageId: string
+      compactionId: string
+      phase: 'started' | 'completed' | 'aborted'
+      trigger: import('../../shared/session/types').CompactionDividerTrigger
+      beforePercent?: number
+      afterPercent?: number
+      beforeTokens?: number
+      afterTokens?: number
+      contextWindow?: number
+      createdAt: number
+      sessionId?: string
+    }
   | { type: 'cache_diagnostic'; messageId: string; diagnostic: CacheDiagnosticResult; sessionId?: string }
   | { type: 'error'; messageId: string; error: string; sessionId?: string }
   | { type: 'hook_error'; messageId: string; hookEvent: HookEvent; error: string; sessionId?: string }
@@ -97,6 +112,7 @@ export type AgentEvent =
       sessionId: string
       todos: TodoItem[]
       view: TodoViewInfo
+      meta?: import('../../shared/todo/types').TodoListMeta
     }
   | {
       /** askQuestion 工具请求事件，转发到 renderer 展示提问 UI */
@@ -222,6 +238,8 @@ export interface AgentLoopConfig {
    * 'off' 回到固定批量门槛（对照实验与回退用）。
    */
   projectionEconomics?: 'auto' | 'off'
+  /** 可选的任务树请求预算守卫：每次发起真实模型请求前预留、结束后结算或释放。 */
+  requestBudgetGuard?: import('./stream/streamTypes').RunRequestBudgetGuard | null
 }
 
 /** 压缩完成时传给 onCompaction 的元数据 */

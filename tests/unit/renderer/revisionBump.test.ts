@@ -105,28 +105,14 @@ describe('_revision bump', () => {
     expect(userMsg._revision).toBe(0)
   })
 
-  it('deprecated handleThinkingDelta 应 bump _revision', () => {
-    useChatStore.getState().handleMessageStart('msg_1')
-    const rev0 = useChatStore.getState().messages[0]._revision!
-
-    useChatStore.getState().handleThinkingDelta('msg_1', '思考中')
-    expect(useChatStore.getState().messages[0]._revision).toBeGreaterThan(rev0)
-  })
-
-  it('deprecated handleTextDelta 应 bump _revision', () => {
-    useChatStore.getState().handleMessageStart('msg_1')
-    const rev0 = useChatStore.getState().messages[0]._revision!
-
-    useChatStore.getState().handleTextDelta('msg_1', '文字')
-    expect(useChatStore.getState().messages[0]._revision).toBeGreaterThan(rev0)
-  })
-
-  it('deprecated handleToolCallDelta 应 bump _revision', () => {
+  it('applyStreamDeltas 工具参数增量应 bump _revision', () => {
     useChatStore.getState().handleMessageStart('msg_1')
     useChatStore.getState().handleToolCallStart('msg_1', 'tc_1', 'bash')
     const rev0 = useChatStore.getState().messages[0]._revision!
 
-    useChatStore.getState().handleToolCallDelta('msg_1', 'tc_1', '{"co')
+    useChatStore.getState().applyStreamDeltas([
+      { kind: 'toolCall', messageId: 'msg_1', toolCallId: 'tc_1', delta: '{"co' }
+    ])
     expect(useChatStore.getState().messages[0]._revision).toBeGreaterThan(rev0)
   })
 

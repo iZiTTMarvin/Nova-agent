@@ -1,11 +1,10 @@
 import { registerChatEscape } from '../../lib/chatEscape'
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { shallow } from 'zustand/shallow'
 import type { ActivePlanDocument } from '../../../shared/workspace/types'
-import { useChatStore } from '../../stores/useChatStore'
 import { useLayoutStore } from '../../stores/useLayoutStore'
-import { selectSessionIsRunning, useRunStore } from '../../stores/useRunStore'
+import { selectSessionIsRunning, selectSessionSnapshot, useRunStore } from '../../stores/useRunStore'
 import { selectSessionTodoState, useTodoStore } from '../todo/useTodoStore'
 import { useSubagentProjectionStore, isSubagentActive, selectLatestSubagentsForParent } from '../subagents/projection'
 import { StatusSprite } from './StatusSprite'
@@ -55,20 +54,38 @@ export function SessionStatusPanel({
 
   const todoState = useTodoStore(state => selectSessionTodoState(state, sessionId))
   const turnRunning = useRunStore(state => selectSessionIsRunning(state, sessionId))
+  const { activeRunId, hasPendingUserAction } = useRunStore(state => {
+    const snap = selectSessionSnapshot(state, sessionId)
+    return {
+      activeRunId: snap?.runId ?? null,
+      hasPendingUserAction: Boolean(
+        (snap?.pendingInteractions?.length ?? 0) > 0 ||
+        snap?.status === 'failed'
+      )
+    }
+  }, shallow)
+  const todoLive =
+    turnRunning &&
+    !todoState?.archivedReason &&
+    (!todoState?.runId || todoState.runId === activeRunId)
   const subagents = useSubagentProjectionStore(state => selectLatestSubagentsForParent(state, sessionId), shallow)
   const visibleSubagents = useMemo(() => subagents.filter(agent => isSubagentActive(agent.status) || agent.canResume || agent.status === 'interrupted'), [subagents])
   const withChanges = useMemo(() => subagents.filter(agent => agent.fileChanges?.length), [subagents])
-  const savedPlan = useChatStore(state => findStatusPlan(state.messages, sessionId), shallow)
-  const { turns } = useSessionChanges(sessionId)
+  const { turns, messages } = useSessionChanges(sessionId)
+  const savedPlan = useMemo(() => findStatusPlan(messages, sessionId), [messages, sessionId])
   const backgroundRows = useBackgroundTaskStore(state => state.bySession[sessionId])
 
   const [plan, setPlan] = useState<ActivePlanDocument | null>(null)
   const [planError, setPlanError] = useState<string | null>(null)
   const [planRetry, setPlanRetry] = useState(0)
+  const [manuallyCollapsedBySession, setManuallyCollapsedBySession] = useState<Record<string, boolean>>({})
+  const [unseenUpdateBySession, setUnseenUpdateBySession] = useState<Record<string, boolean>>({})
   const [wantsExpanded, setWantsExpanded] = useState(true)
   const [manualEmptyOpen, setManualEmptyOpen] = useState(false)
   const [wide, setWide] = useState(true)
   const [fallbackSlot, setFallbackSlot] = useState<HTMLElement | null>(null)
+
+  const hasUnseenUpdate = Boolean(unseenUpdateBySession[sessionId]) && !wantsExpanded
 
   const total = todoState?.total ?? 0
   const complete = total > 0 && todoState!.todos.every(todo => todo.status === 'completed')
@@ -79,7 +96,7 @@ export function SessionStatusPanel({
   const visible = surface === 'inspector' || hasContent || manualEmptyOpen
   // 空会话手动收起期间保持 DOM 挂载直至动画播完，动画结束后彻底卸载。
   const renderCard = visible || (surface === 'rail' && statusMotion)
-  const net = useSessionNetChanges(sessionId, surface === 'inspector' || expanded)
+  const net = useSessionNetChanges(sessionId, surface === 'inspector' || expanded, turns)
 
   useEffect(() => {
     void useBackgroundTaskStore.getState().refresh(sessionId)
@@ -145,10 +162,10 @@ export function SessionStatusPanel({
     }
   }, [surface, sessionId, expanded, onExpandedChange])
 
-  // 只有领域内容变化才自动唤醒浮层；流式正文、窗口缩放和审阅标记变化不重新弹开。
-  // 子代理与后台任务只记「出现过哪些」的集合，状态变化不重新弹开。
+  // 只有领域内容变化才触发通知；用户主动收起后不再强行弹开，仅在顶栏入口给提示点。
   const updateKey = useMemo(() => JSON.stringify([
     todoState?.todos.map(todo => [todo.content, todo.status]),
+    todoState?.archivedReason ?? null,
     plan?.updatedAt,
     turns[0]?.messageId,
     turns[0]?.cache ? [turns[0].added, turns[0].removed] : null,
@@ -156,28 +173,63 @@ export function SessionStatusPanel({
     [...new Set((backgroundRows ?? []).map(row => row.ref))].sort()
   ]), [todoState, plan?.updatedAt, turns, subagents, backgroundRows])
 
+  const previousSessionRef = useRef(sessionId)
   const previousUpdate = useRef(updateKey)
   useEffect(() => {
+    if (previousSessionRef.current !== sessionId) {
+      previousSessionRef.current = sessionId
+      previousUpdate.current = updateKey
+      setWantsExpanded(!manuallyCollapsedBySession[sessionId])
+      return
+    }
     if (previousUpdate.current !== updateKey) {
       previousUpdate.current = updateKey
+      if (manuallyCollapsedBySession[sessionId]) {
+        setUnseenUpdateBySession(prev => (prev[sessionId] ? prev : { ...prev, [sessionId]: true }))
+      } else {
+        setWantsExpanded(true)
+      }
+    }
+  }, [sessionId, updateKey, manuallyCollapsedBySession])
+
+  // 仅当出现需要用户处理的事件（待审批 / 待提问 / 终态失败）时，突破手动收起主动展开；切会话不误触发。
+  const prevPendingActionRef = useRef(hasPendingUserAction)
+  const prevPendingSessionRef = useRef(sessionId)
+  useEffect(() => {
+    if (prevPendingSessionRef.current !== sessionId) {
+      prevPendingSessionRef.current = sessionId
+      prevPendingActionRef.current = hasPendingUserAction
+      return
+    }
+    const becameUrgent = !prevPendingActionRef.current && hasPendingUserAction
+    prevPendingActionRef.current = hasPendingUserAction
+    if (becameUrgent) {
+      setManuallyCollapsedBySession(prev => (prev[sessionId] ? { ...prev, [sessionId]: false } : prev))
+      setUnseenUpdateBySession(prev => (prev[sessionId] ? { ...prev, [sessionId]: false } : prev))
       setWantsExpanded(true)
     }
-  }, [updateKey])
+  }, [hasPendingUserAction, sessionId])
 
   useEffect(() => {
     if (!expanded || surface === 'inspector') return
     return registerChatEscape('status', () => {
+      if (hasContent) {
+        setManuallyCollapsedBySession(prev => ({ ...prev, [sessionId]: true }))
+      }
       setWantsExpanded(false)
       setManualEmptyOpen(false)
       triggerRef.current?.focus()
       return true
     })
-  }, [expanded, surface])
+  }, [expanded, surface, sessionId, hasContent])
 
   const collapseFloating = () => {
     if (surface === 'inspector') {
       closeInspector()
     } else {
+      if (hasContent) {
+        setManuallyCollapsedBySession(prev => ({ ...prev, [sessionId]: true }))
+      }
       setWantsExpanded(false)
       setManualEmptyOpen(false)
       triggerRef.current?.focus()
@@ -217,6 +269,8 @@ export function SessionStatusPanel({
     if (inspectorOpen) {
       closeInspectorCompletely()
       if (!hasContent) setManualEmptyOpen(true)
+      setManuallyCollapsedBySession(prev => ({ ...prev, [sessionId]: false }))
+      setUnseenUpdateBySession(prev => ({ ...prev, [sessionId]: false }))
       setWantsExpanded(true)
       return
     }
@@ -225,12 +279,22 @@ export function SessionStatusPanel({
     if (!hasContent) {
       setManualEmptyOpen(value => {
         const next = !value
-        if (next) setWantsExpanded(true)
+        if (next) {
+          setUnseenUpdateBySession(prev => ({ ...prev, [sessionId]: false }))
+          setWantsExpanded(true)
+        }
         return next
       })
       return
     }
-    setWantsExpanded(value => !value)
+    setWantsExpanded(value => {
+      const next = !value
+      setManuallyCollapsedBySession(prev => ({ ...prev, [sessionId]: !next }))
+      if (next) {
+        setUnseenUpdateBySession(prev => ({ ...prev, [sessionId]: false }))
+      }
+      return next
+    })
   }
 
   const topbarActive = expanded || (inspectorOpen && inspectorSurface === 'status')
@@ -239,7 +303,7 @@ export function SessionStatusPanel({
   const cardBody = (
     <div className="session-status__body">
       <OverviewEntries net={net} />
-      {todoState && total > 0 && <ProgressSection todoState={todoState} live={turnRunning} />}
+      {todoState && total > 0 && <ProgressSection todoState={todoState} live={todoLive} />}
       <SubagentSection sessionId={sessionId} subagents={subagents} />
       <ProcessSection sessionId={sessionId} />
       <PlanSection
@@ -276,12 +340,16 @@ export function SessionStatusPanel({
           type="button"
           className="session-status__topbar-capsule"
           data-active={topbarActive}
+          data-has-update={hasUnseenUpdate && !topbarActive ? 'true' : undefined}
           aria-label={toggleLabel}
           aria-expanded={topbarActive}
           onClick={toggle}
-          title={toggleLabel}
+          title={hasUnseenUpdate && !topbarActive ? `${toggleLabel}（有新动态）` : toggleLabel}
         >
           <StatusSprite complete={false} />
+          {hasUnseenUpdate && !topbarActive && (
+            <span className="session-status__topbar-dot" aria-hidden="true" />
+          )}
         </button>,
         resolvedSlot
       )}

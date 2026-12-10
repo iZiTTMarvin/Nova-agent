@@ -27,6 +27,7 @@ export {
 } from './batchEligibility'
 export {
   MAX_SUBAGENT_SUMMARY_CHARS,
+  fallbackSubagentSummary,
   projectSubagentAcceptanceResult,
   projectSubagentExecutionResult,
   projectSubagentRunSummary
@@ -89,6 +90,7 @@ export {
   type SubagentNicknameAllocatorDeps
 } from './SubagentNicknameAllocator'
 export {
+  isDescendantSubagentSession,
   isDetachedSubagentDispatch,
   isRecoverableChildRun,
   isSubagentOnActiveBranch

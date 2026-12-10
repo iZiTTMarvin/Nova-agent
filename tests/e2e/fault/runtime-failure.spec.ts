@@ -1,5 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { LOAD_LLM_REGISTRY, WORKSPACE_SET_SESSION_MODEL } from '../../../src/shared/ipc/channels'
 import { expect, test } from '../fixtures/nova'
 
 test('provider 失败后 run 明确失败且展示具体原因，用户可以继续输入 @gate', async ({ nova }) => {
@@ -207,12 +208,16 @@ test('窄聊天栏内暂停队列留在聊天栏边界内且所有操作可点�
 
 test('设置页粘贴完整 /v1/chat/completions 地址可正常拉取模型并完成对话 @gate', async ({ nova }) => {
   const { page } = nova
+  const providerName = '完整端点服务商'
+  const apiKey = 'nova-e2e-full-endpoint-key'
+  nova.provider.setExpectedApiKey(apiKey)
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('tab', { name: '模型' }).click()
   await page.getByRole('button', { name: /添加自定义服务商/ }).click()
 
+  await page.getByLabel('名称', { exact: true }).fill(providerName)
   await page.getByLabel('接口地址').fill(`${nova.provider.baseUrl}/chat/completions`)
-  await page.getByRole('textbox', { name: 'API 密钥', exact: true }).fill('nova-e2e-key')
+  await page.getByRole('textbox', { name: 'API 密钥', exact: true }).fill(apiKey)
   await page.getByRole('button', { name: '获取可用模型', exact: true }).click()
 
   const picker = page.locator('dialog.llm-picker')
@@ -221,16 +226,33 @@ test('设置页粘贴完整 /v1/chat/completions 地址可正常拉取模型并�
   await picker.getByText('nova-e2e-model', { exact: true }).click()
   await picker.getByRole('button', { name: /添加|确认/ }).click()
 
+  const providers = page.getByRole('list', { name: '模型服务商' })
+  await providers.evaluate(list => {
+    const observer = new MutationObserver(() => {
+      const editorCount = list.querySelectorAll('.llm-editor').length
+      if (editorCount > 1) list.setAttribute('data-duplicate-editors', 'true')
+      if (editorCount === 0) observer.disconnect()
+    })
+    observer.observe(list, { childList: true, subtree: true })
+  })
   await page.getByRole('button', { name: '保存', exact: true }).click()
-  await expect(page.getByRole('textbox', { name: 'API 密钥', exact: true })).toBeHidden()
+  await expect(providers.locator('.llm-editor')).toHaveCount(0)
+  await expect(providers).not.toHaveAttribute('data-duplicate-editors', 'true')
   await page.getByRole('button', { name: '返回应用' }).click()
   await expect(page.getByRole('button', { name: '返回应用' })).toBeHidden()
 
+  const registry = await nova.invoke(LOAD_LLM_REGISTRY)
+  const provider = registry?.providers.find(entry => entry.name === providerName)
+  const model = provider?.models.find(entry => entry.modelId === 'nova-e2e-model')
+  if (!provider || !model) throw new Error('Missing saved endpoint model')
+  await nova.invoke(WORKSPACE_SET_SESSION_MODEL, { ref: { providerId: provider.id, modelEntryId: model.id } })
   nova.provider.enqueue({ kind: 'text', text: 'NOVA_FULL_ENDPOINT_URL_OK' })
   await nova.sendPrompt('验证完整端点地址规范化')
   await expect(page.getByText('NOVA_FULL_ENDPOINT_URL_OK', { exact: false })).toBeVisible()
   await nova.waitUntilIdle()
   expect((await nova.getRunSnapshot())?.status).toBe('completed')
+  expect(nova.provider.requests).toHaveLength(1)
+  expect(nova.provider.requests[0]?.authorization).toBe(`Bearer ${apiKey}`)
   expect(nova.pageErrors).toEqual([])
 })
 

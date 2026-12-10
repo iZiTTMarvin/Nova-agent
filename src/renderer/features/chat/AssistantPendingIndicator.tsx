@@ -18,20 +18,31 @@ export const NOVA_WORKING_MESSAGES = [
   'Nova正在让这段代码听话一点...'
 ] as const
 
-export type NovaWorkingMessage = (typeof NOVA_WORKING_MESSAGES)[number]
+export const NOVA_LEARNING_WORKING_MESSAGES = [
+  '正在梳理这部分的核心脉络...',
+  '正在对照源码组织讲解...',
+  '正在拆解关键路径与数据流...',
+  '正在准备清晰示例，马上就好...',
+  '正在查证相关实现细节...',
+  '正在把难点讲得更直白一点...'
+] as const
+
+export type NovaWorkingMessage =
+  | (typeof NOVA_WORKING_MESSAGES)[number]
+  | (typeof NOVA_LEARNING_WORKING_MESSAGES)[number]
 
 const MESSAGE_INTERVAL_MS = 4600
 
 export function pickNonRepeatingWorkingMessage(
   previous: NovaWorkingMessage | null,
-  random: () => number = Math.random
+  random: () => number = Math.random,
+  surface: 'dev' | 'learn' = 'dev'
 ): NovaWorkingMessage {
-  const previousIndex = previous === null
-    ? -1
-    : NOVA_WORKING_MESSAGES.indexOf(previous)
-  const candidateCount = previousIndex >= 0
-    ? NOVA_WORKING_MESSAGES.length - 1
-    : NOVA_WORKING_MESSAGES.length
+  const pool: readonly NovaWorkingMessage[] = surface === 'learn'
+    ? NOVA_LEARNING_WORKING_MESSAGES
+    : NOVA_WORKING_MESSAGES
+  const previousIndex = previous === null ? -1 : pool.indexOf(previous)
+  const candidateCount = previousIndex >= 0 ? pool.length - 1 : pool.length
   const normalizedRandom = Math.min(0.999999, Math.max(0, random()))
   let candidateIndex = Math.floor(normalizedRandom * candidateCount)
 
@@ -39,7 +50,7 @@ export function pickNonRepeatingWorkingMessage(
     candidateIndex += 1
   }
 
-  return NOVA_WORKING_MESSAGES[candidateIndex]
+  return pool[candidateIndex]!
 }
 
 /**
@@ -70,23 +81,31 @@ export interface AssistantPendingIndicatorProps {
   turnStartedAt?: number
   /** 读屏播报的阶段文案，缺省为「正在思考」 */
   label?: string
+  /** 工作面语义：学习面使用讲解语境等待文案，不出现修 Bug / 敲代码等开发话术 */
+  surface?: 'dev' | 'learn'
 }
 
 /** 流尾状态指示器：在 Agent 运行时稳稳挂在整个消息流最下方。 */
-export const AssistantPendingIndicator: React.FC<AssistantPendingIndicatorProps> = ({
+export const AssistantPendingIndicator: React.FC<AssistantPendingIndicatorProps> = React.memo(({
   turnStartedAt,
-  label = '正在思考'
+  label = '正在思考',
+  surface = 'dev'
 }) => {
   const [mountedAt] = useState(() => Date.now())
   const anchor = turnStartedAt ?? mountedAt
   const [elapsedMs, setElapsedMs] = useState(() => Math.max(0, Date.now() - anchor))
   const [workingMessage, setWorkingMessage] = useState<NovaWorkingMessage>(() =>
-    pickNonRepeatingWorkingMessage(null)
+    pickNonRepeatingWorkingMessage(null, Math.random, surface)
   )
   const reducedMotion = usePrefersReducedMotion()
 
   useEffect(() => {
+    setWorkingMessage(pickNonRepeatingWorkingMessage(null, Math.random, surface))
+  }, [surface])
+
+  useEffect(() => {
     const tick = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       setElapsedMs(Math.max(0, Date.now() - anchor))
     }
     tick()
@@ -97,10 +116,11 @@ export const AssistantPendingIndicator: React.FC<AssistantPendingIndicatorProps>
   useEffect(() => {
     if (reducedMotion) return undefined
     const timer = window.setInterval(() => {
-      setWorkingMessage(previous => pickNonRepeatingWorkingMessage(previous))
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      setWorkingMessage(previous => pickNonRepeatingWorkingMessage(previous, Math.random, surface))
     }, MESSAGE_INTERVAL_MS)
     return () => window.clearInterval(timer)
-  }, [reducedMotion])
+  }, [reducedMotion, surface])
 
   const showClock = elapsedMs >= 15_000
 
@@ -117,6 +137,11 @@ export const AssistantPendingIndicator: React.FC<AssistantPendingIndicatorProps>
         aria-hidden="true"
       >
         {workingMessage}
+        <span
+          className="nova-working-indicator__sheen"
+          data-text={workingMessage}
+          aria-hidden="true"
+        />
       </span>
       {showClock && (
         <span className="nova-working-indicator__clock" aria-hidden="true">
@@ -125,4 +150,4 @@ export const AssistantPendingIndicator: React.FC<AssistantPendingIndicatorProps>
       )}
     </div>
   )
-}
+})

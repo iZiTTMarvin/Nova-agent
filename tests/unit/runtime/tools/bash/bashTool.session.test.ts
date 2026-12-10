@@ -335,4 +335,158 @@ describe('bashTool 持久会话（让出边界）', () => {
     expect(result.output).toContain('退出码: 3')
     expect(result.processHandle).toBeUndefined()
   })
+
+  it('background=true 启动即返回本会话 ref、不等待让出边界且不伪造全仓撤销基线', async () => {
+    setBashYieldBoundaryForTests(120_000)
+    const { ops, sessions } = createFakeBackend()
+    setBashOperations(ops)
+
+    const recordBashChange = vi.fn()
+    const fakeCheckpoint = {
+      recordBashChange,
+      recordBashSkippedFile: vi.fn()
+    } as unknown as ToolContext['checkpointManager']
+
+    const result = await bashTool.execute(
+      { command: 'node server.js', background: true },
+      createContext({ checkpointManager: fakeCheckpoint })
+    )
+    expect(result.success).toBe(true)
+    expect(result.processHandle?.state).toBe('running')
+    expect(result.processHandle?.ref).toMatch(/^psn_/)
+    expect(result.output).toContain('不会自动归入本轮可撤销清单')
+    expect(sessions).toHaveLength(1)
+    expect(processRegistry.getCheckpointBaseline(result.processHandle!.ref, SESSION_ID)).toBeNull()
+    expect(recordBashChange).not.toHaveBeenCalled()
+
+    // 跨会话无法访问该后台 ref
+    expect(() => processRegistry.readPage(result.processHandle!.ref, 'other-sess')).toThrow(/不属于会话/)
+  })
+
+  it('background=true 立即退出竞态、取消与非法类型均返回明确回执', async () => {
+    const bad = await bashTool.execute({ command: 'echo hi', background: 'yes' }, createContext())
+    expect(bad.success).toBe(false)
+    expect(bad.error).toContain('布尔值')
+
+    const ac = new AbortController()
+    ac.abort()
+    const cancelled = await bashTool.execute(
+      { command: 'echo hi', background: true },
+      createContext({ abortSignal: ac.signal })
+    )
+    expect(cancelled.success).toBe(false)
+    expect(cancelled.error).toContain('取消')
+
+    // 立即退出竞态：spawn 后在启动窗口内退出，仍返回归属本会话的 exited ref 且不丢输出
+    const ops: BashOperations = {
+      exec(_cmd, _cwd, options) {
+        const child = new FakeChild()
+        child.exitCode = 0
+        options.onChild?.(child as unknown as ChildProcess)
+        options.onData(Buffer.from('fast-done\n'))
+        return Promise.resolve({ exitCode: 0 })
+      }
+    }
+    setBashOperations(ops)
+    const raced = await bashTool.execute({ command: 'echo fast', background: true }, createContext())
+    expect(raced.success).toBe(true)
+    expect(raced.processHandle?.state).toBe('exited')
+    expect(raced.exitCode).toBe(0)
+    expect(raced.output).toContain('fast-done')
+  })
+
+  it('真实本地进程：background=true 启动后可 list、read，且连续 stop 两次无异常', async () => {
+    setBashOperations(null)
+    const { shellSessionTool, setShellSessionWaitForTests } = await import('@runtime/tools/shellSession')
+    setShellSessionWaitForTests({ silenceMs: 150, maxMs: 1_500 })
+    const ctx = createContext()
+    try {
+      const started = await bashTool.execute(
+        {
+          command: 'node -e "console.log(\'BG_REAL_READY\'); setInterval(() => console.log(\'beat\'), 200)"',
+          background: true
+        },
+        ctx
+      )
+      expect(started.success).toBe(true)
+      const ref = started.processHandle!.ref
+      expect(ref).toMatch(/^psn_/)
+
+      const listed = await shellSessionTool.execute({ action: 'list' }, ctx)
+      expect(listed.success).toBe(true)
+      expect(listed.output).toContain(ref)
+
+      // 读取直到看到启动标记
+      let seen = started.output
+      for (let i = 0; i < 8 && !seen.includes('BG_REAL_READY'); i++) {
+        const page = await shellSessionTool.execute({ ref, action: 'read' }, ctx)
+        seen += page.output
+      }
+      expect(seen).toContain('BG_REAL_READY')
+
+      // 真实 Windows/本地进程连续 stop 两次：第一次杀进程树，第二次幂等返回
+      const stop1 = await shellSessionTool.execute({ ref, action: 'stop' }, ctx)
+      expect(stop1.success).toBe(true)
+      expect(stop1.processHandle).toEqual({ ref, state: 'exited' })
+
+      const stop2 = await shellSessionTool.execute({ ref, action: 'stop' }, ctx)
+      expect(stop2.success).toBe(true)
+      expect(stop2.output).toContain('此前已结束')
+      expect(stop2.processHandle).toEqual({ ref, state: 'exited' })
+    } finally {
+      setShellSessionWaitForTests({ silenceMs: 2_000, maxMs: 30_000 })
+      await processRegistry.terminateAll().catch(() => {})
+    }
+  }, 15_000)
+
+  it('前台运行期间节流推送净化后的 tool_output_delta 且不超过 64 KiB，结束后不再迟发', async () => {
+    setBashYieldBoundaryForTests(5_000)
+    const { ops, sessions } = createFakeBackend()
+    setBashOperations(ops)
+    const { EventBus } = await import('@runtime/agent/EventBus')
+    const bus = new EventBus()
+    const deltas: Array<{ toolCallId: string; delta: string; truncated?: boolean; sessionId?: string }> = []
+    bus.on(event => {
+      if (event.type === 'tool_output_delta') {
+        deltas.push({
+          toolCallId: event.toolCallId,
+          delta: event.delta,
+          truncated: event.truncated,
+          sessionId: event.sessionId
+        })
+      }
+    })
+
+    const ctx = createContext({
+      eventBus: bus,
+      invocationRef: {
+        sessionId: SESSION_ID,
+        runId: 'run_live',
+        messageId: 'msg_live',
+        toolCallId: 'tc_live_1'
+      }
+    })
+    const promise = bashTool.execute({ command: 'stream-test' }, ctx)
+    await vi.waitFor(() => expect(sessions).toHaveLength(1))
+
+    // 推送超过 64 KiB 且带 ANSI 转义的数据，等待一次节流窗口
+    sessions[0].push(Buffer.from('\x1b[32m' + 'A'.repeat(70 * 1024) + 'TAIL_MARKER\n\x1b[0m'))
+    await vi.waitFor(() => expect(deltas.length).toBeGreaterThanOrEqual(1), { timeout: 1_500 })
+
+    expect(deltas[0]!.toolCallId).toBe('tc_live_1')
+    expect(deltas[0]!.sessionId).toBe(SESSION_ID)
+    expect(deltas[0]!.truncated).toBe(true)
+    expect(Buffer.byteLength(deltas[0]!.delta, 'utf8')).toBeLessThanOrEqual(64 * 1024)
+    expect(deltas[0]!.delta).toContain('TAIL_MARKER')
+    expect(deltas[0]!.delta).not.toContain('\x1b')
+
+    // 推一小段后立刻退出，确保 finally 清理定时器、不迟发过期增量
+    const countBeforeExit = deltas.length
+    sessions[0].push(Buffer.from('after-exit-pending\n'))
+    sessions[0].exit(0)
+    const result = await promise
+    expect(result.success).toBe(true)
+    await new Promise(r => setTimeout(r, 220))
+    expect(deltas.length).toBe(countBeforeExit)
+  })
 })

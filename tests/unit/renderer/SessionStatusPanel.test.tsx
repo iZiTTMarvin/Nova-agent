@@ -46,12 +46,15 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('会话状态入口', () => {
-  it('任务原序保留，完成勾选；正文更新不重新展开，任务状态更新才激活', async () => {
-    useTodoStore.getState().setSessionTodos('sess_1', todos)
-    const view = panel(); await flush()
+  it('任务原序保留，完成勾选；手动收起后常规更新不强行弹开，仅更新内容并给出提示点', async () => {
+    useTodoStore.getState().setSessionTodos('sess_1', todos, { runId: 'run-1', archivedReason: 'interrupted' })
+    const slot = document.createElement('div')
+    document.body.appendChild(slot)
+    const view = panel({ headerSlot: slot }); await flush()
     expect([...view.container.querySelectorAll('.session-status__task-text')].map(element => element.textContent)).toEqual(['打开计时器', '开始倒计时'])
     expect(view.container.querySelector('[data-status="completed"] [aria-label="已完成"]')).not.toBeNull()
-    // 没有进行中的回合时，清单里残留的「进行中」不再转圈
+    expect(view.container.querySelector('[data-testid="todo-archived-note"]')?.textContent).toContain('上一轮未完成（已中断）')
+    // 没有归属此清单的活跃回合时，清单里残留的「进行中」不再转圈
     expect(view.container.querySelector('.session-status__tasks')?.getAttribute('data-live')).toBe('false')
     expect(view.container.querySelector('[data-status="in_progress"] [aria-label="未完成"]')).not.toBeNull()
     click(view.container.querySelector('.session-status__collapse')!)
@@ -59,9 +62,13 @@ describe('会话状态入口', () => {
     await flush()
     expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('false')
     act(() => useTodoStore.getState().setSessionTodos('sess_1', todos.map(todo => ({ ...todo, status: 'completed' }))))
-    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('true')
+    await flush()
+    // 手动收起后普通任务状态变化不再强行弹开，改为顶栏提示点
+    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('false')
+    expect(slot.querySelector('.session-status__topbar-dot')).not.toBeNull()
     expect(view.container.querySelectorAll('[data-status="completed"]')).toHaveLength(2)
     view.unmount()
+    slot.remove()
   })
 
   it('Inspector 打开期间浮层自动收起且新任务只更新内容，关闭后恢复；取消项不伪装全部完成', async () => {
@@ -330,9 +337,10 @@ describe('会话状态入口', () => {
     await flush()
     expect(view.container.querySelector('.session-status-rail')?.getAttribute('data-expanded')).toBe('false')
 
+    // 手动收起后新后台任务到达不强行弹开，保持用户收起偏好
     act(() => useBackgroundTaskStore.setState({ bySession: { sess_1: [exited, { ...running, ref: 'psn_b' }] } }))
     await flush()
-    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('true')
+    expect(view.container.querySelector('.session-status')?.getAttribute('data-expanded')).toBe('false')
 
     act(() => useTodoStore.getState().setSessionTodos('sess_1', todos))
     act(() => useSubagentProjectionStore.getState().hydrateParent('sess_1', [{ childSessionId: 'child-1', childRunId: 'run-child', parentSessionId: 'sess_1', parentToolCallId: 'task-1', profile: { profileId: 'inspector', name: '核验者', permissionCeiling: 'read_only' }, status: 'running', execution: 'background_read_only', artifactCount: 0, nickname: '柠檬', title: '核验页面' }]))

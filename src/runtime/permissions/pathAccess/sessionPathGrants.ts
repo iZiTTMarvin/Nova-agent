@@ -1,5 +1,9 @@
 import type { PathAccessKind, SessionPathGrant } from '../../../shared/permissions/types'
-import { canonicalizeTargetPath, isPathWithinRoot, lexicalNormalize } from './canonicalPath'
+import {
+  canonicalizeTargetPath,
+  canonicalWorkspaceKey,
+  isPathWithinRoot
+} from './canonicalPath'
 
 const sessionGrants = new Map<string, SessionPathGrant[]>()
 const executionGrants = new Map<string, SessionPathGrant[]>()
@@ -9,7 +13,27 @@ function executionKey(sessionId: string, toolCallId: string): string {
 }
 
 function pathsEqual(left: string, right: string): boolean {
-  return lexicalNormalize(left) === lexicalNormalize(right)
+  return canonicalWorkspaceKey(left) === canonicalWorkspaceKey(right)
+}
+
+export function matchExactGrant(
+  grants: readonly SessionPathGrant[],
+  canonicalPath: string,
+  access: PathAccessKind
+): SessionPathGrant | undefined {
+  for (const grant of grants) {
+    if (grant.match !== 'exact') continue
+    if (access === 'write' && grant.access !== 'write') continue
+    if (pathsEqual(grant.canonicalRoot, canonicalPath)) return grant
+  }
+  return undefined
+}
+
+export function matchExactWriteGrant(
+  grants: readonly SessionPathGrant[],
+  canonicalPath: string
+): SessionPathGrant | undefined {
+  return matchExactGrant(grants, canonicalPath, 'write')
 }
 
 export function matchPathGrant(

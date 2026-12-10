@@ -1,5 +1,6 @@
+import { createHash } from 'crypto'
 import { existsSync, realpathSync } from 'fs'
-import { dirname, isAbsolute, join, normalize, relative, resolve } from 'path'
+import { dirname, isAbsolute, join, normalize, parse, relative, resolve } from 'path'
 
 export type CanonicalResult =
   | { ok: true; path: string }
@@ -129,10 +130,43 @@ export function canonicalizeTargetPath(
     current = parent
   }
 }
+/** 去除非根路径的尾部斜杠，避免 `D:\repo\` 与 `D:\repo` 形成不同键。 */
+function stripTrailingSeparator(normalizedPath: string): string {
+  const root = parse(normalizedPath).root
+  let current = normalizedPath
+  while (current.length > root.length && (current.endsWith('/') || current.endsWith('\\'))) {
+    current = current.slice(0, -1)
+  }
+  return current
+}
 
-export async function canonicalizeExistingPathAsync(
+/** 规范化绝对路径并去掉非根尾分隔符；非绝对或空路径返回 null */
+export function canonicalizeAbsolutePath(inputPath: string | null | undefined): string | null {
+  if (typeof inputPath !== 'string') return null
+  const trimmed = inputPath.trim()
+  if (!trimmed || !isAbsolute(trimmed)) return null
+  const canon = canonicalizeTargetPath(trimmed)
+  if (!canon.ok) return null
+  return stripTrailingSeparator(canon.path)
+}
+
+/**
+ * 派生跨别名稳定的工作区/路径键：
+ * 走 canonicalizeTargetPath 解析符号链接与短路径，去非根尾斜杠，并在 Windows 下小写归一化。
+ */
+export function canonicalWorkspaceKey(
   inputPath: string,
   cache?: CanonicalPathCache
-): Promise<CanonicalResult> {
-  return canonicalizeExistingPath(inputPath, cache)
+): string {
+  const canon = canonicalizeTargetPath(inputPath, cache)
+  const base = stripTrailingSeparator(canon.ok ? canon.path : lexicalNormalize(inputPath))
+  return process.platform === 'win32' ? base.toLowerCase() : base
+}
+
+/** 由规范化路径键派生的稳定文件名摘要（用于项目级配置与权限存储）。 */
+export function deriveWorkspaceKeyHash(
+  inputPath: string,
+  cache?: CanonicalPathCache
+): string {
+  return createHash('sha256').update(canonicalWorkspaceKey(inputPath, cache)).digest('hex')
 }

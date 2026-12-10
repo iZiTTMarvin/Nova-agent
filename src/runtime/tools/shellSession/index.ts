@@ -24,23 +24,23 @@ export function setShellSessionWaitForTests(opts: { silenceMs?: number; maxMs?: 
   if (opts.maxMs !== undefined) readMaxMs = opts.maxMs
 }
 
-const ACTIONS = new Set(['read', 'write', 'interrupt', 'stop'])
+const ACTIONS = new Set(['list', 'read', 'write', 'interrupt', 'stop'])
 
 export const shellSessionTool: ToolExecutor = {
   name: 'shell_session',
   description:
-    'Work with the persistent process session bash hands off for long-running commands: read reads new output (advancing the cursor); write writes input to the process stdin (content must carry its own trailing newline); interrupt sends an interrupt signal on a best-effort basis (returns an explicit notice when unsupported on Windows); stop terminates the process and collects the final output.',
+    'Work with persistent process sessions started or handed off by bash: list lists sessions belonging to the current chat session; read reads new output (advancing the cursor); write writes input to the process stdin (content must carry its own trailing newline); interrupt sends an interrupt signal on a best-effort basis (returns an explicit notice when unsupported on Windows); stop terminates the process and collects the final output.',
   executionMode: 'sequential',
   maxResultSizeChars: 50_000,
-  // 只有 read 是「取后台进程的新输出」；write/interrupt/stop 都是实质动作
-  isProgressNeutral: args => args.action === 'read',
+  // list 与 read 仅观察后台进程状态/输出；write/interrupt/stop 都是实质动作
+  isProgressNeutral: args => args.action === 'read' || args.action === 'list',
   parameters: {
     type: 'object',
     properties: {
-      ref: { type: 'string', description: 'Process session reference returned by bash (processHandle.ref)' },
+      ref: { type: 'string', description: 'Process session reference returned by bash (required for read/write/interrupt/stop; omit for list)' },
       action: {
         type: 'string',
-        enum: ['read', 'write', 'interrupt', 'stop'],
+        enum: ['list', 'read', 'write', 'interrupt', 'stop'],
         description: 'The action to perform'
       },
       input: {
@@ -48,24 +48,27 @@ export const shellSessionTool: ToolExecutor = {
         description: 'Content written to the process stdin by the write action; must carry its own trailing newline to be received by line-buffered programs'
       }
     },
-    required: ['ref', 'action']
+    required: ['action']
   },
 
   async execute(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
     if (!context.sessionId) {
       return { success: false, output: '', error: '缺少会话身份，无法操作进程会话' }
     }
-    const ref = typeof args.ref === 'string' ? args.ref : ''
     const action = typeof args.action === 'string' ? args.action : ''
-    if (!ref) {
-      return { success: false, output: '', error: '缺少 ref 参数（bash 返回的 processHandle.ref）' }
-    }
     if (!ACTIONS.has(action)) {
       return {
         success: false,
         output: '',
-        error: `未知的 action: ${action || '(空)'}，可选 read / write / interrupt / stop`
+        error: `未知的 action: ${action || '(空)'}，可选 list / read / write / interrupt / stop`
       }
+    }
+    if (action === 'list') {
+      return executeList(context)
+    }
+    const ref = typeof args.ref === 'string' ? args.ref : ''
+    if (!ref) {
+      return { success: false, output: '', error: '缺少 ref 参数（bash 返回的 processHandle.ref）' }
     }
     try {
       if (action === 'read') return await executeRead(ref, context)
@@ -78,6 +81,24 @@ export const shellSessionTool: ToolExecutor = {
       }
       throw e
     }
+  }
+}
+
+function executeList(context: ToolContext): ToolResult {
+  const rows = processRegistry.listForSession(context.sessionId!)
+  if (rows.length === 0) {
+    return { success: true, output: '当前会话暂无后台进程会话。' }
+  }
+  const lines = rows.map((row) => {
+    const status = row.state === 'running'
+      ? '运行中'
+      : `已退出（退出码: ${row.exitCode !== null ? row.exitCode : '未知'}${row.stoppedByUser ? '，已手动停止' : ''}）`
+    const started = new Date(row.startedAt).toISOString()
+    return `- ${row.ref} | ${status} | 启动于 ${started} | 命令: ${row.command}`
+  })
+  return {
+    success: true,
+    output: `当前会话共有 ${rows.length} 个进程会话：\n${lines.join('\n')}`
   }
 }
 
@@ -205,7 +226,7 @@ async function executeStop(ref: string, context: ToolContext): Promise<ToolResul
   const sessionId = context.sessionId!
   // 终止前的改动入账：先记账再杀进程，杀树期间的最后一批写入也能进 checkpoint
   await recordBoundaryQuietly(ref, context)
-  const { page, exitCode } = await processRegistry.stopSession(ref, sessionId)
+  const { page, exitCode, alreadyExited } = await processRegistry.stopSession(ref, sessionId)
 
   let output = page.text
   if (output.length === 0) output = '(无更多输出)'
@@ -214,10 +235,11 @@ async function executeStop(ref: string, context: ToolContext): Promise<ToolResul
     ? await claimSpillArtifact(page.spill, context)
     : { line: null }
   if (spill.line) output += `\n${spill.line}`
+  const alreadyNote = alreadyExited ? '（此前已结束）' : ''
   output +=
     exitCode !== null
-      ? `\n[会话已终止，退出码: ${exitCode}]`
-      : '\n[会话已终止（未报告退出码）]'
+      ? `\n[会话已终止${alreadyNote}，退出码: ${exitCode}]`
+      : `\n[会话已终止${alreadyNote}（未报告退出码）]`
   return {
     success: true,
     output,

@@ -1,4 +1,4 @@
-import { INLINE_UI_COMPONENTS, type InlineUiNode } from './inlineUiLanguage'
+import { INLINE_UI_COMPONENTS, type InlineUiNode } from '../../../shared/inline-ui/inlineUiLanguage'
 
 const STORAGE_KEY = 'nova.inline-ui.usage.v1'
 const MAX_TRACKED_BLOCKS = 500

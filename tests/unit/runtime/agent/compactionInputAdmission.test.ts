@@ -154,7 +154,7 @@ describe('compaction input admission', () => {
 
     expect(primary.calls).toHaveLength(0)
     expect(fallback.overflowAttempts).toBe(0)
-    expect(fallback.calls).toHaveLength(2)
+    expect(fallback.calls.map(call => call.options?.purpose)).toEqual(['compaction-state'])
     expect(fallback.calls.every(call => requestUnits(call.messages, call.tools, call.options) <=
       resolveProductionBudgetLimits({ contextWindow: FALLBACK_WINDOW }).highWaterTokens)).toBe(true)
     expect(context.messages.some(message => message.content === initiallyFoldedBoundary!.content)).toBe(true)
@@ -176,7 +176,7 @@ describe('compaction input admission', () => {
 
     await expect(service.runOverflowCompaction('standard', identitySummaryProjection)).resolves.toBe(true)
 
-    expect(fallback.calls).toHaveLength(2)
+    expect(fallback.calls.map(call => call.options?.purpose)).toEqual(['compaction-state'])
     for (const call of fallback.calls) {
       expect(call.messages.slice(0, 1 + expected.length)).toEqual([messages[0], ...expected])
     }
@@ -217,7 +217,7 @@ describe('compaction input admission', () => {
     )
 
     await expect(service.runOverflowCompaction('standard', identitySummaryProjection)).resolves.toBe(false)
-    expect(client.calls).toHaveLength(2)
+    expect(client.calls.map(call => call.options?.purpose)).toEqual(['compaction-state'])
     expect(client.overflowAttempts).toBe(0)
     expect(context.compactionState).toBeNull()
     service.dispose()

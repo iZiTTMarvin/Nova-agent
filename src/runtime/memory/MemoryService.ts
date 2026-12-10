@@ -262,8 +262,4 @@ export class MemoryService {
     return this.db != null && !this.closed && !this.indexUnavailable
   }
 
-  /** 供单测：扫描 scope 目录（暴露 reconciler 能力） */
-  scanScopeFiles(scopeId: string) {
-    return scanScopeMarkdownFiles(this.scopeDirectories.resolve(scopeId))
-  }
 }

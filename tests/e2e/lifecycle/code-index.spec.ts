@@ -173,7 +173,7 @@ test('会话切换跟随工作区，删除最后会话后状态归零', async ({
     })
     expect(nova.pageErrors).toEqual([])
   } finally {
-    await rm(secondWorkspace, { recursive: true, force: true })
     await nova.cleanup()
+    await rm(secondWorkspace, { recursive: true, force: true })
   }
 })

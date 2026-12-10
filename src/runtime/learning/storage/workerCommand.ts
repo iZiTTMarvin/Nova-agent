@@ -1,10 +1,7 @@
 import { createHash } from 'node:crypto'
 import { normalize, resolve } from 'node:path'
-import type { LearningCommand, LearningCommandReceipt } from '../../../shared/learning/command'
-import {
-  parseLearningCommand,
-  parseLearningCommandReceipt
-} from '../../../shared/learning/command'
+import type { LearningCommand } from '../../../shared/learning/command'
+import { parseLearningCommand } from '../../../shared/learning/command'
 import {
   parseLearningProfileUpdate,
   type LearningProfileUpdate
@@ -451,21 +448,6 @@ export function parseLearningDbWorkerOp(raw: unknown): LearningDbWorkerOp {
   }
   throw new Error(`未知 Worker 命令 ${String(domain)}/${String(op)}`)
 }
-
-export function parseLearningDbWorkerResult(raw: unknown): LearningDbWorkerResult {
-  if (!raw || typeof raw !== 'object') {
-    throw new Error('Worker 结果无效')
-  }
-  const value = raw as Record<string, unknown>
-  if (value.ok === true) {
-    return { ok: true, result: value.result }
-  }
-  if (value.ok === false && typeof value.message === 'string') {
-    return { ok: false, message: value.message }
-  }
-  throw new Error('Worker 结果无效')
-}
-
 export type PersistedCheckpointView = {
   checkpointId: string
   sessionId: string
@@ -476,11 +458,6 @@ export type PersistedCheckpointView = {
   createdAt: number
   state: string
 }
-
-export function receiptFromRaw(raw: unknown): LearningCommandReceipt {
-  return parseLearningCommandReceipt(raw)
-}
-
 export function normalizeWorkspaceForProject(workspaceRoot: string): string {
   return normalize(resolve(workspaceRoot))
 }

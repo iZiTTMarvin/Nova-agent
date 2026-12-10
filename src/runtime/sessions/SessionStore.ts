@@ -3,7 +3,7 @@ import type { NormalizedUsage } from '../../shared/model/types'
 import { parseRequestBudgetAnchor, type RequestBudgetAnchor } from '../model/requestBudget'
 import { parseStructuredHandoff, renderStructuredHandoff } from './handoffState'
 import { classifyLedgerRestore, durableCompactionPrefixLength } from './ledgerValidation'
-import { buildConversationContext, type BuildConversationContextOptions } from './conversationContext'
+import { type BuildConversationContextOptions } from './conversationContext'
 import { buildActiveHistory, type ActiveTurnDraft } from './activeHistory'
 import type { ChatMessage } from '../model/types'
 import type { ToolDeliveryTarget } from '../../shared/session/types'
@@ -67,10 +67,15 @@ import type { Mode, PermissionMode, RuntimeInputBlock } from '../../shared/sessi
 import { assertSessionModeMutable, parseStrictMode } from '../../shared/session/mode'
 import type { ActiveModelRef, ReasoningEffort } from '../../shared/config/llmRegistry'
 import type { TodoItem } from '../../shared/todo/types'
-import { CURRENT_SESSION_SCHEMA_VERSION, migrateSessionFile, migrateSessionData } from './migrations'
+import {
+  CURRENT_SESSION_SCHEMA_VERSION,
+  migrateSessionFile,
+  migrateSessionData,
+  type SessionMigrationIo
+} from './migrations'
 import { SessionFileError } from './sessionFileError'
 import { decodeSessionMessageLine, inspectSessionMessages, readSessionHistory, requireReadableMessages } from './messageJsonl'
-import type { SessionLoadError, SessionLoadErrorCategory } from '../../shared/session/loadError'
+import type { SessionLoadError } from '../../shared/session/loadError'
 import {
   computeActivePath,
   computeMessageCount,
@@ -380,14 +385,184 @@ function sameFrozenTargets(a: readonly string[], b: readonly string[]): boolean 
   return a.length === b.length && a.every((value, index) => value === b[index])
 }
 
+interface FileStamp {
+  readonly mtimeMs: number
+  readonly ctimeMs: number
+  readonly size: number
+}
+
+interface CachedSessionEntry {
+  readonly metaPath: string
+  readonly jsonlPath: string
+  readonly metaStamp: FileStamp
+  readonly metaHash: string
+  readonly jsonlStamp: FileStamp | null
+  readonly metadata: SessionData
+  readonly summary: InternalSessionSummary | null
+}
+
+/**
+ * 测试探针：把 stat 戳视为始终命中。
+ * Windows 上同尺寸改写可能不更新时间戳，单测用它稳定复现那条路径。
+ */
+let metadataStampAlwaysMatchesForTests = false
+
+export function __setMetadataStampAlwaysMatchesForTests(value: boolean): void {
+  metadataStampAlwaysMatchesForTests = value
+}
+
+function readFileStamp(filePath: string): FileStamp | null {
+  const stat = fs.statSync(filePath, { throwIfNoEntry: false })
+  if (!stat || !stat.isFile()) return null
+  return { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size }
+}
+
+function matchesFileStamp(filePath: string, expected: FileStamp | null): boolean {
+  const stat = fs.statSync(filePath, { throwIfNoEntry: false })
+  if (!stat || !stat.isFile()) return expected === null
+  if (!expected) return false
+  if (metadataStampAlwaysMatchesForTests) return true
+  return stat.mtimeMs === expected.mtimeMs && stat.ctimeMs === expected.ctimeMs && stat.size === expected.size
+}
+
+function hashMetadataContent(content: string | Buffer): string {
+  return createHash('sha256').update(content).digest('hex')
+}
+
+/** 内容身份核对。不计入解析读盘计数：热路径只靠它确认字节没变，不解析、不迁移。 */
+function hashMetadataFile(filePath: string): string | null {
+  try {
+    return hashMetadataContent(fs.readFileSync(filePath))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * stat 戳相同还不够：Windows 对同尺寸改写可能不更新时间戳。
+ * 戳命中后再核对内容，缓存才代表当前 session.json。
+ */
+function metadataCacheIsCurrent(cached: CachedSessionEntry, filePath: string): boolean {
+  if (!matchesFileStamp(filePath, cached.metaStamp)) return false
+  const hash = hashMetadataFile(filePath)
+  return hash !== null && hash === cached.metaHash
+}
+
 export class SessionStore {
   private readonly sessionsDir: string
   private readonly drafts = new Map<string, SessionData>()
+  /** 会话元数据与列表摘要索引：由 SessionStore 统一写入与失效。外部修改先看 stat 戳，戳相同再核对内容。 */
+  private readonly summaryCache = new Map<string, CachedSessionEntry>()
   // 写盘失败的意图仅用于维持本进程冻结；重试仍须真正提交，不能作为持久回执。
   private readonly unpersistedControlIntents = new Map<string, SessionControlIntent>()
 
   constructor(appDataPath: string) {
     this.sessionsDir = path.join(appDataPath, 'sessions')
+  }
+
+  private createMigrationIo(sessionId: string): SessionMigrationIo {
+    return {
+      readFile: filePath => {
+        __metadataDiskReads += 1
+        return fs.readFileSync(filePath, 'utf8')
+      },
+      atomicWrite: (filePath, content) => {
+        atomicWriteFileSync(filePath, content, 'utf8')
+        this.summaryCache.delete(sessionId)
+      },
+      copyFile: (source, destination) => {
+        const content = fs.readFileSync(source)
+        fs.writeFileSync(destination, content, { flag: 'wx' })
+      }
+    }
+  }
+
+  private migrateSessionFileManaged(sessionId: string): SessionData | null {
+    return migrateSessionFile(this.sessionsDir, sessionId, this.createMigrationIo(sessionId))
+  }
+
+  private buildInternalSummary(data: SessionData, messageCount: number): InternalSessionSummary {
+    const baseSummary = {
+      id: data.id,
+      workspaceRoot: data.workspaceRoot,
+      mode: data.mode,
+      permissionMode: data.permissionMode,
+      createdAt: data.createdAt,
+      updatedAt: data.updatedAt,
+      messageCount,
+      title: data.title,
+      titleSource: data.titleSource,
+      ...(data.pinned ? { pinned: true } : {}),
+      ...(data.memoryOptOut !== undefined ? { memoryOptOut: data.memoryOptOut } : {}),
+      ...(data.memorySnapshot ? { memorySnapshot: getSessionMemorySnapshotSummary(data) } : {}),
+      ...(data.reasoningEffortOverride
+        ? { reasoningEffortOverride: data.reasoningEffortOverride }
+        : {}),
+      ...(data.modelOverride ? { modelOverride: data.modelOverride } : {})
+    }
+    if (data.kind === 'subagent') {
+      return {
+        ...baseSummary,
+        kind: 'subagent',
+        subagent: {
+          lineage: data.subagent.lineage,
+          profile: {
+            profileId: data.subagent.profile.profileId,
+            name: data.subagent.profile.name,
+            permissionCeiling: data.subagent.profile.permissionCeiling,
+            ...(data.subagent.profile.model
+              ? { model: data.subagent.profile.model }
+              : {})
+          },
+          ...(data.subagent.header ? { header: data.subagent.header } : {}),
+          ...(data.subagent.presentation ? { presentation: data.subagent.presentation } : {})
+        }
+      }
+    }
+    return { ...baseSummary, kind: 'primary' }
+  }
+
+  /**
+   * 统一 session.json 原子写入口：负责落盘并同步刷新/失效内存摘要索引。
+   */
+  private writeMetadataAtomic(sessionId: string, session: SessionData, filePath?: string): void {
+    const dir = this.resolveSessionDir(sessionId)
+    const target = filePath ?? path.join(dir, SESSION_DATA_FILE)
+    const payload = JSON.stringify(this.toMetadata(session), null, 2)
+    atomicWriteFileSync(target, payload, 'utf8')
+    this.replaceSummaryCache(sessionId, session, target, hashMetadataContent(payload))
+  }
+
+  /**
+   * 用刚落盘的元数据覆盖摘要索引。metaHash 必须是这次写入的字节，不能沿用旧缓存。
+   */
+  private replaceSummaryCache(sessionId: string, session: SessionData, metaPath: string, metaHash: string): void {
+    const metaStamp = readFileStamp(metaPath)
+    if (!metaStamp) {
+      this.summaryCache.delete(sessionId)
+      return
+    }
+    const dir = this.resolveSessionDir(sessionId)
+    const cleanMetadata: SessionData = { ...session, schemaVersion: CURRENT_SESSION_SCHEMA_VERSION, messages: [] }
+    const jsonlPath = path.join(dir, SESSION_MESSAGES_FILE)
+    const count = typeof cleanMetadata.messageCount === 'number' ? cleanMetadata.messageCount : null
+    const jsonlStamp = readFileStamp(jsonlPath)
+    // 消息数已明确且与磁盘状态一致时直接写通摘要索引；不一致留空交由下次列表自愈
+    const summary = count !== null && (
+      (count === 0 && (jsonlStamp === null || jsonlStamp.size === 0))
+      || (count > 0 && jsonlStamp !== null && jsonlStamp.size > 0 && jsonlStamp.mtimeMs <= metaStamp.mtimeMs)
+    )
+      ? this.buildInternalSummary(cleanMetadata, count)
+      : null
+    this.summaryCache.set(sessionId, {
+      metaPath,
+      jsonlPath,
+      metaStamp,
+      metaHash,
+      jsonlStamp,
+      metadata: structuredClone(cleanMetadata),
+      summary
+    })
   }
 
   /**
@@ -523,6 +698,7 @@ export class SessionStore {
 
       try {
         fs.renameSync(tempDir, finalDir)
+        this.summaryCache.delete(childSessionId)
         return { session, created: true, userMessageId: initialMessage.id }
       } catch (err) {
         if (!fs.existsSync(finalDir)) throw err
@@ -688,7 +864,7 @@ export class SessionStore {
     const messageCount = this.resolveMessageCountForMetadata(session, options?.recomputeMessageCount === true)
 
     const filePath = path.join(dir, SESSION_DATA_FILE)
-    const current: unknown = fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, 'utf8')) : undefined
+    const current: unknown = this.readMetadataRawOrCached(session.id, filePath)
     const savedOptOut = current && typeof current === 'object' && 'memoryOptOut' in current && typeof current.memoryOptOut === 'boolean' ? current.memoryOptOut : undefined
     // 磁盘快照解码失败时保持现状，不因遗忘守卫阻断正常保存
     let authoritative: { memorySnapshot?: MemorySnapshotRecord; frozenSystemPrompt?: string } = {}
@@ -705,8 +881,17 @@ export class SessionStore {
     const toWrite: SessionData = { ...session, messageCount, memoryOptOut: options?.memoryOptOut ?? savedOptOut ?? session.memoryOptOut }
     this.applyAuthoritativeMemorySnapshot(toWrite, session, authoritative, options?.allowMemorySnapshotRewrite === true)
 
-    const metadata = this.toMetadata(toWrite)
-    atomicWriteFileSync(filePath, JSON.stringify(metadata, null, 2), 'utf8')
+    this.writeMetadataAtomic(session.id, toWrite, filePath)
+  }
+
+  private readMetadataRawOrCached(sessionId: string, filePath: string): unknown {
+    const cached = this.summaryCache.get(sessionId)
+    if (cached && metadataCacheIsCurrent(cached, filePath)) {
+      return cached.metadata
+    }
+    if (!fs.existsSync(filePath)) return undefined
+    __metadataDiskReads += 1
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'))
   }
 
   /**
@@ -728,7 +913,7 @@ export class SessionStore {
     }
     const tailLimit = options.tailLimit
     try {
-      const metadata = migrateSessionFile(this.sessionsDir, sessionId)
+      const metadata = this.migrateSessionFileManaged(sessionId)
       if (!metadata) return null
 
       try {
@@ -770,6 +955,43 @@ export class SessionStore {
   }
 
   /**
+   * 返回当前激活分支上的全部消息 ID 集合。
+   * 优先直接查 SQLite 派生索引，避免为 RUN_GET_SNAPSHOT 等热路径整份反序列化 messages.jsonl。
+   */
+  listActiveMessageIds(sessionId: string): Set<string> | null {
+    const draft = this.drafts.get(sessionId)
+    if (draft) {
+      return new Set(getSessionActiveMessages(draft).map(message => message.id))
+    }
+    let sessionDir: string
+    try {
+      sessionDir = this.resolveSessionDir(sessionId)
+    } catch {
+      return null
+    }
+    const metadata = this.migrateSessionFileManaged(sessionId)
+    if (!metadata) return null
+    try {
+      const jsonlPath = path.join(sessionDir, SESSION_MESSAGES_FILE)
+      const fileSize = fs.existsSync(jsonlPath) ? fs.statSync(jsonlPath).size : 0
+      const leafId = metadata.currentLeafId ?? null
+      const sqlite = ensureSessionIndexFresh(sessionDir, fileSize, leafId)
+      if (sqlite.isFresh(fileSize)) {
+        const activeCount = sqlite.activeCount()
+        if (activeCount > 0 || (metadata.messageCount ?? 0) === 0) {
+          const rows = sqlite.queryActivePathRange(0, activeCount)
+          return new Set(rows.map(row => row.messageId))
+        }
+      }
+    } catch {
+      // 索引异常时回退全量读取
+    }
+    const loaded = this.load(sessionId)
+    if (!loaded) return null
+    return new Set(getSessionActiveMessages(loaded).map(message => message.id))
+  }
+
+  /**
    * 只读 session.json 元数据（走迁移入口，不读 messages.jsonl）。
    * 返回体 messages 为空，供切换/启动读取模式、思考强度与白名单前缀。
    */
@@ -777,13 +999,39 @@ export class SessionStore {
     const draft = this.drafts.get(sessionId)
     if (draft) return structuredClone({ ...draft, messages: [] })
     try {
-      const filePath = path.join(this.resolveSessionDir(sessionId), SESSION_DATA_FILE)
-      if (!fs.existsSync(filePath)) return null
-      const migrated = migrateSessionFile(this.sessionsDir, sessionId)
+      const dir = this.resolveSessionDir(sessionId)
+      const filePath = path.join(dir, SESSION_DATA_FILE)
+      const cached = this.summaryCache.get(sessionId)
+      if (cached && metadataCacheIsCurrent(cached, filePath)) {
+        return structuredClone({ ...cached.metadata, messages: [] })
+      }
+      const metaStamp = readFileStamp(filePath)
+      if (!metaStamp) {
+        this.summaryCache.delete(sessionId)
+        return null
+      }
+      const migrated = this.migrateSessionFileManaged(sessionId)
       const metadata = migrated
-        ?? (migrateSessionData(JSON.parse(fs.readFileSync(filePath, 'utf8'))) as SessionData)
-      return { ...metadata, messages: [] }
+        ?? ((__metadataDiskReads += 1), migrateSessionData(JSON.parse(fs.readFileSync(filePath, 'utf8'))) as SessionData)
+      const freshStamp = readFileStamp(filePath) ?? metaStamp
+      const cleanMetadata: SessionData = { ...metadata, messages: [] }
+      const metaHash = hashMetadataFile(filePath)
+      if (metaHash) {
+        this.summaryCache.set(sessionId, {
+          metaPath: filePath,
+          jsonlPath: path.join(dir, SESSION_MESSAGES_FILE),
+          metaStamp: freshStamp,
+          metaHash,
+          jsonlStamp: null,
+          metadata: structuredClone(cleanMetadata),
+          summary: null
+        })
+      } else {
+        this.summaryCache.delete(sessionId)
+      }
+      return cleanMetadata
     } catch (err) {
+      this.summaryCache.delete(sessionId)
       console.error(`[SessionStore] 加载会话元数据 ${sessionId} 失败:`, err)
       return null
     }
@@ -808,7 +1056,7 @@ export class SessionStore {
 
     try {
       // 走迁移入口：迁移前自动备份，已是当前版本则零开销直读
-      const migrated = migrateSessionFile(this.sessionsDir, sessionId)
+      const migrated = this.migrateSessionFileManaged(sessionId)
       if (!migrated) {
         // 迁移函数返回 null 仅当文件不存在，这里已确认存在，兜底直接解析
         const content = fs.readFileSync(filePath, 'utf8')
@@ -897,61 +1145,94 @@ export class SessionStore {
 
   /** Runtime/main 内部 join 使用；完整 run/spawn 身份不能直接发往 renderer。 */
   listInternal(): InternalSessionSummary[] {
-    if (!fs.existsSync(this.sessionsDir)) return []
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(this.sessionsDir, { withFileTypes: true })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        this.summaryCache.clear()
+        return []
+      }
+      throw error
+    }
 
     const summaries: InternalSessionSummary[] = []
-    const entries = fs.readdirSync(this.sessionsDir, { withFileTypes: true })
+    const presentIds = new Set<string>()
 
     for (const entry of entries) {
       if (!entry.isDirectory() || !SESSION_ID_PATTERN.test(entry.name)) continue
+      const sessionId = entry.name
+      presentIds.add(sessionId)
 
       try {
-        // list 也走迁移，确保侧边栏展示的会话都是最新结构
-        const data = migrateSessionFile(this.sessionsDir, entry.name)
-        if (!data) continue
-        const messageCount = this.resolveMessageCountForList(entry.name, data)
-        const baseSummary = {
-          id: data.id,
-          workspaceRoot: data.workspaceRoot,
-          mode: data.mode,
-          permissionMode: data.permissionMode,
-          createdAt: data.createdAt,
-          updatedAt: data.updatedAt,
-          messageCount,
-          title: data.title,
-          titleSource: data.titleSource,
-          ...(data.pinned ? { pinned: true } : {}),
-          ...(data.memoryOptOut !== undefined ? { memoryOptOut: data.memoryOptOut } : {}),
-          ...(data.memorySnapshot ? { memorySnapshot: getSessionMemorySnapshotSummary(data) } : {}),
-          ...(data.reasoningEffortOverride
-            ? { reasoningEffortOverride: data.reasoningEffortOverride }
-            : {}),
-          ...(data.modelOverride ? { modelOverride: data.modelOverride } : {})
+        const cached = this.summaryCache.get(sessionId)
+        if (cached && metadataCacheIsCurrent(cached, cached.metaPath)) {
+          if (cached.summary && matchesFileStamp(cached.jsonlPath, cached.jsonlStamp)) {
+            summaries.push(cached.summary)
+            continue
+          }
+          // 内容未变但尚无摘要或消息文件已变动：复用内存元数据重算计数，不重解析 session.json
+          const messageCount = this.resolveMessageCountForList(sessionId, cached.metadata)
+          const summary = this.buildInternalSummary(cached.metadata, messageCount)
+          const freshMetaStamp = readFileStamp(cached.metaPath) ?? cached.metaStamp
+          const freshMetaHash = hashMetadataFile(cached.metaPath)
+          const freshJsonlStamp = readFileStamp(cached.jsonlPath)
+          if (freshMetaHash) {
+            this.summaryCache.set(sessionId, {
+              metaPath: cached.metaPath,
+              jsonlPath: cached.jsonlPath,
+              metaStamp: freshMetaStamp,
+              metaHash: freshMetaHash,
+              jsonlStamp: freshJsonlStamp,
+              metadata: structuredClone({ ...cached.metadata, messageCount, messages: [] }),
+              summary
+            })
+          } else {
+            this.summaryCache.delete(sessionId)
+          }
+          summaries.push(summary)
+          continue
         }
-        if (data.kind === 'subagent') {
-          summaries.push({
-            ...baseSummary,
-            kind: 'subagent',
-            subagent: {
-              lineage: data.subagent.lineage,
-              profile: {
-                profileId: data.subagent.profile.profileId,
-                name: data.subagent.profile.name,
-                permissionCeiling: data.subagent.profile.permissionCeiling,
-                ...(data.subagent.profile.model
-                  ? { model: data.subagent.profile.model }
-                  : {})
-              },
-              ...(data.subagent.header ? { header: data.subagent.header } : {}),
-              ...(data.subagent.presentation ? { presentation: data.subagent.presentation } : {})
-            }
+
+        // 缓存未命中或 session.json 已在外部变更：走受管迁移与消息计数校验后刷新索引
+        const data = this.migrateSessionFileManaged(sessionId)
+        if (!data) {
+          this.summaryCache.delete(sessionId)
+          continue
+        }
+        const messageCount = this.resolveMessageCountForList(sessionId, data)
+        const summary = this.buildInternalSummary(data, messageCount)
+        const dir = path.join(this.sessionsDir, sessionId)
+        const metaPath = path.join(dir, SESSION_DATA_FILE)
+        const jsonlPath = path.join(dir, SESSION_MESSAGES_FILE)
+        const freshMetaStamp = readFileStamp(metaPath)
+        const freshMetaHash = hashMetadataFile(metaPath)
+        if (freshMetaStamp && freshMetaHash) {
+          const freshJsonlStamp = readFileStamp(jsonlPath)
+          this.summaryCache.set(sessionId, {
+            metaPath,
+            jsonlPath,
+            metaStamp: freshMetaStamp,
+            metaHash: freshMetaHash,
+            jsonlStamp: freshJsonlStamp,
+            metadata: structuredClone({ ...data, messageCount, messages: [] }),
+            summary
           })
         } else {
-          summaries.push({ ...baseSummary, kind: 'primary' })
+          this.summaryCache.delete(sessionId)
         }
+        summaries.push(summary)
       } catch (error) {
-        const unreadable = this.describeUnreadableSession(entry.name, error)
+        this.summaryCache.delete(sessionId)
+        const unreadable = this.describeUnreadableSession(sessionId, error)
         if (unreadable) summaries.push(unreadable)
+      }
+    }
+
+    // 清理已被外部删除目录的缓存项
+    if (this.summaryCache.size > presentIds.size) {
+      for (const cachedId of this.summaryCache.keys()) {
+        if (!presentIds.has(cachedId)) this.summaryCache.delete(cachedId)
       }
     }
 
@@ -1017,6 +1298,7 @@ export class SessionStore {
     closeSessionIndex(sessionDir)
     fs.rmSync(sessionDir, { recursive: true, force: true })
     this.drafts.delete(sessionId)
+    this.summaryCache.delete(sessionId)
     return true
   }
 
@@ -1114,7 +1396,7 @@ export class SessionStore {
     }
 
     try {
-      const metadata = migrateSessionFile(this.sessionsDir, sessionId)
+      const metadata = this.migrateSessionFileManaged(sessionId)
       const base = metadata ?? (migrateSessionData(JSON.parse(fs.readFileSync(sessionFile, 'utf8'))) as SessionData)
       return this.appendMessageFastToMetadata(base, sessionId, message, branch)
     } catch (err) {
@@ -1138,7 +1420,7 @@ export class SessionStore {
       // 图片可先写入同一目录；元数据最后发布，历史读取只认 session.json。
       fs.mkdirSync(dir, { recursive: true })
       writeMessagesJsonl(dir, committed.messages)
-      atomicWriteFileSync(path.join(dir, SESSION_DATA_FILE), JSON.stringify(this.toMetadata(committed), null, 2), 'utf8')
+      this.writeMetadataAtomic(draft.id, committed, path.join(dir, SESSION_DATA_FILE))
       this.drafts.delete(draft.id)
       const { messages: _messages, ...meta } = committed
       return { ok: true, status: 'appended', meta }
@@ -1238,11 +1520,7 @@ export class SessionStore {
     metadata.updatedAt = Date.now()
     metadata.messageCount = previousActiveCount + 1
 
-    atomicWriteFileSync(
-      path.join(dir, SESSION_DATA_FILE),
-      JSON.stringify(this.toMetadata(metadata), null, 2),
-      'utf8'
-    )
+    this.writeMetadataAtomic(sessionId, metadata, path.join(dir, SESSION_DATA_FILE))
 
     metricSessionAppend(sessionId, Date.now() - appendStartedAt, metadata.messageCount)
     const { messages: _m, ...metaOnly } = metadata
@@ -1266,7 +1544,7 @@ export class SessionStore {
     if (!fs.existsSync(path.join(dir, SESSION_DATA_FILE))) return false
 
     try {
-      const session = migrateSessionFile(this.sessionsDir, sessionId)
+      const session = this.migrateSessionFileManaged(sessionId)
       if (!session) return false
       appendPatchEvent(dir, {
         type: 'message_patch',
@@ -1277,7 +1555,7 @@ export class SessionStore {
       // 触碰 updatedAt，不改 messageCount
       const sessionFile = path.join(dir, SESSION_DATA_FILE)
       session.updatedAt = Date.now()
-      atomicWriteFileSync(sessionFile, JSON.stringify(this.toMetadata(session), null, 2), 'utf8')
+      this.writeMetadataAtomic(sessionId, session, sessionFile)
       return true
     } catch (err) {
       console.error(`[SessionStore] 追加 patch 失败 session=${sessionId}:`, err)
@@ -1304,6 +1582,7 @@ export class SessionStore {
       const merged = applyMessagePatches(base, patches)
       writeMessagesJsonl(dir, merged)
       clearMessagePatches(dir)
+      this.summaryCache.delete(sessionId)
       const meta = this.loadMetadataOnly(sessionId)
       const leaf = meta?.currentLeafId ?? merged.at(-1)?.id ?? null
       // 重建 SQLite 派生索引；不再写 entries.jsonl
@@ -1799,16 +2078,47 @@ export class SessionStore {
    */
   updateTodos(
     sessionId: string,
-    todos: TodoItem[]
+    todos: TodoItem[],
+    meta?: import('../../shared/todo/types').TodoListMeta
   ): { session: SessionData; previousTodos: TodoItem[] } | null {
     const session = this.loadMetadata(sessionId)
     if (!session) return null
 
     const previousTodos = Array.isArray(session.todos) ? session.todos : []
     session.todos = todos
+    if (meta !== undefined) {
+      session.todoMeta = { ...meta }
+    } else if (session.todoMeta?.archivedReason) {
+      // 新写入待办时自动清除上一轮的封存状态
+      session.todoMeta = session.todoMeta.runId ? { runId: session.todoMeta.runId } : undefined
+    }
     session.updatedAt = Date.now()
     this.saveMetadata(session)
     return { session, previousTodos }
+  }
+
+  /**
+   * 轮次以中断/取消/失败结束时，将属于本轮且仍未完成的任务清单封存，
+   * 避免下一轮启动时旧的「进行中」条目重新转圈。
+   */
+  archiveTodosForRun(
+    sessionId: string,
+    runId: string,
+    reason: import('../../shared/todo/types').TodoArchiveReason
+  ): { todos: TodoItem[]; meta: import('../../shared/todo/types').TodoListMeta } | null {
+    const session = this.loadMetadata(sessionId)
+    if (!session || !Array.isArray(session.todos) || session.todos.length === 0) return null
+    if (session.todoMeta?.runId && session.todoMeta.runId !== runId) return null
+    const hasOpen = session.todos.some(item => item.status === 'in_progress' || item.status === 'pending')
+    if (!hasOpen) return null
+    const meta: import('../../shared/todo/types').TodoListMeta = {
+      runId: session.todoMeta?.runId ?? runId,
+      archivedReason: reason
+    }
+    session.todoMeta = meta
+    session.updatedAt = Date.now()
+    this.saveMetadata(session)
+    return { todos: session.todos, meta }
   }
 
   /**
@@ -2079,7 +2389,7 @@ export class SessionStore {
     if (!fs.existsSync(filePath)) return null
 
     try {
-      const migrated = migrateSessionFile(this.sessionsDir, sessionId)
+      const migrated = this.migrateSessionFileManaged(sessionId)
       let metadata: SessionData
       if (migrated) {
         metadata = migrated
@@ -2335,6 +2645,7 @@ export class SessionStore {
  */
 let __jsonlRangeBytesRead = 0
 let __jsonlFullReads = 0
+let __metadataDiskReads = 0
 
 /** 测试探针：累计随机读字节数 */
 export function __takeJsonlRangeBytesRead(): number {
@@ -2347,6 +2658,13 @@ export function __takeJsonlRangeBytesRead(): number {
 export function __takeJsonlFullReads(): number {
   const n = __jsonlFullReads
   __jsonlFullReads = 0
+  return n
+}
+
+/** 测试探针：session.json 同步读盘次数 */
+export function __takeMetadataDiskReads(): number {
+  const n = __metadataDiskReads
+  __metadataDiskReads = 0
   return n
 }
 
@@ -2419,19 +2737,6 @@ function writeMessagesJsonl(sessionDir: string, messages: SessionMessage[]): voi
   const lines = messages.map(m => JSON.stringify(m)).join('\n')
   atomicWriteFileSync(filePath, lines + '\n', 'utf8')
 }
-
-/**
- * 追加消息到 messages.jsonl。
- * 文件不存在时自动创建。
- */
-function appendMessagesJsonl(sessionDir: string, messages: SessionMessage[]): void {
-  if (messages.length === 0) return
-
-  const filePath = path.join(sessionDir, SESSION_MESSAGES_FILE)
-  const lines = messages.map(m => JSON.stringify(m)).join('\n') + '\n'
-  fs.appendFileSync(filePath, lines, 'utf8')
-}
-
 
 /**
  * 在已解析的消息数组上按游标切片（时间正序）。

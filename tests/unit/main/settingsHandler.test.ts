@@ -28,8 +28,8 @@ vi.mock('../../../src/runtime/settings/novaSettings', () => ({
   saveNovaSettings: (patch: Record<string, unknown>) => saveSettings(patch)
 }))
 
-vi.mock('../../../src/runtime/settings/syncTavilyApiKey', () => ({
-  syncTavilyApiKeyFromSettings: vi.fn()
+vi.mock('../../../src/main/services/tavilyCredentialStore', () => ({
+  refreshRuntimeTavilyApiKey: () => ({ ok: true, apiKey: undefined })
 }))
 
 vi.mock('../../../src/main/services/WorkspaceService', () => ({

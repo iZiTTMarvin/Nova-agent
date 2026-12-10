@@ -3,8 +3,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  buildBlockRenderUnits,
-  getToolGroupSummary
+  buildBlockRenderUnits
 } from '../../../src/renderer/features/chat/toolCallGrouping'
 import type { RendererMessageBlock, RendererToolBlock } from '../../../src/renderer/stores/types'
 
@@ -213,86 +212,5 @@ describe('buildBlockRenderUnits', () => {
       'default'
     )
     expect(task.map(u => u.kind)).toEqual(['toolGroup', 'tool', 'toolGroup'])
-  })
-})
-
-describe('getToolGroupSummary', () => {
-  it('探索工具：显示文件数量', () => {
-    const blocks = [
-      toolBlock('1', 'read', { path: 'src/webSearchTool.ts' }),
-      toolBlock('2', 'read', { path: 'b.ts' }),
-      toolBlock('3', 'read', { path: 'c.ts' })
-    ]
-    expect(getToolGroupSummary('read', blocks)).toBe('探索 3 文件')
-  })
-
-  it('探索工具混排：显示文件与搜索数量', () => {
-    const blocks = [
-      toolBlock('1', 'read', { path: 'a.ts' }),
-      toolBlock('2', 'grep', { pattern: 'foo' }),
-      toolBlock('3', 'find', { pattern: '*.tsx' })
-    ]
-    expect(getToolGroupSummary('read', blocks)).toBe('探索 2 搜索 1 文件')
-  })
-
-  it('搜索工具：缺 pattern 时仍显示搜索数量', () => {
-    const blocks = [toolBlock('1', 'grep', {}), toolBlock('2', 'grep', { pattern: 'x' })]
-    expect(getToolGroupSummary('grep', blocks)).toBe('探索 2 搜索')
-  })
-
-  it('纯网页搜索组按次数表达；混入文件或本地搜索时仍分类计数', () => {
-    const blocks = [
-      toolBlock('1', 'web_search', { query: 'react hook' }),
-      toolBlock('2', 'web_search', { query: 'vue' }),
-      toolBlock('3', 'web_search', { query: 'svelte' })
-    ]
-    expect(getToolGroupSummary('web_search', blocks)).toBe('搜索 3 次')
-    expect(getToolGroupSummary('web_search', [
-      toolBlock('1', 'web_search', { query: 'react' }),
-      toolBlock('2', 'read', { path: 'a.ts' })
-    ])).toBe('探索 1 搜索 1 文件')
-  })
-
-  it('网页读取组：显示读取次数', () => {
-    const blocks = [
-      toolBlock('1', 'web_fetch', { url: 'https://a.com/x' }),
-      toolBlock('2', 'web_fetch', { url: 'https://b.com/y' })
-    ]
-    expect(getToolGroupSummary('web_fetch', blocks)).toBe('读取网页 2 次')
-  })
-
-  it('find / ls 显示探索数量', () => {
-    const findBlocks = [toolBlock('1', 'find', { pattern: '*.ts' }), toolBlock('2', 'find', { pattern: '*.tsx' })]
-    expect(getToolGroupSummary('find', findBlocks)).toBe('探索 2 搜索')
-
-    const lsBlocks = [toolBlock('1', 'ls', { path: 'src' }), toolBlock('2', 'ls', { path: 'tests' })]
-    expect(getToolGroupSummary('ls', lsBlocks)).toBe('探索 2 目录')
-  })
-
-  it('写入与编辑混排：分别显示数量', () => {
-    const blocks = [
-      toolBlock('1', 'write', { path: 'a.ts', content: 'a' }),
-      toolBlock('2', 'edit', { path: 'b.ts', old: 'a', new: 'b' })
-    ]
-    expect(getToolGroupSummary('write', blocks)).toBe('写入 1 写入 1 编辑')
-  })
-
-  it('仅写入或仅编辑', () => {
-    expect(getToolGroupSummary('write', [
-      toolBlock('1', 'write', { path: 'a.ts' }),
-      toolBlock('2', 'write', { path: 'b.ts' })
-    ])).toBe('写入 2 写入')
-    expect(getToolGroupSummary('edit', [
-      toolBlock('1', 'edit', { path: 'a.ts' }),
-      toolBlock('2', 'edit', { path: 'b.ts' })
-    ])).toBe('写入 2 编辑')
-  })
-
-  it('命令工具：显示命令数量', () => {
-    const blocks = [
-      toolBlock('1', 'bash', { command: 'npm test' }),
-      toolBlock('2', 'bash', { command: 'npm run typecheck' })
-    ]
-    expect(getToolGroupSummary('bash', blocks)).toBe('运行 2 条命令')
   })
 })

@@ -10,7 +10,7 @@ import { MEMORY_EXTRACT_IDLE_DELAY_MS } from '../../../src/runtime/memory/memory
 
 let profile: string
 let activeStore: SessionStore
-const settings = vi.fn(), extract = vi.fn(), process = vi.fn(), episodic = vi.fn()
+const settings = vi.fn(), extract = vi.fn(), process = vi.fn(), episodic = vi.fn(), peekObs = vi.fn(() => []), clearObs = vi.fn()
 vi.mock('electron', () => ({ app: { getPath: () => profile } }))
 vi.mock('../../../src/runtime/settings/novaSettings', async original => ({ ...await original<typeof import('../../../src/runtime/settings/novaSettings')>(), loadNovaSettings: () => settings() }))
 vi.mock('../../../src/runtime/memory/extraction/MemoryExtractor', async original => ({ ...await original<typeof import('../../../src/runtime/memory/extraction/MemoryExtractor')>(), MemoryExtractor: vi.fn().mockImplementation(() => ({ extract })) }))
@@ -19,7 +19,12 @@ vi.mock('../../../src/main/services/MemoryServiceHost', () => ({
   getMemoryRepository: () => ({ listByScope: () => [] }),
   getMemoryCandidateProcessor: () => ({ process })
 }))
-vi.mock('../../../src/main/services/MemoryConsolidationHost', () => ({ drainAndPersistSync: (...args: unknown[]) => episodic(...args), drainAndSchedulePersist: (...args: unknown[]) => episodic(...args) }))
+vi.mock('../../../src/main/services/MemoryConsolidationHost', () => ({
+  drainAndPersistSync: (...args: unknown[]) => episodic(...args),
+  drainAndSchedulePersist: (...args: unknown[]) => episodic(...args),
+  peekObservationsForExtract: (...args: unknown[]) => peekObs(...args),
+  clearObservationsForExtract: (...args: unknown[]) => clearObs(...args)
+}))
 vi.mock('../../../src/main/services/MemorySessionExclusion', () => ({ isMemoryExcludedSession: () => false, isMemoryExcludedMode: (mode: string) => mode === 'learn' }))
 vi.mock('../../../src/main/services/SessionStoreHost', () => ({ getSessionStore: () => activeStore }))
 vi.mock('../../../src/main/services/MemoryMaintenanceHost', () => ({ organizeMemoryAfterExtract: vi.fn() }))
@@ -37,6 +42,7 @@ beforeEach(async () => {
   settings.mockReturnValue({ ...DEFAULT_NOVA_SETTINGS, memoryEnabled: true })
   activeStore = fixture().store
   extract.mockResolvedValue([])
+  peekObs.mockReturnValue([])
   process.mockReturnValue({ candidates: 1, added: 1, merged: 0, promoted: 0, superseded: 0, retracted: 0, ignored: 0, failed: 0 })
   const host = await import('../../../src/main/services/MemoryExtractHost'); host.resetExtractTurnCountersForTests()
 })
@@ -133,6 +139,27 @@ describe('MemoryExtractHost', () => {
     activeStore = { load: (id: string) => all.find(session => session.id === id), loadMetadata: (id: string) => all.find(session => session.id === id), list: () => all } as unknown as SessionStore
     host.initializeMemoryExtractHost(); await vi.advanceTimersByTimeAsync(60_100)
     expect(extract.mock.calls.map(call => call[0].sessionId)).toEqual(['s0', 's1', 's2', 's3', 's4'])
+  })
+
+  it('提炼时传入当前会话观察，仅在提炼成功后消费暂存', async () => {
+    settings.mockReturnValue({ ...DEFAULT_NOVA_SETTINGS, memoryEnabled: true, memoryAutoExtractEnabled: true })
+    const { store } = fixture('短句')
+    const sampleObs = [{
+      id: 'obs_1', sessionId: 's1', messageId: 'u1', toolCallId: 'tc1',
+      toolName: 'bash', title: 'bash: pnpm test', facts: ['passed'], filesTouched: [],
+      fingerprint: 'fp1', capturedAt: 1, hadSensitive: false
+    }]
+    peekObs.mockReturnValue(sampleObs)
+    extract.mockResolvedValueOnce(null)
+    const host = await import('../../../src/main/services/MemoryExtractHost')
+    await host.runMemoryExtract('s1', '/workspace', store)
+    expect(extract).toHaveBeenCalledTimes(1)
+    expect(extract.mock.calls[0][0].observations).toEqual(sampleObs)
+    expect(clearObs).not.toHaveBeenCalledWith('s1')
+
+    extract.mockResolvedValueOnce([])
+    await host.runMemoryExtract('s1', '/workspace', store)
+    expect(clearObs).toHaveBeenCalledWith('s1')
   })
 })
 

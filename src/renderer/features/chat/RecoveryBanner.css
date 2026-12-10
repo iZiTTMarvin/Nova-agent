@@ -21,6 +21,18 @@
   padding: 1px 2px;
   font-size: 12px;
   line-height: 1.5;
+  animation: recovery-banner-in 0.18s ease-out both;
+}
+
+@keyframes recovery-banner-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .recovery-banner__icon {
@@ -80,6 +92,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .recovery-banner {
+    animation: none;
+  }
+
   .recovery-banner__spinner {
     animation: none;
   }

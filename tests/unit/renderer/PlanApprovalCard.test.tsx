@@ -10,8 +10,6 @@ import { renderToolBlock } from '../../../src/renderer/features/chat/renderToolB
 import type { PendingPlanReview } from '../../../src/shared/planReview'
 import { act, renderDom } from './renderDom'
 
-vi.mock('framer-motion', () => import('./_framerMotionMock'))
-
 const invoke = vi.fn()
 Object.assign(window, {
   api: { invoke, on: vi.fn(), removeAllListeners: vi.fn() }

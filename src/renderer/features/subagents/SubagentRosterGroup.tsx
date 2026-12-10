@@ -145,7 +145,11 @@ export const SubagentRosterGroup: React.FC<SubagentRosterGroupProps> = React.mem
       }),
       shallow
     )
-    const pendingPermission = useAgentStore((state) => state.pendingPermissionRequest)
+    const pendingPermissionRequests = useAgentStore((state) => state.pendingPermissionRequests)
+    const pendingPermissionFallback = useAgentStore((state) => state.pendingPermissionRequest)
+    const pendingPermissionList = pendingPermissionRequests.length > 0
+      ? pendingPermissionRequests
+      : pendingPermissionFallback ? [pendingPermissionFallback] : []
 
     const { entries, projectionCount } = useMemo(
       () => buildRosterEntries(blocks, projectionState),
@@ -159,7 +163,10 @@ export const SubagentRosterGroup: React.FC<SubagentRosterGroupProps> = React.mem
     useEffect(() => {
       if (!hasActive) return
       setNowMs(Date.now())
-      const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
+      const timer = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+        setNowMs(Date.now())
+      }, 1000)
       return () => window.clearInterval(timer)
     }, [hasActive])
 
@@ -197,7 +204,7 @@ export const SubagentRosterGroup: React.FC<SubagentRosterGroupProps> = React.mem
         return <SubagentRosterRow key={entry.key} placeholder title={entry.title} />
       }
       const matchedPermission =
-        pendingPermission?.sessionId === entry.projection.childSessionId ? pendingPermission : null
+        pendingPermissionList.find(item => item.sessionId === entry.projection.childSessionId) ?? null
       return (
         <React.Fragment key={entry.key}>
           <SubagentRosterRow projection={entry.projection} nowMs={nowMs} />

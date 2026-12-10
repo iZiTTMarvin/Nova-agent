@@ -53,16 +53,16 @@ describe('TurnDispatcher 产品路径（handled）', () => {
 
   it('compact route → 传递 abortSignal，并以真实执行结果完成 handled 轮次', async () => {
     const controller = new AbortController()
-    const runner = vi.fn(async (_abortSignal?: AbortSignal) => ({ summary: '上下文已压缩' }))
+    const runner = vi.fn(async (_abortSignal?: AbortSignal, _focus?: string) => ({ summary: '上下文已压缩' }))
     const dispatcher = new TurnDispatcher({ compactRunner: runner })
 
     const outcome = await dispatcher.dispatch(
-      '/compact',
-      { kind: 'compact' },
+      '/compact 保留测试结果',
+      { kind: 'compact', focus: '保留测试结果' },
       dispatchCtx({ abortSignal: controller.signal })
     )
 
-    expect(runner).toHaveBeenCalledWith(controller.signal)
+    expect(runner).toHaveBeenCalledWith(controller.signal, '保留测试结果')
     expect(outcome).toEqual({
       kind: 'handled',
       assistantSummary: '上下文已压缩',

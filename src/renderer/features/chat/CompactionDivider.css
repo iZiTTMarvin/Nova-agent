@@ -1,0 +1,176 @@
+/**
+ * CompactionDivider — 消息流内的上下文压缩分隔线
+ *
+ * 进行中态以极简呼吸标呈现，完成后原地收敛为静默发丝分隔线，不产生布局跳动。
+ */
+
+.compaction-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin: 14px 0;
+  min-height: 20px;
+  user-select: none;
+  animation: compaction-divider-enter 180ms ease-out both;
+}
+
+.compaction-divider__rule {
+  flex: 1 1 auto;
+  height: 1px;
+  min-width: 24px;
+  transition: background 240ms ease;
+}
+
+.compaction-divider__rule--start {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--border-subtle) 80%, transparent) 24%,
+    var(--border-subtle) 100%
+  );
+}
+
+.compaction-divider__rule--end {
+  background: linear-gradient(
+    270deg,
+    transparent 0%,
+    color-mix(in srgb, var(--border-subtle) 80%, transparent) 24%,
+    var(--border-subtle) 100%
+  );
+}
+
+.compaction-divider--running .compaction-divider__rule--start {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--color-brand) 16%, var(--border-subtle)) 32%,
+    color-mix(in srgb, var(--color-brand) 28%, var(--border-subtle)) 100%
+  );
+}
+
+.compaction-divider--running .compaction-divider__rule--end {
+  background: linear-gradient(
+    270deg,
+    transparent 0%,
+    color-mix(in srgb, var(--color-brand) 16%, var(--border-subtle)) 32%,
+    color-mix(in srgb, var(--color-brand) 28%, var(--border-subtle)) 100%
+  );
+}
+
+.compaction-divider__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  font-size: 12px;
+  line-height: 1.4;
+  letter-spacing: 0.015em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.compaction-divider--running .compaction-divider__label {
+  color: var(--text-secondary);
+}
+
+.compaction-divider__text {
+  font-weight: 500;
+}
+
+.compaction-divider--running .compaction-divider__text {
+  animation: compaction-text-breathe 2.2s ease-in-out infinite;
+}
+
+.compaction-divider__sep {
+  opacity: 0.55;
+}
+
+.compaction-divider__metrics {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  opacity: 0.9;
+}
+
+/* 轻量化纯 CSS 呼吸标：仅走 transform 与 opacity 合成层 */
+.compaction-divider__breath {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+}
+
+.compaction-divider__breath-core {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--color-brand);
+  animation: compaction-breath-core 2.2s ease-in-out infinite;
+}
+
+.compaction-divider__breath-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-brand) 36%, transparent);
+  animation: compaction-breath-ring 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes compaction-divider-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes compaction-breath-core {
+  0%,
+  100% {
+    transform: scale(0.84);
+    opacity: 0.62;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes compaction-breath-ring {
+  0% {
+    transform: scale(0.5);
+    opacity: 0.56;
+  }
+  72%,
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+@keyframes compaction-text-breathe {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compaction-divider,
+  .compaction-divider__breath-core,
+  .compaction-divider__breath-ring,
+  .compaction-divider--running .compaction-divider__text {
+    animation: none;
+  }
+
+  .compaction-divider__breath-ring {
+    display: none;
+  }
+}

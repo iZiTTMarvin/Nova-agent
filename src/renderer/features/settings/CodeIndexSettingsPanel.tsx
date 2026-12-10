@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Switch } from '@astryxdesign/core/Switch'
 import type { CodeIndexFailureCode, CodeIndexStatusDto } from '../../../shared/code-index'
@@ -181,16 +180,6 @@ export const CodeIndexSettingsPanel: React.FC = () => {
     </SettingsGlassPanel>
   )
 }
-
-function StatusRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="code-index-settings-panel__status-row">
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
-  )
-}
-
 function CoverageDetails({ snapshot }: { snapshot: CodeIndexStatusDto }) {
   const skipped = snapshot.coverage.unsupportedFiles + snapshot.coverage.oversizedFiles
   return (

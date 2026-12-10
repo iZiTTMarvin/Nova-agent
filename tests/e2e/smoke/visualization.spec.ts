@@ -88,14 +88,16 @@ test('openui 围栏在开发对话里只是代码块；学习会话里流式尾�
 
 test('主进程拒绝重画后按钮可以重试，每次点击只交付一条新消息', async ({ nova }) => {
   const sessionId = await createLearnSession(nova)
-  nova.provider.enqueue({
-    kind: 'text', text: '组件如下\n\n```openui\nroot = Card([Text("未闭合")\n```\n'
-  })
+  const brokenFence = '组件如下\n\n```openui\nroot = Card([Text("未闭合")\n```\n'
+  // 运行时对损坏的 openui 块会自动尝试补修 1 次；首稿与补修稿均损坏时才向用户暴露「让 Nova 重画」出口
+  nova.provider.enqueue({ kind: 'text', text: brokenFence })
+  nova.provider.enqueue({ kind: 'text', text: brokenFence })
   await sendLearningPrompt(nova, '生成一个学习组件')
   await waitLearnTurnSettled(nova, sessionId)
   const block = nova.page.locator('.inline-ui--failed')
   const repair = block.getByRole('button', { name: '让 Nova 重画' })
   await expect(repair).toBeEnabled()
+  expect(nova.provider.requests).toHaveLength(2)
 
   // 模拟点击前磁盘会话身份发生变化，由真正的主进程入口拒绝学习命令。
   const metadataPath = path.join(nova.profileRoot, 'userData', 'sessions', sessionId, 'session.json')
@@ -107,7 +109,7 @@ test('主进程拒绝重画后按钮可以重试，每次点击只交付一条�
     await repair.click()
     await expect(nova.page.getByText('目标会话不是学习会话', { exact: false }).first()).toBeVisible()
     await expect(repair).toBeEnabled()
-    expect(nova.provider.requests).toHaveLength(1)
+    expect(nova.provider.requests).toHaveLength(2)
   } finally {
     await writeFile(metadataPath, stored)
   }
@@ -116,7 +118,7 @@ test('主进程拒绝重画后按钮可以重试，每次点击只交付一条�
   await repair.click()
   await expect(nova.page.getByText('NOVA_WIDGET_REPAIR_ACCEPTED', { exact: true })).toBeVisible()
   await waitLearnTurnSettled(nova, sessionId)
-  expect(nova.provider.requests).toHaveLength(2)
+  expect(nova.provider.requests).toHaveLength(3)
   expect(nova.pageErrors).toEqual([])
 })
 
@@ -344,5 +346,115 @@ test('含历史 present_visualization 工具记录的旧会话在重载后可正
   const reqBody = JSON.stringify(nova.provider.requests[reqOffset]?.body ?? {})
   expect(reqBody).toContain('查看历史架构图')
   expect(reqBody).toContain('接着讲讲旧版结构里的 Main')
+  expect(nova.pageErrors).toEqual([])
+})
+
+test('学习会话支持 Quiz 多选漏选与重练错题、Svg 热点联动，以及真实离线 CPython WASM 沙箱执行与逐行追踪恢复', async ({ nova }) => {
+  test.setTimeout(90_000)
+  const learn = await startLearnSession(nova)
+  const flow = learningFlow(nova)
+
+  const quizAndSvgScript = [
+    '$idx = 0',
+    'q1 = {q: "切片输出是什么？", code: "nums = [10, 20, 30]\\nprint(nums[1:])", lang: "python", options: ["[10, 20]", "[20, 30]"], answer: 1, explain: "从下标 1 切到末尾"}',
+    'q2 = {q: "哪些类型不可变？", options: ["list", "tuple", "str"], answer: "BC", explain: "tuple 与 str 不可变"}',
+    'quiz = Quiz([q1, q2], "Python 核心自测")',
+    'c0 = {type: "rect", id: "n0", x: 20, y: 20, w: 80, h: 40, rx: 8, fill: "accent", label: "头节点", tip: "首元素 10"}',
+    'c1 = {type: "rect", id: "n1", x: 140, y: 20, w: 80, h: 40, rx: 8, fill: "surface", stroke: "info", label: "尾节点", tip: "末元素 30"}',
+    'edge = {type: "line", x1: 100, y1: 40, x2: 140, y2: 40, arrow: true, label: "next"}',
+    'svg = Svg([c0, c1, edge], "0 0 250 84", "节点指针图")',
+    'trace = CodeTrace("acc = 1\\nacc += 2\\nprint(acc)", [{line: 1, note: "初始化", vars: {acc: 1}}, {line: 3, note: "输出", vars: {acc: 3}, out: "3"}], "累加追踪", "python")',
+    'root = Col([quiz, svg, trace])'
+  ].join('\n')
+
+  nova.provider.enqueue({
+    kind: 'text',
+    text: `互动练习如下：\n\n\`\`\`openui\n${quizAndSvgScript}\n\`\`\`\n\nNOVA_E2E_LEARN_LAB`
+  })
+  await learn.send('来一套 Python 互动练习')
+  await expect(nova.page.getByText('NOVA_E2E_LEARN_LAB', { exact: false })).toBeVisible()
+  await learn.settle()
+
+  const widget = flow.locator('.inline-ui').first()
+
+  // 1) Quiz：第 1 题选对后解锁内嵌 Python 代码块离线运行（真实唤醒 Pyodide CPython WASM）
+  await widget.getByRole('radio', { name: /\[20, 30\]/ }).click()
+  await expect(widget.getByText('从下标 1 切到末尾')).toBeVisible()
+  await widget.locator('.inline-ui__quiz-question').first().getByRole('button', { name: '运行' }).click()
+  await expect(widget.locator('.inline-ui__code-output-pre')).toContainText('[20, 30]', { timeout: 35_000 })
+
+  // 第 2 题多选故意漏选 str：显示「漏选」，点「重练错题」只重置第 2 题
+  await widget.getByRole('checkbox', { name: /tuple/ }).click()
+  await widget.getByRole('button', { name: '提交本题' }).click()
+  await expect(widget.locator('.inline-ui__quiz-option.is-missed')).toContainText('漏选')
+  await widget.getByRole('button', { name: '重练错题（1 题）' }).click()
+  await expect(widget.getByText('正确 1 / 1')).toBeVisible()
+
+  // 2) Svg：热点胶囊与图形点击切换说明，深色主题下 accent 标签有翻转对比色
+  await widget.locator('.inline-ui__svg-chip', { hasText: '尾节点' }).click()
+  await expect(widget.locator('.inline-ui__svg-detail')).toContainText('末元素 30')
+
+  // 3) CodeTrace 真实 CPython 沙箱双坏周期 + 递归/原地变更正常周期验证
+  const trace = widget.locator('.inline-ui__trace')
+  await trace.getByRole('button', { name: '编辑并实跑' }).click()
+  const editor = trace.getByRole('textbox', { name: '编辑 Python 代码' })
+
+  // 坏周期 1：语法错误定位行号，控件保持在视口内可继续操作
+  await editor.fill('x = 1\nif x == 1\n    print(x)')
+  await trace.getByRole('button', { name: '运行并更新追踪' }).click()
+  const errAlert = trace.locator('.inline-ui__trace-error')
+  await expect(errAlert).toContainText('SyntaxError')
+  await expect(errAlert).toContainText('第 2 行')
+  await expect(trace.getByRole('button', { name: '运行并更新追踪' })).toBeInViewport()
+
+  // 坏周期 2：运行时异常定位行号并保留异常前已执行的步骤
+  await editor.fill('items = [1]\nitems.append(2)\nz = 1 / 0')
+  await trace.getByRole('button', { name: '运行并更新追踪' }).click()
+  await expect(errAlert).toContainText('ZeroDivisionError')
+  await expect(errAlert).toContainText('第 3 行')
+
+  // 正常恢复周期：递归与列表原地修改实跑成功，放大弹窗同步保留 CPython 实跑状态
+  await trace.getByRole('button', { name: '编辑并实跑' }).click()
+  await trace.getByRole('textbox', { name: '编辑 Python 代码' }).fill(
+    'def fact(n):\n    if n <= 1:\n        return 1\n    return n * fact(n - 1)\n\nans = fact(3)\nprint(ans)'
+  )
+  await trace.getByRole('button', { name: '运行并更新追踪' }).click()
+  await expect(trace.locator('.inline-ui__trace-live-badge')).toContainText('CPython 实跑')
+  await expect(errAlert).toHaveCount(0)
+
+  // 打开放大弹窗，验证实跑追踪跨弹窗同步，且无横向溢出
+  await widget.getByRole('button', { name: '放大查看' }).click()
+  const dialog = nova.page.getByRole('dialog', { name: '放大查看交互组件' })
+  await expect(dialog.locator('.inline-ui__trace-live-badge')).toContainText('CPython 实跑')
+  await dialog.getByRole('button', { name: '关闭' }).click()
+
+  // Svg 窄 viewBox 比例封顶，不被拉伸成巨型大字报
+  const svgScale = await widget.locator('svg.inline-ui__svg-canvas').evaluate(el => {
+    const vbWidth = Number(el.getAttribute('viewBox')?.split(/\s+/)[2] ?? '0')
+    return vbWidth > 0 ? el.getBoundingClientRect().width / vbWidth : 0
+  })
+  expect(svgScale).toBeGreaterThan(0.75)
+  expect(svgScale).toBeLessThanOrEqual(1.2)
+
+  // 推进到递归深层步，验证调用栈与变量面板展示
+  await trace.locator('.inline-ui__trace-pill', { hasText: '6' }).click()
+  await expect(trace.locator('.inline-ui__trace-stack')).toContainText('fact(')
+
+  const overflow = await widget.evaluate(el => el.scrollWidth - el.clientWidth)
+  expect(overflow).toBeLessThanOrEqual(1)
+
+  // 切换真实深色主题并完整重载页面：验证 Quiz 进度、Svg 选中热点与 CodeTrace 实跑状态全部持久化恢复
+  await nova.invoke('settings:set', { theme: 'dark' })
+  await nova.page.reload()
+  await nova.page.waitForFunction(() => Boolean((window as typeof window & { api?: unknown }).api))
+  await expect(nova.page.locator('html')).toHaveAttribute('data-theme', 'dark')
+
+  const restoredWidget = learningFlow(nova).locator('.inline-ui').first()
+  await expect(restoredWidget.getByText('正确 1 / 1')).toBeVisible()
+  await expect(restoredWidget.locator('.inline-ui__svg-detail')).toContainText('末元素 30')
+  await expect(restoredWidget.locator('.inline-ui__trace-live-badge')).toContainText('CPython 实跑')
+  await expect(restoredWidget.locator('.inline-ui__trace-counter')).toContainText('第 6 / 11 步')
+  await expect(restoredWidget.locator('.inline-ui__trace-stack')).toContainText('fact(n=2)')
+
   expect(nova.pageErrors).toEqual([])
 })

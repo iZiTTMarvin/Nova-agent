@@ -1,5 +1,4 @@
 import React, { useMemo, useEffect, useState } from 'react'
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { formatRetryReason } from '../../../shared/session/terminalErrorBlocks'
 import { useChatStore } from '../../stores/useChatStore'
 import './RecoveryBanner.css'
@@ -56,15 +55,19 @@ const HOOK_EVENT_LABELS: Record<string, string> = {
  * 放置位置：输入框正上方（对齐 Cursor / Windsurf / Codex 的 composer 状态条模式），
  * 用户在 Agent 运行期间能一眼看到重试、上下文压缩或 Hook 警告，而不打断消息流阅读。
  */
-export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => {
-  // 减少动态效果时只保留淡入淡出，不做位移
-  const shiftY = useReducedMotion() === true ? 0 : 1
+export const RecoveryBanner: React.FC<RecoveryBannerProps> = React.memo(({ messageId }) => {
   const recoveryState = useChatStore(state =>
     messageId ? state.recoveryState[messageId] : undefined
   )
   const hookErrors = useChatStore(state =>
     messageId ? state.hookErrors[messageId] : undefined
   )
+  const hasRunningCompactionDivider = useChatStore(state => {
+    if (!messageId) return false
+    const idx = state.messageIndexById[messageId]
+    const blocks = idx !== undefined ? state.messages[idx]?.blocks : undefined
+    return Boolean(blocks?.some(block => block.type === 'compaction' && block.status === 'running'))
+  })
 
   // PRD §5.4：监听模型切换事件（仅展示与当前 messageId 相关的切换）
   const [modelSwitch, setModelSwitch] = useState<ModelSwitchInfo | null>(null)
@@ -97,10 +100,12 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
     }
 
     if (recoveryState.kind === 'recovering') {
+      // 消息流内压缩分隔线出现后由分隔线接管展示；此前（onError hook / 历史图片降级阶段）仍显示轻提示避免静默空白。
+      if (hasRunningCompactionDivider) return null
       return {
         variant: 'recovering' as const,
-        title: '正在压缩上下文',
-        detail: undefined
+        title: '正在恢复上下文',
+        detail: '正在释放历史上下文并准备重试'
       }
     }
 
@@ -113,7 +118,7 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
     }
 
     return null
-  }, [messageId, recoveryState])
+  }, [messageId, recoveryState, hasRunningCompactionDivider])
 
   const hasHookErrors = (hookErrors?.length ?? 0) > 0
   const visible = Boolean(recoveryBanner || hasHookErrors || modelSwitch)
@@ -122,74 +127,60 @@ export const RecoveryBanner: React.FC<RecoveryBannerProps> = ({ messageId }) => 
 
   return (
     <div className="recovery-banner-stack" role="status" aria-live="polite">
-      <AnimatePresence mode="sync">
-        {recoveryBanner && (
-          <motion.div
-            key={`recovery-${recoveryBanner.variant}`}
-            className={`recovery-banner recovery-banner--${recoveryBanner.variant}`}
-            initial={{ opacity: 0, y: 6 * shiftY }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 4 * shiftY }}
-            transition={{ duration: 0.18 }}
-          >
-            <span className="recovery-banner__icon">
-              {recoveryBanner.variant === 'failed' ? (
-                <WarningIcon />
-              ) : (
-                <SpinnerIcon className="recovery-banner__spinner" />
-              )}
-            </span>
-            <span className="recovery-banner__body">
-              <span className="recovery-banner__title">{recoveryBanner.title}</span>
-              {recoveryBanner.detail && (
-                <span className="recovery-banner__detail">{recoveryBanner.detail}</span>
-              )}
-            </span>
-          </motion.div>
-        )}
-
-        {hookErrors?.map((item, index) => (
-          <motion.div
-            key={`hook-${item.hookEvent}-${index}`}
-            className="recovery-banner recovery-banner--hook-error"
-            initial={{ opacity: 0, y: 6 * shiftY }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 4 * shiftY }}
-            transition={{ duration: 0.18, delay: index * 0.04 }}
-          >
-            <span className="recovery-banner__icon">
+      {recoveryBanner && (
+        <div
+          key={`recovery-${recoveryBanner.variant}`}
+          className={`recovery-banner recovery-banner--${recoveryBanner.variant}`}
+        >
+          <span className="recovery-banner__icon">
+            {recoveryBanner.variant === 'failed' ? (
               <WarningIcon />
-            </span>
-            <span className="recovery-banner__body">
-              <span className="recovery-banner__title">
-                Hook 异常：{HOOK_EVENT_LABELS[item.hookEvent] ?? item.hookEvent}
-              </span>
-              <span className="recovery-banner__detail">{item.error}</span>
-            </span>
-          </motion.div>
-        ))}
-
-        {/* PRD §5.4：模型已切换至备用 */}
-        {modelSwitch && (
-          <motion.div
-            key="model-switched"
-            className="recovery-banner recovery-banner--model-switched"
-            initial={{ opacity: 0, y: 6 * shiftY }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 4 * shiftY }}
-            transition={{ duration: 0.18 }}
-          >
-            <span className="recovery-banner__icon">
+            ) : (
               <SpinnerIcon className="recovery-banner__spinner" />
+            )}
+          </span>
+          <span className="recovery-banner__body">
+            <span className="recovery-banner__title">{recoveryBanner.title}</span>
+            {recoveryBanner.detail && (
+              <span className="recovery-banner__detail">{recoveryBanner.detail}</span>
+            )}
+          </span>
+        </div>
+      )}
+
+      {hookErrors?.map((item, index) => (
+        <div
+          key={`hook-${item.hookEvent}-${index}`}
+          className="recovery-banner recovery-banner--hook-error"
+          style={index > 0 ? { animationDelay: `${index * 40}ms` } : undefined}
+        >
+          <span className="recovery-banner__icon">
+            <WarningIcon />
+          </span>
+          <span className="recovery-banner__body">
+            <span className="recovery-banner__title">
+              Hook 异常：{HOOK_EVENT_LABELS[item.hookEvent] ?? item.hookEvent}
             </span>
-            <span className="recovery-banner__body">
-              <span className="recovery-banner__title">
-                已切换至备用模型：{modelSwitch.modelId}
-              </span>
+            <span className="recovery-banner__detail">{item.error}</span>
+          </span>
+        </div>
+      ))}
+
+      {modelSwitch && (
+        <div
+          key="model-switched"
+          className="recovery-banner recovery-banner--model-switched"
+        >
+          <span className="recovery-banner__icon">
+            <SpinnerIcon className="recovery-banner__spinner" />
+          </span>
+          <span className="recovery-banner__body">
+            <span className="recovery-banner__title">
+              已切换至备用模型：{modelSwitch.modelId}
             </span>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </span>
+        </div>
+      )}
     </div>
   )
-}
+})

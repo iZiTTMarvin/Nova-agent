@@ -80,3 +80,37 @@ export interface PermissionDeleteParams {
   ruleId: string
   projectPath?: string | null
 }
+
+/** 仓库旧 `.nova/permissions.json` 中单条可审阅条目 */
+export interface LegacyPermissionInspectItem {
+  id: string
+  toolName: string
+  behavior: PermissionBehavior
+  commandPrefix?: string
+  commandRegex?: string
+  filePath?: string
+  description?: string
+  /** 已存在于用户配置目录项目权限中 */
+  alreadyExists: boolean
+}
+
+export interface LegacyPermissionInspectResult {
+  exists: boolean
+  projectPath: string | null
+  items: LegacyPermissionInspectItem[]
+  /** 因结构损坏、scope=global 越权或跨项目路径而被拒绝导入的条目数 */
+  rejectedCount: number
+  parseError: string | null
+}
+
+export interface LegacyPermissionImportParams {
+  projectPath?: string | null
+  selectedRuleIds: string[]
+}
+
+export interface LegacyPermissionImportResult {
+  imported: PermissionRuleDto[]
+  skippedDuplicateIds: string[]
+  rejectedIds: string[]
+  parseError: string | null
+}

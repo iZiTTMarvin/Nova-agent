@@ -103,7 +103,6 @@ describe('App agent:context-breakdown 监听', () => {
     resetCodeIndexStoreForTests()
 
     mockInvoke.mockImplementation((channel: string) => {
-      if (channel === 'load-model-config') return Promise.resolve(null)
       if (channel === 'settings:get') return Promise.resolve({ theme: 'system' })
       if (channel === 'workspace:get') {
         return Promise.resolve({

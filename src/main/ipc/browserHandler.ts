@@ -34,6 +34,15 @@ import type { BrowserSessionHost } from '../browser'
 export interface BrowserHandlerDeps {
   readonly getPort: () => BrowserPort | null
   readonly getHost?: () => BrowserSessionHost | null
+  /** 仅非打包测试宿主开启：注册 observe/act/capture 三个测试专用驱动通道 */
+  readonly enableTestIpc?: boolean
+}
+
+export function isBrowserTestIpcEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+  isPackaged = false
+): boolean {
+  return !isPackaged && env.NOVA_E2E === '1'
 }
 
 const HOST_UNAVAILABLE = browserNotApplied('unavailable', '浏览器宿主尚未装配')
@@ -114,6 +123,13 @@ export function registerBrowserHandler(deps: BrowserHandlerDeps): void {
     return host.attach(parsed.value)
   })
 
+  if (deps.enableTestIpc === true) {
+    registerBrowserTestHandler(deps)
+  }
+}
+
+/** 测试宿主专用驱动通道：产品及发布版本默认不挂载，Agent 侧在主进程直接调用 BrowserPort。 */
+export function registerBrowserTestHandler(deps: BrowserHandlerDeps): void {
   handle(BROWSER_OBSERVE, async (_event, raw: unknown) => {
     const parsed = parseBrowserObserveIpcParams(raw)
     if (!parsed.ok) return invalidBrowserRequest(parsed.detail)

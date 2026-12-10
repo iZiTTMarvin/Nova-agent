@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildConversationContext } from '../../../../src/runtime/sessions'
+import { classifyLedgerRestore } from '../../../../src/runtime/sessions/ledgerValidation'
+import { sanitizeToolMessages } from '../../../../src/runtime/model/messageFormat'
 import type { SessionData } from '../../../../src/runtime/sessions/types'
 
 /** 构造最小化 SessionData，只填充 messages */
@@ -243,9 +245,9 @@ describe('buildConversationContext', () => {
     ])
   })
 
-  it('tool 消息在 session 中独立存在时也能恢复', () => {
-    // 正常情况下 tool 消息不会独立存在于 session 中（它们是通过 assistant.toolCalls.result 记录的），
-    // 但为健壮性，独立的 tool 消息也应被正确恢复
+  it('旧会话空助手占位不进入投影，独立工具结果保留定位且在发送前配对层过滤孤立项', () => {
+    // 独立存在的旧 tool 消息在会话投影层保留原始坐标，空且无调用/内容的助手占位不补空消息；
+    // 发送给模型前再由 sanitizeToolMessages 剥离孤立的 tool 消息，防止供应商报 400。
     const session = makeSession([
       { id: 'm1', role: 'user', content: '看看', timestamp: 1 },
       { id: 'm2', role: 'assistant', content: '', timestamp: 2 },
@@ -253,14 +255,79 @@ describe('buildConversationContext', () => {
       { id: 'm4', role: 'assistant', content: '结果如下', timestamp: 4 }
     ])
 
-    const result = buildConversationContext(session, 'default')
+    const projected = buildConversationContext(session, 'default')
 
-    expect(result).toEqual([
+    expect(projected).toEqual([
       { role: 'user', content: '看看', origin: { messageId: 'm1', step: 0 } },
-      { role: 'assistant', content: '', origin: { messageId: 'm2', step: 0 } },
       { role: 'tool', content: 'some result', toolCallId: 'tc_1', origin: { messageId: 'm3', step: 0 } },
       { role: 'assistant', content: '结果如下', origin: { messageId: 'm4', step: 0 } }
     ])
+
+    // 模型请求边界只发送能与 assistant.toolCalls 配对的工具结果，不含孤立 tool 与空助手占位
+    const forModel = sanitizeToolMessages(projected)
+    expect(forModel).toEqual([
+      { role: 'user', content: '看看', origin: { messageId: 'm1', step: 0 } },
+      { role: 'assistant', content: '结果如下', origin: { messageId: 'm4', step: 0 } }
+    ])
+  })
+
+  it('历史空助手占位不破坏合法工具调用顺序与压缩账本恢复锚点', () => {
+    const session = makeSession([
+      { id: 'u1', role: 'user', content: '查文件', timestamp: 1 },
+      { id: 'empty_a', role: 'assistant', content: '   ', timestamp: 2 },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'tc_ok', name: 'ls', arguments: '{"path":"."}', result: 'a.ts' }],
+        timestamp: 3
+      },
+      { id: 'u2', role: 'user', content: '继续', timestamp: 4 }
+    ])
+
+    const projected = buildConversationContext(session, 'default')
+    expect(projected.map(m => `${m.role}:${m.origin?.messageId}`)).toEqual([
+      'user:u1',
+      'assistant:a1',
+      'tool:a1',
+      'user:u2'
+    ])
+    expect(sanitizeToolMessages(projected)).toEqual(projected)
+
+    const restore = classifyLedgerRestore(session, {
+      version: 4,
+      revision: 1,
+      entries: [
+        {
+          id: 'c1',
+          shadows: { from: { messageId: 'u1', step: 0 }, to: { messageId: 'a1', step: 0 } },
+          stub: 'c1 summary',
+          touchedFiles: { paths: [], omittedCount: 0 },
+          trigger: 'threshold',
+          createdAt: 10
+        }
+      ],
+      state: {
+        validation: 'verified',
+        handoff: {
+          schemaVersion: 1,
+          goal: '查文件',
+          keyContext: 'a.ts',
+          progress: 'ok',
+          decisions: '(none)',
+          nextActions: '继续',
+          facts: []
+        },
+        text: 'summary',
+        coversThrough: { messageId: 'a1', step: 0 },
+        taskVerbatim: null,
+        realityLine: '',
+        revision: 1
+      },
+      tailFrom: { messageId: 'u2', step: 0 },
+      updatedAt: 10
+    })
+    expect(restore).toEqual({ kind: 'restored', tailFrom: { messageId: 'u2', step: 0 } })
   })
 
   it('assistant 消息的 toolCalls 只保留 id/name/arguments，不保留 result', () => {

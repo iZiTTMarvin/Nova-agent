@@ -11,6 +11,13 @@ import { randomUUID } from 'crypto'
 import { InteractionInbox } from './InteractionInbox'
 import { RunSnapshotWriteError, RunStore } from './RunStore'
 import {
+  RunTreeBudgetLedger,
+  type BudgetReserveResult,
+  type BudgetSettleInput,
+  type RunTreeBudgetLimit,
+  type RunTreeBudgetSnapshot
+} from './RunTreeBudgetLedger'
+import {
   isHardTerminalRunStatus,
   isTerminalRunStatus,
   RUN_STATUS_TRANSITIONS,
@@ -69,6 +76,8 @@ export class RunCoordinator {
   /** 通用 snapshot 订阅：每次成功落盘后向监听器发布 clone。 */
   private readonly snapshotListeners = new Set<RunSnapshotListener>()
   readonly inbox: InteractionInbox
+  /** 任务树级预算账本：按顶层根 run 归集主任务与全部后代子任务用量。 */
+  readonly budgets = new RunTreeBudgetLedger()
   /** 嵌套 batch 合并到外层；depth=0 时才落盘。 */
   private readonly batchDepthByRun = new Map<string, number>()
   private readonly pendingBatchEvents = new Map<string, PendingRunEvent[]>()
@@ -90,6 +99,57 @@ export class RunCoordinator {
   }
 
   // ── 启动 / 查询 ──────────────────────────────────────────
+
+  /** 解析 run 所属的顶层根 runId（带环路保护），主 run 返回自身，子代理上溯至顶层父 run。 */
+  resolveTreeRootRunId(runId: string): string {
+    const visited = new Set<string>([runId])
+    let current = runId
+    for (;;) {
+      const snap = this.runs.get(current) ?? this.store.loadSnapshot(current)
+      const parentRunId = snap?.dispatch?.parentRunId
+      if (!parentRunId || visited.has(parentRunId)) return current
+      visited.add(parentRunId)
+      current = parentRunId
+    }
+  }
+
+  /** 为 run 所属的整棵任务树配置共享预算上限。 */
+  configureRunTreeBudget(runId: string, limit: RunTreeBudgetLimit): RunTreeBudgetSnapshot {
+    return this.budgets.configure(this.resolveTreeRootRunId(runId), limit)
+  }
+
+  /** 为主/子 run 发起一次模型请求前原子预留预算额度。 */
+  reserveRunBudget(
+    runId: string,
+    input: { requestId: string; estimatedTokens?: number; steps?: number }
+  ): BudgetReserveResult {
+    const rootRunId = this.resolveTreeRootRunId(runId)
+    return this.budgets.reserve(rootRunId, {
+      runId,
+      requestId: input.requestId,
+      estimatedTokens: input.estimatedTokens,
+      steps: input.steps
+    })
+  }
+
+  /** 按实测 token / steps 结算一次在途请求（按 requestId 幂等）。 */
+  settleRunBudget(
+    runId: string,
+    requestId: string,
+    input: BudgetSettleInput
+  ): RunTreeBudgetSnapshot | null {
+    return this.budgets.settle(this.resolveTreeRootRunId(runId), requestId, input)
+  }
+
+  /** 取消或未派发时退还在途预留。 */
+  releaseRunBudget(runId: string, requestId: string): RunTreeBudgetSnapshot | null {
+    return this.budgets.release(this.resolveTreeRootRunId(runId), requestId)
+  }
+
+  /** 读取 run 所属任务树的预算账本快照。 */
+  getRunTreeBudget(runId: string): RunTreeBudgetSnapshot | null {
+    return this.budgets.getSnapshot(this.resolveTreeRootRunId(runId))
+  }
 
   /** 注册新 run（queued → 立刻可切 running） */
   startRun(params: StartRunParams): RunSnapshot {
@@ -147,27 +207,37 @@ export class RunCoordinator {
     return snapshot ? cloneSnapshot(snapshot) : null
   }
 
+  /** 从同一会话已排序快照集合中选取主展示快照：正在运行/等待等活跃非终态优先于 queued，其次最新终态。 */
+  selectPrimarySnapshot(snapshots: readonly RunSnapshot[]): RunSnapshot | null {
+    if (snapshots.length === 0) return null
+    let activeNonQueued: RunSnapshot | null = null
+    let queued: RunSnapshot | null = null
+    for (const snap of snapshots) {
+      if (isTerminalRunStatus(snap.status)) continue
+      if (snap.status === 'queued') {
+        if (!queued || snap.updatedAt >= queued.updatedAt) queued = snap
+      } else if (!activeNonQueued || snap.updatedAt >= activeNonQueued.updatedAt) {
+        activeNonQueued = snap
+      }
+    }
+    return activeNonQueued ?? queued ?? snapshots[snapshots.length - 1]!
+  }
+
   /** 按会话取最新 snapshot（含终态）；优先非终态，内存权威状态覆盖磁盘旧快照 */
   getSnapshotForSession(sessionId: string): RunSnapshot | null {
     const activeIds = this.sessionIndex.get(sessionId)
     if (activeIds) {
+      const memActive: RunSnapshot[] = []
       for (const runId of activeIds) {
         const snap = this.runs.get(runId)
-        if (snap && !isTerminalRunStatus(snap.status)) return cloneSnapshot(snap)
+        if (snap && !isTerminalRunStatus(snap.status)) memActive.push(snap)
       }
+      const chosen = this.selectPrimarySnapshot(memActive)
+      if (chosen) return cloneSnapshot(chosen)
     }
     const snapshots = this.listSnapshotsForSession(sessionId)
-    if (snapshots.length === 0) return null
-    let nonTerminal: RunSnapshot | null = null
-    for (const snap of snapshots) {
-      if (!isTerminalRunStatus(snap.status)) {
-        if (!nonTerminal || snap.updatedAt >= nonTerminal.updatedAt) {
-          nonTerminal = snap
-        }
-      }
-    }
     // 草稿恢复和终态 hook 会更新旧 run，不能据此把旧轮当成最新一轮；listSnapshotsForSession 已按 createdAt 升序。
-    return nonTerminal ?? snapshots[snapshots.length - 1]!
+    return this.selectPrimarySnapshot(snapshots)
   }
 
   /** 按会话列举全部 run 快照（内存优先覆盖磁盘，按 createdAt 升序、同刻按 runId 稳定排序）。 */
@@ -213,6 +283,27 @@ export class RunCoordinator {
     return [...this.runs.values()]
       .filter(s => !isTerminalRunStatus(s.status))
       .map(cloneSnapshot)
+  }
+
+  /**
+   * 权威活跃 run 聚合统计（不受快照缓存上限截断），供任务栏进度与待审批提示消费。
+   * 仅统计非终态 run；存在待用户处理交互或处于 waiting_user 时归入 waitingUserCount。
+   */
+  getActiveRunSummary(): { runningCount: number; waitingUserCount: number } {
+    let runningCount = 0
+    let waitingUserCount = 0
+    for (const snap of this.runs.values()) {
+      if (isTerminalRunStatus(snap.status)) continue
+      const hasPending = snap.pendingInteractions.some(
+        i => i.status === 'pending' || i.status === 'submitting'
+      )
+      if (hasPending || snap.status === 'waiting_user') {
+        waitingUserCount += 1
+      } else {
+        runningCount += 1
+      }
+    }
+    return { runningCount, waitingUserCount }
   }
 
   /**
@@ -333,6 +424,8 @@ export class RunCoordinator {
     this.assertNoNonTerminalRunsForSessions(sessionIds)
     let deleted = 0
     for (const runId of this.store.listRunIds()) {
+      const knownSessionId = this.runs.get(runId)?.sessionId ?? this.store.getIndexedSessionId(runId)
+      if (knownSessionId !== undefined && !sessionIds.has(knownSessionId)) continue
       let snapshot: RunSnapshot | null
       try {
         snapshot = this.runs.get(runId) ?? this.store.loadSnapshot(runId)
@@ -343,6 +436,7 @@ export class RunCoordinator {
       if (!snapshot || !sessionIds.has(snapshot.sessionId)) continue
       this.store.deleteRun(runId)
       this.runs.delete(runId)
+      this.budgets.delete(runId)
       this.sessionIndex.get(snapshot.sessionId)?.delete(runId)
       for (const key of [...this.firedTerminalHooks]) {
         if (key.startsWith(`${runId}|`)) this.firedTerminalHooks.delete(key)
@@ -929,8 +1023,6 @@ export class RunCoordinator {
       interrupted.push(cloneSnapshot(snap))
     }
 
-    // 扫描终态 run 的未完成 outbox，供 handler 注册后 drain
-    this.pendingOutboxOnStartup = this.collectPendingOutboxKeys()
     this.cancelLegacyStageReviewInteractions()
     return interrupted
   }
@@ -968,30 +1060,6 @@ export class RunCoordinator {
       this.indexSession(snap.sessionId, snap.runId)
       this.commit(snap, 'reconcile_legacy_plan_review', { reason: 'xforge_removed' })
     }
-  }
-
-  /** 启动时发现的 pending outbox keys，供 drainPendingOutbox 使用 */
-  private pendingOutboxOnStartup: string[] = []
-
-  private collectPendingOutboxKeys(): string[] {
-    const keys: string[] = []
-    for (const runId of this.store.listRunIds()) {
-      let snap: RunSnapshot | null
-      try {
-        snap = this.runs.get(runId) ?? this.store.loadSnapshot(runId)
-      } catch (err) {
-        console.error(`[RunCoordinator] 跳过腐坏 run 记录 runId=${runId}:`, err)
-        continue
-      }
-      if (!snap?.terminalOutbox) continue
-      this.runs.set(runId, snap)
-      for (const e of snap.terminalOutbox) {
-        if (e.status === 'pending' || e.status === 'failed' || e.status === 'delivering') {
-          keys.push(e.key)
-        }
-      }
-    }
-    return keys
   }
 
   // ── Terminal hooks（exactly-once） ────────────────────────
@@ -1091,6 +1159,10 @@ export class RunCoordinator {
     entry.at = Date.now()
     entry.lastError = undefined
     this.firedTerminalHooks.add(key)
+    if (this.firedTerminalHooks.size > 512) {
+      const oldest = this.firedTerminalHooks.values().next().value
+      if (oldest !== undefined) this.firedTerminalHooks.delete(oldest)
+    }
     this.runs.set(runId, snap)
     this.commitTerminalOutbox(snap, 'terminal_outbox_delivered', { key })
   }
@@ -1220,6 +1292,9 @@ export class RunCoordinator {
       throw error
     }
     this.publishSnapshot(snapshot, event)
+    if (isTerminalRunStatus(snapshot.status)) {
+      this.evictOldTerminalRuns(snapshot.runId)
+    }
   }
 
   private publishSnapshot(snapshot: RunSnapshot, event: RunEventRecord): void {
@@ -1261,6 +1336,9 @@ export class RunCoordinator {
     }
     const last = records[records.length - 1]
     if (last) this.publishSnapshot(snap, last)
+    if (isTerminalRunStatus(snap.status)) {
+      this.evictOldTerminalRuns(snap.runId)
+    }
   }
 
   private scheduleSnapshotFlush(runId: string, attempt = 0): void {
@@ -1341,6 +1419,47 @@ export class RunCoordinator {
       this.sessionIndex.set(sessionId, set)
     }
     set.add(runId)
+  }
+
+  /**
+   * 终态快照已落盘，热缓存只保留最近上限条与活跃会话最近一轮，
+   * 避免长任务持续驻留大量完整 turnDraft 造成主进程堆膨胀；淘汰后按需从 RunStore 回读。
+   */
+  private evictOldTerminalRuns(keepRunId: string): void {
+    const MAX_RETAINED_TERMINAL_RUNS = 48
+    if (this.runs.size <= MAX_RETAINED_TERMINAL_RUNS) return
+    const latestBySession = new Map<string, string>()
+    const evictable: RunSnapshot[] = []
+    for (const snap of this.runs.values()) {
+      const prevLatest = latestBySession.get(snap.sessionId)
+      const prevSnap = prevLatest ? this.runs.get(prevLatest) : undefined
+      if (!prevSnap || snap.createdAt >= prevSnap.createdAt) {
+        latestBySession.set(snap.sessionId, snap.runId)
+      }
+    }
+    const protectedRunIds = new Set<string>(latestBySession.values())
+    protectedRunIds.add(keepRunId)
+    for (const snap of this.runs.values()) {
+      if (protectedRunIds.has(snap.runId)) continue
+      if (!isTerminalRunStatus(snap.status)) continue
+      if (this.pendingSnapshotFlushTimers.has(snap.runId)) continue
+      if (this.batchDepthByRun.has(snap.runId)) continue
+      if (snap.terminalOutbox?.some(e => e.status === 'pending' || e.status === 'delivering' || e.status === 'failed')) {
+        continue
+      }
+      evictable.push(snap)
+    }
+    const excess = this.runs.size - MAX_RETAINED_TERMINAL_RUNS
+    if (evictable.length === 0 || excess <= 0) return
+    evictable.sort((a, b) => a.updatedAt - b.updatedAt)
+    for (const snap of evictable.slice(0, excess)) {
+      this.runs.delete(snap.runId)
+      const set = this.sessionIndex.get(snap.sessionId)
+      if (set) {
+        set.delete(snap.runId)
+        if (set.size === 0) this.sessionIndex.delete(snap.sessionId)
+      }
+    }
   }
 }
 

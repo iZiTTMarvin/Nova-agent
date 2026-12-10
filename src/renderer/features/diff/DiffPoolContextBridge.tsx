@@ -34,7 +34,7 @@ import DiffWorkerUrl from '@pierre/diffs/worker/worker.js?worker&url'
  * 池配置：整场会话唯一，不可按调用点差异化（见文件头语义 1）。
  */
 const POOL_OPTIONS = {
-  poolSize: 2,
+  poolSize: 1,
   workerFactory: () => new Worker(DiffWorkerUrl, { type: 'module' })
 } as const
 

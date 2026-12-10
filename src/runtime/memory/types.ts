@@ -199,9 +199,6 @@ export interface MemoryPolicyContext {
   projectScopeId: string
   relatedRecords: readonly MemoryPolicyRelatedRecord[]
 }
-
-export type MemoryPolicyOperation = 'ADD' | 'MERGE' | 'SUPERSEDE' | 'RETRACT' | 'IGNORE'
-
 export type MemoryPolicyReason =
   | 'strong-evidence-active'
   | 'observed-pending'

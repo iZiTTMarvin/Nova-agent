@@ -11,6 +11,7 @@ export interface TurnTranscriptMessageProps {
   mode: Mode
   isLive: boolean
   isPausedForInput?: boolean
+  onRenderPoolTick?: () => void
 }
 
 /**
@@ -23,7 +24,8 @@ export const TurnTranscriptMessage: React.FC<TurnTranscriptMessageProps> = React
     sessionId,
     mode,
     isLive,
-    isPausedForInput = false
+    isPausedForInput = false,
+    onRenderPoolTick
   }) {
     const message = useEffectiveMessage(messageProp)
     const hasBlocks = Boolean(message.blocks && message.blocks.length > 0)
@@ -78,6 +80,7 @@ export const TurnTranscriptMessage: React.FC<TurnTranscriptMessageProps> = React
         isPausedForInput={isPausedForInput}
         blocks={message.blocks ?? []}
         sessionId={sessionId}
+        onRenderPoolTick={onRenderPoolTick}
       />
     )
   }

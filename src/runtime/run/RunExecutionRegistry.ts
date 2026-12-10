@@ -123,10 +123,16 @@ export class RunExecutionRegistry {
     return h.generation === generation
   }
 
+  private static readonly MAX_INVALIDATED_RUN_RECORDS = 512
+
   /** 使 generation 失效；lingering handle 仍保留直至 settled */
   invalidateGeneration(runId: string, generation: number): void {
     let set = this.invalidated.get(runId)
     if (!set) {
+      if (this.invalidated.size >= RunExecutionRegistry.MAX_INVALIDATED_RUN_RECORDS) {
+        const oldest = this.invalidated.keys().next().value
+        if (oldest !== undefined) this.invalidated.delete(oldest)
+      }
       set = new Set()
       this.invalidated.set(runId, set)
     }

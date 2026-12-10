@@ -5,6 +5,21 @@
 import { protocol } from 'electron'
 import { NOVA_IMAGE_SCHEME_PRIVILEGES } from './novaImageProtocol'
 
+export const NOVA_PYTHON_SCHEME = 'nova-python'
+
+const NOVA_PYTHON_SCHEME_PRIVILEGES: Electron.CustomScheme = {
+  scheme: NOVA_PYTHON_SCHEME,
+  privileges: {
+    standard: true,
+    secure: true,
+    supportFetchAPI: true,
+    stream: true
+  }
+}
+
 export function registerPrivilegedSchemes(): void {
-  protocol.registerSchemesAsPrivileged([NOVA_IMAGE_SCHEME_PRIVILEGES])
+  protocol.registerSchemesAsPrivileged([
+    NOVA_IMAGE_SCHEME_PRIVILEGES,
+    NOVA_PYTHON_SCHEME_PRIVILEGES
+  ])
 }

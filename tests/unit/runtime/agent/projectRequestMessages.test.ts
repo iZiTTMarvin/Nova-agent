@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   createRequestProjectionArchiveCache,
+  estimateDeliveredMessageTokens,
   IMAGE_OVERFLOW_OMITTED_PLACEHOLDER,
   IMAGE_REQUEST_BUDGET_PLACEHOLDER,
   imageBlockFingerprint,
@@ -79,7 +80,7 @@ describe('projectRequestMessages', () => {
   it.each([
     { enabled: false },
     { enabled: true }
-  ])('图片预算不依赖工具归档开关：%o', async ({ enabled }) => {
+  ])('图片预算不依赖工具归档开关，且优先保留最新截图：%o', async ({ enabled }) => {
     const first = imageWithRequestBytes(6 * 1024 * 1024)
     const overflow = imageWithRequestBytes(7 * 1024 * 1024)
     const later = imageWithRequestBytes(1024)
@@ -96,33 +97,45 @@ describe('projectRequestMessages', () => {
       archive: async () => { throw new Error('图片投影不应写归档') }
     }
     const result = await projectRequestMessages(input)
+    // 最新两张图（later + overflow ≈ 7 MiB）优先保留，最旧的 first 被替换为预算占位符，原消息和块顺序不变
     expect(result.messages).toEqual([
-      messages[0],
+      { role: 'user', content: [{ type: 'text', text: IMAGE_REQUEST_BUDGET_PLACEHOLDER }] },
       { role: 'tool', toolCallId: 'read-image', content: [
-        { type: 'text', text: '保留说明' },
-        { type: 'text', text: IMAGE_REQUEST_BUDGET_PLACEHOLDER }, later
+        { type: 'text', text: '保留说明' }, overflow, later
       ] }
     ])
+    expect(messages[0].content).toEqual([first])
     expect(messages[1].content).toEqual([{ type: 'text', text: '保留说明' }, overflow, later])
     expect((await projectRequestMessages({ ...input, messages: result.messages })).messages)
       .toEqual(result.messages)
     expect((await projectRequestMessages(input)).messages).toEqual(result.messages)
   })
 
-  it('图片 JSON 的 UTF-8 字节恰好达到上限仍保留，额外图片逐张省略', async () => {
+  it('图片 JSON 的 UTF-8 字节恰好达到上限仍保留，超出时省略最旧图片并保持块顺序', async () => {
+    const older: ContentBlock = { type: 'image_url', image_url: { url: 'https://example.test/old.png' } }
     const remote: ContentBlock = { type: 'image_url', image_url: { url: 'https://example.test/图.png' } }
     const remoteBytes = Buffer.byteLength(JSON.stringify(remote), 'utf8')
-    const filler = imageWithRequestBytes(MAX_PROVIDER_IMAGE_REQUEST_BYTES - remoteBytes)
-    const extra: ContentBlock = { type: 'image_url', image_url: { url: 'https://example.test/next.png' } }
+    const latest = imageWithRequestBytes(MAX_PROVIDER_IMAGE_REQUEST_BYTES - remoteBytes)
     const result = await projectRequestMessages({
-      messages: [{ role: 'user', content: [filler, remote, extra] }],
+      messages: [{ role: 'user', content: [older, remote, latest] }],
       policy: { enabled: false },
       archiveCache: createRequestProjectionArchiveCache(),
       archive: async () => null
     })
     expect(result.messages[0].content).toEqual([
-      filler, remote, { type: 'text', text: IMAGE_REQUEST_BUDGET_PLACEHOLDER }
+      { type: 'text', text: IMAGE_REQUEST_BUDGET_PLACEHOLDER }, remote, latest
     ])
+  })
+
+  it('estimateDeliveredMessageTokens 复用图片视觉估算而非把 base64 当文本', () => {
+    const largeImage = imageWithRequestBytes(512 * 1024)
+    const tokens = estimateDeliveredMessageTokens({
+      role: 'user',
+      content: [{ type: 'text', text: '看看这张截图' }, largeImage]
+    })
+    // 512 KiB base64 若按文本计会超过 130,000 token；复用视觉估算应稳定在硬帽附近
+    expect(tokens).toBeLessThan(2000)
+    expect(tokens).toBeGreaterThan(100)
   })
 })
 
@@ -216,9 +229,9 @@ describe('projectRequestMessages omittedImages 溢出降级', () => {
     expect(result.messages[1].content).toEqual([imageBlock])
   })
 
-  it('与 12 MiB 预算叠加：降级旧图释放空间后，原本被省略的后续图重新进入请求', async () => {
-    const oldImage = imageWithRequestBytes(7 * 1024 * 1024)
-    const nextImage = imageWithRequestBytes(6 * 1024 * 1024)
+  it('与 12 MiB 预算叠加：默认保留最新图；降级最新图释放空间后，较旧图重新进入请求', async () => {
+    const oldImage = imageWithRequestBytes(6 * 1024 * 1024)
+    const nextImage = imageWithRequestBytes(7 * 1024 * 1024)
     const messages: ChatMessage[] = [
       { role: 'tool', toolCallId: 'old', content: [oldImage] },
       { role: 'tool', toolCallId: 'new', content: [nextImage] }
@@ -230,15 +243,15 @@ describe('projectRequestMessages omittedImages 溢出降级', () => {
       archive: async () => null
     }
     const untouched = await projectRequestMessages(base)
-    expect(untouched.messages[0].content).toEqual([oldImage])
-    expect(untouched.messages[1].content).toEqual([{ type: 'text', text: IMAGE_REQUEST_BUDGET_PLACEHOLDER }])
+    expect(untouched.messages[0].content).toEqual([{ type: 'text', text: IMAGE_REQUEST_BUDGET_PLACEHOLDER }])
+    expect(untouched.messages[1].content).toEqual([nextImage])
 
     const degraded = await projectRequestMessages({
       ...base,
-      omittedImages: new Set([omittedKey('old', oldImage.image_url.url)])
+      omittedImages: new Set([omittedKey('new', nextImage.image_url.url)])
     })
-    // 释放的额度让后续图重新进入请求；是否为净收益由 Owner 的重试守卫兜底
-    expect(degraded.messages[0].content).toEqual([{ type: 'text', text: IMAGE_OVERFLOW_OMITTED_PLACEHOLDER }])
-    expect(degraded.messages[1].content).toEqual([nextImage])
+    // 释放的额度让较旧图重新进入请求；是否为净收益由 Owner 的重试守卫兜底
+    expect(degraded.messages[0].content).toEqual([oldImage])
+    expect(degraded.messages[1].content).toEqual([{ type: 'text', text: IMAGE_OVERFLOW_OMITTED_PLACEHOLDER }])
   })
 })

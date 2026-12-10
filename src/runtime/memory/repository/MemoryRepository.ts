@@ -55,6 +55,8 @@ export interface MemoryEvidenceDraft {
 export interface MemoryRecordListOptions {
   status?: MemoryStatus
   kind?: MemoryKind
+  /** 精确过滤 memoryKey（undefined 表示不过滤，null 仅匹配无 key 记录） */
+  memoryKey?: string | null
   limit?: number
 }
 

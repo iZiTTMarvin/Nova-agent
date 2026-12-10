@@ -547,3 +547,82 @@ describe('StopPolicyExtension — subagent 受众文案', () => {
     expect(stopped?.notice).not.toContain('设置')
   })
 })
+
+describe('StopPolicyExtension — 语义编辑-失败振荡检测', () => {
+  const editOutcome = (filePath: string, suffix: string) => ({
+    toolCall: { id: `edit-${suffix}`, name: 'edit' },
+    args: { path: filePath, oldText: `a${suffix}`, newText: `b${suffix}` },
+    resultText: 'ok',
+    failed: false
+  })
+  const bashOutcome = (command: string, resultText: string, failed: boolean, suffix: string) => ({
+    toolCall: { id: `bash-${suffix}`, name: 'bash' },
+    args: { command },
+    resultText,
+    failed
+  })
+
+  it('连续三次修改同一文件集合并败在可归一的同一错误后提示一次，继续重复则清晰结束', async () => {
+    const policy = new StopPolicyExtension()
+    let round = 1
+    const runCycle = async (idx: number, durationMs: number) => {
+      const d1 = await policy.shouldStopAfterTurn(makeArgs({
+        toolRound: round++,
+        maxToolRounds: null,
+        outcomes: [editOutcome('src/calc.ts', `${idx}`)],
+        toolCallsThisRound: [{ name: 'edit', args: { path: 'src/calc.ts', idx } }]
+      }))
+      expect(d1).toBeUndefined()
+      return policy.shouldStopAfterTurn(makeArgs({
+        toolRound: round++,
+        maxToolRounds: null,
+        outcomes: [bashOutcome(`npm test -- --run=${idx}`, `FAIL src/calc.test.ts (${durationMs}ms)\nAssertionError: expected 42 to be 43 at src/calc.ts:${10 + idx}:5`, true, `${idx}`)],
+        toolCallsThisRound: [{ name: 'bash', args: { command: `npm test -- --run=${idx}` } }]
+      }))
+    }
+
+    expect(await runCycle(1, 120)).toBeUndefined()
+    expect(await runCycle(2, 135)).toBeUndefined()
+
+    // 第 3 次：注入一次换思路提示，不停止
+    const prompted = await runCycle(3, 148)
+    expect(prompted).toMatchObject({ stop: false })
+    expect(prompted?.instruction).toContain('src/calc.ts')
+    expect(prompted?.instruction).toContain('3 times in a row')
+
+    // 第 4 次仍重复同一错因：清晰结束
+    const stopped = await runCycle(4, 152)
+    expect(stopped).toMatchObject({ stop: true, reason: 'no_progress' })
+    expect(stopped?.notice).toContain('src/calc.ts')
+  })
+
+  it('更换错误根因或验证成功后重置计数，不误伤正常迭代', async () => {
+    const policy = new StopPolicyExtension()
+    let round = 1
+    const editThenBash = async (file: string, errText: string, failed: boolean, idx: number) => {
+      await policy.shouldStopAfterTurn(makeArgs({
+        toolRound: round++,
+        maxToolRounds: null,
+        outcomes: [editOutcome(file, `${idx}`)],
+        toolCallsThisRound: [{ name: 'edit', args: { path: file, idx } }]
+      }))
+      return policy.shouldStopAfterTurn(makeArgs({
+        toolRound: round++,
+        maxToolRounds: null,
+        outcomes: [bashOutcome(`npm test -- -t case${idx}`, errText, failed, `${idx}`)],
+        toolCallsThisRound: [{ name: 'bash', args: { command: `npm test -- -t case${idx}` } }]
+      }))
+    }
+
+    expect(await editThenBash('src/calc.ts', 'TypeError: x is undefined', true, 1)).toBeUndefined()
+    expect(await editThenBash('src/calc.ts', 'TypeError: x is undefined', true, 2)).toBeUndefined()
+    // 第 3 次换了不同错误 → 重置计数，不提示也不停
+    expect(await editThenBash('src/calc.ts', 'SyntaxError: Unexpected token', true, 3)).toBeUndefined()
+    expect(await editThenBash('src/calc.ts', 'SyntaxError: Unexpected token', true, 4)).toBeUndefined()
+    // 随后验证通过 → 完全清空振荡状态
+    expect(await editThenBash('src/calc.ts', 'all tests passed', false, 5)).toBeUndefined()
+    // 之后新一轮迭代即使再败两次也不误触
+    expect(await editThenBash('src/calc.ts', 'SyntaxError: Unexpected token', true, 6)).toBeUndefined()
+    expect(await editThenBash('src/calc.ts', 'SyntaxError: Unexpected token', true, 7)).toBeUndefined()
+  })
+})

@@ -9,12 +9,36 @@ import {
 } from './protocol'
 import type { CodeIndexFailure } from '../types'
 
-const port = parentPort
-if (!port) throw new Error('codeGraphWorker 必须以 worker_threads 方式启动')
-const workerPort = port
-const sharedAbortFlag = readAbortFlag(workerData)
+interface WorkerTransport {
+  onMessage(listener: (value: unknown) => void): void
+  postMessage(message: CodeIndexWorkerToHostMessage): void
+  isSharedAborted(): boolean
+}
 
-// Node 无独立 worker_threads 优先级接口；不用进程级 setPriority 牵连 Electron，由统一并发预算限资源。
+function createWorkerTransport(): WorkerTransport {
+  if (parentPort) {
+    const port = parentPort
+    const sharedAbortFlag = readAbortFlag(workerData)
+    return {
+      onMessage: (listener) => { port.on('message', listener) },
+      postMessage: (message) => { port.postMessage(message) },
+      isSharedAborted: () => Atomics.load(sharedAbortFlag, 0) === 1
+    }
+  }
+  if (typeof process.send === 'function') {
+    const send = process.send.bind(process)
+    return {
+      onMessage: (listener) => { process.on('message', listener) },
+      postMessage: (message) => { send(message) },
+      isSharedAborted: () => false
+    }
+  }
+  throw new Error('codeGraphWorker 必须以 worker_threads 或 IPC 子进程方式启动')
+}
+
+const workerTransport = createWorkerTransport()
+
+// 独立子进程由宿主隔离 WASM/SQLite 内存；退出时由 OS 立即回收整段虚拟地址空间。
 
 let active: {
   readonly requestId: number
@@ -22,10 +46,10 @@ let active: {
   readonly abortController: AbortController
 } | null = null
 
-workerPort.on('message', (value: unknown) => {
+workerTransport.onMessage((value: unknown) => {
   const message = parseCodeIndexHostMessage(value)
   if (!message) {
-    // 无法关联 requestId 的消息不得伪造业务失败，必须交给线程终态处理。
+    // 无法关联 requestId 的消息不得伪造业务失败，必须交给终态处理。
     throw new Error('Index Worker 收到无效协议消息')
   }
   if (message.kind === 'cancel') {
@@ -58,15 +82,15 @@ async function run(
   try {
     const result = await runCodeIndexWork(request, {
       abortSignal: abortController.signal,
-      isAborted: () => Atomics.load(sharedAbortFlag, 0) === 1,
-      onProgress: (progress) => workerPort.postMessage({
+      isAborted: () => abortController.signal.aborted || workerTransport.isSharedAborted(),
+      onProgress: (progress) => workerTransport.postMessage({
         kind: 'progress',
         requestId,
         operationId: request.operation.operationId,
         progress
       } satisfies CodeIndexWorkerToHostMessage)
     })
-    workerPort.postMessage({
+    workerTransport.postMessage({
       kind: 'result',
       requestId,
       result
@@ -90,7 +114,7 @@ function postFailure(
   failure: CodeIndexFailure,
   committedMetadata: CodeIndexWorkerBuildError['committedMetadata']
 ): void {
-  workerPort.postMessage({
+  workerTransport.postMessage({
     kind: 'failure',
     requestId,
     operationId,

@@ -220,9 +220,11 @@ const FilePreview: React.FC<{ relativePath: string }> = ({ relativePath }) => {
               >
                 <span className="inspector-preview__lineno">{lineNumber}</span>
                 <span className="inspector-preview__text">
-                  {tokens.map((token, tIdx) => (
-                    <span key={tIdx} className={`diff-token diff-token--${token.type}`}>{token.text}</span>
-                  ))}
+                  {tokens.map((token, tIdx) =>
+                    token.type === 'plain' ? token.text : (
+                      <span key={tIdx} className={`diff-token diff-token--${token.type}`}>{token.text}</span>
+                    )
+                  )}
                 </span>
               </div>
             )

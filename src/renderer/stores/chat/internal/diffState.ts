@@ -29,19 +29,6 @@ export function captureDiffGeneration(): number {
 export function isDiffGenerationCurrent(generation: number): boolean {
   return generation === diffGeneration
 }
-
-/** 分叉后磁盘基线已变化，只清除 diff 投影；回滚错误仍由对应操作维护。 */
-function clearDiffProjectionPatch(): Pick<
-  DiffStateFields,
-  'messageDiffs' | 'loadingDiffs' | 'loadingDiffPlaceholders'
-> {
-  return {
-    messageDiffs: {},
-    loadingDiffs: new Set(),
-    loadingDiffPlaceholders: {}
-  }
-}
-
 /** active path 已改变时，同时让此前已发出的 diff IPC 结果失效。 */
 /** 把单条 diff 文件标记为某个 review 状态（若该文件尚未进入 diffs 列表则先追加占位）。 */
 function applyDiffReviewStatus(
@@ -76,6 +63,27 @@ export function clearDiffLoadingPatch(
   return { loadingDiffs }
 }
 
+const MAX_CACHED_MESSAGE_DIFFS = 64
+
+function boundMessageDiffs(
+  messageDiffs: Record<string, MessageDiffCache>,
+  protectedIds?: ReadonlySet<string>
+): Record<string, MessageDiffCache> {
+  const keys = Object.keys(messageDiffs)
+  if (keys.length <= MAX_CACHED_MESSAGE_DIFFS) return messageDiffs
+  const excess = keys.length - MAX_CACHED_MESSAGE_DIFFS
+  const next: Record<string, MessageDiffCache> = {}
+  let dropped = 0
+  for (const key of keys) {
+    if (dropped < excess && !protectedIds?.has(key)) {
+      dropped++
+      continue
+    }
+    next[key] = messageDiffs[key]!
+  }
+  return next
+}
+
 export function commitLoadedDiffPatch(
   state: DiffStateFields,
   messageId: string,
@@ -84,8 +92,13 @@ export function commitLoadedDiffPatch(
   const loadingDiffs = new Set(state.loadingDiffs)
   loadingDiffs.delete(messageId)
   const { [messageId]: _drop, ...loadingDiffPlaceholders } = state.loadingDiffPlaceholders
+  const { [messageId]: _existing, ...restMessageDiffs } = state.messageDiffs
+  const nextMessageDiffs = boundMessageDiffs(
+    { ...restMessageDiffs, [messageId]: cache },
+    new Set([messageId])
+  )
   return {
-    messageDiffs: { ...state.messageDiffs, [messageId]: cache },
+    messageDiffs: nextMessageDiffs,
     loadingDiffs,
     loadingDiffPlaceholders
   }
@@ -104,7 +117,8 @@ export function updateDiffReviewPatch(
   for (const filePath of filePaths) {
     updated = applyDiffReviewStatus(updated, filePath, status)
   }
-  return { messageDiffs: { ...state.messageDiffs, [messageId]: updated } }
+  const { [messageId]: _existing, ...rest } = state.messageDiffs
+  return { messageDiffs: { ...rest, [messageId]: updated } }
 }
 
 export function clearMessageDiffPatch(
@@ -118,13 +132,26 @@ export function clearMessageDiffPatch(
 export function liveDiffPatch(
   state: DiffStateFields,
   messageId: string,
-  diffs: Array<{ filePath: string; status: DiffEntry['status'] }>
+  diffs: Array<{ filePath: string; status: DiffEntry['status']; added?: number; removed?: number }>
 ): Pick<DiffStateFields, 'loadingDiffs' | 'loadingDiffPlaceholders'> {
+  const prevByPath = new Map(
+    (state.loadingDiffPlaceholders[messageId] ?? []).map(item => [item.filePath, item])
+  )
   return {
     loadingDiffs: new Set([...state.loadingDiffs, messageId]),
     loadingDiffPlaceholders: {
       ...state.loadingDiffPlaceholders,
-      [messageId]: diffs.map(diff => ({ filePath: diff.filePath, status: diff.status }))
+      [messageId]: diffs.map(diff => {
+        const prev = prevByPath.get(diff.filePath)
+        const added = diff.added ?? prev?.added
+        const removed = diff.removed ?? prev?.removed
+        return {
+          filePath: diff.filePath,
+          status: diff.status,
+          ...(added !== undefined ? { added } : {}),
+          ...(removed !== undefined ? { removed } : {})
+        }
+      })
     }
   }
 }

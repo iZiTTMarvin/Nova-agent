@@ -184,8 +184,8 @@ describe('压缩摘要质量协议', () => {
 
     const original = structuredClone(context.messages)
     await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'within' })
-    expect(client.getCalls()).toHaveLength(3)
-    expect(String(client.getCalls()[2].messages.at(-1)?.content)).toContain(hugeSummary)
+    expect(client.getCalls()).toHaveLength(2)
+    expect(String(client.getCalls()[1].messages.at(-1)?.content)).toContain(hugeSummary)
     expect(context.messages).toEqual(original)
     expect(context.compactionState).toBeNull()
     expect(onCompaction).not.toHaveBeenCalled()
@@ -200,8 +200,8 @@ describe('压缩摘要质量协议', () => {
 
     await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
 
-    expect(client.getCalls()).toHaveLength(2)
-    const firstState = client.getCalls()[1]
+    expect(client.getCalls()).toHaveLength(1)
+    const firstState = client.getCalls()[0]
     const firstInstruction = firstState.messages[firstState.messages.length - 1]
     expect(extractTextFromContent(firstInstruction.content)).not.toContain('前序摘要')
 
@@ -212,8 +212,8 @@ describe('压缩摘要质量协议', () => {
 
     await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
 
-    expect(client.getCalls()).toHaveLength(4)
-    const secondState = client.getCalls()[3]
+    expect(client.getCalls()).toHaveLength(2)
+    const secondState = client.getCalls()[1]
     const secondInstruction = secondState.messages[secondState.messages.length - 1]
     const instructionText = extractTextFromContent(secondInstruction.content)
     expect(instructionText).toContain('前序摘要')
@@ -258,32 +258,30 @@ describe('压缩摘要前缀回放', () => {
     expect(archiveWrites).toHaveBeenCalledTimes(1)
 
     const calls = client.getCalls()
-    expect(calls).toHaveLength(2)
+    expect(calls).toHaveLength(1)
     const { oldMessages } = splitForCompactionByTokens(messages, getTailTokenBudget(100))
     const oldCount = oldMessages.length
     expect(oldCount).toBeGreaterThan(0)
 
     const expectedTailLength = oldMessages[oldMessages.length - 1]?.role === 'user' ? 2 : 1
-    for (const [index, summaryCall] of calls.entries()) {
-      for (let i = 0; i <= oldCount; i++) {
-        expect(JSON.stringify(summaryCall.messages[i])).toBe(JSON.stringify(mainView[i]))
-      }
-      expect(summaryCall.messages.some(m => m.reasoningContent !== undefined)).toBe(true)
-      expect(summaryCall.messages).toHaveLength(1 + oldCount + expectedTailLength)
-      const tail = summaryCall.messages.slice(1 + oldCount)
-      expect(tail.at(-1)?.internal).toBe(true)
-      if (expectedTailLength === 2) {
-        expect(tail[0].role).toBe('assistant')
-      }
-      expect(summaryCall.options?.purpose).toBe(index === 0 ? 'compaction-stub' : 'compaction-state')
-      expect(summaryCall.tools).toEqual(getEffectiveToolDefinitions(context))
-      // tool_choice 计入 provider 缓存键（CommandCode/DeepSeek 实测），摘要请求不得携带
-      expect(summaryCall.options?.toolChoice).toBeUndefined()
-      expect(summaryCall.options?.reasoningEffort).toBe('high')
+    const summaryCall = calls[0]!
+    for (let i = 0; i <= oldCount; i++) {
+      expect(JSON.stringify(summaryCall.messages[i])).toBe(JSON.stringify(mainView[i]))
     }
-
-    expect(extractTextFromContent(calls[0].messages.at(-1)!.content)).toContain('被折叠的这一段')
-    expect(extractTextFromContent(calls[1].messages.at(-1)!.content)).toContain('结构化交接')
+    expect(summaryCall.messages.some(m => m.reasoningContent !== undefined)).toBe(true)
+    expect(summaryCall.messages).toHaveLength(1 + oldCount + expectedTailLength)
+    const tail = summaryCall.messages.slice(1 + oldCount)
+    expect(tail.at(-1)?.internal).toBe(true)
+    if (expectedTailLength === 2) {
+      expect(tail[0].role).toBe('assistant')
+    }
+    expect(summaryCall.options?.purpose).toBe('compaction-state')
+    expect(summaryCall.tools).toEqual(getEffectiveToolDefinitions(context))
+    // tool_choice 计入 provider 缓存键（CommandCode/DeepSeek 实测），摘要请求不得携带
+    expect(summaryCall.options?.toolChoice).toBeUndefined()
+    expect(summaryCall.options?.reasoningEffort).toBe('high')
+    expect(extractTextFromContent(summaryCall.messages.at(-1)!.content)).toContain('结构化交接')
+    expect(extractTextFromContent(summaryCall.messages.at(-1)!.content)).toContain('entryStub')
   })
 
   it('无路由 key 的会话摘要调用不携带，配置后与主对话同槽位路由', async () => {
@@ -292,7 +290,7 @@ describe('压缩摘要前缀回放', () => {
     const { service } = createService({ context, client, promptCacheKey: 'routing-key-A' })
 
     await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
-    expect(client.getCalls()).toHaveLength(2)
+    expect(client.getCalls()).toHaveLength(1)
     for (const call of client.getCalls()) {
       expect(call.options?.promptCacheKey).toBe('routing-key-A')
       // xml 方言没有原生工具定义可携带，也不写 toolChoice / reasoningEffort

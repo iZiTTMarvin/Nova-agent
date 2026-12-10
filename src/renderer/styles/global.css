@@ -25,15 +25,10 @@
   --surface-input: light-dark(#ffffff, #18181d);
   --surface-status-glass: light-dark(rgba(255, 255, 255, 0.83), rgba(20, 20, 25, 0.84));
   --border-status-glass: light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.11));
-  --border-status-section: light-dark(rgba(0, 0, 0, 0.055), rgba(255, 255, 255, 0.065));
   --status-glass-light: light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.16));
   --status-glass-edge: light-dark(rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.045));
   --status-glass-sheen: linear-gradient(145deg, light-dark(rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.04)), transparent 38%, transparent 80%, light-dark(rgba(255, 255, 255, 0.15), rgba(255, 255, 255, 0.02)));
   --shadow-status-glass: 0 4px 20px light-dark(rgba(0, 0, 0, 0.065), rgba(0, 0, 0, 0.22));
-  --status-sprite-fill: light-dark(#e5e6ed, #d6d7e0);
-  --status-sprite-edge: light-dark(#b7bbc8, #f0f0f4);
-  --status-sprite-ink: light-dark(#4c5161, #353945);
-  --status-sprite-complete: light-dark(#dbeadd, #bad8c0);
 
   /* 兼容与映射桥接 */
   --bg-app: var(--surface-canvas);
@@ -59,11 +54,6 @@
     color-mix(in srgb, var(--accent-purple) 26%, transparent),
     color-mix(in srgb, var(--accent-purple) 6%, transparent)
   );
-  --composer-breath-hi: light-dark(
-    color-mix(in srgb, var(--accent-purple) 55%, transparent),
-    color-mix(in srgb, var(--accent-purple) 12%, transparent)
-  );
-  --border-composer: var(--composer-breath-lo);
 
   /*
    * 语义着色面：一律由状态色派生，色相随主题自动翻转——硬编码砖红/旧焦点蓝做不到。
@@ -114,10 +104,8 @@
   --color-success: var(--nova-status-success);
   --color-focus: var(--accent-primary);
 
-  /* 空态几何网格与水印 */
+  /* 空态几何网格 */
   --grid-line-color: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.035));
-  --watermark-fill: light-dark(#6366f1, #a1a1aa);
-  --watermark-opacity: 0.11;
 
   /* 代码块与语法高亮：深色下沉入比聊天玻璃面更深一阶的暗槽，边框抬高明度差确保边界清晰 */
   --code-block-bg: light-dark(#f2f4f7, #141417);
@@ -155,9 +143,6 @@
   --chat-content-max-width: 48rem;
 
   /* 阴影：深色下黑色投影拉深，并以顶部受光内边缘代替投影表达抬升 */
-  --ring-shadow-subtle: 0 0 0 1px var(--border-subtle);
-  --ring-shadow-warm: 0 0 0 1px var(--border-subtle);
-  --ring-shadow-active: 0 0 0 2px var(--accent-primary);
   --shadow-whisper:
     0 1px 2px light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.30)),
     0 4px 16px light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.45)),
@@ -183,10 +168,8 @@
     inset 0 1px 0 light-dark(transparent, rgba(255, 255, 255, 0.08));
 
   /* 缓动曲线与过渡周期 */
-  --ease-overshoot: cubic-bezier(0.34, 1.3, 0.64, 1);
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-decel: cubic-bezier(0.165, 0.84, 0.44, 1);
-  --ease-sharp-press: cubic-bezier(0.32, 0.72, 0, 1);
   --transition-fast: 0.15s var(--ease-out-expo);
   --transition-normal: 0.25s var(--ease-out-expo);
 }
@@ -434,4 +417,27 @@ html[data-pane-dragging="true"] .browser-guest-layer {
 ::view-transition-new(chat-image-preview) {
   border-radius: var(--vt-image-preview-target-radius, var(--vt-image-preview-source-radius, 8px));
   overflow: hidden;
+}
+
+/* 覆盖 @astryxdesign/core @layer astryx-base 的 :focus 展示：仅键盘 :focus-visible 时显示跳过链接 */
+a[data-testid="skip-to-content"]:focus:not(:focus-visible) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 行内富文本代码片断样式（大纲详情与 inline-ui 共用，不依赖懒加载 chunk） */
+.inline-ui__inline-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-sand, var(--surface-muted));
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
 }

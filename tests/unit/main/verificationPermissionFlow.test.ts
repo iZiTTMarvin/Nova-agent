@@ -1,5 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 import { EventBus } from '../../../src/runtime/agent/EventBus'
+import {
+  composeAssistantCompletionPolicies,
+  createAssistantCompletionPolicy,
+  createPostWriteVerificationPolicy,
+  createPostWriteVerificationTracker,
+  detectProjectVerificationCommand,
+  isDocOnlyFilePath
+} from '../../../src/runtime/agent/assistantCompletionPolicy'
 import {
   accumulateStreamEvent,
   markActiveStreamsCancelled,
@@ -302,6 +313,119 @@ describe('agentHandler 真实入口测试', () => {
       // 模式策略拒绝应保留（非"用户拒绝"）
       expect(saved.toolCalls).toHaveLength(1)
       expect(saved.toolCalls[0].id).toBe('tc_w')
+    })
+  })
+
+  describe('可信项目内源码写入后的有界验证续做策略', () => {
+    let tmpDir: string
+
+    beforeEach(() => {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-verify-policy-'))
+    })
+
+    afterEach(() => {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    })
+
+    it('按项目文件识别默认验证命令，忽略 npm 默认占位脚本', () => {
+      expect(detectProjectVerificationCommand(tmpDir)).toBeNull()
+
+      fs.writeFileSync(
+        path.join(tmpDir, 'package.json'),
+        JSON.stringify({ scripts: { test: 'echo "Error: no test specified" && exit 1', typecheck: 'tsc --noEmit' } })
+      )
+      expect(detectProjectVerificationCommand(tmpDir)).toBe('npm run typecheck')
+
+      fs.writeFileSync(
+        path.join(tmpDir, 'package.json'),
+        JSON.stringify({ scripts: { test: 'vitest run' } })
+      )
+      expect(detectProjectVerificationCommand(tmpDir)).toBe('npm test')
+    })
+
+    it('纯文档与计划文件不触发源码验证续做', async () => {
+      expect(isDocOnlyFilePath('README.md')).toBe(true)
+      expect(isDocOnlyFilePath('docs/guide.mdx')).toBe(true)
+      expect(isDocOnlyFilePath('.nova/plans/plan-1.md')).toBe(true)
+      expect(isDocOnlyFilePath('src/app.ts')).toBe(false)
+
+      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }))
+      const tracker = createPostWriteVerificationTracker()
+      tracker.recordEvent({ type: 'message_start', messageId: 'm-doc' })
+      tracker.recordEvent({ type: 'tool_call', messageId: 'm-doc', toolCallId: 'tc1', toolName: 'edit', args: { path: 'docs/README.md' } })
+      tracker.recordEvent({ type: 'tool_result', messageId: 'm-doc', toolCallId: 'tc1', toolName: 'edit', result: 'ok' })
+
+      const policy = createPostWriteVerificationPolicy({
+        tracker,
+        getWorkspaceRoot: () => tmpDir,
+        isWorkspaceTrusted: () => true,
+        getMode: () => 'default'
+      })
+      expect(await policy({ messageId: 'm-doc', toolRound: 1, finishReason: 'stop', assistantContent: '已更新文档' })).toBeUndefined()
+    })
+
+    it('未信任工作区直接完成，可信工作区改完源码至多续做一次并允许软阈值让路', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }))
+      let trusted = false
+      const tracker = createPostWriteVerificationTracker()
+      tracker.recordEvent({ type: 'message_start', messageId: 'm-code' })
+      tracker.recordEvent({ type: 'tool_call', messageId: 'm-code', toolCallId: 'tc1', toolName: 'edit', args: { path: 'src/app.ts' } })
+      tracker.recordEvent({ type: 'tool_result', messageId: 'm-code', toolCallId: 'tc1', toolName: 'edit', result: 'ok' })
+
+      const policy = composeAssistantCompletionPolicies(
+        createAssistantCompletionPolicy(),
+        createPostWriteVerificationPolicy({
+          tracker,
+          getWorkspaceRoot: () => tmpDir,
+          isWorkspaceTrusted: () => trusted,
+          getMode: () => 'default'
+        })
+      )
+
+      // 未信任工作区直接完成
+      expect(await policy({ messageId: 'm-code', toolRound: 1, finishReason: 'stop', assistantContent: '改好了' })).toBeUndefined()
+
+      // 切换为可信工作区后，仅续做一次且携带 suppressThresholdCompaction
+      trusted = true
+      const first = await policy({ messageId: 'm-code', toolRound: 1, finishReason: 'stop', assistantContent: '改好了' })
+      expect(first).toBeDefined()
+      expect(first?.instruction).toContain('npm test')
+      expect(first?.suppressThresholdCompaction).toBe(true)
+
+      // 第二次即使没有新验证也绝不再续做（单轮至多一次）
+      const second = await policy({ messageId: 'm-code', toolRound: 2, finishReason: 'stop', assistantContent: '收尾' })
+      expect(second).toBeUndefined()
+    })
+
+    it('同轮写入后若验证已通过、被用户拒绝或被取消，均从状态单调证明且直接完成', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }))
+
+      for (const scenario of [
+        { name: 'passed', failed: false, result: 'all tests passed', expectedOutcome: 'passed' },
+        { name: 'denied', failed: true, result: '用户拒绝执行 bash 命令', expectedOutcome: 'denied' },
+        { name: 'cancelled', failed: true, result: '命令已被取消', expectedOutcome: 'cancelled' }
+      ] as const) {
+        const tracker = createPostWriteVerificationTracker()
+        const mid = `m-${scenario.name}`
+        tracker.recordEvent({ type: 'message_start', messageId: mid })
+        tracker.recordEvent({ type: 'tool_call', messageId: mid, toolCallId: 'w1', toolName: 'write', args: { path: 'src/index.ts' } })
+        tracker.recordEvent({ type: 'tool_result', messageId: mid, toolCallId: 'w1', toolName: 'write', result: 'ok' })
+        tracker.recordEvent({ type: 'tool_call', messageId: mid, toolCallId: 'v1', toolName: 'bash', args: { command: 'npm test' } })
+        tracker.recordEvent({ type: 'tool_result', messageId: mid, toolCallId: 'v1', toolName: 'bash', failed: scenario.failed, result: scenario.result })
+
+        const snap = tracker.getSnapshot(mid)
+        expect(snap.lastCodeWriteStep).toBe(1)
+        expect(snap.lastVerifyAttemptStep).toBe(2)
+        expect(snap.lastVerifyOutcome).toBe(scenario.expectedOutcome)
+
+        const policy = createPostWriteVerificationPolicy({
+          tracker,
+          getWorkspaceRoot: () => tmpDir,
+          isWorkspaceTrusted: () => true,
+          getMode: () => 'default'
+        })
+        expect(await policy({ messageId: mid, toolRound: 2, finishReason: 'stop', assistantContent: '完成' })).toBeUndefined()
+      }
     })
   })
 })

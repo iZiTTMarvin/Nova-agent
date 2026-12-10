@@ -120,6 +120,7 @@
   max-height: 240px;
   overflow-y: auto;
   overflow-x: hidden;
+  contain: layout style;
   padding: 8px 12px;
   scrollbar-width: thin;
   scrollbar-gutter: stable;
@@ -164,12 +165,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .thinking-block__title--shimmer {
-    color: var(--text-muted);
-    background: none;
-    -webkit-text-fill-color: currentColor;
-    animation: none;
-  }
   .thinking-block__collapsible {
     transition: none;
   }

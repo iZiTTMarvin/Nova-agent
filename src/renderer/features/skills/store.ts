@@ -43,8 +43,3 @@ export const useSkillsStore = create<SkillsStoreState>((set) => ({
 
   setSnapshot: (snapshot) => set({ ...snapshot })
 }))
-
-/** 过滤用户可 slash 调用的技能 */
-export function toUserInvocableSkills(skills: SkillSummary[]): SkillSummary[] {
-  return skills.filter(s => s.userInvocable && !s.invalid && !s.hidden)
-}

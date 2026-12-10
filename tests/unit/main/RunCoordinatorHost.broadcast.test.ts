@@ -32,6 +32,10 @@ describe('RunCoordinatorHost 快照广播合帧', () => {
     resetRunCoordinatorHostForTests()
     const fakeWin = {
       isDestroyed: () => winDestroyed,
+      isFocused: () => true,
+      setProgressBar: vi.fn(),
+      flashFrame: vi.fn(),
+      on: vi.fn(),
       once: (_event: string, cb: () => void) => {
         void cb
       },

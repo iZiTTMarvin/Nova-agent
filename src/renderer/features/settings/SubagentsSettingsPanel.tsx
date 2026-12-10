@@ -15,7 +15,6 @@ import {
   isValidSubagentPresetId
 } from '../../../shared/subagents'
 import type {
-  SubAgentSpec,
   SubagentListItem,
   SubagentPresetDiagnostic,
   SubagentPresetLocation,

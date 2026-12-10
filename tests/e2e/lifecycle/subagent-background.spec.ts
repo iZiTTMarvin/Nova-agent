@@ -27,7 +27,7 @@ import {
   type SubagentActivityProjection
 } from '../../../src/shared/subagents'
 import type { RunSnapshot } from '../../../src/shared/run/types'
-import { expect, launchNova, test, type NovaHarness } from '../fixtures/nova'
+import { expect, launchNova, test, waitForInspectorWidth, type NovaHarness } from '../fixtures/nova'
 
 const PARENT_TEXT_AFTER_SPAWN = 'NOVA_E2E_BG_PARENT_AFTER_SPAWN'
 const RELAY_ANSWER = 'NOVA_E2E_BG_RELAY_ANSWER'
@@ -127,7 +127,8 @@ async function expandTurnProcess(nova: NovaHarness, turnText: string): Promise<v
 
 async function openStatus(nova: NovaHarness): Promise<void> {
   const capsule = nova.page.locator('.session-status__topbar-capsule')
-  await expect(capsule).toBeVisible()
+  await waitForInspectorWidth(nova.page)
+  await capsule.click({ trial: true })
   if ((await capsule.getAttribute('aria-expanded')) !== 'true') await capsule.click()
   await expect(capsule).toHaveAttribute('aria-expanded', 'true')
 }
@@ -1237,4 +1238,158 @@ test('崩溃中断的同步子代理精确结算，冻结模型失效时直连�
   } finally {
     await crashed.cleanup()
   }
+})
+
+test('后台派生子代理触发提问或循环裁决时不挂死，明确回报父会话并允许连续再派', async ({ nova }) => {
+  const preset = bgPreset('no-ask-hang', 'NOVA_E2E_NO_ASK_HANG', ['ls'])
+  await createPreset(nova, {
+    ...preset.spec,
+    maxToolRounds: 14
+  })
+
+  // 第 1 次派发：子代理先尝试调用无权限的 askQuestion，再在重复 ls 命中循环检测后应确定性收敛，不陷入不可见 waiting_user
+  nova.provider.enqueue({
+    kind: 'tool',
+    name: 'task',
+    arguments: {
+      subagent_type: preset.id,
+      description: '尝试提问并排查',
+      task: 'NOVA_E2E_NO_ASK_TASK_1 需要确认需求并排查目录',
+      background: true
+    },
+    callId: 'call_bg_no_ask_1'
+  })
+  nova.provider.enqueue({ kind: 'text', text: 'NOVA_E2E_PARENT_AFTER_NO_ASK_1' })
+
+  nova.provider.enqueueLane(preset.marker, {
+    kind: 'tool',
+    name: 'askQuestion',
+    arguments: {
+      questions: [{ question: '需要选 A 还是 B？', options: [{ label: 'A' }, { label: 'B' }] }]
+    },
+    callId: 'child_try_ask'
+  })
+  // REPEATED_SUCCESS_LIMIT=5：第 6 次注入恢复指令，第 7 次触发 adjudicateNoProgress；无可见 askQuestionHandler 时立即 stop
+  for (let i = 0; i < 8; i++) {
+    nova.provider.enqueueLane(preset.marker, {
+      kind: 'tool',
+      name: 'ls',
+      arguments: { path: '.' },
+      callId: `child_repeat_ls_${i}`
+    })
+  }
+  // 子任务结算后触发父会话空闲接力
+  nova.provider.enqueue({ kind: 'text', text: 'NOVA_E2E_PARENT_RELAY_NO_ASK_1' })
+
+  await nova.sendPrompt('派后台子代理去确认需求')
+  await expect(nova.page.getByText('NOVA_E2E_PARENT_RELAY_NO_ASK_1')).toBeVisible({ timeout: 25_000 })
+
+  const parentSessionId = await currentSessionId(nova)
+  const firstProjections = await listProjections(nova, parentSessionId)
+  const firstChild = firstProjections.find(p => p.profile.profileId === preset.id)
+  expect(firstChild).toBeDefined()
+  expect(firstChild?.status).toBe('completed')
+
+  // 无残留 askQuestion waiting_user 交互，且 durable run 真实因 no_progress 收敛而非卡死
+  const firstSnap = await runSnapshot(nova, firstChild!.childSessionId, firstChild!.childRunId)
+  expect(firstSnap?.incompleteReason).toBe('no_progress')
+  expect(firstSnap?.pendingInteractions.filter(i => i.status === 'pending')).toEqual([])
+
+  // 连续派发第 2 个同类后台子代理，应正常执行并汇报阻塞问题文本给父会话
+  nova.provider.enqueue({
+    kind: 'tool',
+    name: 'task',
+    arguments: {
+      subagent_type: preset.id,
+      description: '再次排查并回报阻塞问题',
+      task: 'NOVA_E2E_NO_ASK_TASK_2 汇报需要用户决定的问题',
+      background: true
+    },
+    callId: 'call_bg_no_ask_2'
+  })
+  nova.provider.enqueue({ kind: 'text', text: 'NOVA_E2E_PARENT_AFTER_NO_ASK_2' })
+  nova.provider.enqueueLane(preset.marker, {
+    kind: 'text',
+    text: 'NOVA_E2E_CHILD_VISIBLE_BLOCKER: 请确认采用方案 A 还是方案 B'
+  })
+  nova.provider.enqueue({ kind: 'text', text: 'NOVA_E2E_PARENT_RELAY_NO_ASK_2' })
+
+  await nova.sendPrompt('再派一次同类后台子代理')
+  await expect(nova.page.getByText('NOVA_E2E_PARENT_RELAY_NO_ASK_2')).toBeVisible({ timeout: 25_000 })
+
+  const secondProjections = await listProjections(nova, parentSessionId)
+  const matching = secondProjections.filter(p => p.profile.profileId === preset.id)
+  expect(matching).toHaveLength(2)
+  expect(matching.some(p => p.summary?.includes('NOVA_E2E_CHILD_VISIBLE_BLOCKER'))).toBe(true)
+  expect(nova.pageErrors).toEqual([])
+})
+
+test('后台子代理待审批在页面重载与父子并发等待下按 interactionId 恢复并独立提交', async ({ nova }) => {
+  test.setTimeout(90_000)
+  const sessionId = await currentSessionId(nova)
+  await nova.invoke(WORKSPACE_SET_PERMISSION_MODE, { sessionId, permissionMode: 'request_approval' })
+  const preset = bgPreset('reload-approval', 'NOVA_E2E_RELOAD_APPROVAL', ['read'])
+  const externalPath = path.join(nova.profileRoot, 'home', 'external-reload-note.txt')
+  await writeFile(externalPath, 'NOVA_E2E_RELOAD_EXTERNAL_CONTENT', 'utf8')
+  await createPreset(nova, preset.spec)
+
+  // 父会话先派发一个会触发外部路径读取审批的后台子代理，然后父会话自己请求 bash 审批（父子并发等待）
+  nova.provider.enqueue(
+    {
+      kind: 'tool',
+      name: 'task',
+      arguments: {
+        subagent_type: preset.id,
+        description: '后台读取外部文件',
+        task: 'NOVA_E2E_CHILD_APPROVAL_TASK 读取外部文件',
+        background: true
+      },
+      callId: 'call_task_reload_perm'
+    },
+    {
+      kind: 'tool',
+      name: 'bash',
+      arguments: { command: 'echo PARENT_CONCURRENT_OK' },
+      callId: 'call_parent_concurrent_bash'
+    },
+    { kind: 'text', text: 'NOVA_E2E_PARENT_CONCURRENT_DONE' }
+  )
+  nova.provider.enqueueLane(preset.marker,
+    {
+      kind: 'tool',
+      name: 'read',
+      arguments: { path: externalPath },
+      callId: 'call_child_concurrent_read'
+    },
+    { kind: 'text', text: 'NOVA_E2E_CHILD_CONCURRENT_DONE' }
+  )
+  // 子代理完成后触发父会话空闲接力
+  nova.provider.enqueue({ kind: 'text', text: 'NOVA_E2E_RELAY_CONCURRENT_DONE' })
+
+  await nova.sendPrompt('派后台子代理并同时在父会话跑一条命令')
+
+  // 等父子两条审批都落入 waiting_user
+  await expect.poll(async () => {
+    const waiting = await nova.invoke('run:list-waiting')
+    return waiting.length
+  }, { timeout: 20_000 }).toBeGreaterThanOrEqual(2)
+
+  // 父子两条权限条在同一屏各自按 interactionId 独立呈现：先批准父会话命令
+  const parentPermBar = nova.page.locator('.inline-perm', { hasText: 'PARENT_CONCURRENT_OK' }).first()
+  await expect(parentPermBar).toBeVisible({ timeout: 10_000 })
+  await parentPermBar.locator('.inline-perm__btn--allow').click()
+  await expect(nova.page.getByText('NOVA_E2E_PARENT_CONCURRENT_DONE')).toBeVisible({ timeout: 15_000 })
+
+  // 此时重载页面：子代理的待审批必须通过 run:get-snapshot 的 descendantSnapshots 自动恢复可见
+  await nova.page.reload()
+  await nova.page.waitForFunction(() => Boolean((window as typeof window & { api?: unknown }).api))
+
+  await expandTurnProcess(nova, 'NOVA_E2E_PARENT_CONCURRENT_DONE')
+  const childPermBarAfterReload = nova.page.locator('.inline-perm', { hasText: 'external-reload-note.txt' }).first()
+  await expect(childPermBarAfterReload).toBeVisible({ timeout: 15_000 })
+  await childPermBarAfterReload.locator('.inline-perm__btn--allow').click()
+
+  await expect(nova.page.getByText('NOVA_E2E_RELAY_CONCURRENT_DONE')).toBeVisible({ timeout: 20_000 })
+  await nova.waitUntilIdle()
+  expect(nova.pageErrors).toEqual([])
 })

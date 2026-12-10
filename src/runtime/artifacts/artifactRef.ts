@@ -18,8 +18,10 @@ export interface ArtifactRef {
   bytes?: number
 }
 
-export function sha256Hex(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex')
+export function sha256Hex(content: string | Uint8Array): string {
+  return typeof content === 'string'
+    ? createHash('sha256').update(content, 'utf8').digest('hex')
+    : createHash('sha256').update(content).digest('hex')
 }
 
 /** 对落盘全文做 SHA-256，供流式大输出指针使用。 */

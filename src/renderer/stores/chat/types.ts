@@ -80,22 +80,10 @@ export interface StreamSliceState {
    */
   handleAttemptFailed: (messageId: string, attemptId: string) => void
   handleUserSteering: (data: IpcEvents['agent:user-steering']) => void
-  /**
-   * @deprecated 自引入 streamDeltaBuffer + applyStreamDeltas 批量路径后，
-   * 生产代码已不再直接调用此 handler。保留仅为向后兼容与单元测试。
-   * 未来版本会移除；新代码请改用 `applyStreamDeltas`（buffer 在 App 端直接喂批量 delta）。
-   */
-  handleThinkingDelta: (messageId: string, delta: string) => void
-  /** @deprecated 同 handleThinkingDelta。新代码请改用 `applyStreamDeltas`。 */
-  handleTextDelta: (messageId: string, delta: string) => void
+  handleCompactionStatus: (data: IpcEvents['agent:compaction-status']) => void
   handleToolCallStart: (messageId: string, toolCallId: string, toolName: string) => void
   /**
-   * @deprecated 同 handleThinkingDelta。新代码请改用 `applyStreamDeltas`（kind: 'toolCall'）。
-   */
-  handleToolCallDelta: (messageId: string, toolCallId: string, argumentsDelta: string) => void
-  /**
-   * @deprecated 仍是主进程 tool_call 终态事件（不含 streaming）的合法处理入口；
-   * 不是被 buffer/scheduler 替代的对象。保留为长期 API。
+   * 主进程 tool_call 终态事件（不含 streaming）的处理入口。
    * 嵌套调用（run_code 沙箱内）携带 parentToolCallId：不创建顶级工具块，
    * 只记入父工具块的紧凑活动列表。
    */
@@ -162,10 +150,7 @@ export interface TurnLifecycleSliceState {
 export interface SessionSliceState {
   sessions: Session[]
   currentSessionId: string | null
-  /** 当前选中子会话的持久化原始任务；普通会话或尚未水合时为 null。 */
 
-  /** 加载会话列表 */
-  loadSessions: () => Promise<void>
   /** 选中指定会话并加载消息 */
   selectSession: (sessionId: string) => Promise<void>
   /** 删除会话（当前会话被删时切到下一条或清空） */
@@ -202,11 +187,16 @@ export interface SendSliceState {
 }
 
 /** branchSlice 拥有的会话树分叉状态与分支操作。 */
+export interface EditResendOptions {
+  /** 需要先安全撤销的紧邻助手轮次 ID（走现有 digest 校验与忙碌守卫） */
+  undoTurnMessageId?: string
+}
+
 export interface BranchSliceState {
   branchForkInProgress: boolean
   regenerateAssistant: (sessionId: string, messageId: string) => Promise<void>
   switchBranch: (sessionId: string, targetMessageId: string) => Promise<void>
-  editResend: (sessionId: string, messageId: string, newContent: string) => Promise<boolean>
+  editResend: (sessionId: string, messageId: string, newContent: string, options?: EditResendOptions) => Promise<boolean>
 }
 
 /** diffSlice 拥有的 diff 投影、review 状态与公开 action。 */
@@ -219,7 +209,10 @@ export interface DiffSliceState {
    * live 阶段的占位文件列表，仅在等待最终 diff 数据时使用。
    * 让 DiffViewer 在 skeleton 状态下也能展示文件名。
    */
-  loadingDiffPlaceholders: Record<string, Array<{ filePath: string; status: DiffEntry['status'] }>>
+  loadingDiffPlaceholders: Record<
+    string,
+    Array<{ filePath: string; status: DiffEntry['status']; added?: number; removed?: number }>
+  >
   /** 每条消息回滚失败的错误提示（key 为 messageId） */
   rollbackErrors: Record<string, string>
 
@@ -233,12 +226,16 @@ export interface DiffSliceState {
   rejectAllFiles: (sessionId: string, messageId: string, filePaths: string[]) => Promise<{ restored: string[]; failed: Array<{ filePath: string; error: string }> }>
   /** 加载某条消息的 diff 数据；force 跳过缓存守卫，用于操作失败后的权威重拉 */
   loadMessageDiffs: (sessionId: string, messageId: string, force?: boolean) => Promise<void>
-  /** 清除指定消息的 diff 缓存（拒绝后刷新用） */
-  clearMessageDiffs: (messageId: string) => void
   handleDiffUpdate: (
     messageId: string,
     phase: 'live' | 'final',
-    diffs: Array<{ filePath: string; status: DiffEntry['status']; hunks?: DiffEntry['hunks'] }>,
+    diffs: Array<{
+      filePath: string
+      status: DiffEntry['status']
+      added?: number
+      removed?: number
+      hunks?: DiffEntry['hunks']
+    }>,
     reviews: Record<string, DiffReviewStatus>
   ) => void
 }

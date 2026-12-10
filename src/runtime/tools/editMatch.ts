@@ -93,16 +93,18 @@ export function findUniqueEditMatch(
     const spans = dedupeInContent(source, finder(source, oldString))
     if (spans.length === 0) continue
     if (spans.length > 1) {
+      const lineHints = formatSpanLineHints(source, spans)
       throw new EditMatchError(
         'ambiguous',
-        `oldText matched ${spans.length} different ${name} candidates in "${where}"; provide more exact context to disambiguate`,
+        `oldText matched ${spans.length} different ${name} candidates in "${where}"; provide more exact context to disambiguate${lineHints}`,
       )
     }
     const span = spans[0]!
     if (source.indexOf(span) !== source.lastIndexOf(span)) {
+      const lineHints = formatOccurrencesLineHints(source, span)
       throw new EditMatchError(
         'ambiguous',
-        `oldText matched a ${name} span that occurs more than once in "${where}"; provide more exact context to disambiguate`,
+        `oldText matched a ${name} span that occurs more than once in "${where}"; provide more exact context to disambiguate${lineHints}`,
       )
     }
     if (isDisproportionate(span, oldString)) {
@@ -243,6 +245,43 @@ function isDisproportionate(span: string, find: string): boolean {
  * 可回退到调用方既有 exact-after-transform 路径的失败。
  * 模糊门控失败只表示跳过 fuzzy，不表示全文不可编辑。
  */
+function lineNumberAtOffset(source: string, offset: number): number {
+  let line = 1
+  for (let i = 0; i < offset && i < source.length; i++) {
+    if (source.charCodeAt(i) === 10) line++
+  }
+  return line
+}
+
+function previewLineAt(source: string, lineNumber: number): string {
+  const lines = source.split('\n')
+  const raw = lines[lineNumber - 1] ?? ''
+  const trimmed = raw.trim()
+  return trimmed.length > 80 ? `${trimmed.slice(0, 77)}...` : trimmed
+}
+
+function formatSpanLineHints(source: string, spans: readonly string[]): string {
+  const hints: string[] = []
+  for (const span of spans.slice(0, 5)) {
+    const idx = source.indexOf(span)
+    if (idx === -1) continue
+    const line = lineNumberAtOffset(source, idx)
+    hints.push(`L${line}: ${previewLineAt(source, line)}`)
+  }
+  return hints.length > 0 ? `\n候选位置:\n${hints.join('\n')}` : ''
+}
+
+function formatOccurrencesLineHints(source: string, span: string): string {
+  const hints: string[] = []
+  let pos = 0
+  while ((pos = source.indexOf(span, pos)) !== -1 && hints.length < 5) {
+    const line = lineNumberAtOffset(source, pos)
+    hints.push(`L${line}: ${previewLineAt(source, line)}`)
+    pos += Math.max(1, span.length)
+  }
+  return hints.length > 0 ? `\n重复位置:\n${hints.join('\n')}` : ''
+}
+
 export function isEditMatchFallbackAllowed(err: EditMatchError): boolean {
   return (
     err.code === 'not_found'

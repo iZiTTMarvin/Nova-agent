@@ -1,4 +1,3 @@
-import React from 'react'
 import type { ProcessSessionState } from '../../../shared/process'
 import { CheckIcon, CloseIcon, SpinnerIcon } from '../../components/Icons'
 

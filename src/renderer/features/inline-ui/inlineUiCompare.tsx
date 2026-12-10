@@ -1,5 +1,5 @@
 import React from 'react'
-import { type InlineUiNode } from './inlineUiLanguage'
+import { type InlineUiNode } from '../../../shared/inline-ui/inlineUiLanguage'
 import { renderRichText } from './inlineUiRichText'
 import { useHandlers, useSharedViewState } from './inlineUiViewState'
 

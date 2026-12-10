@@ -11,7 +11,6 @@ import { extractTextFromContent } from '../model/types'
 import type { AgentState, AgentLoopConfig } from './types'
 import { ToolRegistry } from '../tools/ToolRegistry'
 import type { CheckpointManager } from '../checkpoints'
-import type { PermissionManager } from '../permissions/PermissionManager'
 import {
   PermissionCoordinator,
   type ToolAuthorizationPolicy
@@ -19,8 +18,7 @@ import {
 import { replaceSkillPathGrants } from '../permissions/pathAccess'
 import type { CompactionLedger, SessionStore } from '../sessions'
 import type { Mode, UserDeliveryFacts } from '../../shared/session/types'
-import type { TruncationStage } from '../tools/grep-types'
-import { createTruncationPipeline } from '../tools/TruncationPipeline'
+import { truncateInlineToolOutput } from '../tools/OutputSink'
 import { EventBus } from './EventBus'
 import { createProductionContextBudgetManager, type ContextBudgetManager } from './ContextBudgetManager'
 import { CacheDiagnostics } from '../model/cacheDiagnostics'
@@ -56,6 +54,7 @@ import {
 } from './core/AgentContext'
 import { resolveRequestProjectionPolicy } from '../request-projection'
 import { StreamProcessor } from './stream/StreamProcessor'
+import type { RunRequestBudgetGuard } from './stream/streamTypes'
 import { createSummaryProjection, runAgentLoop, type LoopEndResult } from './core/runAgentLoop'
 import { CompactionService } from './compaction/CompactionService'
 import {
@@ -100,9 +99,6 @@ export class AgentLoop {
   /** 缓存诊断跟踪器：检测 system prompt / 工具定义变化导致的缓存失效 */
   private cacheDiagnostics = new CacheDiagnostics()
 
-  /** 截断管道：用于工具输出超限时进行结构化截断 */
-  private truncationPipeline = createTruncationPipeline()
-
   /** Hook 编排层（与 EventBus 并行，负责干预） */
   private hookManager: HookManager
 
@@ -112,6 +108,7 @@ export class AgentLoop {
    * cacheDiagnostics / hookManager / eventBus。
    */
   private streamProcessor: StreamProcessor | null = null
+  private requestBudgetGuard: RunRequestBudgetGuard | null = null
   private getStreamProcessor(): StreamProcessor {
     if (!this.streamProcessor) {
       this.streamProcessor = new StreamProcessor({
@@ -125,6 +122,7 @@ export class AgentLoop {
         hookManager: this.hookManager,
         promptCacheKey: this.config.promptCacheKey,
         reasoningEffort: this.config.reasoningEffort,
+        requestBudgetGuard: this.requestBudgetGuard,
         syncToolDialect: (context) => {
           this.syncToolDialectFromActiveProvider()
           context.dialect = this.ctx.dialect
@@ -180,6 +178,8 @@ export class AgentLoop {
    */
   private turnDispatcher = new TurnDispatcher({})
   private modeInstructionProvider: (() => string) | null = null
+  private postTurnAdvisoryPolicy: import('./assistantCompletionPolicy').PostTurnAdvisoryPolicy | null = null
+  private acceptanceClosurePromptSeq = 0
 
   /**
    * 执行 generation fencing：副作用前校验（由 agentHandler 注入）。
@@ -274,8 +274,10 @@ export class AgentLoop {
       promptCacheKey: config?.promptCacheKey,
       reasoningEffort: config?.reasoningEffort,
       projectionEconomics: config?.projectionEconomics,
-      permissionManager: config.permissionManager
+      permissionManager: config.permissionManager,
+      requestBudgetGuard: config?.requestBudgetGuard ?? null
     }
+    this.requestBudgetGuard = config?.requestBudgetGuard ?? null
     // 按当前 active provider 判定方言；fallback 切换后由 StreamProcessor 重算
     this.syncToolDialectFromActiveProvider()
     /** 技能正文独立 token 桶（来自 skillContext 拼装时一次性估算） */
@@ -294,6 +296,15 @@ export class AgentLoop {
       cacheDiagnostics: this.cacheDiagnostics,
       contextWindow: this.config.contextWindow ?? 200_000,
       onCompaction: this.config.onCompaction,
+      onCompactionLifecycle: event => {
+        const messageId = this.currentMessageId
+        if (!messageId) return
+        this.eventBus.emit({
+          type: 'compaction_status',
+          messageId,
+          ...event
+        })
+      },
       onIdleSettled: this.config.onIdleSettled,
       getSystemPrompt: entryCount => this.buildFrozenSystemPrompt(entryCount),
       canWrite: () => !this.cancelled && (this.assertExecutionCurrent?.() ?? true),
@@ -315,7 +326,8 @@ export class AgentLoop {
       getRealityAnchors: () => ({
         workspacePath: this.ctx.workingDir,
         activePlanPath: this.activePlanPath ?? null
-      })
+      }),
+      getRequestBudgetGuard: () => this.requestBudgetGuard
     })
     this.hookManager = new HookManager(eventBus)
     this.ctx.systemPrompt = config?.reuseFrozenSystemPrompt ?? this.buildFrozenSystemPrompt()
@@ -523,6 +535,42 @@ export class AgentLoop {
     this.assistantCompletionPolicy = policy
   }
 
+  /** 挂载宿主侧工具轮后建议策略（执行于 StopPolicyExtension 之后，kernel 不感知产品语义）。 */
+  setPostTurnAdvisoryPolicy(policy: import('./assistantCompletionPolicy').PostTurnAdvisoryPolicy | null): void {
+    this.postTurnAdvisoryPolicy = policy
+  }
+
+  /** 验收已达成但仍在继续打磨时，复用 askQuestion 通道交由用户裁决；关闭弹窗不替用户结束任务。 */
+  async adjudicateAcceptanceClosure(
+    roundsSinceReady: number
+  ): Promise<import('./assistantCompletionPolicy').ClosureAdjudicationChoice> {
+    const handler = this.askQuestionHandler
+    if (!handler) return 'deliver'
+    const promptSeq = ++this.acceptanceClosurePromptSeq
+    const answers = await handler(`acceptance-closure-${this.currentMessageId ?? 'turn'}-${promptSeq}`, [
+      {
+        question: `核心验收项与验证均已通过，之后又持续执行了 ${roundsSinceReady} 轮工具调用。要怎么继续？`,
+        header: '收口确认',
+        options: [
+          { label: '先交付结果', description: '停止继续打磨，直接总结当前成果与可选下一步', recommended: true },
+          { label: '继续打磨，本轮不再提醒', description: '允许继续优化，本轮不再打断' }
+        ],
+        custom: false
+      }
+    ])
+    const selected = answers[0]?.selectedLabels[0]
+    if (selected === '先交付结果') return 'deliver'
+    if (selected === '继续打磨，本轮不再提醒') return 'silence'
+    // 直接关闭弹窗或未明确选择时按不终止处理，与循环检测裁决语义一致
+    return 'dismissed'
+  }
+
+  /** 挂载任务树请求预算守卫（由宿主在 run 启动时注入，主/子代理共享根任务树额度）。 */
+  setRequestBudgetGuard(guard: RunRequestBudgetGuard | null): void {
+    this.requestBudgetGuard = guard
+    this.streamProcessor?.setRequestBudgetGuard(guard)
+  }
+
   /** 设置工作区路径（工具执行时的边界目录） */
   setWorkingDir(dir: string): void {
     this.ctx.workingDir = dir
@@ -581,6 +629,31 @@ export class AgentLoop {
    */
   setToolAuthorizationPolicy(policy: ToolAuthorizationPolicy | null): void {
     this.permissionCoordinator.setToolAuthorizationPolicy(policy)
+  }
+
+  /** 订阅工具获用户批准的回调（例如 MCP 定义哈希审批锚定）。 */
+  onToolApproved(listener: (toolName: string) => void): () => void {
+    return this.permissionCoordinator.onToolApproved(listener)
+  }
+
+  /** 发起显式交互式二次确认（绕过自动 allow，复用唯一权限交互通道）。 */
+  async requestExplicitToolApproval(input: {
+    toolName: string
+    args: Record<string, unknown>
+    messageId?: string
+    toolCallId?: string
+    riskLevel?: 'low' | 'high'
+    reason: string
+  }): Promise<boolean> {
+    const result = await this.permissionCoordinator.requestExplicitApproval({
+      toolName: input.toolName,
+      args: input.args,
+      messageId: input.messageId ?? this.currentMessageId ?? '',
+      toolCallId: input.toolCallId,
+      riskLevel: input.riskLevel ?? 'high',
+      reason: input.reason
+    })
+    return result.allowed
   }
 
   /**
@@ -664,15 +737,19 @@ export class AgentLoop {
     this.turnDispatcher = dispatcher
   }
 
-  async compactNow(abortSignal?: AbortSignal) {
+  async compactNow(abortSignal?: AbortSignal, focus?: string) {
     const result = await this.compactionService.runManualCompaction(
       createSummaryProjection({
         context: this.ctx,
         policy: () => this.currentRequestProjectionPolicy()
       }),
-      abortSignal ?? this.abortController?.signal
+      abortSignal ?? this.abortController?.signal,
+      focus
     )
-    if (result.status === 'compacted') this.emitContextBreakdown('', 0)
+    if (result.status === 'compacted') {
+      this.emitContextBreakdown('', 0)
+      return { ...result, suppressTextReply: Boolean(this.currentMessageId) }
+    }
     return result
   }
 
@@ -725,9 +802,6 @@ export class AgentLoop {
     return 'redirect'
   }
 
-  setPlanReviewHandler(handler: NonNullable<ToolContext['requestPlanReview']>): void {
-    this.planReviewHandler = handler
-  }
 
   setSwitchModeHandler(handler: NonNullable<ToolContext['switchMode']>): void {
     this.switchModeHandler = handler
@@ -760,10 +834,6 @@ export class AgentLoop {
     this.assertExecutionCurrent = assertCurrent
   }
 
-  /** 获取当前 readState（供 toolBatchExecutor 注入到 ToolContext） */
-  getReadState(): ReadState {
-    return this.ctx.readState
-  }
 
   /** 获取当前状态 */
   getState(): AgentState {
@@ -919,9 +989,11 @@ export class AgentLoop {
     })
 
     if (dispatched.kind === 'handled') {
-      // 执行器已完成产品路径：摘要写入上下文并推给 UI，不进入 Agent kernel
+      // 执行器已完成产品路径：摘要写入上下文，仅未由结构化块替代时再推文本流
       this.ctx.messages.push({ role: 'assistant', content: dispatched.assistantSummary })
-      this.eventBus.emit({ type: 'text_delta', messageId, delta: dispatched.assistantSummary })
+      if (!dispatched.suppressTextReply) {
+        this.eventBus.emit({ type: 'text_delta', messageId, delta: dispatched.assistantSummary })
+      }
       if (this.cancelled) return { status: 'cancelled' }
       if (dispatched.outcome.status === 'failed') await this.notifyErrorHook(messageId, dispatched.outcome.error.message)
       return dispatched.outcome
@@ -962,7 +1034,7 @@ export class AgentLoop {
         checkBatchPermission: (items, msgId) =>
           this.permissionCoordinator.checkBatchPermission(items, msgId),
         emit: (event) => this.eventBus.emit(event),
-        applyTruncation: (output, maxSize) => this.applyTruncation(output, maxSize),
+        applyTruncation: (output, maxSize, meta) => this.applyTruncation(output, maxSize, meta),
         maxParallelToolCalls: this.config.maxParallelToolCalls ?? 4,
         toolExecution: this.config.toolExecution ?? 'parallel',
         sessionStore: this.ctx.sessionStore,
@@ -995,7 +1067,11 @@ export class AgentLoop {
       toolExecution: this.config.toolExecution ?? 'parallel',
       maxParallelToolCalls: this.config.maxParallelToolCalls ?? 4,
       supportsVision: this.config.supportsVision ?? true,
-      shouldStopAfterTurn: (args) => this.stopPolicy.shouldStopAfterTurn(args),
+      shouldStopAfterTurn: async (args) => {
+        const stopDecision = await this.stopPolicy.shouldStopAfterTurn(args)
+        if (stopDecision) return stopDecision
+        return (await this.postTurnAdvisoryPolicy?.(args)) ?? undefined
+      },
       ...(this.assistantCompletionPolicy
         ? { assistantCompletionPolicy: this.assistantCompletionPolicy }
         : {}),
@@ -1024,9 +1100,15 @@ export class AgentLoop {
       onToolResultCommitted: this.config.onToolResultCommitted,
       persistToolDelivery: this.persistToolDelivery,
       receiveRuntimeInputs: this.config.receiveRuntimeInputs,
-      prepareMainRequest: async (messages, tools, projection) => {
+      prepareMainRequest: async (messages, tools, projection, options) => {
         try {
-          return await this.compactionService.prepareMainRequest(messages, tools, projection, this.abortController?.signal)
+          return await this.compactionService.prepareMainRequest(
+            messages,
+            tools,
+            projection,
+            this.abortController?.signal,
+            options
+          )
         } finally {
           this.emitContextBreakdown(messageId, 0)
         }
@@ -1118,6 +1200,7 @@ export class AgentLoop {
 
     // onCancel 由 RunCoordinator.commitTerminal 统一触发（exactly-once）；
     // 此处不再重复 hook，避免 cancel() + 终态收尾双触发。
+    this.modelPool.releasePendingProbes()
     this.currentMessageId = null
     this.abortController = null
 
@@ -1157,39 +1240,17 @@ export class AgentLoop {
     return outcome
   }
 
-  /** 对工具输出应用截断，超限时用三明治模式拼装提示 */
-  private applyTruncation(output: string, maxSize: number): string {
-    const pipeline = createTruncationPipeline({ maxByteSize: maxSize })
-    const result = pipeline.apply(output)
-
-    if (!result.truncated || !result.meta) {
-      return output
-    }
-
-    const { shown, total, limit, truncatedAt } = result.meta
-    const topHint = `[系统提示] 以下为截断结果（显示 ${shown}/${total ?? '?'}，触发 ${truncatedAt} 上限 ${limit}）\n`
-    const bottomAction = this.buildBottomActions(truncatedAt, shown, total, limit)
-
-    return topHint + result.output + '\n' + bottomAction
-  }
-
-  /** 按截断层生成可执行的底部建议 */
-  private buildBottomActions(
-    stage: TruncationStage,
-    shown: number,
-    total: number | undefined,
-    limit: number
+  /** 统一的工具输出兜底截断：遵守字节、行数与单行长度上限，命令/失败输出优先保留尾部。 */
+  private applyTruncation(
+    output: string,
+    maxSize: number,
+    meta?: { toolName?: string; preserveTail?: boolean }
   ): string {
-    switch (stage) {
-      case 'match_count':
-        return `[系统提示] 结果已截断：显示 ${shown}/${total ?? '?'} 条（匹配数上限 ${limit}）。请执行以下之一：\n1. 添加 glob: "*.ts" 过滤文件类型\n2. 使用 output_mode: "files_with_matches" 先确认涉及哪些文件\n3. 缩小 path 到具体子目录\n4. 使用 head_limit + offset 分批获取下一批`
-
-      case 'byte_size':
-        return `[系统提示] 结果已截断：输出 ${shown}KB/${total ?? '?'}KB（字节上限 ${limit}KB）。请执行以下之一：\n1. 使用 output_mode: "files_with_matches" 仅获取文件路径\n2. 缩小 path 到具体子目录\n3. 添加 glob 过滤减少匹配文件数`
-
-      case 'line_length':
-        return `[系统提示] 部分行已截断：行长度超 ${limit} 字符上限，超出部分以 ...[截断] 标记。\n对该文件使用 read 工具获取完整内容。`
-    }
+    return truncateInlineToolOutput(output, {
+      maxBytes: maxSize,
+      toolName: meta?.toolName,
+      preserveTail: meta?.preserveTail
+    })
   }
 
   /** 异步 sleep（恢复重试用） */
@@ -1232,6 +1293,7 @@ export class AgentLoop {
    * - 主 turn 的 loop 在 idle 托管期结束后释放（下一 turn 装配 / 会话取消 / 会话删除）
    */
   dispose(): void {
+    this.modelPool.releasePendingProbes()
     this.compactionService.dispose()
 
     // 兜底清理 pending permissions（cancel 在 idle 时跳过这一步）

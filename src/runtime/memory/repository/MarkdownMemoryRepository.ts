@@ -30,7 +30,16 @@ export class MarkdownMemoryRepository implements MemoryRepository {
     return this.store.list(scope).filter(entry => entry.record.status === 'active' && entry.record.kind === kind && entry.record.memoryKey === memoryKey).length
   }
   listByScope(scope: MemoryScope, options: MemoryRecordListOptions = {}): MemoryRecord[] {
-    return this.store.list(scope).map(entry => entry.record).filter(record => (!options.kind || record.kind === options.kind) && (!options.status || record.status === options.status)).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)).slice(0, options.limit ?? DEFAULT_RECORD_LIST_LIMIT)
+    return this.store
+      .list(scope)
+      .map(entry => entry.record)
+      .filter(record =>
+        (!options.kind || record.kind === options.kind)
+        && (!options.status || record.status === options.status)
+        && (options.memoryKey === undefined || record.memoryKey === options.memoryKey)
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+      .slice(0, options.limit ?? DEFAULT_RECORD_LIST_LIMIT)
   }
   listEvidence(id: string) {
     const entry = this.store.find(id)

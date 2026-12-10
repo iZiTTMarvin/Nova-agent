@@ -30,7 +30,10 @@ vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() }
 }))
 
-import { registerBrowserHandler } from '../../../src/main/ipc/browserHandler'
+import {
+  isBrowserTestIpcEnabled,
+  registerBrowserHandler
+} from '../../../src/main/ipc/browserHandler'
 
 function invoke(channel: string, raw: unknown): Promise<unknown> {
   const listener = mocks.handlers.get(channel)
@@ -97,12 +100,33 @@ describe('browserHandler 入参校验与转发', () => {
     registerBrowserHandler({ getPort: () => port })
   })
 
-  it('登记人工浏览通道', () => {
+  it('默认（产品/发布）形态只登记人工浏览通道，不暴露 observe/act/capture 测试命令', () => {
     expect([...mocks.handlers.keys()].sort()).toEqual([
+      BROWSER_ATTACH,
       BROWSER_CLAIM,
+      BROWSER_CLOSE,
+      BROWSER_GET_SNAPSHOT,
+      BROWSER_NAVIGATE,
+      BROWSER_OPEN,
+      BROWSER_RELEASE
+    ].sort())
+    expect(mocks.handlers.has(BROWSER_OBSERVE)).toBe(false)
+    expect(mocks.handlers.has(BROWSER_ACT)).toBe(false)
+    expect(mocks.handlers.has(BROWSER_CAPTURE)).toBe(false)
+  })
+
+  it('仅非打包测试宿主开启时注册 observe/act/capture，发布态永不开启', () => {
+    expect(isBrowserTestIpcEnabled({ NOVA_E2E: '1' }, true)).toBe(false)
+    expect(isBrowserTestIpcEnabled({}, false)).toBe(false)
+    expect(isBrowserTestIpcEnabled({ NOVA_E2E: '1' }, false)).toBe(true)
+
+    mocks.handlers.clear()
+    registerBrowserHandler({ getPort: () => port, enableTestIpc: true })
+    expect([...mocks.handlers.keys()].sort()).toEqual([
       BROWSER_ACT,
       BROWSER_ATTACH,
       BROWSER_CAPTURE,
+      BROWSER_CLAIM,
       BROWSER_CLOSE,
       BROWSER_GET_SNAPSHOT,
       BROWSER_NAVIGATE,

@@ -26,13 +26,6 @@ export interface SkillLoaderOptions {
   /** 用户已同意的第三方技能目录（原地读取，不复制）；同一真实目录只加载一次 */
   thirdPartyDirs?: string[]
 }
-
-export interface SkillLoadResult {
-  skills: SkillManifest[]
-  errors: LoadError[]
-  shadowed: Record<string, SkillSource>
-}
-
 /**
  * 解析默认路径
  */
@@ -269,11 +262,4 @@ export class SkillLoader {
     return agents.includes(profile)
   }
 
-  findBySlashCommand(input: string): SkillManifest | undefined {
-    const trimmed = input.trim()
-    if (!trimmed.startsWith('/')) return undefined
-    const m = trimmed.match(/^\/(\S+?)(?:\s+|$)/)
-    if (!m) return undefined
-    return this.get(m[1])
-  }
 }

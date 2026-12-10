@@ -55,17 +55,43 @@ export function isExcludedEvidencePath(path: string): boolean {
 
 const IMPORT_SPECIFIER =
   /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](\.{1,2}\/[^'"\n]+)['"]/g
+const PY_RELATIVE_IMPORT = /^\s*from\s+(\.+)([A-Za-z0-9_.]*)\s+import\b/gm
+const RUST_MOD_DECL = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/gm
+const C_LOCAL_INCLUDE = /^\s*#\s*include\s*"([^"\n]+)"/gm
 
-/** 只识别相对路径引用；包名引用与项目结构无关。 */
-export function extractRelativeImports(text: string): string[] {
+/** 识别项目内相对路径引用（支持 JS/TS、Python、Rust、C/C++）；第三方包名引用与项目结构无关。 */
+export function extractRelativeImports(text: string, fromPath?: string): string[] {
   const found: string[] = []
   for (const match of text.matchAll(IMPORT_SPECIFIER)) {
     if (match[1]) found.push(match[1])
   }
+  const lower = fromPath?.toLowerCase() ?? ''
+  if (!fromPath || lower.endsWith('.py')) {
+    for (const match of text.matchAll(PY_RELATIVE_IMPORT)) {
+      const dots = match[1] ?? '.'
+      const mod = match[2] ?? ''
+      const prefix = dots.length === 1 ? './' : '../'.repeat(dots.length - 1)
+      const rel = mod ? `${prefix}${mod.replace(/\./g, '/')}` : `${prefix}__init__`
+      found.push(rel)
+    }
+  }
+  if (!fromPath || lower.endsWith('.rs')) {
+    for (const match of text.matchAll(RUST_MOD_DECL)) {
+      if (match[1]) found.push(`./${match[1]}`)
+    }
+  }
+  if (!fromPath || /\.(?:c|cpp|cc|h|hpp)$/.test(lower)) {
+    for (const match of text.matchAll(C_LOCAL_INCLUDE)) {
+      const inc = match[1]
+      if (inc && !inc.startsWith('/')) {
+        found.push(inc.startsWith('.') ? inc : `./${inc}`)
+      }
+    }
+  }
   return found
 }
 
-/** 按常见扩展名与 index.* 解析相对引用；ESM 源码里写 .js 指向 .ts 的情况也兼容。 */
+/** 按常见扩展名与目录入口（index.* / __init__.py / mod.rs）解析相对引用；兼容 ESM .js 指向 .ts。 */
 export function resolveRelativeImport(
   fromPath: string,
   specifier: string,
@@ -77,7 +103,9 @@ export function resolveRelativeImport(
   const candidates = [
     base,
     ...CODE_EXTENSIONS.map(ext => stem + ext),
-    ...CODE_EXTENSIONS.map(ext => `${base}/index${ext}`)
+    ...CODE_EXTENSIONS.map(ext => `${base}/index${ext}`),
+    `${base}/__init__.py`,
+    `${base}/mod.rs`
   ]
   return candidates.find(candidate => known.has(candidate)) ?? null
 }

@@ -67,6 +67,8 @@ export class RunStore {
   private readonly pendingReplay = new Set<string>()
   private readonly replayedSequenceByRun = new Map<string, number>()
   private readonly pendingSnapshotByRun = new Map<string, RunSnapshot>()
+  /** 轻量只读索引：runId → 所属 sessionId（run 创建后归属不可变），避免按会话扫描时反序列化无关会话的 snapshot.json。 */
+  private readonly runSessionIndex = new Map<string, string>()
 
   constructor(opts: RunStoreOptions) {
     this.runsRoot = opts.runsRoot
@@ -79,9 +81,6 @@ export class RunStore {
     }
   }
 
-  getRunsRoot(): string {
-    return this.runsRoot
-  }
 
   private runDir(runId: string): string {
     assertSafeRunId(runId)
@@ -169,6 +168,7 @@ export class RunStore {
     }))
 
     this.appendEventsFsynced(records)
+    this.runSessionIndex.set(nextSnapshot.runId, nextSnapshot.sessionId)
     try {
       // 快照已处于锁盘滞后时只做单次非阻塞尝试，避免同一次收尾连续触发多次同步等锁
       this.writeSnapshot(
@@ -242,6 +242,9 @@ export class RunStore {
     }
     if (parsed && typeof parsed === 'object' && 'relayTrigger' in parsed) {
       parsed.relayTrigger = decodeSubagentRelayTrigger(parsed.relayTrigger) ?? undefined
+    }
+    if (parsed && typeof parsed.sessionId === 'string') {
+      this.runSessionIndex.set(runId, parsed.sessionId)
     }
     return parsed
   }
@@ -404,15 +407,27 @@ export class RunStore {
     return this.findSnapshotsBySessions(new Set([sessionId]))
   }
 
+  /** 若已知 runId 所属会话则直接返回，用于跳过无关会话的磁盘读取。 */
+  getIndexedSessionId(runId: string): string | undefined {
+    return this.runSessionIndex.get(runId)
+  }
+
   /**
-   * 一次目录扫描；先看 snapshot 的 sessionId 与状态。
+   * 一次目录扫描；先用轻量内存索引过滤无关会话，再看 snapshot 的 sessionId 与状态。
    * 普通终态记录不读事件日志；带 dispatch/deliveryBinding 的新协议终态记录
    * 走尾部事件收敛（投递事件可能领先快照）。腐坏记录隔离跳过。
    */
   findSnapshotsBySessions(sessionIds: ReadonlySet<string>): RunSnapshot[] {
     if (sessionIds.size === 0) return []
     const result: RunSnapshot[] = []
-    for (const runId of this.listRunIds()) {
+    const diskRunIds = this.listRunIds()
+    const diskSet = new Set(diskRunIds)
+    for (const cachedRunId of this.runSessionIndex.keys()) {
+      if (!diskSet.has(cachedRunId)) this.runSessionIndex.delete(cachedRunId)
+    }
+    for (const runId of diskRunIds) {
+      const knownSessionId = this.runSessionIndex.get(runId)
+      if (knownSessionId !== undefined && !sessionIds.has(knownSessionId)) continue
       try {
         const peek = this.loadSnapshot(runId)
         if (!peek || !sessionIds.has(peek.sessionId)) continue
@@ -470,6 +485,7 @@ export class RunStore {
     this.pendingReplay.delete(runId)
     this.replayedSequenceByRun.delete(runId)
     this.pendingSnapshotByRun.delete(runId)
+    this.runSessionIndex.delete(runId)
     const dir = this.runDir(runId)
     if (!fs.existsSync(dir)) return
     try {

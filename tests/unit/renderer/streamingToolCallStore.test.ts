@@ -23,7 +23,7 @@ global.window = {
  *
  * 核心验证点：
  * 1. handleToolCallStart → 创建 running 占位卡片 + 初始化 streamingToolArgs
- * 2. handleToolCallDelta → 累积 argumentsRaw 到 streamingToolArgs + 更新 block
+ * 2. applyStreamDeltas (toolCall) → 累积 argumentsRaw 到 streamingToolArgs + 更新 block
  * 3. handleToolCall（最终事件）→ 覆盖 args/toolName + 清空 streamingToolArgs + 移除 argumentsRaw
  * 4. cancelled snapshot → running 块标记 error + 清空 streamingToolArgs
  * 5. 无 start 的 handleToolCall 仍然正常创建新块（向后兼容）
@@ -69,9 +69,11 @@ describe('流式工具调用 store 行为', () => {
     expect(state.messages[0].toolCalls![0].status).toBe('running')
 
     // 2. delta×3：累积 arguments
-    useChatStore.getState().handleToolCallDelta(msgId, 'tc_write_1', '{"path":"ind')
-    useChatStore.getState().handleToolCallDelta(msgId, 'tc_write_1', 'ex.html","con')
-    useChatStore.getState().handleToolCallDelta(msgId, 'tc_write_1', 'tent":"hello"}')
+    useChatStore.getState().applyStreamDeltas([
+      { kind: 'toolCall', messageId: msgId, toolCallId: 'tc_write_1', delta: '{"path":"ind' },
+      { kind: 'toolCall', messageId: msgId, toolCallId: 'tc_write_1', delta: 'ex.html","con' },
+      { kind: 'toolCall', messageId: msgId, toolCallId: 'tc_write_1', delta: 'tent":"hello"}' }
+    ])
 
     state = useChatStore.getState()
 
@@ -141,7 +143,7 @@ describe('流式工具调用 store 行为', () => {
     }
 
     // delta 累积
-    useChatStore.getState().handleToolCallDelta(msgId, 'tc_empty', '{"command":"ls -la"}')
+    useChatStore.getState().applyStreamDeltas([{ kind: 'toolCall', messageId: msgId, toolCallId: 'tc_empty', delta: '{"command":"ls -la"}' }])
 
     // tool_call 最终事件覆盖 toolName
     useChatStore.getState().handleToolCall(msgId, 'tc_empty', 'bash', { command: 'ls -la' })
@@ -161,7 +163,7 @@ describe('流式工具调用 store 行为', () => {
     // 模拟正在流式生成中的工具调用
     useChatStore.getState().handleMessageStart(msgId)
     useChatStore.getState().handleToolCallStart(msgId, 'tc_cancel', 'write')
-    useChatStore.getState().handleToolCallDelta(msgId, 'tc_cancel', '{"path":"a.ts"')
+    useChatStore.getState().applyStreamDeltas([{ kind: 'toolCall', messageId: msgId, toolCallId: 'tc_cancel', delta: '{"path":"a.ts"' }])
 
     // 取消执行前，确认有 running 块和 streamingToolArgs
     let state = useChatStore.getState()
@@ -238,11 +240,11 @@ describe('流式工具调用 store 行为', () => {
 
     // 第一个工具调用：start → delta
     useChatStore.getState().handleToolCallStart(msgId, 'tc_a', 'write')
-    useChatStore.getState().handleToolCallDelta(msgId, 'tc_a', '{"path":"a.ts"')
+    useChatStore.getState().applyStreamDeltas([{ kind: 'toolCall', messageId: msgId, toolCallId: 'tc_a', delta: '{"path":"a.ts"' }])
 
     // 第二个工具调用：start → delta
     useChatStore.getState().handleToolCallStart(msgId, 'tc_b', 'bash')
-    useChatStore.getState().handleToolCallDelta(msgId, 'tc_b', '{"command":"ls"}')
+    useChatStore.getState().applyStreamDeltas([{ kind: 'toolCall', messageId: msgId, toolCallId: 'tc_b', delta: '{"command":"ls"}' }])
 
     // 第二个先收到最终事件
     useChatStore.getState().handleToolCall(msgId, 'tc_b', 'bash', { command: 'ls' })
@@ -287,8 +289,8 @@ describe('流式工具调用 store 行为', () => {
     // 这里验证的是最终状态不影响任何可见消息
   })
 
-  it('handleToolCallDelta 对不存在的 messageId 应静默忽略', () => {
-    useChatStore.getState().handleToolCallDelta('msg_nonexistent', 'tc_y', '{"a":1}')
+  it('applyStreamDeltas (toolCall) 对不存在的 messageId 应静默忽略', () => {
+    useChatStore.getState().applyStreamDeltas([{ kind: 'toolCall', messageId: 'msg_nonexistent', toolCallId: 'tc_y', delta: '{"a":1}' }])
 
     const state = useChatStore.getState()
     expect(state.messages.length).toBe(0)
@@ -299,7 +301,7 @@ describe('流式工具调用 store 行为', () => {
 
     useChatStore.getState().handleMessageStart(msgId)
     useChatStore.getState().handleToolCallStart(msgId, 'tc_c1', 'edit')
-    useChatStore.getState().handleToolCallDelta(msgId, 'tc_c1', '{"path":"a.ts"')
+    useChatStore.getState().applyStreamDeltas([{ kind: 'toolCall', messageId: msgId, toolCallId: 'tc_c1', delta: '{"path":"a.ts"' }])
 
     // toolCalls 也应有占位条目
     expect(useChatStore.getState().messages[0].toolCalls![0].status).toBe('running')

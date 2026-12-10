@@ -126,15 +126,6 @@ export class MemoryScopeDirectoryResolver {
 export function getMemoryMdPath(memoryRoot: string, scopeId: string): string {
   return join(getProjectMemoryDir(memoryRoot, scopeId), 'MEMORY.md')
 }
-
-/**
- * 全局记忆索引库路径：{memoryRoot}/memory.db
- * @param memoryRoot getMemoryRoot 返回值
- */
-export function getMemoryDbPath(memoryRoot: string): string {
-  return join(memoryRoot, 'memory.db')
-}
-
 /**
  * 从 MEMORY.md 绝对路径反解 scopeId；路径不在 memoryRoot 下或格式不符时返回 null
  * @param memoryMdPath MEMORY.md 绝对路径

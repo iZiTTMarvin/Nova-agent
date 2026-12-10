@@ -13,7 +13,7 @@ export interface MockResponse {
 export class MockModelClient implements ModelClient {
   private responses: MockResponse[] = []
   private callIndex = 0
-  private config: ModelClientConfig = { baseUrl: '', apiKey: '', modelId: '' }
+  config: ModelClientConfig = { baseUrl: '', apiKey: '', modelId: '' }
 
   /** 预设下一次 chat 调用的响应 */
   addResponse(response: MockResponse): this {
@@ -21,14 +21,14 @@ export class MockModelClient implements ModelClient {
     return this
   }
 
-  /** 压缩成对调用：先 stub 后 state；省略 stub 时两者使用同一响应 */
-  addCompactionPair(state: MockResponse, stub: MockResponse = state): this {
-    return this.addResponse(stub).addResponse(state)
+  /** 单次压缩调用响应（合并 stub 与 state）。 */
+  addCompactionPair(state: MockResponse, _stub?: MockResponse): this {
+    return this.addResponse(state)
   }
 
   /** 生命周期 fixture 的有效结构化响应；协议拒绝测试仍传原始 events。 */
-  addHandoffPair(state: MockResponse, stub: MockResponse = state): this {
-    return this.addResponse(stub).addResponse({ ...state, handoff: true })
+  addHandoffPair(state: MockResponse, _stub?: MockResponse): this {
+    return this.addResponse({ ...state, handoff: true })
   }
 
   /** 获取所有历史调用 */
@@ -52,7 +52,7 @@ export class MockModelClient implements ModelClient {
       const goal = response.events.filter(event => event.type === 'text_delta').map(event => event.delta).join('').trim()
       const instruction = messages.at(-1)?.content
       const facts: unknown = typeof instruction === 'string' ? JSON.parse(instruction.slice(instruction.lastIndexOf('\n') + 1)) : []
-      yield { type: 'text_delta', delta: JSON.stringify({ schemaVersion: 1, goal, nextActions: '继续任务', keyContext: '(none)', progress: '(none)', decisions: '(none)', facts }) }
+      yield { type: 'text_delta', delta: JSON.stringify({ schemaVersion: 1, goal, nextActions: '继续任务', keyContext: '(none)', progress: '(none)', decisions: '(none)', entryStub: goal.slice(0, 80), facts }) }
       for (const event of response.events) if (event.type !== 'text_delta') yield event
       return
     }

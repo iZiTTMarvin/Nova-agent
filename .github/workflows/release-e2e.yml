@@ -74,7 +74,8 @@ jobs:
         shell: pwsh
         run: |
           npm run sync:icon
-          npx electron-builder --config electron-builder.yml -c.releaseInfo.releaseNotesFile="$env:RUNNER_TEMP\updater-release-notes.md" --win nsis --publish never
+          $updaterNotesPath = Join-Path $env:RUNNER_TEMP 'updater-release-notes.md'
+          npx electron-builder --config electron-builder.yml "--config.releaseInfo.releaseNotesFile=$updaterNotesPath" --win nsis --publish never
 
       - name: Verify packaged Electron app
         run: npm --prefix tests/e2e run test:packaged

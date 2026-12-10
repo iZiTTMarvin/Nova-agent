@@ -15,19 +15,21 @@ export function useTriggerMenuGeometry(boxRef: RefObject<HTMLElement | null>): v
   useEffect(() => {
     let observed: HTMLElement | null = null
     let lastKey = ''
+    let activeTracking = false
+    let raf = 0
 
     const update = () => {
       const box = boxRef.current
-      if (box && box !== observed) {
-        if (observed) resizeObserver.unobserve(observed)
-        resizeObserver.observe(box)
-        observed = box
-      }
       if (!box) return
+      if (activeTracking && box !== observed) {
+        resizeObserver.disconnect()
+        resizeObserver.observe(box)
+      }
       const rect = box.getBoundingClientRect()
-      const key = `${rect.left}|${rect.top}|${rect.width}`
-      if (key === lastKey) return
+      const key = `${rect.left}|${rect.top}|${rect.width}|${window.innerHeight}`
+      if (box === observed && key === lastKey) return
       lastKey = key
+      observed = box
       box.style.setProperty('--trigger-menu-left', `${rect.left}px`)
       box.style.setProperty('--trigger-menu-width', `${rect.width}px`)
       box.style.setProperty(
@@ -37,32 +39,71 @@ export function useTriggerMenuGeometry(boxRef: RefObject<HTMLElement | null>): v
     }
 
     const resizeObserver = new ResizeObserver(update)
-    update()
-    window.addEventListener('resize', update)
-    window.addEventListener('scroll', update, true)
 
-    let raf = 0
     const tick = () => {
+      update()
+      if (activeTracking) raf = requestAnimationFrame(tick)
+    }
+
+    const startTracking = () => {
+      const box = boxRef.current
+      if (activeTracking) {
+        update()
+        return
+      }
+      activeTracking = true
+      if (box) resizeObserver.observe(box)
+      window.addEventListener('resize', update)
+      window.addEventListener('scroll', update, { capture: true, passive: true })
       update()
       raf = requestAnimationFrame(tick)
     }
-    const onToggle = (event: Event) => {
-      const layer = event.target
-      if (!(layer instanceof HTMLElement) || !layer.hasAttribute('popover')) return
-      if (!layer.querySelector('.astryx-trigger-menu')) return
-      cancelAnimationFrame(raf)
-      if (layer.matches(':popover-open')) {
-        update()
-        raf = requestAnimationFrame(tick)
-      }
-    }
-    document.addEventListener('toggle', onToggle, true)
 
-    return () => {
+    const stopTracking = () => {
+      if (!activeTracking) return
+      activeTracking = false
       cancelAnimationFrame(raf)
+      raf = 0
       resizeObserver.disconnect()
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', update, true)
+    }
+
+    // 首次挂载计算一次初始几何，常规滚动/流式期间不挂全局捕获 scroll 监听，避免强制同步回流。
+    update()
+
+    const isOwnedTriggerPopover = (target: EventTarget | null): target is HTMLElement => {
+      if (!(target instanceof HTMLElement) || !target.hasAttribute('popover')) return false
+      if (!target.querySelector('.astryx-trigger-menu')) return false
+      const box = boxRef.current
+      return !box || box.contains(target)
+    }
+
+    // beforetoggle 在 popover 进入 top-layer 之前同步派发，消除首次打开首帧坐标闪跳
+    const onBeforeToggle = (event: Event) => {
+      const toggleEvent = event as ToggleEvent
+      if (!isOwnedTriggerPopover(event.target)) return
+      if (toggleEvent.newState === 'open') {
+        startTracking()
+      } else if (toggleEvent.newState === 'closed') {
+        stopTracking()
+      }
+    }
+
+    const onToggle = (event: Event) => {
+      if (!isOwnedTriggerPopover(event.target)) return
+      if (event.target.matches(':popover-open')) {
+        startTracking()
+      } else {
+        stopTracking()
+      }
+    }
+    document.addEventListener('beforetoggle', onBeforeToggle, true)
+    document.addEventListener('toggle', onToggle, true)
+
+    return () => {
+      stopTracking()
+      document.removeEventListener('beforetoggle', onBeforeToggle, true)
       document.removeEventListener('toggle', onToggle, true)
       observed?.style.removeProperty('--trigger-menu-left')
       observed?.style.removeProperty('--trigger-menu-width')

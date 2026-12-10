@@ -1,5 +1,3 @@
-import { motion } from 'framer-motion'
-import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion'
 import type { ComposerPrimaryAction } from './deriveComposerPrimaryAction'
 
 const ACTION_PATHS = {
@@ -8,14 +6,12 @@ const ACTION_PATHS = {
 }
 
 export function ComposerActionIcon({ kind }: { kind: ComposerPrimaryAction['kind'] }) {
-  const reducedMotion = usePrefersReducedMotion()
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor">
       {kind === 'resume' ? (
         <path d="M4 2.7a1 1 0 0 1 1.5-.86l8.1 5.3a1 1 0 0 1 0 1.72l-8.1 5.3A1 1 0 0 1 4 13.3Z" />
       ) : (
-        <motion.path initial={false} animate={{ d: ACTION_PATHS[kind] }}
-          transition={{ duration: reducedMotion ? 0 : 0.16 }} />
+        <path d={ACTION_PATHS[kind]} />
       )}
     </svg>
   )

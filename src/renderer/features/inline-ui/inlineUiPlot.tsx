@@ -1,5 +1,5 @@
 import React, { useId, useState } from 'react'
-import { type InlineUiNode } from './inlineUiLanguage'
+import { type InlineUiNode } from '../../../shared/inline-ui/inlineUiLanguage'
 import { chartSeriesColor, compactNumber, niceScale, useMeasuredWidth } from './inlineUiCharts'
 
 function buildPlotPaths(

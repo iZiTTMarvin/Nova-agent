@@ -8,7 +8,6 @@ import type {
 } from '../graph/CodeGraphRepository'
 import type {
   ParsedCall,
-  ParsedExport,
   ParsedImport,
   ParsedImportBinding,
   ParsedInheritance,

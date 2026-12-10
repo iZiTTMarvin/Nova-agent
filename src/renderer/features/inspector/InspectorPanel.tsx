@@ -11,7 +11,7 @@ import {
   type InspectorViewKey
 } from '../../stores/useLayoutStore'
 const ReviewTab = lazy(() => import('./ReviewTab').then(m => ({ default: m.ReviewTab })))
-import { FilesTab } from './FilesTab'
+const FilesTab = lazy(() => import('./FilesTab').then(m => ({ default: m.FilesTab })))
 import { PlanInspectorView } from './PlanInspectorView'
 import { BrowserPanel } from '../browser/BrowserPanel'
 import { InspectorLauncher, InspectorOpenMenu } from './InspectorLauncher'
@@ -43,6 +43,14 @@ const SessionStatusPanel = lazy(() =>
  * 相邻聊天区经过渡会话通知提前排到终态宽度。
  * 拖拽期间：宽度只写 DOM（ref），过渡关闭、不触发 store / localStorage，松手一次性提交。
  */
+const INSPECTOR_FALLBACK = (
+  <div className="inspector-pane-skeleton" aria-busy="true" aria-label="正在加载面板">
+    <div className="inspector-pane-skeleton__bar inspector-pane-skeleton__bar--title" />
+    <div className="inspector-pane-skeleton__bar" />
+    <div className="inspector-pane-skeleton__bar inspector-pane-skeleton__bar--short" />
+  </div>
+)
+
 const SLIDE_TRANSITION = 'width var(--transition-normal), opacity var(--transition-normal)'
 
 export interface InspectorPanelProps {
@@ -137,14 +145,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ onDragSessionCha
   const renderPane = (key: InspectorViewKey): React.ReactNode => {
     switch (key) {
       case 'review':
-        return <Suspense fallback={null}><ReviewTab /></Suspense>
+        return <Suspense fallback={INSPECTOR_FALLBACK}><ReviewTab /></Suspense>
       case 'files':
-        return <FilesTab />
+        return <Suspense fallback={INSPECTOR_FALLBACK}><FilesTab /></Suspense>
       case 'browser':
         return <BrowserPanel />
       case 'outline':
         return learnSessionId ? (
-          <Suspense fallback={null}>
+          <Suspense fallback={INSPECTOR_FALLBACK}>
             <LearningOutlinePane sessionId={learnSessionId} />
           </Suspense>
         ) : null
@@ -181,11 +189,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ onDragSessionCha
             {!isLearn && inspectorSurface === 'plan' ? (
               <PlanInspectorView />
             ) : !isLearn && inspectorSurface === 'subagent' ? (
-              <Suspense fallback={null}><SubagentInspectorView /></Suspense>
+              <Suspense fallback={INSPECTOR_FALLBACK}><SubagentInspectorView /></Suspense>
             ) : !isLearn && inspectorSurface === 'process' && processTarget?.sessionId === currentSessionId && currentSessionId ? (
-              <Suspense fallback={null}><ProcessInspectorView /></Suspense>
+              <Suspense fallback={INSPECTOR_FALLBACK}><ProcessInspectorView /></Suspense>
             ) : !isLearn && inspectorSurface === 'status' && statusSessionId === currentSessionId && currentSessionId ? (
-              <Suspense fallback={null}>
+              <Suspense fallback={INSPECTOR_FALLBACK}>
                 <SessionStatusPanel key={currentSessionId} sessionId={currentSessionId} surface="inspector" />
               </Suspense>
             ) : (

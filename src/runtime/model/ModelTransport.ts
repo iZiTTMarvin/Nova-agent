@@ -350,7 +350,6 @@ export async function transportFetch(init: TransportFetchInit): Promise<Transpor
 export class TransportBodyReader {
   private readonly reader: ReadableStreamDefaultReader<Uint8Array>
   private readonly attempt: TransportAttempt
-  private readonly userSignal?: AbortSignal
   private readonly firstByteMs: number
   private readonly idleMs: number
   private sawSemanticEvent = false
@@ -379,7 +378,6 @@ export class TransportBodyReader {
     const timeouts = { ...DEFAULT_TRANSPORT_TIMEOUTS, ...opts.timeouts }
     this.reader = body.getReader()
     this.attempt = opts.attempt ?? new TransportAttempt(opts.userSignal, timeouts.totalMs)
-    this.userSignal = opts.userSignal
     this.firstByteMs = timeouts.firstByteMs
     this.idleMs = timeouts.idleMs
 

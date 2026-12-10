@@ -9,7 +9,7 @@ import { serializeToolArguments } from '../request-projection'
  * 旧会话：加载时 normalizeMessageToBlocksSource 按需构造 blocks，不强制启动全量重写。
  * 迁移器骨架：migrations.migrateV7ToV8 + 本模块；保留至少一个发布周期。
  */
-import { decodeRuntimeInputBlock, type MessageBlock, type ToolCall } from '../../shared/session'
+import { decodeRuntimeInputBlock, type MessageBlock } from '../../shared/session'
 import type { SessionMessage, SessionToolCall, SerializableContentBlock } from './types'
 import { extractTextFromSerializableContent } from './types'
 import { isToolFailureText } from '../../shared/toolResultStatus'
@@ -236,6 +236,19 @@ function validateMessageFacts(message: SessionMessage): void {
   for (const block of message.blocks ?? []) {
     if (!block || typeof block !== 'object') throw new Error('Invalid message block')
     if (block.type === 'image') continue
+    if (block.type === 'compaction') {
+      if (
+        typeof block.compactionId !== 'string' ||
+        !block.compactionId ||
+        (block.trigger !== 'manual' && block.trigger !== 'threshold' && block.trigger !== 'overflow') ||
+        block.status !== 'completed' ||
+        typeof block.createdAt !== 'number' ||
+        !Number.isFinite(block.createdAt)
+      ) {
+        throw new Error('Invalid compaction block')
+      }
+      continue
+    }
     if (!['thinking', 'text', 'tool', 'runtime_input'].includes(block.type)) throw new Error('Invalid message block type')
     if (block.type !== 'runtime_input' && block.responseStep !== undefined) {
       if (!Number.isInteger(block.responseStep) || block.responseStep < 0 || block.responseStep < previousStep) {
@@ -305,21 +318,4 @@ export function projectAssistantFieldsFromBlocks(blocks: MessageBlock[]): {
     toolCalls: projectToolCallsFromBlocks(blocks),
     blocks
   }
-}
-
-/** shared ToolCall[] 投影（渲染层用） */
-export function projectSharedToolCallsFromBlocks(
-  blocks: MessageBlock[] | undefined
-): ToolCall[] | undefined {
-  if (!blocks) return undefined
-  const list: ToolCall[] = []
-  for (const b of blocks) {
-    if (b.type !== 'tool') continue
-    list.push({
-      id: b.toolCallId,
-      name: b.toolName,
-      arguments: b.arguments ?? {}
-    })
-  }
-  return list.length > 0 ? list : undefined
 }

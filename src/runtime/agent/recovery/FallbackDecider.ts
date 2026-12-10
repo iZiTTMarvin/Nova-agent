@@ -13,7 +13,6 @@
  *   且还有未试过的 fallback（nextIndex < fallbackCount）时，返回 shouldFallback: true。
  * - 否则返回 shouldFallback: false（由 AgentLoop 进入 failed 状态）。
  */
-import type { ChatEvent } from '../../model/types'
 
 /** 决策结果 */
 export interface FallbackDecision {
@@ -100,18 +99,4 @@ export function decideFallback(input: FallbackDeciderInput): FallbackDecision {
     nextFallbackIndex: nextIndex,
     reason: `主模型/当前 fallback 重试耗尽且错误瞬态，切换到第 ${nextIndex} 个 fallback 模型`
   }
-}
-
-/** 便捷：从 ChatEvent 流的 error 事件中提取错误文本 */
-export function extractErrorText(event: { type: string; error?: string; rawError?: string }): string {
-  if ('error' in event && typeof event.error === 'string') return event.error
-  if ('rawError' in event && typeof event.rawError === 'string') return event.rawError
-  return 'unknown error'
-}
-
-/** 便捷：从 ChatEvent error/context_overflow 事件提取（类型窄化） */
-export function errorFromChatEvent(event: ChatEvent): string {
-  if (event.type === 'error') return event.error
-  if (event.type === 'context_overflow') return event.rawError
-  return ''
 }

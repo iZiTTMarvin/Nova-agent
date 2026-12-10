@@ -9,6 +9,8 @@ export interface WriteLockRequest {
   readonly ownerRunId: string
   readonly treeRootRunId: string
   readonly abortSignal?: AbortSignal
+  /** 为 path 锁同时登记 I/O 级瞬态短锁（由返回的 release 释放，与整仓 workspace 写锁互斥） */
+  readonly transientIo?: boolean
 }
 
 export interface WriteScopeReservation {
@@ -47,7 +49,10 @@ export function overlapWritePaths(a: string, b: string): boolean {
 }
 
 class WorkspaceWriterLeaseRegistry {
+  /** Run 级粘性路径归属（持续到 release(ownerRunId)） */
   private readonly locks = new Set<WriteLockRequest>()
+  /** I/O 级瞬态写互斥锁（覆盖整仓 workspace 写命令与单文件写入临界区，工具退出即释放） */
+  private readonly ioLocks = new Set<WriteLockRequest>()
   private readonly reservations = new Map<string, WriteScopeReservation>()
   private readonly waiters = new Set<Waiter>()
 
@@ -96,7 +101,8 @@ class WorkspaceWriterLeaseRegistry {
 
   holder(workspaceRoot: string): string | null {
     const root = normalize(workspaceRoot)
-    return [...this.locks].find(lock => normalize(lock.scope.workspaceRoot) === root)?.ownerRunId ??
+    return [...this.ioLocks].find(lock => normalize(lock.scope.workspaceRoot) === root)?.ownerRunId ??
+      [...this.locks].find(lock => normalize(lock.scope.workspaceRoot) === root)?.ownerRunId ??
       [...this.reservations.values()].find(item => normalize(item.workspaceRoot) === root)?.ownerRunId ?? null
   }
 
@@ -107,40 +113,58 @@ class WorkspaceWriterLeaseRegistry {
     for (const lock of this.locks) {
       if (lock.ownerRunId === ownerRunId) this.locks.delete(lock)
     }
+    for (const lock of this.ioLocks) {
+      if (lock.ownerRunId === ownerRunId) this.ioLocks.delete(lock)
+    }
     this.drain()
   }
 
   resetForTests(): void {
     for (const waiter of this.waiters) waiter.finish({ ok: false, reason: 'aborted' })
     this.locks.clear()
+    this.ioLocks.clear()
     this.reservations.clear()
   }
 
   private findConflict(request: WriteLockRequest): Extract<AcquireResult, { holderRunId: string }> | undefined {
     const { scope, ownerRunId, treeRootRunId } = request
+    const requestedRoot = normalize(scope.workspaceRoot)
     let blocked: ReturnType<WorkspaceWriterLeaseRegistry['findConflict']>
-    if (scope.kind === 'path') {
-      for (const reservation of this.reservations.values()) {
-        if (reservation.ownerRunId === ownerRunId) continue
-        const path = reservation.paths.find(path => overlapWritePaths(path, scope.targetPath))
-        if (!path) continue
-        const conflict = {
+
+    if (scope.kind === 'workspace') {
+      // 整仓瞬态写锁与同工作区内其他 run 的整仓锁、或正在执行中的单文件 I/O 短锁互斥；
+      // 不与已退出写入临界区的 run 级粘性路径归属互斥，避免无冲突兄弟任务互相阻塞或死锁。
+      for (const activeIo of this.ioLocks) {
+        if (activeIo.ownerRunId === ownerRunId) continue
+        if (normalize(activeIo.scope.workspaceRoot) !== requestedRoot) continue
+        return {
           ok: false,
-          reason: reservation.treeRootRunId === treeRootRunId ? 'scope_reserved' : 'timeout',
-          holderRunId: reservation.ownerRunId, path, ownerName: reservation.ownerName
-        } as const
-        if (conflict.reason === 'scope_reserved') return conflict
-        blocked ??= conflict
+          reason: 'timeout',
+          holderRunId: activeIo.ownerRunId,
+          ...(activeIo.scope.kind === 'path' ? { path: activeIo.scope.targetPath } : {})
+        }
       }
+      return undefined
     }
+
+    // scope.kind === 'path'
+    for (const reservation of this.reservations.values()) {
+      if (reservation.ownerRunId === ownerRunId) continue
+      const path = reservation.paths.find(path => overlapWritePaths(path, scope.targetPath))
+      if (!path) continue
+      const conflict = {
+        ok: false,
+        reason: reservation.treeRootRunId === treeRootRunId ? 'scope_reserved' : 'timeout',
+        holderRunId: reservation.ownerRunId, path, ownerName: reservation.ownerName
+      } as const
+      if (conflict.reason === 'scope_reserved') return conflict
+      blocked ??= conflict
+    }
+
     for (const held of this.locks) {
       if (held.ownerRunId === ownerRunId) continue
       const other = held.scope
-      if (scope.kind === 'workspace' && other.kind === 'workspace' &&
-          normalize(scope.workspaceRoot) === normalize(other.workspaceRoot)) {
-        return { ok: false, reason: 'timeout', holderRunId: held.ownerRunId }
-      }
-      if (scope.kind !== 'path' || other.kind !== 'path' || !overlapWritePaths(scope.targetPath, other.targetPath)) continue
+      if (other.kind !== 'path' || !overlapWritePaths(scope.targetPath, other.targetPath)) continue
       const conflict = {
         ok: false,
         reason: held.treeRootRunId === treeRootRunId ? 'same_tree_busy' : 'timeout',
@@ -151,6 +175,19 @@ class WorkspaceWriterLeaseRegistry {
       if (conflict.reason === 'same_tree_busy') return conflict
       blocked ??= conflict
     }
+
+    // 正在执行中的整仓写命令同样阻塞单文件写入临界区，等其释放后再继续
+    for (const activeIo of this.ioLocks) {
+      if (activeIo.ownerRunId === ownerRunId) continue
+      if (activeIo.scope.kind !== 'workspace') continue
+      if (normalize(activeIo.scope.workspaceRoot) !== requestedRoot) continue
+      blocked ??= {
+        ok: false,
+        reason: 'timeout',
+        holderRunId: activeIo.ownerRunId
+      }
+    }
+
     return blocked
   }
 
@@ -161,13 +198,26 @@ class WorkspaceWriterLeaseRegistry {
           lock.scope.kind === 'path' && normalize(lock.scope.targetPath) === normalize(scope.targetPath))) {
         this.locks.add(request)
       }
+      if (request.transientIo) {
+        const ioEntry = { ...request }
+        this.ioLocks.add(ioEntry)
+        return {
+          ok: true,
+          release: () => {
+            if (this.ioLocks.delete(ioEntry)) this.drain()
+          }
+        }
+      }
       return { ok: true }
     }
-    const lock = { ...request }
-    this.locks.add(lock)
-    return { ok: true, release: () => {
-      if (this.locks.delete(lock)) this.drain()
-    } }
+    const ioEntry = { ...request }
+    this.ioLocks.add(ioEntry)
+    return {
+      ok: true,
+      release: () => {
+        if (this.ioLocks.delete(ioEntry)) this.drain()
+      }
+    }
   }
 
   private drain(): void {

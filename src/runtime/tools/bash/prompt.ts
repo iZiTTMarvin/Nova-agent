@@ -145,7 +145,7 @@ function toolPreferenceHint(family: ShellFamily): string[] {
   if (family === 'pwsh') {
     return [
       '## Tool preference',
-      '- Prefer the Glob tool for file lookup (structured, cacheable) instead of `Get-ChildItem -Recurse`.',
+      '- Prefer the `find` tool for file lookup (structured, cacheable) instead of `Get-ChildItem -Recurse`.',
       '- Prefer the Grep tool for content search (regex + ripgrep) instead of `Select-String -Pattern`.',
       '- Use the Read tool instead of `Get-Content`.',
       '- Use the Write / Edit tools instead of `Set-Content` / `Add-Content` for file changes.'
@@ -154,7 +154,7 @@ function toolPreferenceHint(family: ShellFamily): string[] {
   if (family === 'cmd') {
     return [
       '## Tool preference',
-      '- Prefer the Glob tool for file lookup instead of `dir /s`.',
+      '- Prefer the `find` tool for file lookup instead of `dir /s`.',
       '- Prefer the Grep tool for content search instead of `findstr`.',
       '- Use the Read tool instead of `type`.',
       '- Use the Write / Edit tools instead of `echo >` redirection.'
@@ -162,7 +162,7 @@ function toolPreferenceHint(family: ShellFamily): string[] {
   }
   return [
     '## Tool preference',
-    '- Prefer the Glob tool for file lookup (structured, cacheable) instead of `find ... -name`.',
+    '- Prefer the `find` tool for file lookup (structured, cacheable) instead of `find ... -name`.',
     '- Prefer the Grep tool for content search (regex + ripgrep) instead of `grep -R`.',
     '- Use the Read tool instead of `cat`.',
     '- Use the Write / Edit tools instead of shell rewrites such as `sed -i` / `echo >`.'

@@ -10,7 +10,7 @@ import { ChevronIcon, FileIcon, FolderIcon } from '../../components/Icons'
 import { FileTypeIcon } from './FileTypeIcon'
 import { TurnProcessCollapsible } from './TurnProcessCollapsible'
 import { ActivityScrollBox } from './ActivityScrollBox'
-import { ToolTraceRow, selectAnchoredRequest } from './ToolTraceRow'
+import { ToolTraceRow, selectAnchoredRequestFromList } from './ToolTraceRow'
 import { InlinePermissionBar } from '../permissions/InlinePermissionBar'
 import { useAgentStore } from '../../stores/useAgentStore'
 import { useLayoutStore } from '../../stores/useLayoutStore'
@@ -49,6 +49,7 @@ export interface ToolCallGroupProps {
   /** 展开状态按 key 保存在上层：组用 `group:${groupId}`，单项用 toolCallId；不传则组件自己保存 */
   traceOpen?: Readonly<Record<string, boolean>>
   onTraceOpenChange?: (key: string, open: boolean) => void
+  sessionId?: string | null
 }
 
 export function groupOpenKey(groupId: string): string {
@@ -66,7 +67,7 @@ function FileBadgeOrIcon({ toolName, ext }: { toolName: string; ext: string }) {
 const FILE_TOOL_NAMES = new Set(['read', 'write', 'edit', 'save_plan'])
 
 /** 轻量文件项用于直接打开；编辑与失败项保留可展开行，展示 diff 或原因。 */
-function FileOrDirItem({
+const FileOrDirItem = React.memo(function FileOrDirItem({
   block,
   workspaceRoot
 }: {
@@ -151,7 +152,7 @@ function FileOrDirItem({
       <ChevronIcon size={12} direction="right" className="tool-call-group__item-chevron" />
     </div>
   )
-}
+})
 
 export const ToolCallGroup: React.FC<ToolCallGroupProps> = React.memo(function ToolCallGroup({
   items,
@@ -160,7 +161,8 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = React.memo(function T
   renderThinking,
   isGenerating = false,
   traceOpen: controlledTraceOpen,
-  onTraceOpenChange: controlledOnTraceOpenChange
+  onTraceOpenChange: controlledOnTraceOpenChange,
+  sessionId
 }) {
   const headerRef = useRef<HTMLButtonElement>(null)
   const [localTraceOpen, setLocalTraceOpen] = useState<Readonly<Record<string, boolean>>>({})
@@ -191,11 +193,15 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = React.memo(function T
 
   // 授权请求只锚定到 toolCallIds 的最后一项；组负责渲染它，行内不再重复
   const anchoredRequest = useAgentStore(state => {
-    const request = state.pendingPermissionRequest
-    if (!request) return null
-    return toolBlocks.some(block => selectAnchoredRequest(request, block.toolCallId) !== null)
-      ? request
-      : null
+    for (const block of toolBlocks) {
+      const matched = selectAnchoredRequestFromList(
+        state.pendingPermissionRequests,
+        state.pendingPermissionRequest,
+        block.toolCallId
+      )
+      if (matched) return matched
+    }
+    return null
   })
 
   const openKey = groupOpenKey(groupId)
@@ -238,6 +244,7 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = React.memo(function T
             nestedActivities={block.nestedActivities}
             open={traceOpen[block.toolCallId] ?? false}
             onOpenChange={onTraceOpenChange}
+            sessionId={sessionId}
             embedded
             permissionHandledByGroup
           />

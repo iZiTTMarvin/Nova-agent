@@ -1,5 +1,6 @@
 import { access, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import type { Locator } from '@playwright/test'
 import { expect, test } from '../fixtures/nova'
 
 test('新会话按钮和快捷键复用草稿，首发后才出现历史，reload 保持同一 ID', async ({ nova }) => {
@@ -109,34 +110,40 @@ test('首条消息发送时输入区连续落到底部且焦点留在输入框',
   const input = nova.page.getByLabel('消息输入')
   await input.fill('检查首次发送的输入区过渡')
 
-  const sampleMotion = () => nova.page.evaluate(() => {
-    const stack = document.querySelector<HTMLElement>('.chat-composer-stack')!
-    const editor = document.querySelector<HTMLElement>('[aria-label="消息输入"]')!
-    const initialTop = stack.getBoundingClientRect().top
-    const samples: Array<{ top: number; sameNode: boolean }> = []
-    const started = performance.now()
-    return new Promise<{ initialTop: number; finalTop: number; samples: typeof samples; focused: boolean }>(resolve => {
-      const sample = () => {
-        const current = document.querySelector<HTMLElement>('.chat-composer-stack')!
-        samples.push({ top: current.getBoundingClientRect().top, sameNode: current === stack })
-        if (performance.now() - started < 450) {
+  const sampleMotion = async (button: Locator) => {
+    const capture = await button.evaluateHandle(trigger => {
+      type Sample = { top: number; sameNode: boolean }
+      type Motion = { initialTop: number; finalTop: number; samples: Sample[]; focused: boolean }
+      const result = new Promise<Motion>(resolve => {
+        trigger.addEventListener('click', () => {
+          const stack = document.querySelector<HTMLElement>('.chat-composer-stack')!
+          const editor = document.querySelector<HTMLElement>('[aria-label="消息输入"]')!
+          const initialTop = stack.getBoundingClientRect().top
+          const samples: Sample[] = []
+          const started = performance.now()
+          const sample = () => {
+            const current = document.querySelector<HTMLElement>('.chat-composer-stack')!
+            const top = current.getBoundingClientRect().top
+            samples.push({ top, sameNode: current === stack })
+            if (performance.now() - started < 450) {
+              requestAnimationFrame(sample)
+              return
+            }
+            resolve({ initialTop, finalTop: top, samples, focused: editor.contains(document.activeElement) })
+          }
           requestAnimationFrame(sample)
-          return
-        }
-        const active = document.activeElement
-        resolve({
-          initialTop,
-          finalTop: current.getBoundingClientRect().top,
-          samples,
-          focused: active === editor || editor.contains(active)
-        })
-      }
-      requestAnimationFrame(sample)
+        }, { capture: true, once: true })
+      })
+      return { result }
     })
-  })
-  const sampling = sampleMotion()
-  await nova.page.getByRole('button', { name: '发送', exact: true }).click()
-  const motion = await sampling
+    try {
+      await button.click()
+      return await capture.evaluate(state => state.result)
+    } finally {
+      await capture.dispose()
+    }
+  }
+  const motion = await sampleMotion(nova.page.getByRole('button', { name: '发送', exact: true }))
 
   expect(motion.finalTop).toBeGreaterThan(motion.initialTop + 100)
   expect(motion.samples.every(sample => sample.sameNode)).toBe(true)
@@ -148,9 +155,7 @@ test('首条消息发送时输入区连续落到底部且焦点留在输入框',
   await nova.provider.waitForRequestCount(1)
   nova.provider.release('first-composer-motion')
   await nova.waitUntilIdle()
-  const reverseSampling = sampleMotion()
-  await nova.page.getByRole('button', { name: /^新会话/ }).first().click()
-  const reverse = await reverseSampling
+  const reverse = await sampleMotion(nova.page.getByRole('button', { name: /^新会话/ }).first())
   expect(reverse.finalTop).toBeLessThan(reverse.initialTop - 100)
   expect(reverse.samples.some(sample =>
     sample.top < reverse.initialTop - 24 && sample.top > reverse.finalTop + 24

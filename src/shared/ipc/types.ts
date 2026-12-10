@@ -4,7 +4,7 @@ import type { InputQueueImage } from '../session/inputQueue'
  * IPC 命令和事件的类型定义
  * 保证 renderer → main 命令和 main → renderer 事件的端到端类型安全
  */
-import type { Mode, Message, Session, SessionDetail, SessionLoadFailure } from '../session'
+import type { Message, Session, SessionDetail, SessionLoadFailure } from '../session'
 import type { PermissionDecision, PathAccessKind } from '../permissions/types'
 import type { ModelConfig, LlmRegistry } from '../config'
 import type {
@@ -54,7 +54,10 @@ import type {
   SetReasoningEffortParams,
   SetSessionModelParams,
   ActivePlanDocument,
-  ReadActivePlanParams
+  ReadActivePlanParams,
+  WorkspaceTrustStatus,
+  GetWorkspaceTrustParams,
+  SetWorkspaceTrustParams
 } from '../workspace/types'
 import type {
   StorageUsageReport,
@@ -64,9 +67,12 @@ import type {
   PermissionRuleDto,
   PermissionListParams,
   PermissionUpsertParams,
-  PermissionDeleteParams
+  PermissionDeleteParams,
+  LegacyPermissionInspectResult,
+  LegacyPermissionImportParams,
+  LegacyPermissionImportResult
 } from '../permissions/types'
-import type { AskQuestionItem, AskQuestionAnswer } from '../askQuestion/types'
+import type { AskQuestionAnswer } from '../askQuestion/types'
 import type {
   GitStatusSummary,
   GitBranchListResult,
@@ -253,6 +259,14 @@ export interface IpcCommands {
     params: { sessionId: string; nodeId: string; receiptId: string }
     result: import('../learning/surface').LearningSourceResult
   }
+  'learning:get-workspace-slice': {
+    params: { sessionId: string; fileRef: string }
+    result: import('../learning/surface').LearningSourceResult
+  }
+  'learning:run-python': {
+    params: { sessionId: string; code: string; trace?: boolean; maxSteps?: number; stdin?: string }
+    result: import('../learning/pythonSandbox').PythonRunResult
+  }
   'learning:command': {
     params: {
       sessionId: string
@@ -297,6 +311,8 @@ export interface IpcCommands {
     result: {
       snapshot: RunSnapshot | null
       latestEffectiveRun?: RunSnapshot | null
+      /** 该会话后代子代理中仍在等待交互的权威快照（重载与切回恢复用） */
+      descendantSnapshots?: RunSnapshot[]
       /** 同会话其他仍在等待的交互数（侧边栏徽标用全局 list-waiting） */
       waitingSessions: Array<{ sessionId: string; runId: string; pendingCount: number }>
     }
@@ -313,10 +329,6 @@ export interface IpcCommands {
     params: ModelConfig
     result: void
   }
-  'load-model-config': {
-    params: void
-    result: ModelConfig | null
-  }
   'load-llm-registry': {
     params: void
     result: LlmRegistry | null
@@ -332,10 +344,6 @@ export interface IpcCommands {
   'fetch-provider-models': {
     params: { baseUrl: string; apiKey: string; providerId?: string }
     result: { ok: true; modelIds: string[] } | { ok: false; message: string }
-  }
-  'set-mode': {
-    params: { mode: Mode; sessionId?: string }
-    result: void
   }
   'accept-file': {
     params: { sessionId: string; messageId: string; filePath: string }
@@ -423,14 +431,6 @@ export interface IpcCommands {
   'load-session-messages': {
     params: { sessionId: string; beforeId?: string; limit: number }
     result: { messages: Message[]; hasMore: boolean }
-  }
-  'create-session': {
-    params: { workspaceRoot: string; mode?: Mode }
-    result: SessionDetail
-  }
-  'delete-session': {
-    params: { sessionId: string }
-    result: void
   }
   'subagent:list-projections': {
     params: { parentSessionId: string }
@@ -606,10 +606,6 @@ export interface IpcCommands {
     params: ReadActivePlanParams
     result: ActivePlanDocument | null
   }
-  'workspace:open-active-plan': {
-    params: { sessionId: string }
-    result: void
-  }
   'workspace:open-directory': {
     params: { path: string }
     result: void
@@ -618,13 +614,17 @@ export interface IpcCommands {
     params: { sessionId: string; targetMessageId: string }
     result: WorkspaceState
   }
-  'workspace:bump-messages-revision': {
-    params: void
-    result: WorkspaceState
-  }
   'workspace:select-default': {
     params: void
     result: WorkspaceState
+  }
+  'workspace:get-trust': {
+    params: GetWorkspaceTrustParams | void
+    result: WorkspaceTrustStatus
+  }
+  'workspace:set-trust': {
+    params: SetWorkspaceTrustParams
+    result: WorkspaceTrustStatus
   }
   // ── Git 上下文（Composer 分支 chip） ──
   'git:get-status': {
@@ -663,6 +663,14 @@ export interface IpcCommands {
   'permission:grant-session-path': {
     params: { sessionId: string; requestId: string; canonicalPath: string; access: PathAccessKind }
     result: void
+  }
+  'permission:inspect-legacy': {
+    params: PermissionListParams | void
+    result: LegacyPermissionInspectResult
+  }
+  'permission:import-legacy': {
+    params: LegacyPermissionImportParams
+    result: LegacyPermissionImportResult
   }
   // ── DiffViewer 批量审阅（PRD §5.3） ──
   'accept-all-files': {
@@ -874,12 +882,22 @@ export interface IpcEvents {
     /** 嵌套工具调用（run_code 沙箱内）的父调用 ID；顶层调用不带 */
     parentToolCallId?: string
   }
+  /** 运行中工具的瞬态输出增量（仅屏幕阅读缓冲，绝不落会话盘） */
+  'agent:tool-output-delta': {
+    messageId: string
+    toolCallId: string
+    toolName: string
+    delta: string
+    truncated?: boolean
+    sessionId?: string
+  }
   'agent:tool-result': {
     evidence?: import('../evidence').EvidenceReference[]
     messageId: string
     toolCallId: string
     toolName: string
     result: string
+    sessionId?: string
     /** 工具流水线给出的结构化终态；旧事件缺失时 renderer 才回退文案兼容。 */
     failed?: boolean
     /** 大输出落盘后的 artifact ID，供 UI「查看完整输出」入口使用 */
@@ -891,24 +909,6 @@ export interface IpcEvents {
     /** 运行中进程会话句柄；缺失表示进程已随工具调用结束（跑完了） */
     processHandle?: AgentToolProcessHandle
   }
-  'agent:permission-request': {
-    messageId: string
-    requestId: string
-    toolName: string
-    args: Record<string, unknown>
-    riskLevel: 'low' | 'high'
-    reason: string
-    commands?: string[]
-    /** 本次请求对应的工具卡片 id 列表，渲染层据此把放行卡片内联到消息流（锚点取末尾一张） */
-    toolCallIds?: string[]
-    /** 归属会话；子代理请求为 child session id */
-    sessionId?: string
-    /** 子代理请求的直接父会话归属；renderer 会话门控据此放行到父会话视图 */
-    parentSessionId?: string
-    /** 工作区外路径访问请求：canonical path 列表 */
-    externalPaths?: string[]
-    pathAccess?: PathAccessKind
-  }
   'agent:diff-update': {
     messageId: string
     /** live: 工具执行后实时占位信号（无 hunks）；final: 最终数据（含 hunks） */
@@ -918,21 +918,14 @@ export interface IpcEvents {
      * phase === 'live' 时 hunks 字段保证为空数组；
      * phase === 'final' 时携带完整 hunks。
      */
-    diffs: Array<{ filePath: string; status: DiffEntry['status']; hunks?: DiffEntry['hunks'] }>
+    diffs: Array<{
+      filePath: string
+      status: DiffEntry['status']
+      added?: number
+      removed?: number
+      hunks?: DiffEntry['hunks']
+    }>
     reviews: Record<string, DiffReviewStatus>
-  }
-  'agent:ask-question-request': {
-    requestId: string
-    questions: AskQuestionItem[]
-    /** 可选归属字段；旧事件可能缺失 */
-    sessionId?: string
-    messageId?: string
-    runId?: string
-    interactionId?: string
-    version?: number
-  }
-  'agent:ask-question-resolved': {
-    requestId: string
   }
   /** RunCoordinator 权威快照推送 */
   'run:snapshot': {
@@ -962,16 +955,19 @@ export interface IpcEvents {
     sessionId: string
     todos: TodoItem[]
     view: TodoViewInfo
+    meta?: import('../todo/types').TodoListMeta
   }
   'agent:error': {
     messageId: string
     error: string
+    sessionId?: string
   }
   'notifications:navigate': {
     sessionId: string
   }
   'agent:message-end': {
     messageId: string
+    sessionId?: string
     /**
      * true 表示本轮 message-end 是由 cancel 触发的（用户主动中断），
      * renderer 据此把消息标记为 interrupted 状态。
@@ -1035,6 +1031,19 @@ export interface IpcEvents {
     /** 计算时使用的上下文窗口上限(部分场景需要覆盖 store 默认值) */
     contextLimit?: number
   }
+  'agent:compaction-status': {
+    sessionId?: string
+    messageId: string
+    compactionId: string
+    phase: 'started' | 'completed' | 'aborted'
+    trigger: import('../session/types').CompactionDividerTrigger
+    beforePercent?: number
+    afterPercent?: number
+    beforeTokens?: number
+    afterTokens?: number
+    contextWindow?: number
+    createdAt: number
+  }
   'agent:hook-error': {
     messageId: string
     hookEvent: HookEvent
@@ -1066,14 +1075,6 @@ export interface IpcEvents {
   'workspace:changed': {
     state: WorkspaceState
   }
-  /**
-   * @deprecated 不再广播。轮次归属请订阅 `run:snapshot`。
-   * 类型保留一版，避免旧 preload 监听方类型报错。
-   */
-  'agent:turn-state': {
-    inProgress: boolean
-    sessionId: string | null
-  }
   [APP_UPDATE_STATE_CHANGED]: AppUpdateSnapshot
   [BROWSER_SNAPSHOT]: {
     snapshot: BrowserSurfaceSnapshot
@@ -1085,6 +1086,3 @@ export interface IpcEvents {
 
 /** 所有事件 channel 名称 */
 export type IpcEventChannel = keyof IpcEvents
-
-/** 事件监听回调类型 */
-export type IpcEventCallback<T extends IpcEventChannel> = (data: IpcEvents[T]) => void

@@ -93,12 +93,117 @@ export function areRunningSessionsEqual(a: RunningSessionBadge[], b: RunningSess
   return true
 }
 
+export interface LiveToolOutputEntry {
+  text: string
+  truncated: boolean
+}
+
+export const MAX_LIVE_TOOL_OUTPUT_BYTES = 64 * 1024
+
+const utf8Encoder = new TextEncoder()
+const utf8Decoder = new TextDecoder()
+
+export function liveToolOutputKey(sessionId: string, toolCallId: string): string {
+  return `${sessionId}\0${toolCallId}`
+}
+
+export function appendLiveToolOutputBuffer(
+  current: LiveToolOutputEntry | undefined,
+  delta: string,
+  deltaTruncated?: boolean,
+  maxBytes = MAX_LIVE_TOOL_OUTPUT_BYTES
+): LiveToolOutputEntry {
+  const combined = (current?.text ?? '') + delta
+  if (combined.length * 3 <= maxBytes) {
+    return {
+      text: combined,
+      truncated: Boolean(current?.truncated || deltaTruncated)
+    }
+  }
+  const encoded = utf8Encoder.encode(combined)
+  if (encoded.byteLength <= maxBytes) {
+    return {
+      text: combined,
+      truncated: Boolean(current?.truncated || deltaTruncated)
+    }
+  }
+  let start = encoded.byteLength - maxBytes
+  while (start < encoded.byteLength && (encoded[start]! & 0xc0) === 0x80) start++
+  return {
+    text: utf8Decoder.decode(encoded.subarray(start)),
+    truncated: true
+  }
+}
+
+const MAX_RETAINED_TERMINAL_SNAPSHOTS = 48
+
+function pruneTerminalSnapshots(
+  snapshotsByRunId: Record<string, RunSnapshot>,
+  activeRunIdBySessionId: Record<string, string>,
+  lastSequenceByRunId: Record<string, number>,
+  keepRunId: string,
+  selectedSessionId: string | null
+): {
+  snapshotsByRunId: Record<string, RunSnapshot>
+  lastSequenceByRunId: Record<string, number>
+} {
+  const keys = Object.keys(snapshotsByRunId)
+  if (keys.length <= MAX_RETAINED_TERMINAL_SNAPSHOTS) {
+    return { snapshotsByRunId, lastSequenceByRunId }
+  }
+  const protectedIds = new Set<string>(Object.values(activeRunIdBySessionId))
+  protectedIds.add(keepRunId)
+  const evictable: RunSnapshot[] = []
+  for (const key of keys) {
+    if (protectedIds.has(key)) continue
+    const snap = snapshotsByRunId[key]
+    if (!snap || !isTerminalRunStatus(snap.status)) continue
+    // 保留当前选中会话的历史终态快照，避免恢复/重试横幅依赖的 latestEffectiveRun 被误裁
+    if (selectedSessionId && snap.sessionId === selectedSessionId) continue
+    evictable.push(snap)
+  }
+  const excess = keys.length - MAX_RETAINED_TERMINAL_SNAPSHOTS
+  if (evictable.length === 0 || excess <= 0) {
+    return { snapshotsByRunId, lastSequenceByRunId }
+  }
+  evictable.sort((a, b) => a.updatedAt - b.updatedAt)
+  const toRemove = new Set(evictable.slice(0, excess).map(s => s.runId))
+  const nextSnapshots: Record<string, RunSnapshot> = {}
+  for (const [id, snap] of Object.entries(snapshotsByRunId)) {
+    if (!toRemove.has(id)) nextSnapshots[id] = snap
+  }
+  const nextSeqs: Record<string, number> = {}
+  for (const [id, seq] of Object.entries(lastSequenceByRunId)) {
+    if (!toRemove.has(id)) nextSeqs[id] = seq
+  }
+  return { snapshotsByRunId: nextSnapshots, lastSequenceByRunId: nextSeqs }
+}
+
+let cachedChatStoreModule: typeof import('./useChatStore') | null = null
+let cachedAgentEventGateModule: typeof import('../lib/agentEventGate') | null = null
+
+async function getChatStoreModule(): Promise<typeof import('./useChatStore')> {
+  if (!cachedChatStoreModule) {
+    cachedChatStoreModule = await import('./useChatStore')
+  }
+  return cachedChatStoreModule
+}
+
+async function getAgentEventGateModule(): Promise<typeof import('../lib/agentEventGate')> {
+  if (!cachedAgentEventGateModule) {
+    cachedAgentEventGateModule = await import('../lib/agentEventGate')
+  }
+  return cachedAgentEventGateModule
+}
+
 export interface RunViewState {
   snapshot: RunSnapshot | null
   lastSequence: number
   snapshotsByRunId: Record<string, RunSnapshot>
   activeRunIdBySessionId: Record<string, string>
   lastSequenceByRunId: Record<string, number>
+  /** 运行中工具的瞬态终端输出缓冲（按 sessionId + toolCallId 隔离，不落盘） */
+  liveToolOutputByKey: Record<string, LiveToolOutputEntry>
   /** 仅由工作区会话选择更新，查询和广播不能改变焦点。 */
   selectedSessionId: string | null
   pullTokenBySessionId: Record<string, number>
@@ -119,6 +224,10 @@ export interface RunViewState {
   failLocalCancel: (message: string) => void
   dismissCancelError: () => void
   forceTerminate: () => Promise<void>
+  appendLiveToolOutput: (sessionId: string, toolCallId: string, delta: string, truncated?: boolean) => void
+  clearLiveToolOutput: (sessionId: string, toolCallId: string) => void
+  clearSessionLiveToolOutputs: (sessionId: string) => void
+  pruneDeletedSessions: (validSessionIds: ReadonlySet<string>) => void
   resetForTests: () => void
 }
 
@@ -183,14 +292,22 @@ export function projectInteractionsToAgentStore(
     )).sort((a, b) => a.createdAt - b.createdAt || a.interactionId.localeCompare(b.interactionId))
   ]
   const agent = useAgentStore.getState()
-  const permission = permissions[0]
-  if (permission) agent.handlePermissionRequest(interactionToPermission(permission))
-  else if (agent.pendingPermissionRequest) {
-    useAgentStore.setState({ pendingPermissionRequest: null, isSubmittingPermission: false, permissionError: null })
+  const projectedPermissions = permissions.map(interactionToPermission)
+  if (projectedPermissions.length > 0 || agent.pendingPermissionRequest || agent.pendingPermissionRequests.length > 0) {
+    agent.syncPermissionRequests(projectedPermissions)
   }
   const ask = own.find(i => i.type === 'askQuestion')
-  if (ask) agent.handleAskQuestionRequest(interactionToAskRequest(ask))
-  else if (agent.pendingAskQuestion) {
+  if (ask) {
+    const parsedAsk = interactionToAskRequest(ask)
+    if (parsedAsk) {
+      agent.handleAskQuestionRequest(parsedAsk)
+    } else {
+      if (agent.pendingAskQuestion) {
+        useAgentStore.setState({ pendingAskQuestion: null, isSubmittingAskQuestion: false, askQuestionError: null })
+      }
+      dismissMalformedAskInteraction(ask)
+    }
+  } else if (agent.pendingAskQuestion) {
     useAgentStore.setState({ pendingAskQuestion: null, isSubmittingAskQuestion: false, askQuestionError: null })
   }
 }
@@ -207,6 +324,7 @@ export const useRunStore = create<RunViewState>((set, get) => ({
   snapshotsByRunId: {},
   activeRunIdBySessionId: {},
   lastSequenceByRunId: {},
+  liveToolOutputByKey: {},
   selectedSessionId: null,
   pullTokenBySessionId: {},
   waitingSessions: [],
@@ -251,6 +369,11 @@ export const useRunStore = create<RunViewState>((set, get) => ({
             ...(get().selectedSessionId === sessionId ? { snapshot: null, lastSequence: 0 } : {})
           })
         }
+        if (Array.isArray(result?.descendantSnapshots)) {
+          for (const descendant of result.descendantSnapshots) {
+            get().handleSnapshotEvent(descendant, { sequence: descendant.sequence, type: 'snapshot_pull', at: Date.now() })
+          }
+        }
         if (result?.waitingSessions && !areWaitingSessionsEqual(get().waitingSessions, result.waitingSessions)) {
           set({ waitingSessions: result.waitingSessions })
         }
@@ -278,12 +401,20 @@ export const useRunStore = create<RunViewState>((set, get) => ({
     const active = selectSessionSnapshot(state, snapshot.sessionId)
     const isLatestRun = !active || active.runId === snapshot.runId || snapshot.createdAt >= active.createdAt
     const isSelected = isLatestRun && state.selectedSessionId === snapshot.sessionId
+    const nextActiveBySession = isLatestRun
+      ? { ...state.activeRunIdBySessionId, [snapshot.sessionId]: snapshot.runId }
+      : state.activeRunIdBySessionId
+    const pruned = pruneTerminalSnapshots(
+      { ...state.snapshotsByRunId, [snapshot.runId]: snapshot },
+      nextActiveBySession,
+      { ...state.lastSequenceByRunId, [snapshot.runId]: snapshot.sequence },
+      snapshot.runId,
+      state.selectedSessionId
+    )
     set({
-      snapshotsByRunId: { ...state.snapshotsByRunId, [snapshot.runId]: snapshot },
-      activeRunIdBySessionId: isLatestRun
-        ? { ...state.activeRunIdBySessionId, [snapshot.sessionId]: snapshot.runId }
-        : state.activeRunIdBySessionId,
-      lastSequenceByRunId: { ...state.lastSequenceByRunId, [snapshot.runId]: snapshot.sequence },
+      snapshotsByRunId: pruned.snapshotsByRunId,
+      activeRunIdBySessionId: nextActiveBySession,
+      lastSequenceByRunId: pruned.lastSequenceByRunId,
       ...(isSelected ? { snapshot, lastSequence: snapshot.sequence } : {})
     })
     if (get().cancelling && snapshotResolvesCancelling(get(), snapshot)) {
@@ -296,8 +427,11 @@ export const useRunStore = create<RunViewState>((set, get) => ({
       set({ cancelError: null })
     }
     const enteredTerminal = isTerminalRunStatus(snapshot.status) && (!previous || !isTerminalRunStatus(previous.status))
+    if (enteredTerminal) {
+      get().clearSessionLiveToolOutputs(snapshot.sessionId)
+    }
     void (async () => {
-      const { useChatStore } = await import('./useChatStore')
+      const { useChatStore } = await getChatStoreModule()
       const latest = selectSessionSnapshot(get(), snapshot.sessionId)
       const chat = useChatStore.getState()
       if (latest?.runId === snapshot.runId && chat.currentSessionId === snapshot.sessionId) {
@@ -315,25 +449,51 @@ export const useRunStore = create<RunViewState>((set, get) => ({
   },
 
   refreshInteractionProjection: async () => {
-    const { useChatStore } = await import('./useChatStore')
-    const { isDescendantSessionOf } = await import('../lib/agentEventGate')
+    const [{ useChatStore }, { isDescendantSessionOf }] = await Promise.all([
+      getChatStoreModule(),
+      getAgentEventGateModule()
+    ])
     const sessionId = get().selectedSessionId
     if (!sessionId || useChatStore.getState().currentSessionId !== sessionId) return
-    const descendants = useChatStore.getState().sessions
-      .filter(s => isDescendantSessionOf(s.id, sessionId))
-      .flatMap(s => {
-        const snapshot = selectSessionSnapshot(get(), s.id)
-        return snapshot ? [snapshot] : []
-      })
-    projectInteractionsToAgentStore(selectSessionSnapshot(get(), sessionId), sessionId, descendants)
+    const state = get()
+    const descendantSnapshotsById = new Map<string, RunSnapshot>()
+    for (const s of useChatStore.getState().sessions) {
+      if (s.kind !== 'subagent') continue
+      if (!isDescendantSessionOf(s.id, sessionId)) continue
+      const snapshot = selectSessionSnapshot(state, s.id)
+      if (snapshot) descendantSnapshotsById.set(snapshot.runId, snapshot)
+    }
+    // 兼顾尚未进入会话列表缓存但已通过 run:get-snapshot / run:snapshot 到达的后代快照
+    for (const [sid, runId] of Object.entries(state.activeRunIdBySessionId)) {
+      if (sid === sessionId) continue
+      if (!isDescendantSessionOf(sid, sessionId)) continue
+      const active = state.snapshotsByRunId[runId]
+      if (active) descendantSnapshotsById.set(active.runId, active)
+    }
+    projectInteractionsToAgentStore(
+      selectSessionSnapshot(state, sessionId),
+      sessionId,
+      [...descendantSnapshotsById.values()]
+    )
+    // 若等待徽标里存在本地尚未拉到等待态快照的后代会话（如重载后），主动补拉其权威快照
+    for (const waiting of state.waitingSessions) {
+      if (!isDescendantSessionOf(waiting.sessionId, sessionId)) continue
+      const existing = state.snapshotsByRunId[waiting.runId]
+      if (!existing || getWaitingBadgeCountForSnapshot(existing) === 0) {
+        void get().pullSnapshot(waiting.sessionId)
+      }
+    }
   },
 
   refreshWaitingBadges: async () => {
     const seq = ++refreshWaitingBadgesSeq
     try {
       const list = await window.api.invoke('run:list-waiting')
-      if (seq === refreshWaitingBadgesSeq && Array.isArray(list) && !areWaitingSessionsEqual(get().waitingSessions, list)) {
-        set({ waitingSessions: list })
+      if (seq === refreshWaitingBadgesSeq && Array.isArray(list)) {
+        if (!areWaitingSessionsEqual(get().waitingSessions, list)) {
+          set({ waitingSessions: list })
+        }
+        void get().refreshInteractionProjection()
       }
     } catch (err) {
       console.error('[useRunStore] 等待徽标刷新失败:', err)
@@ -387,22 +547,158 @@ export const useRunStore = create<RunViewState>((set, get) => ({
     }
   },
 
+  appendLiveToolOutput: (sessionId, toolCallId, delta, truncated) => {
+    if (!sessionId || !toolCallId || !delta) return
+    const key = liveToolOutputKey(sessionId, toolCallId)
+    set(state => ({
+      liveToolOutputByKey: {
+        ...state.liveToolOutputByKey,
+        [key]: appendLiveToolOutputBuffer(state.liveToolOutputByKey[key], delta, truncated)
+      }
+    }))
+  },
+
+  clearLiveToolOutput: (sessionId, toolCallId) => {
+    if (!sessionId || !toolCallId) return
+    const key = liveToolOutputKey(sessionId, toolCallId)
+    if (!(key in get().liveToolOutputByKey)) return
+    set(state => {
+      if (!(key in state.liveToolOutputByKey)) return state
+      const next = { ...state.liveToolOutputByKey }
+      delete next[key]
+      return { liveToolOutputByKey: next }
+    })
+  },
+
+  clearSessionLiveToolOutputs: (sessionId) => {
+    if (!sessionId) return
+    const prefix = `${sessionId}\0`
+    const current = get().liveToolOutputByKey
+    if (!Object.keys(current).some(k => k.startsWith(prefix))) return
+    set(state => {
+      const next: Record<string, LiveToolOutputEntry> = {}
+      let removed = false
+      for (const [k, v] of Object.entries(state.liveToolOutputByKey)) {
+        if (k.startsWith(prefix)) removed = true
+        else next[k] = v
+      }
+      return removed ? { liveToolOutputByKey: next } : state
+    })
+  },
+
+  pruneDeletedSessions: (deletedSessionIds) => {
+    if (deletedSessionIds.size === 0) return
+    const state = get()
+    let changed = false
+    const nextSnapshots: Record<string, RunSnapshot> = {}
+    const removedRunIds = new Set<string>()
+    const sessionsWithRetainedRuns = new Set<string>()
+    for (const [runId, snap] of Object.entries(state.snapshotsByRunId)) {
+      if (!deletedSessionIds.has(snap.sessionId) || !isTerminalRunStatus(snap.status)) {
+        nextSnapshots[runId] = snap
+        sessionsWithRetainedRuns.add(snap.sessionId)
+      } else {
+        removedRunIds.add(runId)
+        changed = true
+      }
+    }
+    const nextActive: Record<string, string> = {}
+    for (const [sid, runId] of Object.entries(state.activeRunIdBySessionId)) {
+      if (!deletedSessionIds.has(sid) || nextSnapshots[runId]) {
+        nextActive[sid] = runId
+      } else {
+        changed = true
+      }
+    }
+    const nextPullTokens: Record<string, number> = {}
+    for (const [sid, token] of Object.entries(state.pullTokenBySessionId)) {
+      if (!deletedSessionIds.has(sid) || pullInFlightBySession.has(sid) || sessionsWithRetainedRuns.has(sid)) {
+        nextPullTokens[sid] = token
+      } else {
+        changed = true
+      }
+    }
+    if (!changed) return
+    const nextSeqs: Record<string, number> = {}
+    for (const [runId, seq] of Object.entries(state.lastSequenceByRunId)) {
+      if (!removedRunIds.has(runId)) nextSeqs[runId] = seq
+    }
+    set({
+      snapshotsByRunId: nextSnapshots,
+      activeRunIdBySessionId: nextActive,
+      lastSequenceByRunId: nextSeqs,
+      pullTokenBySessionId: nextPullTokens
+    })
+  },
+
   resetForTests: () => {
     clearCancelGraceTimer()
     pullInFlightBySession.clear()
+    dismissedMalformedInteractions.clear()
+    cachedChatStoreModule = null
+    cachedAgentEventGateModule = null
     refreshWaitingBadgesSeq++
     set({
       snapshot: null, lastSequence: 0, snapshotsByRunId: {}, activeRunIdBySessionId: {},
-      lastSequenceByRunId: {}, selectedSessionId: null, pullTokenBySessionId: {}, waitingSessions: [],
+      lastSequenceByRunId: {}, liveToolOutputByKey: {}, selectedSessionId: null, pullTokenBySessionId: {}, waitingSessions: [],
       cancelling: false, cancellingSessionId: null, cancelGraceExceeded: false, cancelError: null, forceTerminateRunId: null
     })
   }
 }))
 
-export function interactionToAskRequest(i: PendingInteraction): AskQuestionRequest {
+const dismissedMalformedInteractions = new Set<string>()
+
+function dismissMalformedAskInteraction(i: PendingInteraction): void {
+  const key = `${i.runId}:${i.interactionId}:${i.version}`
+  if (dismissedMalformedInteractions.has(key)) return
+  dismissedMalformedInteractions.add(key)
+  void window.api?.invoke('respond-ask-question', {
+    requestId: String(i.payload.requestId ?? i.interactionId),
+    answers: [],
+    commandId: `cmd_malformed_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
+    expectedVersion: i.version,
+    interactionId: i.interactionId
+  }).catch(() => {
+    dismissedMalformedInteractions.delete(key)
+  })
+}
+
+function parseAskQuestions(raw: unknown): AskQuestionRequest['questions'] {
+  if (!Array.isArray(raw)) return []
+  const valid: AskQuestionRequest['questions'] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const candidate = item as Record<string, unknown>
+    if (typeof candidate.question !== 'string' || candidate.question.trim().length === 0) continue
+    if (!Array.isArray(candidate.options)) continue
+    const options = candidate.options.filter(
+      (opt): opt is AskQuestionRequest['questions'][number]['options'][number] =>
+        Boolean(
+          opt &&
+            typeof opt === 'object' &&
+            !Array.isArray(opt) &&
+            typeof (opt as Record<string, unknown>).label === 'string' &&
+            ((opt as Record<string, unknown>).label as string).trim().length > 0
+        )
+    )
+    if (options.length === 0) continue
+    valid.push({
+      question: candidate.question,
+      options,
+      ...(typeof candidate.header === 'string' ? { header: candidate.header } : {}),
+      ...(typeof candidate.multiple === 'boolean' ? { multiple: candidate.multiple } : {}),
+      ...(typeof candidate.custom === 'boolean' ? { custom: candidate.custom } : {})
+    })
+  }
+  return valid
+}
+
+export function interactionToAskRequest(i: PendingInteraction): AskQuestionRequest | null {
+  const questions = parseAskQuestions(i.payload.questions)
+  if (questions.length === 0) return null
   return {
     requestId: String(i.payload.requestId ?? i.interactionId),
-    questions: (i.payload.questions as AskQuestionRequest['questions']) ?? [],
+    questions,
     sessionId: i.sessionId,
     messageId: i.messageId,
     runId: i.runId,

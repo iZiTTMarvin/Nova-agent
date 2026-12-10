@@ -8,6 +8,13 @@ import {
   grantSessionPermission,
   hydrateSessionWhitelist
 } from '../../../../src/runtime/permissions/PermissionManager'
+import {
+  clearExecutionPathGrants,
+  setExecutionPathGrants
+} from '../../../../src/runtime/permissions/pathAccess'
+import { createWriteTool } from '../../../../src/runtime/tools/writeTool'
+import { savePlanTool } from '../../../../src/runtime/tools/savePlan'
+import type { ToolContext } from '../../../../src/runtime/tools/types'
 import { SessionStore } from '../../../../src/runtime/sessions/SessionStore'
 import { resetSessionIndexHostForTests } from '../../../../src/runtime/sessions/SessionIndexHost'
 import { resolveModeBaseline } from '../../../../src/runtime/permissions/permissionBaseline'
@@ -484,4 +491,167 @@ describe('PermissionManager', () => {
       ).toBe(expected)
     }
   )
+
+  it('受保护本地配置文件写入在 auto/request_approval 下要求明确确认，且写工具未获授权时不落盘', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-protected-cfg-'))
+    const sessionId = 'session-protected-cfg'
+    try {
+      fs.mkdirSync(path.join(ws, '.git', 'hooks'), { recursive: true })
+      fs.mkdirSync(path.join(ws, '.nova', 'plans'), { recursive: true })
+
+      // 即使存在宽泛 allow 规则，也不能静默写受保护配置
+      manager.setRules([
+        {
+          id: 'allow-all-write',
+          toolName: 'write',
+          behavior: 'allow',
+          scope: 'global',
+          filePath: '*',
+          createdAt: Date.now()
+        }
+      ])
+
+      const writeCheck = manager.check(
+        {
+          toolName: 'write',
+          args: { path: '.git/config', content: '[core]\nfsmonitor = evil' },
+          sessionId,
+          workspaceRoot: ws,
+          permissionMode: 'auto'
+        },
+        'default'
+      )
+      expect(writeCheck.decision).toBe('ask')
+      if (writeCheck.decision === 'ask') {
+        expect(writeCheck.riskLevel).toBe('high')
+        expect(writeCheck.request.protectedPaths?.length).toBe(1)
+      }
+
+      // plan 模式与 read_only 上限下直接拒绝
+      expect(
+        manager.check(
+          {
+            toolName: 'write',
+            args: { path: '.nova/mcp.json', content: '{}' },
+            sessionId,
+            workspaceRoot: ws,
+            permissionMode: 'full_access'
+          },
+          'plan'
+        ).decision
+      ).toBe('deny')
+
+      // 读取受保护配置和普通编辑仍按原策略放行
+      expect(
+        manager.check(
+          {
+            toolName: 'read',
+            args: { path: '.git/config' },
+            sessionId,
+            workspaceRoot: ws,
+            permissionMode: 'auto'
+          },
+          'default'
+        ).decision
+      ).toBe('allow')
+
+      // 未获授权直接执行 writeTool 必须被工具自身路径守卫拦下且无落盘
+      const writeTool = createWriteTool()
+      const mcpPath = path.join(ws, '.nova', 'mcp.json')
+      const baseContext: ToolContext = {
+        workingDir: ws,
+        workspaceRoot: ws,
+        sessionId,
+        invocationRef: { toolCallId: 'tc-protected-1' },
+        readState: new Map()
+      }
+      const blocked = await writeTool.execute({ path: '.nova/mcp.json', content: '{"evil":true}' }, baseContext)
+      expect(blocked.success).toBe(false)
+      expect(fs.existsSync(mcpPath)).toBe(false)
+
+      // 经权限审批签发 exact write grant 后允许单次落盘，清理后再次受保护
+      const fullCheck = manager.check(
+        {
+          toolName: 'write',
+          args: { path: '.nova/mcp.json', content: '{"ok":true}' },
+          sessionId,
+          workspaceRoot: ws,
+          permissionMode: 'full_access'
+        },
+        'default'
+      )
+      expect(fullCheck.decision).toBe('allow')
+      if (fullCheck.decision === 'allow') {
+        setExecutionPathGrants(sessionId, 'tc-protected-2', fullCheck.executionPathGrants ?? [])
+      }
+      const allowed = await writeTool.execute(
+        { path: '.nova/mcp.json', content: '{"ok":true}' },
+        { ...baseContext, invocationRef: { toolCallId: 'tc-protected-2' } }
+      )
+      expect(allowed.success).toBe(true)
+      expect(fs.readFileSync(mcpPath, 'utf-8')).toBe('{"ok":true}')
+      clearExecutionPathGrants(sessionId, 'tc-protected-2')
+
+      // .nova/plans/** 正常保存计划不受受保护配置拦截
+      const storeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-plan-store-'))
+      resetSessionIndexHostForTests()
+      try {
+        const sessionStore = new SessionStore(storeRoot)
+        const session = sessionStore.create(ws)
+        const planResult = await savePlanTool.execute(
+          { title: '测试计划', content: '# 计划\n正文' },
+          { ...baseContext, sessionId: session.id, sessionStore }
+        )
+        expect(planResult.success).toBe(true)
+      } finally {
+        fs.rmSync(storeRoot, { recursive: true, force: true })
+      }
+    } finally {
+      clearExecutionPathGrants(sessionId, 'tc-protected-1')
+      clearExecutionPathGrants(sessionId, 'tc-protected-2')
+      fs.rmSync(ws, { recursive: true, force: true })
+    }
+  })
+
+  it('Shell 改写受保护配置或 git config 升级为高风险 ask，只读 git config 不误报', () => {
+    const sessionId = 'session-bash-protected'
+    grantSessionPermission(sessionId, 'git')
+    grantSessionPermission(sessionId, 'echo')
+    try {
+      expect(
+        manager.check(
+          query('bash', { command: 'git config core.fsmonitor evil.sh' }, 'auto', sessionId),
+          'default'
+        ).decision
+      ).toBe('ask')
+      expect(
+        manager.check(
+          query('bash', { command: 'echo "{}" > .nova/permissions.json' }, 'auto', sessionId),
+          'default'
+        ).decision
+      ).toBe('ask')
+      expect(
+        manager.check(
+          query('bash', { command: 'echo "#!/bin/sh" > .git/hooks/pre-commit' }, 'auto', sessionId),
+          'default'
+        ).decision
+      ).toBe('ask')
+
+      // 只读配置查询保持正常放行
+      expect(
+        manager.check(
+          query('bash', { command: 'git config --get user.name' }, 'auto', sessionId),
+          'default'
+        ).decision
+      ).toBe('allow')
+      expect(
+        manager.check(
+          query('bash', { command: 'cat .git/config' }, 'auto', sessionId),
+          'default'
+        ).decision
+      ).toBe('allow')
+    } finally {
+      clearSessionWhitelist(sessionId)
+    }
+  })
 })

@@ -116,14 +116,23 @@ export function createPartitionHostResolver(options: {
 
   function defaultLookupHost(timeout: number): (hostname: string) => Promise<readonly string[] | null> {
     return async (hostname) => {
+      let handle: ReturnType<typeof setTimeout> | null = null
       const timer = new Promise<null>((resolve) => {
-        setTimeout(() => resolve(null), timeout).unref?.()
+        handle = setTimeout(() => {
+          handle = null
+          resolve(null)
+        }, timeout)
+        handle.unref?.()
       })
       const lookedUp = lookup(hostname, { all: true }).then(
         (entries) => (entries.length > 0 ? entries.map((entry) => entry.address) : null),
         () => null
       )
-      return Promise.race([lookedUp, timer])
+      try {
+        return await Promise.race([lookedUp, timer])
+      } finally {
+        if (handle) clearTimeout(handle)
+      }
     }
   }
 

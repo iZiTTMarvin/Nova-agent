@@ -120,6 +120,7 @@ export interface SubagentProfileSnapshot {
   readonly toolNames: readonly string[]
   readonly permissionCeiling: 'read_only' | 'workspace_write'
   readonly model?: SubagentProfileModel
+  readonly reasoningPreference?: 'default' | 'low'
   readonly maxToolRounds: number
   readonly contextWindow?: number
   /** 仅 skill_fork 可用的持久化只读根，用于加载 skill references。 */

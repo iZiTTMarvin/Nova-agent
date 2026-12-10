@@ -75,8 +75,6 @@ type BrowserAutoOpenRestore =
 /** 用户主动改动面板：自动打开的恢复点随之作废，避免之后把用户的选择当成“自动状态”收回。 */
 const USER_OWNS_PANE = { browserAutoOpenRestore: null } as const
 
-export type SidebarSortMode = 'projects' | 'sessions'
-
 const STORAGE_PREFIX = 'nova.layout.'
 
 /** 首次进入学习且没有存储值时，窗口不小于该宽度才默认展开大纲。 */
@@ -101,7 +99,6 @@ export const CHAT_CONTENT_WIDTH_MAX = 3840
 const DEFAULTS = {
   sidebarCollapsed: false,
   sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
-  sidebarSortMode: 'projects' as SidebarSortMode,
   inspectorOpen: false,
   inspectorTab: 'review' as InspectorTab,
   inspectorWidth: INSPECTOR_WIDTH_DEFAULT,
@@ -213,7 +210,6 @@ function loadPersistedLayout(): Pick<
   typeof DEFAULTS,
   | 'sidebarCollapsed'
   | 'sidebarWidth'
-  | 'sidebarSortMode'
   | 'inspectorWidth'
   | 'inspectorTab'
   | 'learnInspectorOpen'
@@ -224,7 +220,6 @@ function loadPersistedLayout(): Pick<
 > {
   const collapsedRaw = readStored('sidebarCollapsed')
   const sidebarWidthRaw = readStored('sidebarWidth')
-  const sortModeRaw = readStored('sidebarSortMode')
   const inspectorWidthRaw = readStored('inspectorWidth')
   const tabRaw = readStored('inspectorTab')
 
@@ -236,11 +231,6 @@ function loadPersistedLayout(): Pick<
   if (sidebarWidthRaw !== null) {
     const n = Number(sidebarWidthRaw)
     if (Number.isFinite(n)) sidebarWidth = clamp(n, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)
-  }
-
-  let sidebarSortMode: SidebarSortMode = DEFAULTS.sidebarSortMode
-  if (sortModeRaw === 'projects' || sortModeRaw === 'sessions') {
-    sidebarSortMode = sortModeRaw
   }
 
   let inspectorWidth = DEFAULTS.inspectorWidth
@@ -270,7 +260,6 @@ function loadPersistedLayout(): Pick<
   return {
     sidebarCollapsed,
     sidebarWidth,
-    sidebarSortMode,
     inspectorWidth,
     inspectorTab,
     learnInspectorOpen,
@@ -284,7 +273,6 @@ function loadPersistedLayout(): Pick<
 export interface LayoutStoreState {
   sidebarCollapsed: boolean
   sidebarWidth: number
-  sidebarSortMode: SidebarSortMode
   inspectorOpen: boolean
   inspectorTab: InspectorTab
   inspectorWidth: number
@@ -306,7 +294,6 @@ export interface LayoutStoreState {
 
   toggleSidebar: () => void
   setSidebarWidth: (w: number) => void
-  setSidebarSortMode: (mode: SidebarSortMode) => void
   setPinnedSessionOrder: (order: readonly string[]) => void
   setPinnedProjectOrder: (order: readonly string[]) => void
   openReview: (target?: ReviewTarget | null) => void
@@ -379,11 +366,6 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => ({
     const sidebarWidth = clamp(w, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)
     writeStored('sidebarWidth', String(sidebarWidth))
     set({ sidebarWidth })
-  },
-
-  setSidebarSortMode: (sidebarSortMode) => {
-    writeStored('sidebarSortMode', sidebarSortMode)
-    set({ sidebarSortMode })
   },
 
   setPinnedSessionOrder: (order) => {
@@ -718,7 +700,6 @@ export function resetLayoutStoreForTests(): void {
       for (const key of [
         'sidebarCollapsed',
         'sidebarWidth',
-        'sidebarSortMode',
         'inspectorWidth',
         'inspectorTab',
         'learnInspectorOpen',

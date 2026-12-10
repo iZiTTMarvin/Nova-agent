@@ -81,6 +81,22 @@ function migrateV0ToV1(data: unknown): SessionData {
   if (Array.isArray(raw.todos)) {
     result.todos = raw.todos as SessionData['todos']
   }
+  if (raw.todoMeta && typeof raw.todoMeta === 'object') {
+    const rawMeta = raw.todoMeta as Record<string, unknown>
+    const runId = typeof rawMeta.runId === 'string' || rawMeta.runId === null ? rawMeta.runId : undefined
+    const archivedReason =
+      rawMeta.archivedReason === 'interrupted' ||
+      rawMeta.archivedReason === 'cancelled' ||
+      rawMeta.archivedReason === 'failed'
+        ? rawMeta.archivedReason
+        : undefined
+    if (runId !== undefined || archivedReason !== undefined) {
+      result.todoMeta = {
+        ...(runId !== undefined ? { runId } : {}),
+        ...(archivedReason !== undefined ? { archivedReason } : {})
+      }
+    }
+  }
 
   return result
 }

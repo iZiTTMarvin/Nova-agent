@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect, useRef } from 'react'
 import { Lightbox } from '@astryxdesign/core/Lightbox'
 import { useSharedElementTransition } from '../hooks/useSharedElementTransition'
 
@@ -13,6 +13,7 @@ interface ImagePreviewDialogProps {
   isOpen: boolean
   originElement?: HTMLElement | null
   onClose: () => void
+  onExited?: () => void
   onNavigate: (index: number) => void
 }
 
@@ -27,12 +28,20 @@ export const ImagePreviewDialog: React.FC<ImagePreviewDialogProps> = ({
   isOpen,
   originElement = null,
   onClose,
+  onExited,
   onNavigate
 }) => {
   const { isMounted } = useSharedElementTransition({
     isOpen,
     originElement
   })
+  const wasMountedRef = useRef(isMounted)
+  useEffect(() => {
+    if (wasMountedRef.current && !isMounted && !isOpen) {
+      onExited?.()
+    }
+    wasMountedRef.current = isMounted
+  }, [isMounted, isOpen, onExited])
 
   return (
     <Lightbox

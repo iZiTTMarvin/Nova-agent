@@ -117,6 +117,8 @@ export interface ToolContext {
   modelClient?: ModelClient
   /** 当前轮次的工具解析入口，供需要创建隔离工具集的工具使用。 */
   resolveTool?: (name: string) => ToolExecutor | undefined
+  /** 当前循环已注册的工具名集合，用于截断提示只提及可用工具 */
+  availableToolNames?: ReadonlySet<string>
   /** 当前模型上下文窗口，供需要创建子 Agent 的宿主能力使用。 */
   contextWindow?: number
   /** 当前轮次运行模式，供宿主构造子 Agent 的行为上下文。 */

@@ -84,6 +84,7 @@ test('长历史在本轮投影后压缩提交，主请求恢复并可重启续�
     const ledger = JSON.parse(await readFile(snapshotPath, 'utf8'))
     expect(ledger.entries.length).toBeGreaterThan(0)
     expect(nova.provider.requests.filter(request => requestPurpose(request) === 'handoff')).toHaveLength(ledger.entries.length)
+    expect(nova.provider.requests.filter(request => requestPurpose(request) === 'summary')).toHaveLength(0)
     expect(nova.provider.requests.filter(request => requestPurpose(request) === 'tighten')).toHaveLength(0)
     expect(ledger.budgetAnchor.inputTokens).toBe(1234)
     expect(ledger.budgetAnchor.estimatorVersion).toBe(5)
@@ -197,6 +198,60 @@ test('九轮对话与进程重启期间只有账本新增时改变旧请求前�
     await testInfo.attach('nine-turn-compaction-counts', {
       contentType: 'application/json', body: JSON.stringify({ entries, purposes, prefixChanges: mainRequestPrefixChanges(nova.provider.requests) })
     })
+  } finally {
+    await nova.cleanup()
+  }
+})
+
+test('/compact 支持关注点参数，非法参数返回回执且不额外发 stub 请求', async ({}, testInfo) => {
+  const nova = await launchNova(testInfo)
+  try {
+    await nova.invoke(SAVE_MODEL_CONFIG, {
+      baseUrl: nova.provider.baseUrl, apiKey: 'nova-e2e-key', modelId: 'MiniMax-M3',
+      contextWindow: 65_536, cacheProfile: 'generic', toolDialect: 'native'
+    })
+    const session = await nova.createSession('default')
+    nova.provider.setTurnFactory(compactionReply)
+
+    // 先积累 10 轮包含约束条件的对话（低于自动压缩阈值，但明显大于最近尾部预算），保证手动压缩有可摘要历史
+    for (let i = 1; i <= 10; i++) {
+      const marker = `MANUAL_ROUND_${i}_OK`
+      nova.provider.enqueue({ kind: 'text', text: `${marker} ${'x'.repeat(5_000)}` })
+      const prompt = i === 1 ? '必须保持 API v2 兼容，请先分析架构' : `继续核对第 ${i} 个模块`
+      await nova.sendPrompt(prompt)
+      await expect(nova.page.getByText(marker, { exact: false })).toBeVisible({ timeout: 15_000 })
+      await nova.waitUntilIdle()
+    }
+
+    const beforeRequests = nova.provider.requests.length
+    await nova.sendPrompt('/compact 重点保留 API v2 兼容约定')
+    const compactionDivider = nova.page.locator('[data-testid="compaction-divider"][data-status="completed"]').last()
+    await expect(compactionDivider).toBeVisible({ timeout: 15_000 })
+    await expect(compactionDivider).toContainText('上下文已压缩')
+    await nova.waitUntilIdle()
+
+    const compactRequests = nova.provider.requests.slice(beforeRequests)
+    const handoffReqs = compactRequests.filter(request => requestPurpose(request) === 'handoff')
+    const summaryReqs = compactRequests.filter(request => requestPurpose(request) === 'summary')
+    expect(handoffReqs).toHaveLength(1)
+    expect(summaryReqs).toHaveLength(0)
+    const sentMessages = Array.isArray(handoffReqs[0]!.body.messages) ? handoffReqs[0]!.body.messages : []
+    const lastMsgContent = typeof sentMessages.at(-1)?.content === 'string' ? sentMessages.at(-1).content : ''
+    expect(lastMsgContent).toContain('重点保留 API v2 兼容约定')
+
+    const snapshotPath = path.join(nova.profileRoot, 'userData', 'sessions', session.currentSessionId!, 'context-snapshot.json')
+    const ledger = JSON.parse(await readFile(snapshotPath, 'utf8'))
+    expect(ledger.entries.length).toBeGreaterThanOrEqual(1)
+    expect(ledger.entries.at(-1)?.trigger).toBe('manual')
+    expect(JSON.stringify(ledger.state?.handoff?.facts ?? [])).toContain('API v2')
+
+    // 超长非法参数直接拦截并返回明确回执，不触发模型调用
+    const afterManualCount = nova.provider.requests.length
+    await nova.sendPrompt(`/compact ${'长'.repeat(520)}`)
+    await expect(nova.page.getByText(/关注点过长|500/)).toBeVisible({ timeout: 10_000 })
+    await nova.waitUntilIdle()
+    expect(nova.provider.requests.length).toBe(afterManualCount)
+    expect(nova.pageErrors).toEqual([])
   } finally {
     await nova.cleanup()
   }

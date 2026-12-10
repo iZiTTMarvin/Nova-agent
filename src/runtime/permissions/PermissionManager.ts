@@ -110,6 +110,15 @@ export class PermissionManager {
     const denyFromRules = this.matchPersistentDecision(ruleQuery, 'deny')
     if (denyFromRules) return denyFromRules
 
+    // 访问凭据/密钥类环境变量或敏感凭据路径时，即使处于完全访问模式也先提示用户确认。
+    if (resolution.ok && resolution.credentialProbe) {
+      return this.buildAskResult(
+        resolution.reasons[0] || '访问本机凭据或密钥环境变量需要确认',
+        this.buildRequestMeta(query, resolution),
+        'high'
+      )
+    }
+
     if (
       resolution.ok &&
       resolution.riskLevel === 'high' &&
@@ -302,6 +311,7 @@ export class PermissionManager {
       ...(command ? { command } : {}),
       ...(resolution.reasons[0] ? { riskReason: resolution.reasons[0] } : {}),
       ...(resolution.externalPaths.length > 0 ? { externalPaths: resolution.externalPaths } : {}),
+      ...(resolution.protectedPaths.length > 0 ? { protectedPaths: resolution.protectedPaths } : {}),
       ...(resolution.pathAccess ? { pathAccess: resolution.pathAccess } : {})
     }
   }
@@ -309,9 +319,10 @@ export class PermissionManager {
   private executionGrants(
     resolution: Extract<EffectResolution, { ok: true }>
   ): { executionPathGrants?: SessionPathGrant[] } {
-    if (resolution.externalPaths.length === 0 || !resolution.pathAccess) return {}
+    const targets = [...resolution.externalPaths, ...resolution.protectedPaths]
+    if (targets.length === 0 || !resolution.pathAccess) return {}
     return {
-      executionPathGrants: resolution.externalPaths.map(canonicalRoot => ({
+      executionPathGrants: targets.map(canonicalRoot => ({
         canonicalRoot,
         access: resolution.pathAccess!,
         match: 'exact' as const,

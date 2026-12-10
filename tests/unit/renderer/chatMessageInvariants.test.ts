@@ -54,10 +54,10 @@ describe('chat message invariants baseline', () => {
     useChatStore.getState().handleMessageStart('msg_a')
     assertMessageIndexConsistent()
 
-    useChatStore.getState().handleThinkingDelta('msg_a', 'thinking')
-    assertMessageIndexConsistent()
-
-    useChatStore.getState().handleTextDelta('msg_a', 'hello')
+    useChatStore.getState().applyStreamDeltas([
+      { kind: 'thinking', messageId: 'msg_a', delta: 'thinking' },
+      { kind: 'text', messageId: 'msg_a', delta: 'hello' }
+    ])
     assertMessageIndexConsistent()
 
     useChatStore.getState().handleAttemptFailed('msg_a', 'attempt_1')
@@ -66,7 +66,9 @@ describe('chat message invariants baseline', () => {
     useChatStore.getState().handleToolCallStart('msg_a', 'tc_1', 'write')
     assertMessageIndexConsistent()
 
-    useChatStore.getState().handleToolCallDelta('msg_a', 'tc_1', '{"path":"a.ts"}')
+    useChatStore.getState().applyStreamDeltas([
+      { kind: 'toolCall', messageId: 'msg_a', toolCallId: 'tc_1', delta: '{"path":"a.ts"}' }
+    ])
     assertMessageIndexConsistent()
 
     useChatStore.getState().handleToolCall('msg_a', 'tc_1', 'write', { path: 'a.ts', content: 'x' })

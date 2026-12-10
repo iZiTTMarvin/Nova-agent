@@ -33,7 +33,11 @@ import type {
 import { listRecentGitChanges, loadGitLearningChange, verifyGitLearningChange } from '../services/gitService'
 import { submitLearningCommandTurn } from './LearningHost'
 import { cancelLearningBuild, getLearningBuildState, requestLearningBuild, setLearningBuildChangedListener } from './LearningKnowledgeHost'
-import { readKnowledgeSource } from '../../runtime/learning/knowledge/evidence/WorkspaceEvidencePort'
+import {
+  readKnowledgeSource,
+  readWorkspaceSourceSlice,
+  summarizeWorkspaceLayout
+} from '../../runtime/learning/knowledge/evidence/WorkspaceEvidencePort'
 import type { ModelClient } from '../../runtime/model/ModelClient'
 import { applySourceStalenessCached, invalidateSourceStaleness, isNodeSourceStale } from './LearningSourceStaleness'
 import { recordLearningTopicSelection } from './LearningUsageDiagnostics'
@@ -171,6 +175,44 @@ async function loadChange(workspaceRoot: string, source: LearningChangeSource): 
   return loadGitLearningChange(workspaceRoot, source.sha)
 }
 
+const initialProjectMapDeliveredSessions = new Set<string>()
+const MAX_TRACKED_INITIAL_MAP_SESSIONS = 256
+
+async function buildInitialProjectMap(workspaceRoot: string, sessionId: string): Promise<string | null> {
+  if (initialProjectMapDeliveredSessions.has(sessionId)) {
+    return null
+  }
+  // 仅查轻量元数据 messageCount，避免长学习会话每轮命令同步读取完整消息树
+  const meta = getSessionStore().loadMetadata(sessionId)
+  if ((meta?.messageCount ?? 0) >= 2) {
+    initialProjectMapDeliveredSessions.add(sessionId)
+    return null
+  }
+  const [layout, tree] = await Promise.all([
+    summarizeWorkspaceLayout(workspaceRoot).catch(() => ({ rootFiles: [], directories: [] })),
+    getLearningKnowledgeReaderOrNull()?.getTreeProjection(workspaceRoot).catch(() => null) ?? Promise.resolve(null)
+  ])
+  if (initialProjectMapDeliveredSessions.size >= MAX_TRACKED_INITIAL_MAP_SESSIONS) {
+    const oldest = initialProjectMapDeliveredSessions.values().next().value
+    if (oldest !== undefined) initialProjectMapDeliveredSessions.delete(oldest)
+  }
+  initialProjectMapDeliveredSessions.add(sessionId)
+  const lines: string[] = []
+  if (layout.directories.length > 0) {
+    lines.push(`顶层目录: ${layout.directories.map(item => item.dir).join('；')}`)
+  }
+  if (layout.rootFiles.length > 0) {
+    lines.push(`根目录文件: ${layout.rootFiles.join(', ')}`)
+  }
+  if (tree && tree.nodes.length > 0) {
+    const titles = tree.nodes.slice(0, 15).map(node => node.title)
+    const more = tree.nodes.length > titles.length ? ` 等 ${tree.nodes.length} 个主题` : ''
+    lines.push(`已有大纲主题: ${titles.join('、')}${more}`)
+  }
+  if (lines.length === 0) return null
+  return `[项目结构速览（首轮附带，定位实现时直接从相关目录切入）]\n${lines.join('\n')}`.slice(0, 900)
+}
+
 function createDeliveryPorts(workspaceRoot: string, sessionId: string): LearningDeliveryPorts {
   return {
     loadTopicTitle: async (nodeId) => {
@@ -180,6 +222,7 @@ function createDeliveryPorts(workspaceRoot: string, sessionId: string): Learning
     },
     loadChange: source => loadChange(workspaceRoot, source),
     loadSnapshot: async () => (await requireProgress()).getSnapshot(workspaceRoot, sessionId),
+    loadInitialProjectMap: () => buildInitialProjectMap(workspaceRoot, sessionId),
     recordTopicSelection: async (nodeId, commandId) => {
       const repeat = await (await requireProgress()).getTopicRepeat(workspaceRoot, sessionId, nodeId, commandId)
       await recordLearningTopicSelection({ sessionId, commandId, ...repeat })
@@ -225,6 +268,15 @@ export async function loadLearningSource(sessionId: string, nodeId: string, rece
   const source = result.material?.sources.find(item => item.receiptId === receiptId)
   if (!source) return { ok: false, reason: 'missing', message: '找不到这段代码了' }
   return readKnowledgeSource(workspaceRoot, source)
+}
+
+export async function loadLearningWorkspaceSlice(sessionId: string, fileRef: string): Promise<LearningSourceResult> {
+  try {
+    const { workspaceRoot } = requireLearnSession(sessionId)
+    return await readWorkspaceSourceSlice(workspaceRoot, fileRef)
+  } catch (error) {
+    return { ok: false, reason: 'unavailable', message: error instanceof Error ? error.message : String(error) }
+  }
 }
 
 export interface LearningSurfaceCommandInput {

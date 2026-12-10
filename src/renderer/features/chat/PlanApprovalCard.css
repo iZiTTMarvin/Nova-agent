@@ -225,11 +225,6 @@
   font-weight: 600;
 }
 
-.plan-approval-pending__hint {
-  color: var(--text-muted);
-  font-size: 0.75rem;
-}
-
 @keyframes plan-approval-pending-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }

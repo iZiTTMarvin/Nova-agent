@@ -129,6 +129,62 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
     })
   },
 
+  handleCompactionStatus: (data) => {
+    set(state => {
+      if (data.sessionId && state.currentSessionId && data.sessionId !== state.currentSessionId) return state
+      const idx = state.messageIndexById[data.messageId]
+      if (idx === undefined) return state
+      const msg = state.messages[idx]
+      if (!msg) return state
+      const live = state.liveTurn[data.messageId]
+      const base = live ? appendLiveBlock(msg, live) : msg
+      const blocks = base.blocks ? [...base.blocks] : []
+      const existingIdx = blocks.findIndex(
+        b => b.type === 'compaction' && b.compactionId === data.compactionId
+      )
+
+      if (data.phase === 'aborted') {
+        if (existingIdx === -1) return state
+        const existing = blocks[existingIdx]
+        if (existing.type === 'compaction' && existing.status === 'completed') return state
+        blocks.splice(existingIdx, 1)
+      } else {
+        if (data.phase === 'started' && existingIdx >= 0) {
+          const existing = blocks[existingIdx]
+          if (existing.type === 'compaction' && existing.status === 'completed') return state
+        }
+        const nextBlock = {
+          type: 'compaction' as const,
+          compactionId: data.compactionId,
+          trigger: data.trigger,
+          status: data.phase === 'completed' ? 'completed' as const : 'running' as const,
+          ...(data.beforePercent !== undefined ? { beforePercent: data.beforePercent } : {}),
+          ...(data.afterPercent !== undefined ? { afterPercent: data.afterPercent } : {}),
+          ...(data.beforeTokens !== undefined ? { beforeTokens: data.beforeTokens } : {}),
+          ...(data.afterTokens !== undefined ? { afterTokens: data.afterTokens } : {}),
+          ...(data.contextWindow !== undefined ? { contextWindow: data.contextWindow } : {}),
+          createdAt: data.createdAt
+        }
+        if (existingIdx >= 0) {
+          blocks[existingIdx] = nextBlock
+        } else {
+          markThinkingEndedForMessage(data.messageId)
+          blocks.push(nextBlock)
+        }
+      }
+
+      const nextMessages = state.messages.slice()
+      nextMessages[idx] = bumpRevision({ ...base, blocks })
+      const patch: Partial<ChatState> = commitMessageList(state, {
+        nextMessages,
+        nextIndex: state.messageIndexById,
+        skipWindowTrim: true
+      })
+      if (live) patch.liveTurn = removeLiveTurnEntry(state.liveTurn, data.messageId)
+      return patch
+    })
+  },
+
   handleAttemptFailed: (messageId: string, _attemptId: string) => {
     set(state => {
       const idx = state.messageIndexById[messageId]
@@ -165,56 +221,6 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
         patch.liveTurn = removeLiveTurnEntry(state.liveTurn, messageId)
       }
       clearThinkingTimingForMessage(messageId)
-      return patch
-    })
-  },
-
-  handleThinkingDelta: (messageId: string, delta: string) => {
-    set(state => {
-      const idx = state.messageIndexById[messageId]
-      if (idx === undefined) return state
-      const msg = state.messages[idx]
-      if (!msg) return state
-      // @deprecated 路径仍可能与 applyStreamDeltas 混用：先 fold 活跃回合，避免 liveTurn 与 messages 分裂。
-      const live = state.liveTurn[messageId]
-      const base = live ? appendLiveBlock(msg, live) : msg
-      const blocks = base.blocks ? [...base.blocks] : []
-      const last = blocks[blocks.length - 1]
-      if (last && last.type === 'thinking') {
-        blocks[blocks.length - 1] = { ...last, content: last.content + delta }
-        markThinkingStarted(messageId, blocks.length - 1)
-      } else {
-        blocks.push({ type: 'thinking', content: delta })
-        markThinkingStarted(messageId, blocks.length - 1)
-      }
-      const nextMessages = state.messages.slice()
-      nextMessages[idx] = bumpRevision({ ...base, thinking: (base.thinking ?? '') + delta, blocks })
-      const patch: Partial<ChatState> = commitMessageList(state, { nextMessages, nextIndex: state.messageIndexById, skipWindowTrim: true })
-      if (live) patch.liveTurn = removeLiveTurnEntry(state.liveTurn, messageId)
-      return patch
-    })
-  },
-
-  handleTextDelta: (messageId: string, delta: string) => {
-    set(state => {
-      const idx = state.messageIndexById[messageId]
-      if (idx === undefined) return state
-      const msg = state.messages[idx]
-      if (!msg) return state
-      const live = state.liveTurn[messageId]
-      const base = live ? appendLiveBlock(msg, live) : msg
-      const blocks = base.blocks ? [...base.blocks] : []
-      const last = blocks[blocks.length - 1]
-      if (last && last.type === 'text') {
-        blocks[blocks.length - 1] = { ...last, content: last.content + delta }
-      } else {
-        markThinkingEndedForMessage(messageId)
-        blocks.push({ type: 'text', content: delta })
-      }
-      const nextMessages = state.messages.slice()
-      nextMessages[idx] = bumpRevision({ ...base, content: base.content + delta, blocks })
-      const patch: Partial<ChatState> = commitMessageList(state, { nextMessages, nextIndex: state.messageIndexById, skipWindowTrim: true })
-      if (live) patch.liveTurn = removeLiveTurnEntry(state.liveTurn, messageId)
       return patch
     })
   },
@@ -360,53 +366,6 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
     })
   },
 
-  handleToolCallDelta: (messageId: string, toolCallId: string, argumentsDelta: string) => {
-    set(state => {
-      const idx = state.messageIndexById[messageId]
-      if (idx === undefined) return state
-      const msg = state.messages[idx]
-      if (!msg) return state
-
-      const live = state.liveTurn[messageId]
-      const base = live ? appendLiveBlock(msg, live) : msg
-
-      const prevRaw = state.streamingToolArgs[toolCallId] ?? ''
-      const nextRaw = prevRaw + argumentsDelta
-      const existingBlock = base.blocks?.find(
-        b => b.type === 'tool' && b.toolCallId === toolCallId
-      )
-      const toolName = existingBlock?.type === 'tool' ? existingBlock.toolName : ''
-      const partialArgs = parsePartialToolArgs(toolName, nextRaw)
-
-      const blocks: RendererMessageBlock[] = base.blocks ? [...base.blocks] : []
-      const blockIdx = blocks.findIndex(
-        b => b.type === 'tool' && b.toolCallId === toolCallId
-      )
-      if (blockIdx !== -1 && blocks[blockIdx].type === 'tool') {
-        blocks[blockIdx] = {
-          ...blocks[blockIdx],
-          arguments: partialArgs,
-          argumentsRaw: nextRaw
-        } as RendererToolBlock
-      }
-
-      const toolCalls = base.toolCalls ? base.toolCalls.map(tc =>
-        tc.id === toolCallId
-          ? { ...tc, arguments: partialArgs, argumentsRaw: nextRaw }
-          : tc
-      ) : base.toolCalls
-
-      const nextMessages = state.messages.slice()
-      nextMessages[idx] = bumpRevision({ ...base, blocks, toolCalls })
-      const patch: Partial<ChatState> = {
-        ...commitMessageList(state, { nextMessages, nextIndex: state.messageIndexById, skipWindowTrim: true }),
-        streamingToolArgs: { ...state.streamingToolArgs, [toolCallId]: nextRaw }
-      }
-      if (live) patch.liveTurn = removeLiveTurnEntry(state.liveTurn, messageId)
-      return patch
-    })
-  },
-
   handleToolResult: (
     messageId: string,
     toolCallId: string,
@@ -507,7 +466,7 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
         arr.push(delta)
       }
 
-      const nextStreaming: Record<string, string> = { ...state.streamingToolArgs }
+      let nextStreaming = state.streamingToolArgs
       let nextLiveTurn = state.liveTurn
       let messagesChanged = addedMissingMessage
       let messagesCloned = addedMissingMessage
@@ -602,6 +561,9 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
             const combined = frags.join('')
             const prevRaw = nextStreaming[toolCallId] ?? ''
             const nextRaw = prevRaw + combined
+            if (nextStreaming === state.streamingToolArgs) {
+              nextStreaming = { ...state.streamingToolArgs }
+            }
             nextStreaming[toolCallId] = nextRaw
             streamingChanged = true
 
@@ -664,6 +626,9 @@ export const createStreamSlice: ChatSliceCreator<StreamSliceState> = (set, get) 
         }
       }
 
+      if (!messagesChanged && !streamingChanged && !liveTurnChanged) {
+        return state
+      }
       const patch: Partial<ChatState> = {}
       if (messagesChanged) {
         // 仅封存/补壳/工具 delta 才写 messages（并经 commitMessageList 走窗口裁剪）；

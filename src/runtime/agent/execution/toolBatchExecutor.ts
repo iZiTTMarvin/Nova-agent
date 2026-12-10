@@ -95,7 +95,7 @@ export interface ToolBatchExecutionOptions {
     messageId: string
   ) => Promise<Map<string, PermissionCheckResult>>
   emit: (event: AgentEvent) => void
-  applyTruncation: (output: string, maxSize: number) => string
+  applyTruncation: (output: string, maxSize: number, meta?: { toolName?: string; preserveTail?: boolean }) => string
   maxParallelToolCalls: number
   toolExecution: 'parallel' | 'sequential'
   /** 会话级状态存储（透传给 ToolContext；不存在时工具走降级） */
@@ -276,6 +276,7 @@ function buildToolContext(
     ...(invocationRef ? { invocationRef } : {}),
     ...(options.modelClient ? { modelClient: options.modelClient } : {}),
     ...(options.resolveTool ? { resolveTool: options.resolveTool } : {}),
+    availableToolNames: new Set((options.toolRegistry?.getToolDefinitions() ?? []).map(def => def.name)),
     ...(options.contextWindow !== undefined ? { contextWindow: options.contextWindow } : {}),
     ...(options.mode ? { mode: options.mode } : {}),
     ...(options.eventBus ? { eventBus: options.eventBus } : {}),
@@ -487,7 +488,13 @@ async function executePreparedToolCall(
       } else {
         const maxSize = item.tool.maxResultSizeChars
         resultText = maxSize != null
-          ? options.applyTruncation(toolResult.output, maxSize)
+          ? options.applyTruncation(toolResult.output, maxSize, {
+              toolName: item.tool.name,
+              preserveTail:
+                item.tool.name === 'bash' ||
+                item.tool.name === 'shell_session' ||
+                toolResult.output.startsWith('[命令退出码:')
+            })
           : toolResult.output
       }
       structuredContent = toolResult.structuredContent

@@ -28,6 +28,7 @@ const workerJs = pathJoin(process.cwd(), 'out', 'main', 'learningDbWorker.js')
 function fakeLoop(sendMessage: () => Promise<AgentTurnOutcome>) {
   const loop = {
     setExecutionIdentity: vi.fn(),
+    setRequestBudgetGuard: vi.fn(),
     setExecutionFence: vi.fn(),
     cancel: vi.fn(),
     sendMessage: vi.fn(sendMessage)

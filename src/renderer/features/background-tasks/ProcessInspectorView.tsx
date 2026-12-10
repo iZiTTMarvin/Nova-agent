@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ProcessLogView } from '../../../shared/process'
 import { ArrowLeftIcon } from '../../components/Icons'
 import { useLayoutStore } from '../../stores/useLayoutStore'

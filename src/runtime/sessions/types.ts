@@ -204,6 +204,8 @@ interface SessionDataBase {
    * 旧会话没有此字段，反序列化后视为空数组。
    */
   todos?: TodoItem[]
+  /** 待办所属轮次与终态封存信息（旧会话可能缺失） */
+  todoMeta?: import('../../shared/todo/types').TodoListMeta
   /** 侧边栏展示的会话标题 */
   title?: string
   /** 标题来源，用于覆盖保护（manual 后不再被自动逻辑改写） */

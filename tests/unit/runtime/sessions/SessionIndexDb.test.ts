@@ -13,7 +13,7 @@ import {
   openIndexDb
 } from '../../../../src/runtime/sessions/SessionIndexDb'
 import { SESSION_INDEX_DB_FILE } from '../../../../src/runtime/sessions/SessionIndexSchema'
-import { saveMessageIndex, buildMessageIndex } from '../../../../src/runtime/sessions/messageIndex'
+import { SESSION_MESSAGE_INDEX_FILE, buildMessageIndex } from '../../../../src/runtime/sessions/messageIndex'
 import { SESSION_MESSAGES_FILE, SESSION_DATA_FILE } from '../../../../src/runtime/sessions/types'
 import type { SessionMessage } from '../../../../src/runtime/sessions/types'
 
@@ -59,7 +59,7 @@ function writeSessionFixture(
     'utf8'
   )
   const snap = buildMessageIndex(messages, currentLeafId)
-  saveMessageIndex(dir, snap)
+  fs.writeFileSync(path.join(dir, SESSION_MESSAGE_INDEX_FILE), JSON.stringify(snap), 'utf8')
 }
 
 describe('SessionIndexDb（内存后端）', () => {

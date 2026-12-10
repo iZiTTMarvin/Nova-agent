@@ -434,26 +434,6 @@
   margin-inline: auto;
 }
 
-.settings-panel__toolbar {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.settings-panel__footer {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  margin-top: 12px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border-subtle);
-}
-
 /* 悬浮保存提示：长页面里不会被挤到视野外 */
 .settings-toast {
   position: absolute;
@@ -523,14 +503,6 @@
   color: var(--color-warning);
 }
 
-/* 行内路径展示（默认工作区等）：单行省略，完整值由 title 承载 */
-.settings-path {
-  max-width: 260px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .settings-help {
   font-size: 0.75rem;
   color: var(--text-muted);
@@ -563,11 +535,6 @@
   animation: settings-fade-in var(--transition-fast) forwards;
 }
 
-.settings-panel__link-btn {
-  margin-top: 12px;
-  justify-self: start;
-}
-
 @keyframes settings-fade-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -594,25 +561,6 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-}
-
-.perm-rule__behavior {
-  flex-shrink: 0;
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1.6;
-}
-
-.perm-rule__behavior--allow {
-  background-color: color-mix(in srgb, var(--color-success) 14%, transparent);
-  color: var(--color-success);
-}
-
-.perm-rule__behavior--deny {
-  background-color: color-mix(in srgb, var(--color-error) 12%, transparent);
-  color: var(--color-error);
 }
 
 .perm-rule__tool {
@@ -777,13 +725,6 @@
   font-weight: 600;
 }
 
-.storage-orphan-list__hint {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 0.75rem;
-  line-height: 1.4;
-}
-
 .storage-orphan-list__item {
   display: flex;
   align-items: center;
@@ -833,89 +774,10 @@
   flex-shrink: 0;
 }
 
-.settings-panel__warning-banner {
-  flex-shrink: 0;
-}
-
 /* ── 代码索引 ── */
 
 .code-index-settings-panel__empty {
   margin: 0 0 12px;
-}
-
-.code-index-settings-panel__status-card {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1px;
-  margin-bottom: 16px;
-  overflow: hidden;
-  border: 1px solid var(--border-warm);
-  border-radius: var(--radius-lg);
-  background: var(--border-cream);
-}
-
-.code-index-settings-panel__status-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  padding: 11px 12px;
-  background: var(--bg-card);
-  font-size: 0.75rem;
-  color: var(--text-muted);
-}
-
-.code-index-settings-panel__status-row strong {
-  overflow: hidden;
-  color: var(--text-primary);
-  font-size: 0.82rem;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.code-index-settings-panel__controls {
-  margin-bottom: 14px;
-}
-
-.code-index-settings-panel__section-title {
-  margin: 0 0 6px;
-  color: var(--text-primary);
-  font-size: 0.95rem;
-  font-weight: 600;
-}
-
-.code-index-settings-panel__toggle-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px;
-  border: 1px solid var(--border-warm);
-  border-radius: var(--radius-lg);
-  background: var(--bg-card);
-}
-
-.code-index-settings-panel__toggle-copy {
-  min-width: 0;
-}
-
-.code-index-settings-panel__toggle-label {
-  color: var(--text-primary);
-  font-size: 0.86rem;
-  font-weight: 600;
-}
-
-.code-index-settings-panel__toggle-hint {
-  margin: 4px 0 0;
-  color: var(--text-muted);
-  font-size: 0.75rem;
-  line-height: 1.4;
-}
-
-.code-index-settings-panel__toggle-hint--important {
-  color: var(--text-secondary);
-  font-weight: 600;
 }
 
 .code-index-settings-panel__coverage {
@@ -946,12 +808,6 @@
 .code-index-settings-panel__coverage dt,
 .code-index-settings-panel__coverage dd {
   margin: 0;
-}
-
-@media (max-width: 720px) {
-  .code-index-settings-panel__status-card {
-    grid-template-columns: 1fr;
-  }
 }
 
 .memory-settings-panel__scope-list {
@@ -1173,13 +1029,6 @@
 }
 
 
-.memory-settings-panel__records-hint {
-  margin: 0 0 8px;
-  font-size: 0.75rem;
-  line-height: 1.4;
-}
-
-
 .memory-settings-panel__record-list {
   list-style: none;
   margin: 0;
@@ -1298,16 +1147,6 @@
   justify-content: space-between;
   gap: 12px;
   min-width: 0;
-}
-
-.memory-settings-panel__files-copy {
-  min-width: 0;
-}
-
-.memory-settings-panel__files-hint {
-  margin: 0;
-  font-size: 0.75rem;
-  line-height: 1.4;
 }
 
 .memory-settings-panel__file-count {
@@ -1661,15 +1500,6 @@
   .memory-settings-panel__file-dock {
     align-items: stretch;
     flex-direction: column;
-  }
-
-  .memory-settings-panel__file-dock-action {
-    align-self: flex-start;
-  }
-
-  .memory-settings-panel__file-dock-actions {
-    align-self: flex-start;
-    justify-content: flex-start;
   }
 
   .memory-file-dialog {

@@ -131,14 +131,6 @@
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
-/* 无 Inspector 入口的静态表头（会话级聚合视图）：去掉交互暗示 */
-.diff-file__header--static {
-  cursor: default;
-}
-.diff-file__header--static:hover {
-  background-color: var(--bg-card);
-}
-
 .diff-file__name {
   font-family: var(--font-mono);
   font-size: 0.82rem;
@@ -170,15 +162,6 @@
 .diff-file--deleted .diff-file__status-badge {
   background-color: var(--surface-danger);
   color: var(--color-error);
-}
-
-.diff-file__rejected-badge {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--text-muted);
-  padding: 2px 8px;
-  background-color: var(--bg-sand);
-  border-radius: 4px;
 }
 
 .diff-file--rejected {

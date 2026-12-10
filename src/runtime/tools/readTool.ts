@@ -15,12 +15,19 @@ import { resolveToolArg } from './toolArgResolver'
 import { decodeFileBuffer } from './editDiff'
 import { normalizeToLF, stripBom } from './editTool'
 import { detectImageMimeTypeFromFile } from './mime'
-import { OutputSink } from './OutputSink'
+import { OutputSink, resolveAvailableArchiveTools } from './OutputSink'
 import {
   integrityMismatchError,
   isSafeArtifactId,
-  parseArtifactRef
+  parseArtifactRef,
+  sha256Hex
 } from '../artifacts/artifactRef'
+import {
+  isLineSpanCovered,
+  lineNumbersToRanges,
+  mergeLineRanges,
+  type LineRange
+} from './readRanges'
 import {
   isSummarizableExtension,
   summarizeStructure,
@@ -56,6 +63,7 @@ const PREVIEW_MAX_BODY_BYTES = 40_000
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
 /** artifact 虚拟路径前缀，用于续读 bash/grep 等大输出 */
 const ARTIFACT_PATH_PREFIX = 'artifact://'
+const LINE_NUMBER_HEADER = '[行号前缀 N| 仅供定位展示，不是文件原文]'
 
 // ── 工具函数 ──────────────────────────────────────────────────────────────────
 
@@ -160,7 +168,8 @@ function parseArtifactPath(inputPath: string): {
  */
 async function buildReadToolResult(
   bodyText: string,
-  context: ToolContext
+  context: ToolContext,
+  options?: { includeLineNumberHeader?: boolean }
 ): Promise<ToolResult> {
   let outputBody = bodyText
   let artifactId: string | undefined
@@ -170,7 +179,8 @@ async function buildReadToolResult(
     const sink = new OutputSink({
       artifactStore: context.artifactStore,
       sessionId: context.sessionId,
-      toolName: 'read'
+      toolName: 'read',
+      availableArchiveTools: resolveAvailableArchiveTools(context.availableToolNames)
     })
     const finalized = await sink.finalize(bodyText)
     outputBody = finalized.contextText
@@ -180,9 +190,12 @@ async function buildReadToolResult(
     }
   }
 
+  const headerLines = [`[workspace: ${context.workingDir}]`]
+  if (options?.includeLineNumberHeader) headerLines.push(LINE_NUMBER_HEADER)
+
   return {
     success: true,
-    output: `[workspace: ${context.workingDir}]\n${outputBody}`,
+    output: `${headerLines.join('\n')}\n${outputBody}`,
     ...(artifactId ? { artifactId } : {}),
     ...(truncationMeta ? { truncationMeta } : {})
   }
@@ -195,9 +208,26 @@ function countEffectiveLines(allLines: string[]): number {
     : allLines.length
 }
 
+function getEffectiveLines(allLines: string[]): string[] {
+  return allLines.length > 0 && allLines[allLines.length - 1] === ''
+    ? allLines.slice(0, -1)
+    : allLines
+}
+
+function mergeRangesForVersion(
+  existing: ReturnType<ToolContext['readState']['get']>,
+  diskSha256: string,
+  newRanges: readonly LineRange[]
+): LineRange[] {
+  if (existing && existing.diskSha256 === diskSha256 && existing.readRanges !== undefined) {
+    return mergeLineRanges([...existing.readRanges, ...newRanges])
+  }
+  return mergeLineRanges(newRanges)
+}
+
 /**
  * 对文本行数组做 offset/limit 切片、安全截断、续读提示，并写入 readState。
- * readState 始终保存切片后、截断前的真实内容（供 edit 校验）。
+ * 普通文件展示真实 1-indexed 行号前缀，artifact 续读保留原文契约。
  */
 async function processTextLines(
   allLines: string[],
@@ -206,14 +236,63 @@ async function processTextLines(
   readStateKey: string,
   readStateTimestamp: number,
   context: ToolContext,
-  preservePreviewCoverage = false
+  options: {
+    preservePreviewCoverage?: boolean
+    isArtifact?: boolean
+    normalizedFullText?: string
+    fileSize?: number
+    diskSha256?: string
+  } = {}
 ): Promise<ToolResult> {
-  const totalLineCount = countEffectiveLines(allLines)
+  const {
+    preservePreviewCoverage = false,
+    isArtifact = false,
+    normalizedFullText = allLines.join('\n'),
+    fileSize,
+    diskSha256
+  } = options
+
+  if (isArtifact) {
+    const totalLineCount = countEffectiveLines(allLines)
+    const slicedLines =
+      paramLimit !== undefined
+        ? allLines.slice(paramOffset, paramOffset + paramLimit)
+        : allLines.slice(paramOffset)
+    if (slicedLines.length === 0) {
+      return { success: true, output: `[workspace: ${context.workingDir}]\n` }
+    }
+    const { linesText, lineCount: shownLineCount, truncated } = applySafetyTruncation(slicedLines)
+    const hint = buildContinuationHint(paramOffset, shownLineCount, totalLineCount, truncated)
+    const result = await buildReadToolResult(`${linesText}${hint}`, context)
+    context.readState.set(readStateKey, {
+      content: slicedLines.join('\n'),
+      timestamp: readStateTimestamp
+    })
+    return result
+  }
+
+  const effectiveLines = getEffectiveLines(allLines)
+  const totalLineCount = effectiveLines.length
+
+  if (totalLineCount === 0) {
+    if (diskSha256) {
+      context.readState.set(readStateKey, {
+        content: normalizedFullText,
+        timestamp: readStateTimestamp,
+        size: fileSize ?? 0,
+        diskSha256,
+        readRanges: [],
+        totalLines: 0,
+        fullRead: true
+      })
+    }
+    return { success: true, output: `[workspace: ${context.workingDir}]\n` }
+  }
 
   const slicedLines =
     paramLimit !== undefined
-      ? allLines.slice(paramOffset, paramOffset + paramLimit)
-      : allLines.slice(paramOffset)
+      ? effectiveLines.slice(paramOffset, paramOffset + paramLimit)
+      : effectiveLines.slice(paramOffset)
 
   if (slicedLines.length === 0) {
     return { success: true, output: `[workspace: ${context.workingDir}]\n` }
@@ -229,30 +308,53 @@ async function processTextLines(
     truncated
   )
 
-  // readState 保存真实切片（截断前），不影响 edit 工具的"先读后改"校验
-  const readStateContent = slicedLines.join('\n')
-  const result = await buildReadToolResult(`${linesText}${hint}`, context)
-  const previous = preservePreviewCoverage ? context.readState.get(readStateKey) : undefined
-  if (previous?.visibleRange) {
+  const displayLines = shownLineCount > 0 ? linesText.split('\n') : []
+  const numberedBody = displayLines
+    .map((line, idx) => `${paramOffset + idx + 1}| ${line}`)
+    .join('\n')
+
+  const result = await buildReadToolResult(`${numberedBody}${hint}`, context, {
+    includeLineNumberHeader: true
+  })
+
+  const intactLineNumbers: number[] = []
+  if (!result.truncationMeta?.truncated) {
+    for (let i = 0; i < shownLineCount; i++) {
+      if (slicedLines[i]!.length <= MAX_LINE_LENGTH) {
+        intactLineNumbers.push(paramOffset + i + 1)
+      }
+    }
+  }
+  const newRanges = lineNumbersToRanges(intactLineNumbers)
+  const previous = context.readState.get(readStateKey)
+  const mergedRanges = diskSha256
+    ? mergeRangesForVersion(previous, diskSha256, newRanges)
+    : newRanges
+  const fullRead = totalLineCount === 0 || isLineSpanCovered(mergedRanges, 1, totalLineCount)
+
+  let nextVisibleRange: { readonly start: number; readonly end: number } | undefined
+  if (preservePreviewCoverage && !fullRead && previous?.visibleRange) {
     const start = paramOffset > 0
-      ? allLines.slice(0, paramOffset).join('\n').length + 1
+      ? effectiveLines.slice(0, paramOffset).join('\n').length + 1
       : 0
     const visible = slicedLines.slice(0, shownLineCount)
     const firstClipped = visible.findIndex((line) => line.length > MAX_LINE_LENGTH)
     const intact = result.truncationMeta?.truncated
       ? []
       : firstClipped < 0 ? visible : visible.slice(0, firstClipped)
-    context.readState.set(readStateKey, {
-      content: allLines.join('\n'),
-      timestamp: readStateTimestamp,
-      visibleRange: { start, end: start + intact.join('\n').length }
-    })
-  } else {
-    context.readState.set(readStateKey, {
-      content: readStateContent,
-      timestamp: readStateTimestamp
-    })
+    nextVisibleRange = { start, end: start + intact.join('\n').length }
   }
+
+  context.readState.set(readStateKey, {
+    content: normalizedFullText,
+    timestamp: readStateTimestamp,
+    ...(fileSize !== undefined ? { size: fileSize } : {}),
+    ...(diskSha256 !== undefined ? { diskSha256 } : {}),
+    readRanges: mergedRanges,
+    totalLines: totalLineCount,
+    fullRead,
+    ...(nextVisibleRange ? { visibleRange: nextVisibleRange } : {})
+  })
   return result
 }
 
@@ -271,20 +373,25 @@ async function processPreview(
   absolutePath: string,
   fileSize: number,
   timestamp: number,
+  diskSha256: string,
   context: ToolContext
 ): Promise<ToolResult> {
-  const total = countEffectiveLines(allLines)
-  const shown: string[] = []
+  const effectiveLines = getEffectiveLines(allLines)
+  const total = effectiveLines.length
+  const shown: Array<{ lineNumber: number; display: string; clipped: boolean }> = []
   let bytes = 0
-  for (const line of allLines.slice(0, Math.min(total, PREVIEW_MAX_LINES))) {
-    const display = line.length > MAX_LINE_LENGTH ? `${line.slice(0, MAX_LINE_LENGTH)}...[截断]` : line
-    const next = Buffer.byteLength(`${display}\n`, 'utf8')
+  for (let i = 0; i < Math.min(total, PREVIEW_MAX_LINES); i++) {
+    const rawLine = effectiveLines[i]!
+    const clipped = rawLine.length > MAX_LINE_LENGTH
+    const display = clipped ? `${rawLine.slice(0, MAX_LINE_LENGTH)}...[截断]` : rawLine
+    const formatted = `${i + 1}| ${display}`
+    const next = Buffer.byteLength(`${formatted}\n`, 'utf8')
     if (bytes + next > PREVIEW_MAX_BODY_BYTES) break
-    shown.push(display)
+    shown.push({ lineNumber: i + 1, display: formatted, clipped })
     bytes += next
   }
   const headingLines = /\.(?:md|mdx|markdown)$/i.test(absolutePath)
-    ? markdownOutline(allLines)
+    ? markdownOutline(effectiveLines)
     : []
   const outline = headingLines.length > 0 ? `\nheadings:\n${headingLines.join('\n')}` : ''
   const endLine = shown.length
@@ -295,21 +402,36 @@ async function processPreview(
     `bytes: ${fileSize}`,
     `lines: ${total}`,
     `shown: ${endLine > 0 ? `1-${endLine}` : 'none'}`,
-    `truncated: ${more || shown.some((line) => line.endsWith('...[截断]')) ? 'yes' : 'no'}`,
+    `truncated: ${more || shown.some((item) => item.clipped) ? 'yes' : 'no'}`,
     ...(outline ? [outline] : []),
     '',
+    LINE_NUMBER_HEADER,
     'content:',
-    shown.join('\n'),
+    shown.map(item => item.display).join('\n'),
     ...(more ? [`[使用 read {"path":${JSON.stringify(absolutePath)},"offset":${endLine},"limit":100} 继续读取；使用 full:true 请求未压缩读取]`] : [])
   ].join('\n')
   const result = await buildReadToolResult(body, context)
-  const firstClipped = shown.findIndex((line) => line.endsWith('...[截断]'))
+  const intactLineNumbers = result.truncationMeta?.truncated
+    ? []
+    : shown.filter(item => !item.clipped).map(item => item.lineNumber)
+  const previous = context.readState.get(absolutePath)
+  const mergedRanges = mergeRangesForVersion(
+    previous,
+    diskSha256,
+    lineNumbersToRanges(intactLineNumbers)
+  )
+  const fullRead = total === 0 || isLineSpanCovered(mergedRanges, 1, total)
+  const firstClipped = shown.findIndex((item) => item.clipped)
   const intactCount = firstClipped < 0 ? shown.length : firstClipped
   context.readState.set(absolutePath, {
     content: normalized,
     timestamp,
     size: fileSize,
-    visibleRange: { start: 0, end: allLines.slice(0, intactCount).join('\n').length }
+    diskSha256,
+    readRanges: mergedRanges,
+    totalLines: total,
+    fullRead,
+    visibleRange: { start: 0, end: effectiveLines.slice(0, intactCount).join('\n').length }
   })
   return result
 }
@@ -337,15 +459,27 @@ async function processStructureSummary(
   normalized: string,
   absolutePath: string,
   fileStatMtime: number,
+  fileSize: number,
+  totalLines: number,
+  diskSha256: string,
   context: ToolContext
 ): Promise<ToolResult | null> {
   const summary = summarizeStructure(absolutePath, normalized)
   if (!summary) return null
 
-  // readState 保存真实全文（非摘要），供 edit 工具"先读后改"校验
+  const previous = context.readState.get(absolutePath)
+  const preservedRanges = mergeRangesForVersion(previous, diskSha256, [])
+  const fullRead = totalLines === 0 || isLineSpanCovered(preservedRanges, 1, totalLines)
+
+  // readState 保存真实全文与版本指纹，摘要不授予未读正文的编辑范围
   context.readState.set(absolutePath, {
     content: normalized,
-    timestamp: fileStatMtime
+    timestamp: fileStatMtime,
+    size: fileSize,
+    diskSha256,
+    readRanges: preservedRanges,
+    totalLines,
+    fullRead
   })
 
   const body = `[read mode: structure-summary]\n${summary}`
@@ -384,7 +518,8 @@ async function readFromArtifact(
       paramLimit,
       readStateKey,
       Date.now(),
-      context
+      context,
+      { isArtifact: true }
     )
   } catch (err) {
     const nodeErr = err as NodeJS.ErrnoException
@@ -607,16 +742,22 @@ export const readTool: ToolExecutor = {
         }
       }
 
+      const diskSha256 = sha256Hex(buf)
       const normalized = normalizeToLF(stripBom(text).text)
       const allLines = normalized.split('\n')
       const lineCount = countEffectiveLines(allLines)
 
+      const skipSummaryForLearn = context.mode === 'learn'
+
       // ── 结构化摘要路径 ──
-      if (!full && shouldUseStructureSummary(ext, paramOffset, paramLimit, fileStat.size, lineCount)) {
+      if (!full && !skipSummaryForLearn && shouldUseStructureSummary(ext, paramOffset, paramLimit, fileStat.size, lineCount)) {
         const summaryResult = await processStructureSummary(
           normalized,
           absolutePath,
           fileStat.mtimeMs,
+          fileStat.size,
+          lineCount,
+          diskSha256,
           context
         )
         if (summaryResult) return summaryResult
@@ -633,8 +774,8 @@ export const readTool: ToolExecutor = {
         }
       }
 
-      if (!full && !('offset' in args) && !('limit' in args) && fileStat.size >= PREVIEW_MIN_BYTES) {
-        return processPreview(allLines, normalized, absolutePath, fileStat.size, fileStat.mtimeMs, context)
+      if (!full && !skipSummaryForLearn && !('offset' in args) && !('limit' in args) && fileStat.size >= PREVIEW_MIN_BYTES) {
+        return processPreview(allLines, normalized, absolutePath, fileStat.size, fileStat.mtimeMs, diskSha256, context)
       }
 
       return processTextLines(
@@ -644,7 +785,12 @@ export const readTool: ToolExecutor = {
         absolutePath,
         fileStat.mtimeMs,
         context,
-        'offset' in args || 'limit' in args
+        {
+          preservePreviewCoverage: 'offset' in args || 'limit' in args,
+          normalizedFullText: normalized,
+          fileSize: fileStat.size,
+          diskSha256
+        }
       )
     } catch (err) {
       const nodeErr = err as NodeJS.ErrnoException & Error

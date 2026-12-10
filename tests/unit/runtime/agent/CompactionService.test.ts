@@ -135,7 +135,7 @@ describe('CompactionService', () => {
       const request = service.prepareMainRequest(original, undefined, identitySummaryProjection, abort.signal)
       if (outcome === 'commit' || outcome === 'partial') {
         await expect(request).resolves.toMatchObject({ status: 'compacted' })
-        expect(client.getCalls().map(call => call.options?.purpose).sort()).toEqual(['compaction-state', 'compaction-stub'])
+        expect(client.getCalls().map(call => call.options?.purpose)).toEqual(['compaction-state'])
         const expectedCut = outcome === 'partial' ? 0 : 1
         expect(store.loadContextSnapshot(id)?.entries[0].shadows.to).toEqual({ messageId: 'assistant', step: expectedCut })
         expect(context.messages.slice(1)).toEqual(projected.filter(message => (message.origin?.step ?? -1) > expectedCut))
@@ -172,7 +172,7 @@ describe('CompactionService', () => {
       if (fits) {
         await expect(plan).resolves.toMatchObject({ status: 'compacted' })
         expect(context.compactionState?.state?.handoff?.facts.map(fact => fact.quote)).toEqual(constraints)
-        expect(client.getCalls().map(call => call.options?.purpose).sort()).toEqual(['compaction-state', 'compaction-stub'])
+        expect(client.getCalls().map(call => call.options?.purpose)).toEqual(['compaction-state'])
       } else {
         await expect(plan).rejects.toMatchObject({ reason: 'required-facts-budget' })
         expect(client.getCalls()).toEqual([])
@@ -235,7 +235,6 @@ describe('CompactionService', () => {
       const context = createContext(createMessages(60))
       const original = context.messages
       const client = new MockModelClient()
-        .addResponse({ events: [{ type: 'text_delta', delta: 'stub' }] })
         .addResponse({ events: [event] })
         .addResponse({ events: [{ type: 'text_delta', delta: 'still invalid JSON' }] })
       const { service } = createService({ context, contextWindow: 2_000, client })
@@ -256,7 +255,6 @@ describe('CompactionService', () => {
   it('fail-open 后估算未明显增长时不再重试摘要，增长 ≥ 2% 窗口后重试', async () => {
     const context = createContext(createMessages(60))
     const client = new MockModelClient()
-      .addResponse({ events: [{ type: 'text_delta', delta: 'stub' }] })
       .addResponse({ events: [{ type: 'text_delta', delta: 'invalid JSON' }] })
       .addResponse({ events: [{ type: 'text_delta', delta: 'still invalid JSON' }] })
     const { service } = createService({ context, contextWindow: 2_000, client })
@@ -264,7 +262,7 @@ describe('CompactionService', () => {
     await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection))
       .resolves.toMatchObject({ status: 'within' })
     const afterFailure = client.getCalls().length
-    expect(afterFailure).toBe(3)
+    expect(afterFailure).toBe(2)
 
     // 相同估算处于退避窗口内：不再发出摘要调用
     await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection))
@@ -313,7 +311,7 @@ describe('CompactionService', () => {
     expect(client.getCalls().length).toBeGreaterThan(0)
     service.dispose()
   })
-  it('真实客户端的 stub/state 保持并行，usage 与上下文采纳独立关联', async () => {
+  it('真实客户端单次合并请求完成压缩，usage 与上下文采纳准确关联且输入减半', async () => {
     const previous = process.env.NOVA_METRICS
     process.env.NOVA_METRICS = '1'
     registerMetricSink(() => {})
@@ -328,18 +326,18 @@ describe('CompactionService', () => {
     const { service, context } = createService({ client: { chat: client.chat.bind(client), getCalls: () => [] } })
     try {
       const pending = service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)
-      await vi.waitFor(() => expect(releases).toHaveLength(2))
+      await vi.waitFor(() => expect(releases).toHaveLength(1))
       releases.forEach(release => release())
       expect(await pending).toMatchObject({ status: 'compacted' })
       const reported = getMetricBuffer().filter(e => e.category === 'usage.report')
       const adopted = getMetricBuffer().filter(e => e.category === 'usage.adoption')
-      expect(reported.map(e => e.tags?.purpose).sort()).toEqual(['compaction-state', 'compaction-stub'])
-      expect(new Set(reported.map(e => e.id)).size).toBe(2)
-      expect(reported.map(e => e.tags?.cacheCountCoverage)).toEqual(['unreported', 'unreported'])
-      expect(adopted).toHaveLength(2)
-      expect(adopted.map(e => e.tags?.physicalAttemptId).sort()).toEqual(reported.map(e => e.tags?.physicalAttemptId).sort())
+      expect(reported.map(e => e.tags?.purpose)).toEqual(['compaction-state'])
+      expect(new Set(reported.map(e => e.id)).size).toBe(1)
+      expect(reported.map(e => e.tags?.cacheCountCoverage)).toEqual(['unreported'])
+      expect(adopted).toHaveLength(1)
+      expect(adopted.map(e => e.tags?.physicalAttemptId)).toEqual(reported.map(e => e.tags?.physicalAttemptId))
       expect(adopted.every(e => e.values.adopted === 1)).toBe(true)
-      expect(reported.reduce((sum, e) => sum + e.values.promptTokens, 0)).toBe(200)
+      expect(reported.reduce((sum, e) => sum + e.values.promptTokens, 0)).toBe(100)
     } finally {
       service.dispose()
       resetMetricsForTests()
@@ -400,15 +398,13 @@ describe('CompactionService', () => {
     expect(context.compactionState).toBe(meta.ledger)
 
     const summaryCalls = client.getCalls()
-    expect(summaryCalls).toHaveLength(2)
-    for (const [index, summaryCall] of summaryCalls.entries()) {
-      expect(summaryCall.options).toMatchObject({
-        includeInternalMessages: true,
-        purpose: index === 0 ? 'compaction-stub' : 'compaction-state'
-      })
-      expect(summaryCall.options?.promptCacheKey).toBe('routing-key-1')
-      expect(summaryCall.messages.some(message => message.reasoningContent !== undefined)).toBe(true)
-    }
+    expect(summaryCalls).toHaveLength(1)
+    expect(summaryCalls[0]!.options).toMatchObject({
+      includeInternalMessages: true,
+      purpose: 'compaction-state'
+    })
+    expect(summaryCalls[0]!.options?.promptCacheKey).toBe('routing-key-1')
+    expect(summaryCalls[0]!.messages.some(message => message.reasoningContent !== undefined)).toBe(true)
   })
 
   it('manual 未达阈值也执行压缩，并将 manual trigger 持久化到真实账本', async () => {
@@ -535,12 +531,10 @@ describe('CompactionService', () => {
     expect(extractTextFromContent(context.messages[0].content)).toContain('overflow summary')
     expect(service.isCompressingForOverflow()).toBe(false)
 
-    // overflow 与 threshold 共用同一摘要调用点：无路由 key 的会话同样不携带
-    expect(client.getCalls()).toHaveLength(2)
-    for (const [index, summaryCall] of client.getCalls().entries()) {
-      expect(summaryCall.options?.promptCacheKey).toBeUndefined()
-      expect(summaryCall.options?.purpose).toBe(index === 0 ? 'compaction-stub' : 'compaction-state')
-    }
+    // overflow 与 threshold 共用同一摘要调用点：单次 compaction-state，无路由 key 的会话同样不携带
+    expect(client.getCalls()).toHaveLength(1)
+    expect(client.getCalls()[0]!.options?.promptCacheKey).toBeUndefined()
+    expect(client.getCalls()[0]!.options?.purpose).toBe('compaction-state')
   })
 
   it('overflow 组合层不会拆散 recent 与 pulled-back 边界上的工具调用组', async () => {
@@ -734,11 +728,17 @@ describe('CompactionService', () => {
     expect(context.compactionState?.entries.length).toBe(2)
   })
 
-  it('stub 失败且 state 成功时降级为指针 stub 并提交账本', async () => {
-    const original = createMessages()
+  it('未输出 entryStub 时自动降级提取简报并保留指针与 touchedFiles，且不发第二次请求', async () => {
+    const original: ChatMessage[] = [
+      { role: 'system', content: 'system prompt' },
+      ...Array.from({ length: 30 }, (_, index): ChatMessage => ({
+        role: index % 2 === 0 ? 'user' : 'assistant',
+        content: `message-${index}-${'x'.repeat(800)}`,
+        origin: { messageId: `m${index}`, step: 0 }
+      }))
+    ]
     const context = createContext(original)
     const client = new MockModelClient()
-      .addResponse({ events: [{ type: 'error', error: 'stub failed' }] })
       .addResponse({
         events: [
           { type: 'text_delta', delta: handoffJson('state still ok') },
@@ -746,27 +746,59 @@ describe('CompactionService', () => {
         ]
       })
     const onCompaction = vi.fn()
-    const { service } = createService({ context, client, onCompaction })
+    const service = new CompactionService({
+      context,
+      modelClient: client,
+      contextBudgetManager: defaultContextBudgetManager,
+      cacheDiagnostics: new CacheDiagnostics(),
+      contextWindow: 4_000,
+      onCompaction,
+      collectTouchedFiles: () => ({ paths: ['src/kept.ts'], omittedCount: 0 }),
+      getIdleCacheProfile: () => ({ idlePolicy: 'anthropic-short-ttl' }),
+      idleProjection: identitySummaryProjection
+    })
 
     await expect(service.prepareMainRequest(context.messages, undefined, identitySummaryProjection)).resolves.toMatchObject({ status: 'compacted' })
 
+    expect(client.getCalls()).toHaveLength(1)
     expect(context.compactionState?.state?.handoff?.goal).toBe('state still ok')
     expect(context.compactionState?.entries).toHaveLength(1)
     expect(context.compactionState?.entries[0]?.stub).toContain('history_read')
-    expect(context.compactionState?.entries[0]?.stub).not.toContain('stub failed')
+    expect(extractTextFromContent(context.messages[0]!.content)).toContain('src/kept.ts')
     expect(onCompaction).toHaveBeenCalledTimes(1)
+  })
+
+  it('手动压缩传入关注点 focus 时写入摘要指令且不破坏必需事实校验', async () => {
+    const messages: ChatMessage[] = [
+      { role: 'system', content: 'system prompt' },
+      { role: 'user', content: '必须保留端口 8080 约束', origin: { messageId: 'u-req', step: 0 } },
+      ...Array.from({ length: 24 }, (_, index): ChatMessage => ({
+        role: index % 2 === 0 ? 'assistant' : 'user',
+        content: `detail-${index}-${'z'.repeat(600)}`,
+        origin: { messageId: `m-${index}`, step: 0 }
+      }))
+    ]
+    const context = createContext(messages)
+    const client = new MockModelClient().addHandoffPair({
+      events: [
+        { type: 'text_delta', delta: '聚焦接口兼容性' },
+        { type: 'message_end', finishReason: 'stop' }
+      ]
+    })
+    const { service } = createService({ context, client, contextWindow: 4_000 })
+
+    const res = await service.runManualCompaction(identitySummaryProjection, undefined, '优先保留接口兼容与端口约定')
+    expect(res.status).toBe('compacted')
+    expect(client.getCalls()).toHaveLength(1)
+    const sentInstruction = extractTextFromContent(client.getCalls()[0]!.messages.at(-1)!.content)
+    expect(sentInstruction).toContain('优先保留接口兼容与端口约定')
+    expect(context.compactionState?.state?.handoff?.facts.some(f => f.quote.includes('端口 8080'))).toBe(true)
   })
 
   it('state 失败时整轮放弃，不写账本', async () => {
     const original = createMessages()
     const context = createContext(original)
     const client = new MockModelClient()
-      .addResponse({
-        events: [
-          { type: 'text_delta', delta: 'stub ok' },
-          { type: 'message_end', finishReason: 'stop' }
-        ]
-      })
       .addResponse({ events: [{ type: 'error', error: 'state failed' }] })
     const onCompaction = vi.fn()
     const { service } = createService({ context, client, onCompaction })
@@ -946,5 +978,74 @@ describe('CompactionService', () => {
     })
     expect(second).not.toContain('src/new.ts')
     expect(second).not.toContain('later')
+  })
+
+  it('溢出二次压缩 standard → aggressive 严格缩小保留尾部、不拆工具对且保留必需事实', async () => {
+    const buildHistory = (): ChatMessage[] => [
+      { role: 'system', content: 'system prompt' },
+      { role: 'user', content: '必须保持端口 8080 且不要删 src/core.ts', origin: { messageId: 'u0', step: 0 } },
+      ...Array.from({ length: 18 }, (_, i): ChatMessage[] => [
+        { role: 'user', content: `turn-${i}-${'u'.repeat(400)}`, origin: { messageId: `u${i + 1}`, step: 0 } },
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [{ id: `tc_${i}`, name: 'read', arguments: `{"path":"f${i}.ts"}` }],
+          origin: { messageId: `a${i + 1}`, step: 0 }
+        },
+        { role: 'tool', toolCallId: `tc_${i}`, content: `res-${i}-${'r'.repeat(400)}`, origin: { messageId: `a${i + 1}`, step: 0 } },
+        { role: 'assistant', content: `done-${i}-${'a'.repeat(400)}`, origin: { messageId: `a${i + 1}`, step: 1 } }
+      ]).flat()
+    ]
+
+    // 1. standard 溢出压缩
+    const stdCtx = createContext(buildHistory())
+    const stdClient = new MockModelClient().addHandoffPair({
+      events: [
+        { type: 'text_delta', delta: 'standard-state' },
+        { type: 'message_end', finishReason: 'stop' }
+      ]
+    })
+    const { service: stdSvc } = createService({ context: stdCtx, client: stdClient, contextWindow: 12_000 })
+    await expect(stdSvc.runOverflowCompaction('standard', identitySummaryProjection)).resolves.toBe(true)
+    const stdTail = stdCtx.messages.slice(1)
+
+    // 2. 同一会话走 aggressive 溢出压缩：原文尾部严格更短
+    const aggCtx = createContext(buildHistory())
+    const aggClient = new MockModelClient().addHandoffPair({
+      events: [
+        { type: 'text_delta', delta: 'aggressive-state' },
+        { type: 'message_end', finishReason: 'stop' }
+      ]
+    })
+    const { service: aggSvc } = createService({ context: aggCtx, client: aggClient, contextWindow: 12_000 })
+    await expect(aggSvc.runOverflowCompaction('aggressive', identitySummaryProjection)).resolves.toBe(true)
+    const aggTail = aggCtx.messages.slice(1)
+
+    expect(aggTail.length).toBeGreaterThan(0)
+    expect(aggTail.length).toBeLessThan(stdTail.length)
+    // 工具组完整性：尾部绝不以孤立 tool 开头
+    expect(aggTail[0]?.role).not.toBe('tool')
+    // 顺序走完 standard 后继续触发 aggressive：尾部进一步收紧且账本累加
+    stdClient.addHandoffPair({
+      events: [
+        { type: 'text_delta', delta: 'second-aggressive-state' },
+        { type: 'message_end', finishReason: 'stop' }
+      ]
+    })
+    await expect(stdSvc.runOverflowCompaction('aggressive', identitySummaryProjection)).resolves.toBe(true)
+    expect(stdCtx.messages.slice(1).length).toBeLessThan(stdTail.length)
+    expect(stdCtx.compactionState?.entries).toHaveLength(2)
+
+    // 3. 取消或失败时绝不提交账本
+    const beforeAbortMessages = stdCtx.messages
+    const beforeAbortRevision = stdCtx.compactionState?.revision
+    const ac = new AbortController()
+    ac.abort()
+    await expect(stdSvc.runOverflowCompaction('aggressive', identitySummaryProjection, ac.signal)).resolves.toBe(false)
+    expect(stdCtx.messages).toBe(beforeAbortMessages)
+    expect(stdCtx.compactionState?.revision).toBe(beforeAbortRevision)
+
+    stdSvc.dispose()
+    aggSvc.dispose()
   })
 })

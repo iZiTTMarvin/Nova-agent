@@ -2,7 +2,6 @@ import { app } from 'electron'
 import { handle } from './secureIpc'
 import {
   SAVE_MODEL_CONFIG,
-  LOAD_MODEL_CONFIG,
   LOAD_LLM_REGISTRY,
   SAVE_LLM_REGISTRY,
   SET_ACTIVE_MODEL,
@@ -13,7 +12,6 @@ import type { LlmRegistry } from '../../shared/config/llmRegistry'
 import { maskApiKey, isMaskedApiKey } from '../../shared/config/apiKeyMask'
 import {
   saveModelConfig,
-  loadModelConfig,
   loadLlmRegistry,
   saveLlmRegistry
 } from '../../runtime/model/config'
@@ -58,18 +56,11 @@ function mergeRegistryApiKeys(incoming: LlmRegistry, onDisk: LlmRegistry | null)
  * 注册模型配置相关的 IPC 处理器
  */
 export function registerConfigHandler(): void {
-  // v1 兼容：保存单 ModelConfig
+  // v1 兼容：保存单 ModelConfig（供 E2E 夹具注入测试模型配置）
   handle(SAVE_MODEL_CONFIG, async (_event, rawConfig: ModelConfig): Promise<void> => {
     const config = saveModelConfig(rawConfig, app.getPath('userData'))
     applyModelConfigToClient(config)
     getWorkspaceService().refreshModelSelection()
-  })
-
-  // v1 兼容：加载活跃 ModelConfig（掩码后返回）
-  handle(LOAD_MODEL_CONFIG, async (): Promise<ModelConfig | null> => {
-    const config = loadModelConfig(app.getPath('userData'))
-    if (!config) return null
-    return { ...config, apiKey: maskApiKey(config.apiKey) }
   })
 
   // v2：加载完整注册表（掩码后返回）

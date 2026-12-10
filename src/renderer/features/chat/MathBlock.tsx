@@ -30,12 +30,6 @@ export function ensureKatexLoaded(): Promise<KatexApi> {
 
 const HTML_CACHE_LIMIT = 2000
 const htmlCache = new Map<string, string>()
-
-/** 测试钩子：当前 katex 是否已就绪 */
-export function isKatexLoaded(): boolean {
-  return katexRef !== null
-}
-
 export function renderMathToHtml(source: string, displayMode: boolean): string {
   const key = (displayMode ? 'D' : 'I') + '\u0000' + source
   const hit = htmlCache.get(key)

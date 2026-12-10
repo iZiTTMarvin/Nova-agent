@@ -16,7 +16,7 @@ import { useReasoningEffortState } from '../ReasoningEffortPanel'
 import { ModelPickerPanel } from './ModelPickerPanel'
 import './ModelSelector.css'
 
-export const ModelSelector: React.FC = () => {
+export const ModelSelector: React.FC = React.memo(() => {
   const llmRegistry = useSettingsStore(state => state.llmRegistry)
   const openLlmSettings = useSettingsStore(state => state.openLlmSettings)
   const activeModelRef = useWorkspaceStore(state => state.activeModelRef)
@@ -73,4 +73,4 @@ export const ModelSelector: React.FC = () => {
       </span>
     </Popover>
   )
-}
+})

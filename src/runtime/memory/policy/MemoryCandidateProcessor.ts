@@ -4,7 +4,11 @@
  * 不影响同批其余候选，也不向上抛出（宿主日志只输出计数，不含正文）。
  */
 import { generateMemoryEntryId } from '../markdown/entryFormat'
-import { MEMORY_KEYLESS_RECALL_LIMIT } from '../memoryConfig'
+import {
+  MEMORY_CONTENT_EQUIVALENCE_THRESHOLD,
+  MEMORY_CROSS_KEY_EQUIVALENCE_THRESHOLD,
+  MEMORY_KEYLESS_RECALL_LIMIT
+} from '../memoryConfig'
 import type {
   MemoryCandidate,
   MemoryPolicyDecision,
@@ -20,7 +24,7 @@ import {
   computeMemorySourceFingerprint,
   type MemorySourceFingerprintFn
 } from '../lifecycle/MemorySourceBinding'
-import { decideMemoryPolicy, resolveCandidateScope } from './MemoryPolicy'
+import { contentSimilarity, decideMemoryPolicy, resolveCandidateScope } from './MemoryPolicy'
 
 export interface MemoryCandidateProcessInput {
   sessionId: string
@@ -101,16 +105,64 @@ export class MemoryCandidateProcessor {
     const scope = resolveCandidateScope(candidate, projectScopeId)
     const repo = this.deps.repository
 
-    // keyless 等价族不走 FTS：trigram MATCH 是隐式 AND，整段内容查询会漏掉
-    // 子集/超集形态的重复记录；改为 scope+kind 内有界直查，等价判定交给 policy 相似度。
-    const records = repo
-      .listByScope(scope, {
+    const exactKey: ReturnType<MemoryRepository['listByScope']> = []
+    const exactIds = new Set<string>()
+    const addExact = (record: ReturnType<MemoryRepository['findActiveByKey']>) => {
+      if (!record || exactIds.has(record.id)) return
+      exactIds.add(record.id)
+      exactKey.push(record)
+    }
+
+    // 1) 有明确 memoryKey 时必须先无截断精确查同 key 家族，避免被同 scope 下更新的其他记忆挤出上限；
+    //    当前 active 记录置顶，确保不会被历史 superseded/retracted 挤出 FAMILY_ENRICH_LIMIT。
+    if (candidate.memoryKey !== null) {
+      addExact(repo.findActiveByKey(scope, candidate.kind, candidate.memoryKey))
+      for (const record of repo.listByScope(scope, {
         kind: candidate.kind,
-        limit: candidate.memoryKey === null ? MEMORY_KEYLESS_RECALL_LIMIT : undefined
-      })
-      .filter((record) =>
-        candidate.memoryKey === null ? record.memoryKey === null : record.memoryKey === candidate.memoryKey
-      )
+        memoryKey: candidate.memoryKey,
+        limit: FAMILY_ENRICH_LIMIT
+      })) {
+        addExact(record)
+      }
+    }
+
+    // 2) 再在同 (scope, kind) 最近有界窗口内补充内容高度等价的跨 key / keyless 记录。
+    //    当候选本身无 memoryKey 时，额外按 memoryKey: null 单独召回同 kind 无键记录，
+    //    避免同 scope 下超过窗口上限的带键记忆把旧无键记忆挤出等价合并。
+    const recentScoped = repo.listByScope(scope, {
+      kind: candidate.kind,
+      limit: MEMORY_KEYLESS_RECALL_LIMIT
+    })
+    const recallPool = [...recentScoped]
+    if (candidate.memoryKey === null) {
+      const seenIds = new Set(recallPool.map(record => record.id))
+      for (const record of repo.listByScope(scope, {
+        kind: candidate.kind,
+        memoryKey: null,
+        limit: MEMORY_KEYLESS_RECALL_LIMIT
+      })) {
+        if (!seenIds.has(record.id)) {
+          seenIds.add(record.id)
+          recallPool.push(record)
+        }
+      }
+    }
+    const crossKeyEquivalent = recallPool.filter((record) => {
+      if (exactIds.has(record.id)) return false
+      const threshold = candidate.memoryKey === null && record.memoryKey === null
+        ? MEMORY_CONTENT_EQUIVALENCE_THRESHOLD
+        : MEMORY_CROSS_KEY_EQUIVALENCE_THRESHOLD
+      return contentSimilarity(candidate.content, record.content) >= threshold
+    })
+    const keylessFallback = candidate.memoryKey === null
+      ? recallPool.filter((record) =>
+          !exactIds.has(record.id)
+          && record.memoryKey === null
+          && !crossKeyEquivalent.some((eq) => eq.id === record.id)
+        )
+      : []
+
+    const records = [...exactKey, ...crossKeyEquivalent, ...keylessFallback]
 
     return records.slice(0, FAMILY_ENRICH_LIMIT).map((record) => {
       const sessions = new Set<string>()

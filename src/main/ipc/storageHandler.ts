@@ -32,6 +32,10 @@ import {
 } from '../../runtime/storage/storageService'
 import { loadNovaSettings } from '../../runtime/settings/novaSettings'
 import { clearMemoryExtractSession } from '../services/MemoryExtractHost'
+import { cleanupObservationCaptureSession } from '../services/MemoryConsolidationHost'
+import { deleteReadStateForSession } from '../agent/state'
+import { disposeIdleLoopForSession } from '../agent/turn'
+import { getBrowserSessionHost } from '../browser'
 
 export function registerStorageHandler(): void {
   const appDataPath = app.getPath('userData')
@@ -49,8 +53,12 @@ export function registerStorageHandler(): void {
   })
 
   handle(STORAGE_DELETE_SESSION, async (_event, params: { sessionId: string }) => {
-    // 本入口绕过编排删除，持久进程必须先终止，否则留下孤儿进程
+    // 本入口绕过编排删除，持久进程与会话驻留态必须同步释放，避免留下孤儿进程与内存驻留
     await processRegistry.terminateForSession(params.sessionId)
+    disposeIdleLoopForSession(params.sessionId)
+    deleteReadStateForSession(params.sessionId)
+    cleanupObservationCaptureSession(params.sessionId)
+    getBrowserSessionHost()?.disposeSession(params.sessionId)
     clearSessionWhitelist(params.sessionId)
     clearSessionPathGrants(params.sessionId)
     const result = deleteSessionCompletely(appDataPath, params.sessionId)

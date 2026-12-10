@@ -3,7 +3,7 @@ import { lstat, mkdir, open, realpath, rename, rm, stat } from 'node:fs/promises
 import { randomUUID } from 'node:crypto'
 import { basename, join, resolve } from 'node:path'
 import { PLAN_RELATIVE_DIR, isPlanRelativePath } from '../../plans'
-import { acquireWriterLeaseOrConflict } from '../../workspace'
+import { acquirePathWriteLease } from '../../workspace'
 import { withFileMutationQueue } from '../file-mutation-queue'
 import { resolveAndValidateToolPath } from '../ToolRegistry'
 import { isPathWithinRoot, toWorkspaceRelativePath } from '../../permissions/pathAccess'
@@ -244,9 +244,11 @@ export const savePlanTool: ToolExecutor = {
         : null
       for (;;) {
         const absolutePath = activePath ?? chooseNewPlanPath(planDirectory, title, new Date())
-        const conflict = await acquireWriterLeaseOrConflict(context, absolutePath)
-        if (conflict) return conflict
-        const writtenPlan = await withFileMutationQueue(planDirectory, async () => {
+        const lease = await acquirePathWriteLease(context, absolutePath)
+        if (lease.conflict) return lease.conflict
+        let writtenPlan: ToolResult | null
+        try {
+          writtenPlan = await withFileMutationQueue(planDirectory, async () => {
           assertSideEffectAllowed(context, '保存计划')
           await prepareSafePlanDirectory(context.workingDir, planDirectory)
           assertSideEffectAllowed(context, '保存计划')
@@ -293,7 +295,10 @@ export const savePlanTool: ToolExecutor = {
                 ? '请立即调用 switch_mode(mode: default) 发起计划审阅，不要先结束本轮。'
                 : '')
           }
-        })
+          })
+        } finally {
+          lease.release?.()
+        }
         if (writtenPlan) return writtenPlan
       }
     } catch (error) {

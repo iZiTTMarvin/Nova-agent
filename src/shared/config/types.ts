@@ -99,16 +99,6 @@ export interface ModelConfig {
    */
   reasoningEffort?: ReasoningEffort
 }
-
-/** 从 baseUrl 推断默认缓存策略 */
-export function inferCacheStrategy(baseUrl: string): CacheStrategy {
-  const lower = baseUrl.toLowerCase()
-  if (lower.includes('anthropic') || lower.includes('claude')) {
-    return 'anthropic'
-  }
-  return 'auto'
-}
-
 /** 默认上下文窗口上限 */
 export const DEFAULT_CONTEXT_WINDOW = 200_000
 

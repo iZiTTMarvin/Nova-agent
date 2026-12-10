@@ -7,7 +7,6 @@ import { buildTurnRenderModel } from '../../../src/renderer/features/chat/turnPr
 import type { RendererMessageBlock, RendererToolBlock } from '../../../src/renderer/stores/types'
 import { act, renderDom } from './renderDom'
 
-vi.mock('framer-motion', () => import('./_framerMotionMock'))
 vi.mock('../../../src/renderer/features/chat/ProcessTraceList', () => ({
   ProcessTraceList: ({ segments }: { segments: Array<{ display?: string }> }) =>
     React.createElement(

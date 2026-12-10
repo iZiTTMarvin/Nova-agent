@@ -4,6 +4,7 @@ import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AssistantPendingIndicator,
+  NOVA_LEARNING_WORKING_MESSAGES,
   NOVA_WORKING_MESSAGES,
   describeRunPhase,
   pickNonRepeatingWorkingMessage
@@ -116,6 +117,17 @@ describe('AssistantPendingIndicator', () => {
     expect(clock).not.toBeNull()
     expect(clock?.textContent).toMatch(/16 秒/)
 
+    renderer.unmount()
+  })
+
+  it('学习表面轮播学习专属提示文案，不混用开发态文案', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const renderer = renderDom(
+      React.createElement(AssistantPendingIndicator, { surface: 'learn' })
+    )
+    const copy = renderer.container.querySelector('.nova-working-indicator__copy')?.textContent
+    expect(NOVA_LEARNING_WORKING_MESSAGES).toContain(copy)
+    expect(NOVA_WORKING_MESSAGES).not.toContain(copy)
     renderer.unmount()
   })
 

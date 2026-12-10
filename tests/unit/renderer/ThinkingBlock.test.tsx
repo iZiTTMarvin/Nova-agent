@@ -91,6 +91,22 @@ describe('ThinkingBlock 单行流式与状态', () => {
     expect(readThinkingElapsedSec('msg_remount', 0)).toBeCloseTo(2.5, 5)
     r.unmount()
   })
+
+  it('活跃期不启动高频定时器，结束时一次性结算准确耗时', () => {
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+    const r = renderDom(<ThinkingBlock thinking="正在推导..." active={true} />)
+    expect(vi.getTimerCount()).toBe(0)
+
+    act(() => {
+      vi.advanceTimersByTime(3_200)
+    })
+    expect(r.container.querySelector('.thinking-block__title')?.textContent).toBe('思考中')
+
+    r.render(<ThinkingBlock thinking="正在推导..." active={false} />)
+    expect(r.container.querySelector('.thinking-block__title')?.textContent).toBe('已思考')
+    expect(r.container.querySelector('.thinking-block__line-text')?.textContent).toBe('3 秒')
+    r.unmount()
+  })
 })
 
 describe('ThinkingBlock 点击展开与折叠', () => {

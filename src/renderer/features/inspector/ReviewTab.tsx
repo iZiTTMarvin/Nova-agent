@@ -76,7 +76,9 @@ const ReviewContent: React.FC<{
 }> = React.memo(({ messageId, preferredFilePath, localFileMode }) => {
   const diffCache = useChatStore(s => s.messageDiffs[messageId])
   const isLoadingDiff = useChatStore(s => s.loadingDiffs.has(messageId))
+  const placeholders = useChatStore(s => s.loadingDiffPlaceholders[messageId])
   const currentSessionId = useChatStore(s => s.currentSessionId)
+  const [loadSettledForMessageId, setLoadSettledForMessageId] = useState<string | null>(null)
   const acceptFile = useChatStore(s => s.acceptFile)
   const rejectFile = useChatStore(s => s.rejectFile)
   const loadMessageDiffs = useChatStore(s => s.loadMessageDiffs)
@@ -98,8 +100,12 @@ const ReviewContent: React.FC<{
   useEffect(() => {
     if (!currentSessionId) return
     if (!diffCache) {
-      void loadMessageDiffs(currentSessionId, messageId)
-      return
+      let active = true
+      setLoadSettledForMessageId(null)
+      void loadMessageDiffs(currentSessionId, messageId).finally(() => {
+        if (active) setLoadSettledForMessageId(messageId)
+      })
+      return () => { active = false }
     }
     // 流式阶段结束时 diff:update 仅携带 hunks 而不含 currentDigest，
     // 首次进入审阅面板时补拉一次完整快照，避免点击回退时报“改动已过期”。
@@ -195,16 +201,52 @@ const ReviewContent: React.FC<{
   }
 
   if (!diffCache) {
+    const pendingInitialLoad = isLoadingDiff || loadSettledForMessageId !== messageId
+    if (pendingInitialLoad) {
+      return (
+        <div className="inspector-review inspector-review--loading" aria-busy="true">
+          {placeholders && placeholders.length > 0 ? (
+            <div className="inspector-review__skeleton-list">
+              <div className="inspector-review__toolbar">
+                <span className="inspector-review__summary-count">{placeholders.length} 个文件（正在计算差异…）</span>
+              </div>
+              {placeholders.map(item => (
+                <div key={item.filePath} className="inspector-review__skeleton-row">
+                  <span className="inspector-review__skeleton-path">{item.filePath}</span>
+                  {(item.added !== undefined || item.removed !== undefined) ? (
+                    <span className="diff-file__changes">
+                      <span className="diff-file__changes-add">+{item.added ?? 0}</span>
+                      <span className="diff-file__changes-del">-{item.removed ?? 0}</span>
+                    </span>
+                  ) : (
+                    <span className="inspector-pane-skeleton__bar inspector-pane-skeleton__bar--inline" />
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="inspector-pane-skeleton" aria-label="正在加载文件变更">
+              <div className="inspector-pane-skeleton__bar inspector-pane-skeleton__bar--title" />
+              <div className="inspector-pane-skeleton__bar" />
+              <div className="inspector-pane-skeleton__bar inspector-pane-skeleton__bar--short" />
+            </div>
+          )}
+        </div>
+      )
+    }
     return (
       <div className="inspector-empty">
-        <p className="inspector-empty__hint">
-          {isLoadingDiff ? '正在加载文件变更…' : '未能读取本轮文件变更'}
-        </p>
-        {!isLoadingDiff && currentSessionId && (
+        <p className="inspector-empty__hint">未能读取本轮文件变更</p>
+        {currentSessionId && (
           <button
             type="button"
             className="inspector-toggle"
-            onClick={() => void loadMessageDiffs(currentSessionId, messageId, true)}
+            onClick={() => {
+              setLoadSettledForMessageId(null)
+              void loadMessageDiffs(currentSessionId, messageId, true).finally(() => {
+                setLoadSettledForMessageId(messageId)
+              })
+            }}
           >
             重试
           </button>

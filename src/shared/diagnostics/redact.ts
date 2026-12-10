@@ -16,6 +16,8 @@ interface RedactRule {
 const RULES: RedactRule[] = [
   // OpenAI/DeepSeek/GLM 风格 key：sk- 开头的长 token
   { pattern: /sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}/g, replacement: REDACTED },
+  // Tavily API key：tvly- 开头
+  { pattern: /tvly-[A-Za-z0-9][A-Za-z0-9_-]{7,}/g, replacement: REDACTED },
   // Bearer 凭据
   { pattern: /(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, replacement: `$1${REDACTED}` },
   // Authorization 头

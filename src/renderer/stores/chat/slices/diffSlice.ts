@@ -181,10 +181,6 @@ export const createDiffSlice: ChatSliceCreator<DiffSliceState> = (set, get) => (
     }
   },
 
-  clearMessageDiffs: (messageId) => {
-    set(state => clearMessageDiffPatch(state, messageId))
-  },
-
   /**
    * live 只提供文件占位；final 才携带 hunks 并成为可审查缓存。
    * final 已写入后到达的 late-live 必须被忽略，不能把完整数据降级为 loading。

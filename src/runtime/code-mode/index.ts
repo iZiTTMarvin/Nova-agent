@@ -9,7 +9,12 @@ export type {
 export { DEFAULT_CODE_MODE_LIMITS } from './limits'
 export type { CodeRuntimeLimits } from './limits'
 export { formatRunCodeFailure } from './errors'
-export { QuickJsCodeRuntime, InProcessCodeRuntime, getSharedQuickJsCodeRuntime } from './quickjs/QuickJsCodeRuntime'
+export {
+  QuickJsCodeRuntime,
+  InProcessCodeRuntime,
+  getSharedQuickJsCodeRuntime,
+  disposeSharedQuickJsCodeRuntime
+} from './quickjs/QuickJsCodeRuntime'
 export {
   applyToolPresentation,
   resolveToolPresentationMode,

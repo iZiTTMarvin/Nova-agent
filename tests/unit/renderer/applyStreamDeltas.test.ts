@@ -341,16 +341,17 @@ describe('useChatStore.applyStreamDeltas', () => {
 
   it('handleToolCall 会剥掉正文末尾的伪工具调用 JSON，避免和真实工具卡片重复展示', () => {
     useChatStore.getState().handleMessageStart('msg_text_tool')
-    useChatStore.getState().handleTextDelta(
-      'msg_text_tool',
-      [
+    useChatStore.getState().applyStreamDeltas([{
+      kind: 'text',
+      messageId: 'msg_text_tool',
+      delta: [
         '我来看看当前目录。',
         '',
         '```json',
         '{"name":"list_directory","arguments":{"path":"."}}',
         '```'
       ].join('\n')
-    )
+    }])
 
     useChatStore.getState().handleToolCall('msg_text_tool', 'tc_text', 'ls', { path: '.' })
 
@@ -361,10 +362,11 @@ describe('useChatStore.applyStreamDeltas', () => {
   })
   it('handleToolCall 会剥掉正文行内的多个伪工具调用 JSON', () => {
     useChatStore.getState().handleMessageStart('msg_inline_tools')
-    useChatStore.getState().handleTextDelta(
-      'msg_inline_tools',
-      '我先看目录。{ "name": "directory_tree", "arguments": { "path": ".", "max_depth": 2 } } 再读 README。{ "name": "read_file", "arguments": { "path": "README.md" } }'
-    )
+    useChatStore.getState().applyStreamDeltas([{
+      kind: 'text',
+      messageId: 'msg_inline_tools',
+      delta: '我先看目录。{ "name": "directory_tree", "arguments": { "path": ".", "max_depth": 2 } } 再读 README。{ "name": "read_file", "arguments": { "path": "README.md" } }'
+    }])
 
     useChatStore.getState().handleToolCall('msg_inline_tools', 'tc_1', 'ls', { path: '.', max_depth: 2 })
 

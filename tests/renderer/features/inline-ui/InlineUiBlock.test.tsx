@@ -5,8 +5,8 @@ import { act, renderDom, waitFor, type DomRenderResult } from '../../../unit/ren
 import { InlineUiBlock } from '../../../../src/renderer/features/inline-ui/InlineUiBlock'
 import { splitStatDisplay } from '../../../../src/renderer/features/inline-ui/InlineUiComponents'
 import { readInlineUiUsage, recordInlineUiShown } from '../../../../src/renderer/features/inline-ui/inlineUiDiagnostics'
-import type { InlineUiNode } from '../../../../src/renderer/features/inline-ui/inlineUiLanguage'
-import { InlineUiScope, type InlineUiScopeValue } from '../../../../src/renderer/features/inline-ui/InlineUiScope'
+import type { InlineUiNode } from '../../../../src/shared/inline-ui/inlineUiLanguage'
+import { InlineUiHostProvider, InlineUiScope, type InlineUiScopeValue } from '../../../../src/renderer/features/inline-ui/InlineUiScope'
 import { claimInterfaceState } from '../../../../src/renderer/lib/interfaceStateOutbox'
 import { MarkdownRenderer } from '../../../../src/renderer/features/chat/MarkdownRenderer'
 import { VisualizationMessageContext } from '../../../../src/renderer/features/visualization/VisualizationMessageContext'
@@ -565,5 +565,316 @@ const installDialogDomStubs = (): void => {
     const compactW = Number(compactSvg.getAttribute('width'))
     expect(compactW).toBeGreaterThan(0)
     expect(compactW).toBeLessThan(400)
+  })
+
+  it('精确报告多行脚本的出错行号，且容错或失败都不影响同条消息的其余 Markdown 正文', () => {
+    const md = [
+      '前导说明段落依然正常展示。',
+      '',
+      '```openui',
+      'root = Stat(“吞吐”， “1200/s”);',
+      '```',
+      '',
+      '```openui',
+      '// 第 1 行注释',
+      '',
+      'a = Text("正常")',
+      'root = Card([',
+      '  badLower(1)',
+      '])',
+      '```',
+      '',
+      '尾部总结段落不受影响。'
+    ].join('\n')
+
+    view = renderDom(
+      <VisualizationMessageContext.Provider value={async () => ({ status: 'sent' as const })}>
+        <InlineUiScope.Provider value={scopeOf('s8:iso:0')}>
+          <MarkdownRenderer content={md} isStreaming={false} />
+        </InlineUiScope.Provider>
+      </VisualizationMessageContext.Provider>
+    )
+
+    expect(view.container.textContent).toContain('前导说明段落依然正常展示。')
+    expect(view.container.textContent).toContain('1200/s')
+    expect(view.container.textContent).toContain('第 5 行')
+    expect(view.container.textContent).toContain('尾部总结段落不受影响。')
+  })
+
+  it('Quiz 支持单选即时判分、多选提交、卸载重挂持久化、状态待发箱同步与错题一键追问', async () => {
+    const sent: string[] = []
+    const submitter = async (text: string): Promise<VisualizationSubmitOutcome> => {
+      sent.push(text)
+      return { status: 'sent' as const }
+    }
+    const quizCode = [
+      'root = Quiz([q1, q2], "Python 切片练习")',
+      'q1 = {q: "`a[1:3]` 结果是？", code: "a = [10, 20, 30, 40]\\nprint(a[1:3])", lang: "python", options: ["[10, 20]", "[20, 30]", "[20, 30, 40]"], answer: 1, hint: "左闭右开", explain: "索引 1 到 2，不含 3"}',
+      'q2 = {q: "哪些是不可变对象？", options: ["list", "tuple", "str"], answer: [1, 2], multi: true, explain: "tuple 与 str 不可变"}'
+    ].join('\n')
+
+    view = renderDom(wrap('quiz-s1:m1:0', quizCode, true, submitter))
+    // 内联代码段已启用语法高亮
+    expect(view.container.querySelector('.inline-ui__code .diff-token--number')).not.toBeNull()
+
+    // 展开提示并故意选错第 1 题
+    clickButton(view.container, '查看提示')
+    expect(view.container.textContent).toContain('左闭右开')
+    clickButton(view.container, '[10, 20]')
+    expect(view.container.textContent).toContain('正确答案：B')
+    expect(view.container.textContent).toContain('索引 1 到 2，不含 3')
+
+    // 第 2 题多选：先勾选两项，未点提交前不判分；点提交后判对
+    clickButton(view.container, 'tuple')
+    clickButton(view.container, 'str')
+    expect(view.container.textContent).not.toContain('tuple 与 str 不可变')
+    clickButton(view.container, '提交本题')
+    expect(view.container.textContent).toContain('tuple 与 str 不可变')
+    expect(view.container.textContent).toContain('正确 1 / 2')
+
+    // 状态待发箱收到作答摘要
+    const outbox = claimInterfaceState('quiz-s1')
+    expect(outbox?.report).toEqual({
+      widgets: [{
+        title: 'Python 切片练习',
+        values: [
+          { label: '作答进度', value: '2/2' },
+          { label: '答对', value: '1/2' },
+          { label: '错题', value: '第 1 题' }
+        ]
+      }]
+    })
+
+    // 卸载重挂（模拟虚拟列表滚出再滚回）：答题状态持久化恢复
+    view.unmount()
+    view = renderDom(wrap('quiz-s1:m1:0', quizCode, true, submitter))
+    expect(view.container.textContent).toContain('正确 1 / 2')
+    expect(view.container.textContent).toContain('正确答案：B')
+
+    // 流式态禁用且不露出已存作答
+    view.unmount()
+    view = renderDom(wrap('quiz-s1:m1:0', quizCode, false, submitter))
+    expect(view.container.textContent).not.toContain('正确答案：B')
+    view.render(wrap('quiz-s1:m1:0', quizCode, true, submitter))
+    expect(view.container.textContent).toContain('正确答案：B')
+
+    // 点击「让 Nova 讲错题」携带错题摘要发送追问
+    clickButton(view.container, '让 Nova 讲错题（1 题）')
+    await waitFor(() => sent.length === 1)
+    expect(sent[0]).toContain('Python 切片练习')
+    expect(sent[0]).toContain('第 1 题')
+    expect(sent[0]).toContain('正确答案是 B')
+
+    // 点击「重练错题」只清空答错的第 1 题，已答对的第 2 题保留绿色完成态
+    clickButton(view.container, '重练错题（1 题）')
+    expect(view.container.textContent).toContain('正确 1 / 1')
+    expect(view.container.textContent).not.toContain('正确答案：B')
+    expect(view.container.textContent).toContain('tuple 与 str 不可变')
+
+    // 点击「重新作答」清空全部进度与待发箱
+    clickButton(view.container, '重新作答')
+    expect(view.container.textContent).not.toContain('tuple 与 str 不可变')
+    expect(claimInterfaceState('quiz-s1')?.report).toEqual({
+      widgets: [{ title: 'Python 切片练习', values: [] }]
+    })
+
+    // 多选漏选时明确标识「漏选」
+    clickButton(view.container, 'tuple')
+    clickButton(view.container, '提交本题')
+    expect(view.container.querySelector('.inline-ui__quiz-option.is-missed')?.textContent).toContain('漏选')
+  })
+
+  it('Svg 支持点击热点切换 $var 与详情说明，并触发追问', async () => {
+    const sent: string[] = []
+    const submitter = async (text: string): Promise<VisualizationSubmitOutcome> => {
+      sent.push(text)
+      return { status: 'sent' as const }
+    }
+    const svgCode = [
+      '$sel = "a"',
+      'root = Svg([n1, n2], "0 0 240 100", "链表节点", $sel)',
+      'n1 = {type: "rect", id: "a", x: 10, y: 20, w: 80, h: 40, rx: 8, fill: "info-soft", stroke: "info", label: "头节点", tip: "指向下一个元素"}',
+      'n2 = {type: "rect", id: "b", x: 130, y: 20, w: 80, h: 40, rx: 8, fill: "surface", stroke: "muted", label: "尾节点", tip: "next 为 None", ask: "尾节点插入复杂度是多少？"}'
+    ].join('\n')
+    view = renderDom(wrap('svg-s1:m1:0', svgCode, true, submitter))
+    expect(view.container.textContent).toContain('指向下一个元素')
+    const target = view.container.querySelector('[aria-label="尾节点"]')
+    expect(target).not.toBeNull()
+    act(() => { target!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(view.container.textContent).toContain('next 为 None')
+    clickButton(view.container, '深入讲讲')
+    await waitFor(() => sent.length === 1)
+    expect(sent[0]).toContain('尾节点插入复杂度是多少？')
+  })
+
+  it('CodeTrace 支持步进切换、变量变更对比、标准输出累积与卸载重挂持久化', () => {
+    const traceCode = [
+      'src = "total = 0\\nfor x in [2, 5]:\\n    total += x\\nprint(total)"',
+      'steps = [{line: 1, note: "初始化 total", vars: {total: 0}}, {line: 3, note: "加上 2", vars: {total: 2, x: 2}}, {line: 4, note: "打印结果", vars: {total: 7, x: 5}, out: "7"}]',
+      'root = CodeTrace(src, steps, "求和追踪", "python")'
+    ].join('\n')
+    view = renderDom(wrap('trace-s1:m1:0', traceCode, true))
+    expect(view.container.textContent).toContain('第 1 / 3 步')
+    expect(view.container.textContent).toContain('初始化 total')
+    expect(view.container.querySelector('.inline-ui__trace-code .diff-token--keyword')).not.toBeNull()
+
+    clickButton(view.container, '下一步')
+    expect(view.container.textContent).toContain('第 2 / 3 步')
+    expect(view.container.textContent).toContain('0 → ')
+    expect(view.container.textContent).toContain('新增')
+
+    clickButton(view.container, '下一步')
+    expect(view.container.textContent).toContain('第 3 / 3 步')
+    expect(view.container.querySelector('.inline-ui__trace-out-pre')?.textContent).toBe('7')
+
+    // 卸载重挂后仍停在第 3 步
+    view.unmount()
+    view = renderDom(wrap('trace-s1:m1:0', traceCode, true))
+    expect(view.container.textContent).toContain('第 3 / 3 步')
+    view.unmount()
+
+    // 递归入栈时不同栈帧的同名参数 n 不得误标为「3 → 2」变量变更
+    const recTrace = [
+      'src = "def dfs(n):\\n    if n == 0: return 0\\n    return dfs(n - 1)"',
+      'steps = [{line: 2, vars: {n: 3}, stack: ["dfs(n=3)"]}, {line: 2, vars: {n: 2}, stack: ["dfs(n=3)", "dfs(n=2)"]}]',
+      'root = CodeTrace(src, steps, "递归栈帧", "python")'
+    ].join('\n')
+    view = renderDom(wrap('trace-rec:m1:0', recTrace, true))
+    clickButton(view.container, '下一步')
+    expect(view.container.textContent).toContain('第 2 / 2 步')
+    expect(view.container.textContent).not.toContain('3 → ')
+  })
+
+  it('学习宿主下 Python Code 块支持运行与输出展示，非学习宿主不暴露运行入口', async () => {
+    const invoke = vi.fn().mockResolvedValue({
+      ok: true,
+      stdout: '42\n',
+      stderr: '',
+      steps: [],
+      durationMs: 18,
+      truncatedSteps: false
+    })
+    const prevApi = window.api
+    ;(window as unknown as { api?: { invoke: typeof invoke } }).api = { invoke }
+    const pyCode = 'root = Code("print(6 * 7)", "python")'
+    try {
+      // 非学习宿主不显示运行按钮
+      view = renderDom(wrap('py-nonhost:m1:0', pyCode, true))
+      expect(Array.from(view.container.querySelectorAll('button')).some(b => b.textContent?.includes('运行'))).toBe(false)
+      view.unmount()
+
+      // 学习宿主显示运行按钮并调用 learning:run-python
+      view = renderDom(
+        <InlineUiHostProvider value={true}>
+          {wrap('py-host:m1:0', pyCode, true)}
+        </InlineUiHostProvider>
+      )
+      clickButton(view.container, '运行')
+      await waitFor(() => invoke.mock.calls.length === 1)
+      expect(invoke).toHaveBeenCalledWith('learning:run-python', {
+        sessionId: 'py-host',
+        code: 'print(6 * 7)',
+        trace: false,
+        maxSteps: undefined
+      })
+      await waitFor(() => view!.container.textContent?.includes('42') === true)
+      expect(view.container.textContent).toContain('18ms')
+      view.unmount()
+
+      // Quiz 内嵌 Python 代码块作答前隐藏运行按钮（防剧透），提交后解锁离线验证
+      const quizPy = [
+        'root = Quiz([q1], "运行验证")',
+        'q1 = {q: "输出？", code: "print(6 * 7)", lang: "python", options: ["42", "13"], answer: 0, explain: "6*7=42"}'
+      ].join('\n')
+      view = renderDom(
+        <InlineUiHostProvider value={true}>
+          {wrap('py-quiz-host:m1:0', quizPy, true)}
+        </InlineUiHostProvider>
+      )
+      expect(Array.from(view.container.querySelectorAll('button')).some(b => b.textContent?.includes('运行'))).toBe(false)
+      clickButton(view.container, '42')
+      expect(Array.from(view.container.querySelectorAll('button')).some(b => b.textContent?.includes('运行'))).toBe(true)
+    } finally {
+      ;(window as unknown as { api?: typeof prevApi }).api = prevApi
+    }
+  })
+
+  it('学习宿主下 Python CodeTrace 支持编辑实跑、错误行号展示与还原原代码', async () => {
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        stdout: '9\n',
+        stderr: '',
+        steps: [
+          { line: 1, endLine: null, note: null, vars: [{ name: 'n', value: '9', changed: false }], stack: ['<module>'], out: null },
+          { line: 2, endLine: null, note: null, vars: [{ name: 'n', value: '9', changed: false }], stack: ['<module>'], out: '9' }
+        ],
+        durationMs: 24,
+        truncatedSteps: false
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        stdout: '',
+        stderr: '',
+        error: 'ZeroDivisionError: division by zero',
+        errorLine: 1,
+        steps: [],
+        durationMs: 11
+      })
+    const prevApi = window.api
+    ;(window as unknown as { api?: { invoke: typeof invoke } }).api = { invoke }
+    const traceCode = [
+      'src = "n = 3\\nprint(n)"',
+      'steps = [{line: 1, note: "原始步骤", vars: {n: 3}}]',
+      'root = CodeTrace(src, steps, "实跑测试", "python")'
+    ].join('\n')
+    try {
+      view = renderDom(
+        <InlineUiHostProvider value={true}>
+          {wrap('py-trace:m1:0', traceCode, true)}
+        </InlineUiHostProvider>
+      )
+      clickButton(view.container, '编辑并实跑')
+      const editor = view.container.querySelector('textarea')
+      expect(editor).not.toBeNull()
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+        setter.call(editor, 'n = 9\nprint(n)')
+        editor!.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      clickButton(view.container, '运行并更新追踪')
+      await waitFor(() => view!.container.textContent?.includes('CPython 实跑') === true)
+      expect(view.container.textContent).toContain('24ms')
+      expect(view.container.textContent).toContain('第 1 / 2 步')
+
+      // 再次编辑为出错代码，展示精确行号错误
+      clickButton(view.container, '编辑并实跑')
+      const editor2 = view.container.querySelector('textarea')!
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+        setter.call(editor2, '1 / 0')
+        editor2.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      clickButton(view.container, '运行并更新追踪')
+      await waitFor(() => view!.container.textContent?.includes('ZeroDivisionError') === true)
+      expect(view.container.textContent).toContain('第 1 行')
+
+      // 卸载重挂后实跑结果与报错仍在，不丢失
+      view.unmount()
+      view = renderDom(
+        <InlineUiHostProvider value={true}>
+          {wrap('py-trace:m1:0', traceCode, true)}
+        </InlineUiHostProvider>
+      )
+      expect(view.container.textContent).toContain('ZeroDivisionError')
+      expect(view.container.textContent).toContain('让 Nova 帮看报错')
+
+      // 还原原代码恢复 AI 原始追踪
+      clickButton(view.container, '还原原代码')
+      expect(view.container.textContent).toContain('原始步骤')
+      expect(view.container.textContent).not.toContain('CPython 实跑')
+    } finally {
+      ;(window as unknown as { api?: typeof prevApi }).api = prevApi
+    }
   })
 })

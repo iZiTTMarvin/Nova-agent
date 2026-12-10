@@ -69,9 +69,6 @@ export class OutputAccumulator {
   /** 滚动尾窗口：保存最近 ~2*maxBytes 的解码文本。 */
   private tailText = ''
 
-  /** 尾部窗口起点是否恰好在行边界上（行边界安全标记）。 */
-  private tailStartsAtLineBoundary = true
-
   /** 累计已写出的字节数（按 UTF-8 字节）。 */
   private totalBytes = 0
 
@@ -83,6 +80,10 @@ export class OutputAccumulator {
 
   /** 溢出文件是否必须转成 UTF-8 再写（原始字节非 UTF-8 时）。 */
   private readonly spillAsUtf8: boolean
+
+  /** 溢出后的 O(1) 滚动尾窗口块列表，保证超过 maxBytes 后仍保留最新报错尾部。 */
+  private spilledTailChunks: string[] = []
+  private spilledTailBytes = 0
 
   /** 是否已经触发临时文件溢出。 */
   private useTempFile = false
@@ -118,10 +119,9 @@ export class OutputAccumulator {
     const text = this.decoder.push(buf)
 
     if (this.useTempFile) {
-      // 已经溢出：tail 窗口不再追加完整文本，避免 O(n²)
-      // 但仍要更新 totalLines / 触发行数截断判断
       this.tempStream?.write(this.spillAsUtf8 ? Buffer.from(text, 'utf8') : buf)
       this.updateLineCount(buf)
+      if (text.length > 0) this.pushSpilledTail(text)
       return
     }
 
@@ -153,10 +153,14 @@ export class OutputAccumulator {
     const tail = this.decoder.flush()
     if (tail.length > 0) {
       // 溢出文件统一 UTF-8：非 UTF-8 码页的原始字节直接追加会与已解码的开头混编
-      if (this.useTempFile && this.spillAsUtf8) this.tempStream?.write(Buffer.from(tail, 'utf8'))
-      this.tailText += tail
-      if (this.tailText.length > this.tailWindowBytes) {
-        this.rotateTail()
+      if (this.useTempFile) {
+        if (this.spillAsUtf8) this.tempStream?.write(Buffer.from(tail, 'utf8'))
+        this.pushSpilledTail(tail)
+      } else {
+        this.tailText += tail
+        if (this.tailText.length > this.tailWindowBytes) {
+          this.rotateTail()
+        }
       }
     }
   }
@@ -169,20 +173,21 @@ export class OutputAccumulator {
    * - 临时文件路径：仅在已溢出时设置
    */
   snapshot(options: { persistIfTruncated?: boolean } = {}): OutputSnapshot {
-    const fullText = this.headText + this.tailText
-    const fullBytes = Buffer.byteLength(fullText, 'utf8')
-    // 这里 totalLines 是已经包含 '\n' 计数的；为了 truncateTail 处理方便，
-    // 临时组装 lines 数组（只在已截断时才有性能开销）
+    const fullText = this.useTempFile
+      ? this.spilledTailChunks.join('')
+      : this.headText + this.tailText
+    const fullBytes = Math.max(this.totalBytes, Buffer.byteLength(fullText, 'utf8'))
     const truncation: TruncationResult = truncateTail(fullText, {
       maxLines: this.maxLines,
       maxBytes: this.maxBytes
     })
+    const truncated = this.useTempFile || truncation.truncated
 
     const out: OutputSnapshot = {
       content: truncation.content,
       fullText,
-      truncated: truncation.truncated,
-      truncatedBy: truncation.truncatedBy,
+      truncated,
+      truncatedBy: truncation.truncatedBy ?? (this.useTempFile ? 'bytes' : null),
       totalLines: this.totalLines,
       totalBytes: fullBytes,
       outputLines: truncation.outputLines,
@@ -190,9 +195,9 @@ export class OutputAccumulator {
       lastLinePartial: truncation.lastLinePartial
     }
 
-    if (truncation.truncated && this.useTempFile && this.tempFilePath) {
+    if (truncated && this.useTempFile && this.tempFilePath) {
       out.fullOutputPath = this.tempFilePath
-    } else if (truncation.truncated && options.persistIfTruncated) {
+    } else if (truncated && options.persistIfTruncated) {
       // 即便未溢出（只是行数截断），调用方显式要求持久化时也落盘
       const path = this.persistFullText(fullText)
       out.fullOutputPath = path
@@ -218,10 +223,22 @@ export class OutputAccumulator {
    * 提示模型去查看完整文件。
    */
   getLastLineBytes(): number {
-    const text = this.tailText
+    const text = this.useTempFile ? this.spilledTailChunks.join('') : this.tailText
     const lastNl = text.lastIndexOf('\n')
     const lastLine = lastNl === -1 ? text : text.slice(lastNl + 1)
     return Buffer.byteLength(lastLine, 'utf8')
+  }
+
+  private pushSpilledTail(text: string): void {
+    const bounded = text.length > this.tailWindowBytes
+      ? text.slice(text.length - this.tailWindowBytes)
+      : text
+    this.spilledTailChunks.push(bounded)
+    this.spilledTailBytes += Buffer.byteLength(bounded, 'utf8')
+    while (this.spilledTailBytes > this.tailWindowBytes && this.spilledTailChunks.length > 1) {
+      const removed = this.spilledTailChunks.shift()!
+      this.spilledTailBytes -= Buffer.byteLength(removed, 'utf8')
+    }
   }
 
   // ── 内部方法 ──────────────────────────────────────────
@@ -258,7 +275,6 @@ export class OutputAccumulator {
     const splitAt = candidate + 1 // 包含换行符
     this.headText += this.tailText.slice(0, splitAt)
     this.tailText = this.tailText.slice(splitAt)
-    this.tailStartsAtLineBoundary = true
   }
 
   /** 把已收集内容落盘到临时文件，后续 chunk 直接追加。 */
@@ -279,10 +295,12 @@ export class OutputAccumulator {
     const fullText = this.headText + this.tailText
     this.tempStream.write(fullText)
 
-    // 内存只保留 tail 窗口的"最近一段"，避免继续 O(n²)
-    // 注意：headText 清空、tailText 仍保留——这样 snapshot() 还能给出
-    // 尾部预览。
+    // 溢出后改为滚动块尾窗口：既避免 O(n²) 拼接，又持续保留最新尾部报错行
+    this.spilledTailChunks = []
+    this.spilledTailBytes = 0
+    if (this.tailText.length > 0) this.pushSpilledTail(this.tailText)
     this.headText = ''
+    this.tailText = ''
   }
 
   /**

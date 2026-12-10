@@ -67,9 +67,6 @@ export const SUBAGENT_NICKNAME_LEXICON = [
   '青蛙',
   '燕子'
 ] as const
-
-export type SubagentLexiconNickname = (typeof SUBAGENT_NICKNAME_LEXICON)[number]
-
 const LEXICON_HUE_BY_NAME: ReadonlyMap<string, SubagentAssignedHue> = new Map(
   SUBAGENT_NICKNAME_LEXICON.map((name, index) => [
     name,

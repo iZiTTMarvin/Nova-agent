@@ -59,9 +59,3 @@ export interface StorageCleanupResult {
   /** 操作详情 */
   details: string[]
 }
-
-/** 启动时 GC 配置 */
-export interface StorageGcConfig {
-  /** 陈旧快照保留天数，超过此天数的 files/ 目录会被删除 */
-  snapshotRetentionDays: number
-}

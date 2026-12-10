@@ -1,4 +1,4 @@
-import React, { useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ChevronIcon } from '../../components/Icons'
 
 /** 总览分区框架：可折叠标题行（标题 + 弱色数量 + 箭头）与发丝线分隔，内容由各分区自定。 */

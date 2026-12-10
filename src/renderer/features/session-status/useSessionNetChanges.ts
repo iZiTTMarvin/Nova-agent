@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useChatStore } from '../../stores/useChatStore'
 import { countEntryChanges } from '../../../shared/diff/compute'
-import { buildStatusDiffTurns } from './statusModel'
+import { buildStatusDiffTurns, type StatusDiffTurn } from './statusModel'
 
 export interface SessionNetChangesView {
   status: 'idle' | 'loading' | 'ready' | 'error'
@@ -38,16 +38,20 @@ const DEBOUNCE_MS = 300
  * 会话净改动计数：只在总览展开时请求 get-session-diffs（主进程同步读文件，不能收起时反复触发）。
  * 防抖 + 单在途 + 递增序号丢弃过期响应；轮次签名变化或重新展开时刷新。
  */
-export function useSessionNetChanges(sessionId: string, active: boolean): SessionNetChangesView {
-  const messages = useChatStore(state => state.messages)
-  const caches = useChatStore(state => state.messageDiffs)
-  const placeholders = useChatStore(state => state.loadingDiffPlaceholders)
+export function useSessionNetChanges(
+  sessionId: string,
+  active: boolean,
+  precomputedTurns?: readonly StatusDiffTurn[]
+): SessionNetChangesView {
+  const messages = useChatStore(state => precomputedTurns ? null : state.messages)
+  const caches = useChatStore(state => precomputedTurns ? null : state.messageDiffs)
+  const placeholders = useChatStore(state => precomputedTurns ? null : state.loadingDiffPlaceholders)
   const turns = useMemo(
-    () => buildStatusDiffTurns(messages, sessionId, caches, placeholders),
-    [messages, sessionId, caches, placeholders]
+    () => precomputedTurns ?? buildStatusDiffTurns(messages ?? [], sessionId, caches ?? {}, placeholders ?? {}),
+    [precomputedTurns, messages, sessionId, caches, placeholders]
   )
   const signature = useMemo(
-    () => JSON.stringify(turns.map(turn => [turn.messageId, turn.added, turn.removed])),
+    () => turns.map(turn => `${turn.messageId}:${turn.files.length}:${turn.added}:${turn.removed}`).join('|'),
     [turns]
   )
 

@@ -96,6 +96,10 @@ npm run typecheck
 # 首次运行 Electron E2E 时安装独立测试依赖
 npm run test:e2e:install
 
+# 注意：若当前 shell 设置了 ELECTRON_RUN_AS_NODE=1（常见于嵌套在 Electron 宿主终端里），
+# Electron 会把启动参数当作 Node 参数导致所有 E2E 报 bad option，运行前须先清除该环境变量
+# （pwsh: Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue；bash: unset ELECTRON_RUN_AS_NODE）。
+
 # smoke + lifecycle
 npm run test:e2e
 

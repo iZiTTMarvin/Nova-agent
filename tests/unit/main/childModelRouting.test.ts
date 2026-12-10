@@ -228,4 +228,39 @@ describe('child model routing', () => {
     reg.providers[1]!.models[0]!.reasoningEffort = undefined
     expect(resolveChildModelFromProfile(reg, { ...profile, model: undefined }).header.reasoningEffort).toBe('auto')
   })
+
+  it('explore 的 low 偏好仅对支持低档的模型降档，固定与未知模型不抛错且不改写主配置', () => {
+    const exploreProfile: SubagentProfileSnapshot = {
+      ...profile,
+      profileId: 'explore',
+      name: 'explore',
+      model: undefined,
+      reasoningPreference: 'low'
+    }
+
+    // 1) 可调档模型（用户 UI 设为 max）→ 探索自动选 low，不改原 entry
+    const effortReg = registry()
+    effortReg.providers[1]!.models[0]!.modelId = 'glm-5.3'
+    effortReg.providers[1]!.models[0]!.reasoningEffort = 'max'
+    const effortResolved = resolveChildModelFromProfile(effortReg, exploreProfile)
+    expect(effortResolved.header.reasoningEffort).toBe('low')
+    expect(effortReg.providers[1]!.models[0]!.reasoningEffort).toBe('max')
+
+    // 2) 固定思考模型与未知模型 → 安全回落 auto，不抛错
+    for (const modelId of ['MiniMax-M2.7', 'kimi-k2.7-code', 'glm-4.6', 'custom-unknown-model']) {
+      const reg = registry()
+      reg.providers[1]!.models[0]!.modelId = modelId
+      reg.providers[1]!.models[0]!.reasoningEffort = undefined
+      const resolved = resolveChildModelFromProfile(reg, exploreProfile)
+      expect(resolved.header.reasoningEffort, modelId).toBe('auto')
+      expect(resolved.modelConfig, modelId).not.toHaveProperty('reasoningEffort')
+    }
+
+    // 3) 显式单次覆盖仍沿用原校验，不因 reasoningPreference 放宽
+    const strictReg = registry()
+    strictReg.providers[1]!.models[0]!.modelId = 'custom-unknown-model'
+    expect(() =>
+      resolveChildModelFromProfile(strictReg, exploreProfile, { reasoningEffortOverride: 'low' })
+    ).toThrow(/思考强度能力未知/)
+  })
 })

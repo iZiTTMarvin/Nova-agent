@@ -2,11 +2,20 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcCommandChannel, IpcCommands, IpcEventChannel, IpcEvents, IpcInvokeArgs } from '../shared/ipc/types'
 import type { RendererMainLoopLagApi } from '../shared/diagnostics/mainLoopLagTypes'
 import {
+  BROWSER_ACT,
+  BROWSER_CAPTURE,
+  BROWSER_OBSERVE,
   DEV_MAIN_LOOP_LAG_RESET,
   DEV_MAIN_LOOP_LAG_SNAPSHOT
 } from '../shared/ipc/channels'
 import { skillApi } from './skill-api'
 import { invokeMain } from './remoteInvoke'
+
+const BROWSER_TEST_ONLY_CHANNELS = new Set<string>([
+  BROWSER_OBSERVE,
+  BROWSER_ACT,
+  BROWSER_CAPTURE
+])
 
 /**
  * 类型安全的 IPC invoke 封装
@@ -16,6 +25,9 @@ function invoke<C extends IpcCommandChannel>(
   channel: C,
   ...args: IpcInvokeArgs<C>
 ): Promise<IpcCommands[C]['result']> {
+  if (BROWSER_TEST_ONLY_CHANNELS.has(channel) && process.env.NOVA_E2E !== '1') {
+    return Promise.reject(new Error(`通道 ${channel} 仅在测试宿主中可用`))
+  }
   return invokeMain(channel, ...args)
 }
 

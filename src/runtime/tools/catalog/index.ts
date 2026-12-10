@@ -10,7 +10,6 @@ export {
   getCatalogEntry,
   getDeferredGroupMeta,
   getToolGroup,
-  isCoreTool,
   isKnownToolGroup,
   isLoadableToolGroup,
   listCatalogEntries,

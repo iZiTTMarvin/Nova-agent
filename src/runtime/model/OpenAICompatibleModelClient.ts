@@ -214,9 +214,16 @@ export class OpenAICompatibleModelClient implements ModelClient {
   }
 
   updateConfig(config: ModelClientConfig): void {
+    const targetChanged =
+      normalizeOpenAIBaseUrl(config.baseUrl) !== normalizeOpenAIBaseUrl(this.config.baseUrl) ||
+      config.modelId.trim() !== this.config.modelId.trim()
     this.config = config
     this.cacheProfile = this.resolveProfile(config)
     this.initObservedReasoningField()
+    if (targetChanged) {
+      // 切换服务商或模型后不复用旧目标的能力降级结论；在途请求持有的旧引用不受影响。
+      this.disabledCapabilities = new Set<DowngradeCapability>()
+    }
   }
 
   /**
@@ -362,9 +369,24 @@ export class OpenAICompatibleModelClient implements ModelClient {
     return body
   }
 
+  private resolveActualRoute(options: ChatOptions | undefined, body: Record<string, unknown>) {
+    const requestedEffort = this.effectiveReasoningEffort(options)
+    const downgradedToAuto =
+      requestedEffort !== 'auto' &&
+      !('reasoning_effort' in body) &&
+      !('thinking' in body) &&
+      (this.disabledCapabilities.has('reasoning_effort') || this.disabledCapabilities.has('thinking'))
+    return resolveRouteIdentity({
+      ...this.config,
+      reasoningEffort: downgradedToAuto ? 'auto' : requestedEffort,
+      cacheProfile: this.cacheProfile.id
+    })
+  }
+
   measureRequest(messages: ChatMessage[], tools?: ToolDefinition[], options?: ChatOptions): RequestBudgetMeasurement {
-    const route = resolveRouteIdentity({ ...this.config, reasoningEffort: this.effectiveReasoningEffort(options), cacheProfile: this.cacheProfile.id })
-    return measureRequestBudget(this.buildRequestBody(messages, tools, options), route.routeId, resolveContextWindow(this.config.modelId, this.config.contextWindow), undefined, this.cacheProfile)
+    const body = this.buildRequestBody(messages, tools, options)
+    const route = this.resolveActualRoute(options, body)
+    return measureRequestBudget(body, route.routeId, resolveContextWindow(this.config.modelId, this.config.contextWindow), undefined, this.cacheProfile)
   }
 
   async *chat(
@@ -388,7 +410,20 @@ export class OpenAICompatibleModelClient implements ModelClient {
       resetRequestSerializationMemo(serializationMemo)
     }
 
-    // 最终 body 就绪后计算语义快照（降级重试若剥离 key 会在成功/失败出口再算）
+    // 最终 body 就绪后计算语义快照（降级重试若剥离字段会在成功/失败出口再算）
+    const currentRoute = () => {
+      const requestedEffort = this.effectiveReasoningEffort(options)
+      const downgradedToAuto =
+        requestedEffort !== 'auto' &&
+        !('reasoning_effort' in body) &&
+        !('thinking' in body) &&
+        (requestDisabled.has('reasoning_effort') || requestDisabled.has('thinking'))
+      return resolveRouteIdentity({
+        ...this.config,
+        reasoningEffort: downgradedToAuto ? 'auto' : requestedEffort,
+        cacheProfile: this.cacheProfile.id
+      })
+    }
     const snapshotEvent = (): ChatEvent => ({
       type: 'wire_snapshot',
       snapshot: computeWireSnapshot(
@@ -397,12 +432,11 @@ export class OpenAICompatibleModelClient implements ModelClient {
         serializationMemo.bodyJson ?? JSON.stringify(body),
         serializationMemo
       ),
-      source: { logicalRequestId, physicalAttemptId, routeId: route.routeId, purpose }
+      source: { logicalRequestId, physicalAttemptId, routeId: currentRoute().routeId, purpose }
     })
 
     const logicalRequestId = options?.observation?.logicalRequestId ?? randomUUID()
     const purpose = options?.purpose ?? 'main'
-    const route = resolveRouteIdentity({ ...this.config, reasoningEffort: this.effectiveReasoningEffort(options), cacheProfile: this.cacheProfile.id })
     let dispatchIndexWithinCall = 0
     let physicalAttemptId = ''
     let observedAttempt: Awaited<ReturnType<typeof transportFetch>>['attempt'] | undefined
@@ -410,18 +444,22 @@ export class OpenAICompatibleModelClient implements ModelClient {
     let observedResponse: Response | undefined
     let rawUsage: Record<string, unknown> | null = null
     let downgrade: DowngradeCapability | null = null
+    let dispatchDenied: string | undefined
     const transportErrorEvent = (err: unknown): ChatEvent =>
-      transportErrorToChatEvent(err, {
-        headersReceived: (observedAttempt?.getTiming().headersAt ?? null) !== null
-      })
+      dispatchDenied
+        ? { type: 'error', error: dispatchDenied, failure: { kind: 'unknown', message: dispatchDenied, retryable: false } }
+        : transportErrorToChatEvent(err, {
+            headersReceived: (observedAttempt?.getTiming().headersAt ?? null) !== null
+          })
     const reportAttempt = (): void => {
       if (!observedAttempt || !observedSnapshot) return
       const timing = observedAttempt.getTiming()
-      const source = { logicalRequestId, physicalAttemptId, routeId: route.routeId, purpose }
+      const activeRoute = currentRoute()
+      const source = { logicalRequestId, physicalAttemptId, routeId: activeRoute.routeId, purpose }
       const usage = normalizeUsage(rawUsage)
       metricTransportAttempt({
         ...toTransportAttemptMetric({
-          physicalAttemptId, dispatchIndexWithinCall, purpose, route,
+          physicalAttemptId, dispatchIndexWithinCall, purpose, route: activeRoute,
           outcome: observedAttempt.getOutcome() ?? 'abandoned',
           timing, durations: deriveTransportDurations(timing),
           wireBodyHash: observedSnapshot.rawBodyHash,
@@ -445,17 +483,20 @@ export class OpenAICompatibleModelClient implements ModelClient {
       attempt: Awaited<ReturnType<typeof transportFetch>>['attempt']
     }> => {
       if (options?.abortSignal?.aborted) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+      dispatchDenied = options?.beforeDispatch?.()
+      if (dispatchDenied) throw new Error(dispatchDenied)
       reportAttempt()
       dispatchIndexWithinCall++
       physicalAttemptId = randomUUID()
       rawUsage = null
       observedResponse = undefined
+      const activeRoute = currentRoute()
       const wireBody = serializationMemo.bodyJson ?? JSON.stringify(body)
       if (serializationMemo.bodyJson === undefined) serializationMemo.bodyJson = wireBody
       observedSnapshot = computeWireSnapshot(body, this.cacheProfile, wireBody, serializationMemo)
       recordMetric('transport.dispatch', { dispatchIndexWithinCall, wireBodyBytes: observedSnapshot.rawBodyBytes }, {
         id: logicalRequestId,
-        tags: { physicalAttemptId, routeId: route.routeId, purpose,
+        tags: { physicalAttemptId, routeId: activeRoute.routeId, purpose,
           runId: options?.observation?.runId ?? 'unavailable', sessionId: options?.observation?.sessionId ?? 'unavailable',
           wireBodyHash: observedSnapshot.rawBodyHash, canonicalBodyHash: observedSnapshot.exactBodyHash }
       })
@@ -483,7 +524,7 @@ export class OpenAICompatibleModelClient implements ModelClient {
       response = result.response
       attempt = result.attempt
     } catch (err) {
-      yield snapshotEvent()
+      if (!dispatchDenied) yield snapshotEvent()
       yield transportErrorEvent(err)
       return
     }
@@ -511,7 +552,7 @@ export class OpenAICompatibleModelClient implements ModelClient {
             response = retry.response
             attempt = retry.attempt
           } catch (err) {
-            yield snapshotEvent()
+            if (!dispatchDenied) yield snapshotEvent()
             yield transportErrorEvent(err)
             return
           }
@@ -534,7 +575,7 @@ export class OpenAICompatibleModelClient implements ModelClient {
               response = stripRetry.response
               attempt = stripRetry.attempt
             } catch (err) {
-              yield snapshotEvent()
+              if (!dispatchDenied) yield snapshotEvent()
               yield transportErrorEvent(err)
               return
             }
@@ -567,7 +608,7 @@ export class OpenAICompatibleModelClient implements ModelClient {
             response = retry.response
             attempt = retry.attempt
           } catch (err) {
-            yield snapshotEvent()
+            if (!dispatchDenied) yield snapshotEvent()
             yield transportErrorEvent(err)
             return
           }
@@ -902,7 +943,8 @@ export class OpenAICompatibleModelClient implements ModelClient {
     if (rawUsage) {
       const usage = normalizeUsage(rawUsage)
       if (usage) {
-        yield { type: 'usage', usage, requestBudget: measureRequestBudget(body, route.routeId, resolveContextWindow(this.config.modelId, this.config.contextWindow), serializationMemo, this.cacheProfile), source: { logicalRequestId, physicalAttemptId, routeId: route.routeId, purpose } }
+        const activeRoute = currentRoute()
+        yield { type: 'usage', usage, requestBudget: measureRequestBudget(body, activeRoute.routeId, resolveContextWindow(this.config.modelId, this.config.contextWindow), serializationMemo, this.cacheProfile), source: { logicalRequestId, physicalAttemptId, routeId: activeRoute.routeId, purpose } }
       }
     }
 
@@ -1026,24 +1068,42 @@ export class OpenAICompatibleModelClient implements ModelClient {
     this.observedReasoningField = 'reasoning'
     return true
   }
-  /** 按本轮禁用标志过滤 thinking 注入参数 */
+  /** 按本轮禁用标志过滤思考/推理注入参数 */
   private applyThinkingCapabilityFilter(
     params: Record<string, unknown>,
     disabled: Set<DowngradeCapability>
   ): Record<string, unknown> {
-    if (!disabled.has('clear_thinking')) return params
-    const thinking = params.thinking
-    if (!thinking || typeof thinking !== 'object') return params
-    const { clear_thinking: _c, ...restThinking } = thinking as Record<string, unknown>
-    return { ...params, thinking: restThinking }
+    const next: Record<string, unknown> = { ...params }
+    if (disabled.has('reasoning_effort')) {
+      delete next.reasoning_effort
+    }
+    if (disabled.has('thinking')) {
+      delete next.thinking
+    } else if (disabled.has('clear_thinking')) {
+      const thinking = next.thinking
+      if (thinking && typeof thinking === 'object') {
+        const { clear_thinking: _c, ...restThinking } = thinking as Record<string, unknown>
+        next.thinking = restThinking
+      }
+    }
+    return next
   }
 }
 
-/** 从 400 错误文案识别应禁用的能力（仅当请求体确实携带对应字段时） */
+function isUnsupportedParameterError(errorText: string): boolean {
+  return /(?:unknown|unsupported|unrecognized|invalid|unexpected|extra|disallowed|forbidden|not\s+(?:supported|allowed|permitted|recognized)|does\s+not\s+support|cannot\s+be\s+used|additional\s+properties|未支持|不支持|非法参数|无效参数)/i.test(
+    errorText
+  )
+}
+
+/** 从 400 错误文案识别应禁用的能力（仅当响应明确拒绝且请求体确实携带对应字段时） */
 function detectDowngradeCapability(
   errorText: string,
   body: Record<string, unknown>
 ): DowngradeCapability | null {
+  if (isContextOverflowError(400, errorText)) {
+    return null
+  }
   if (/prompt_cache_key/i.test(errorText) && 'prompt_cache_key' in body) {
     return 'prompt_cache_key'
   }
@@ -1052,6 +1112,21 @@ function detectDowngradeCapability(
   }
   if (/reasoning_content/i.test(errorText) && bodyHasReasoningContent(body)) {
     return 'reasoning_content'
+  }
+  if (
+    'reasoning_effort' in body &&
+    /\breasoning_effort\b/i.test(errorText) &&
+    isUnsupportedParameterError(errorText)
+  ) {
+    return 'reasoning_effort'
+  }
+  if (
+    'thinking' in body &&
+    /\bthinking\b/i.test(errorText) &&
+    !/clear_thinking/i.test(errorText) &&
+    isUnsupportedParameterError(errorText)
+  ) {
+    return 'thinking'
   }
   return null
 }
@@ -1092,6 +1167,14 @@ function applyCapabilityStripToBody(
       delete next.clear_thinking
       body.thinking = next
     }
+    return
+  }
+  if (capability === 'reasoning_effort') {
+    delete body.reasoning_effort
+    return
+  }
+  if (capability === 'thinking') {
+    delete body.thinking
     return
   }
   if (capability === 'reasoning_content') {

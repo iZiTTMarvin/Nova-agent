@@ -4,7 +4,6 @@ import { ImageStore } from '../../runtime/storage/ImageStore'
 import { handle } from './secureIpc'
 import { PING } from '../../shared/ipc/channels'
 import { registerConfigHandler } from './configHandler'
-import { registerModeHandler } from './modeHandler'
 import { registerSessionHandler } from './sessionHandler'
 import { registerSkillHandler } from './skillHandler'
 import { registerSettingsHandler } from './settingsHandler'
@@ -17,7 +16,7 @@ import { registerUpdaterHandler } from './updaterHandler'
 import { registerStorageHandler } from './storageHandler'
 import { registerMemoryHandler } from './memoryHandler'
 import { registerFsHandler } from './fsHandler'
-import { registerBrowserHandler } from './browserHandler'
+import { isBrowserTestIpcEnabled, registerBrowserHandler } from './browserHandler'
 import { initBrowserSessionHost, getBrowserSessionHost } from '../browser'
 import { registerEvidenceHandler } from './evidenceHandler'
 import { registerImageHandler } from './imageHandler'
@@ -25,7 +24,6 @@ import { registerRunHandler } from './runHandler'
 import { registerCodeIndexHandler } from './codeIndexHandler'
 import { registerSubagentProjectionHandler } from './subagentProjectionHandler'
 import { registerProcessHandler } from './processHandler'
-import { registerPlanFileHandler } from './planFileHandler'
 import { initWorkspaceService } from '../services/WorkspaceService'
 import { disposeIdleLoopForSession } from '../agent/turn'
 import { getRunCoordinator, initRunCoordinatorHost, convergeRunProtocolTailsOnStartup, reconcileRunCoordinatorOnStartup } from '../services/RunCoordinatorHost'
@@ -33,6 +31,7 @@ import { getSubagentLifecycleCoordinator } from '../services/SubagentLifecycleHo
 import { getSubagentDeliveryCoordinator } from '../services/SubagentDeliveryCoordinatorHost'
 import { initSubagentProjectionServiceHost } from '../services/SubagentProjectionServiceHost'
 import { scheduleMemoryReconcileForWorkspace, setMemoryWorkspaceRootsProvider } from '../services/MemoryServiceHost'
+import { closeWorkspaceMcpHost } from '../services/McpServiceHost'
 import {
   closeCodeGraphForWorkspace,
   ensureCodeGraphForWorkspace,
@@ -80,9 +79,6 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
 
   // 注册模型配置存取 IPC
   registerConfigHandler()
-
-  // 注册运行模式切换 IPC
-  registerModeHandler()
 
   // 注册会话管理与回退操作 IPC（必须在 workspaceHandler 之前，初始化 SessionStore）
   registerSessionHandler()
@@ -141,6 +137,15 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
       void closeCodeGraphForWorkspace(previousRoot).catch((error) => {
         console.error('[CodeGraphHost] 旧工作区释放失败:', error)
       })
+      const hasActiveRunInPreviousRoot = getRunCoordinator().listActiveRuns().some((run) => {
+        const meta = getSessionStore().loadMetadata(run.sessionId)
+        return meta?.workspaceRoot === previousRoot
+      })
+      if (!hasActiveRunInPreviousRoot) {
+        void closeWorkspaceMcpHost(previousRoot).catch((error) => {
+          console.error('[McpServiceHost] 旧工作区 MCP 连接释放失败:', error)
+        })
+      }
     }
     if (!nextRoot) return
     const currentSessionId = workspaceService.getState().currentSessionId
@@ -164,8 +169,6 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
   registerWorkspaceHandler(getMainWindow)
   // Git 上下文（Composer 分支 chip）：依赖已初始化的 WorkspaceService
   registerGitHandler()
-  // 打开 active plan 文件（复用 WorkspaceService 的路径边界校验）
-  registerPlanFileHandler()
 
   // 存储治理 IPC（WS3 后端）
   registerStorageHandler()
@@ -174,10 +177,22 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
   registerPermissionHandler()
 
   // RunCoordinator：权威运行快照 / Interaction Inbox / 启动对账
-  // 通知用会话标题查询：SessionStore 摘要不含消息内容
+  // 通知用会话标题查询：SessionStore 摘要不含消息内容；子代理待审批跳转回顶层主会话
+  const resolveNotificationTargetSession = (sessionId: string): string => {
+    const store = getSessionStore()
+    const visited = new Set<string>([sessionId])
+    let current = sessionId
+    for (;;) {
+      const parent = store.loadMetadata(current)?.subagent?.lineage.parentSessionId
+      if (!parent || visited.has(parent)) return current
+      visited.add(parent)
+      current = parent
+    }
+  }
   const { coordinator } = initRunCoordinatorHost(
     getMainWindow,
-    sessionId => getSessionStore().list().find(session => session.id === sessionId)?.title
+    sessionId => getSessionStore().loadMetadata(sessionId)?.title,
+    resolveNotificationTargetSession
   )
   // 尾部事件收敛 → 控制意图重放 → run 对账：意图重放基于已含尾部事件的最新快照提交，
   // 否则旧快照序号会在事件日志产生重复并掩埋已落盘的绑定事实；重放又要先于对账，
@@ -216,7 +231,8 @@ export async function registerIpcHandlers(): Promise<ImageStore> {
   const browserHost = initBrowserSessionHost()
   registerBrowserHandler({
     getPort: () => getBrowserSessionHost() ?? browserHost,
-    getHost: () => getBrowserSessionHost() ?? browserHost
+    getHost: () => getBrowserSessionHost() ?? browserHost,
+    enableTestIpc: isBrowserTestIpcEnabled(process.env, app.isPackaged)
   })
 
   // 图片落盘 IPC + nova-image:// 协议 handler 共用同一 ImageStore 实例。

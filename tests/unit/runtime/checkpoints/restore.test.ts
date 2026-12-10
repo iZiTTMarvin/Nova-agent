@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
-import { revertToMessage, listManifests } from '../../../../src/runtime/checkpoints/restore'
+import { listManifests } from '../../../../src/runtime/checkpoints/restore'
 import {
   planReviewReject,
   executeReviewRestore,
@@ -200,137 +200,6 @@ describe('rejectFile', () => {
   })
 })
 
-// ── revertToMessage ─────────────────────────────────────────
-
-describe('revertToMessage', () => {
-  it('回退单条消息：恢复修改的文件并删除新建的文件', () => {
-    // 消息 1 修改了 a.ts，创建了 b.ts
-    writeWorkspaceFile('src/a.ts', 'modified a')
-    writeBackupFile('msg_1', 'src/a.ts', 'original a')
-    writeWorkspaceFile('src/b.ts', 'new b')
-
-    createManifest('msg_1', {
-      modifiedFiles: ['src/a.ts'],
-      createdFiles: ['src/b.ts'],
-      createdAt: 1000
-    })
-
-    const allManifests = listManifests(checkpointRoot, sessionId)
-
-    const result = revertToMessage(
-      checkpointRoot, workspaceRoot, sessionId, 'msg_1', allManifests
-    )
-
-    expect(result).toBe(true)
-    expect(readWorkspaceFile('src/a.ts')).toBe('original a')
-    expect(readWorkspaceFile('src/b.ts')).toBeNull()
-
-    // checkpoint 目录应被删除
-    const checkpointDir = getCheckpointDir(checkpointRoot, sessionId, 'msg_1')
-    expect(fs.existsSync(checkpointDir)).toBe(false)
-  })
-
-  it('回退多条消息：按时间顺序恢复', () => {
-    // 消息 1 修改 a.ts
-    writeWorkspaceFile('src/a.ts', 'a modified twice')
-    writeBackupFile('msg_1', 'src/a.ts', 'original a')
-    createManifest('msg_1', {
-      modifiedFiles: ['src/a.ts'],
-      createdAt: 1000
-    })
-
-    // 消息 2 创建 b.ts
-    writeWorkspaceFile('src/b.ts', 'new b')
-    createManifest('msg_2', {
-      createdFiles: ['src/b.ts'],
-      createdAt: 2000
-    })
-
-    const allManifests = listManifests(checkpointRoot, sessionId)
-
-    // 从消息 1 开始回退
-    const result = revertToMessage(
-      checkpointRoot, workspaceRoot, sessionId, 'msg_1', allManifests
-    )
-
-    expect(result).toBe(true)
-    expect(readWorkspaceFile('src/a.ts')).toBe('original a')
-    expect(readWorkspaceFile('src/b.ts')).toBeNull()
-  })
-
-  it('回退不存在的消息返回 false', () => {
-    const allManifests: CheckpointManifest[] = []
-
-    const result = revertToMessage(
-      checkpointRoot, workspaceRoot, sessionId, 'nonexistent', allManifests
-    )
-
-    expect(result).toBe(false)
-  })
-
-  it('回退跳过已 rolled-back 的 manifest', () => {
-    writeBackupFile('msg_1', 'src/a.ts', 'original a')
-    writeWorkspaceFile('src/a.ts', 'modified')
-
-    const manifest = createManifest('msg_1', {
-      modifiedFiles: ['src/a.ts'],
-      createdAt: 1000
-    })
-    // 标记为已回退
-    manifest.status = 'rolled-back'
-    writeManifest(checkpointRoot, manifest)
-
-    // 添加一个 active 的 manifest 作为回退目标
-    writeWorkspaceFile('src/c.ts', 'new file c')
-    createManifest('msg_2', {
-      createdFiles: ['src/c.ts'],
-      createdAt: 2000
-    })
-
-    // 从 msg_2 回退，msg_1 是 rolled-back 应被跳过
-    const allManifests = listManifests(checkpointRoot, sessionId)
-    const result = revertToMessage(
-      checkpointRoot, workspaceRoot, sessionId, 'msg_2', allManifests
-    )
-
-    expect(result).toBe(true)
-    expect(readWorkspaceFile('src/c.ts')).toBeNull()
-  })
-
-  it('预检失败时不应修改任何工作区文件或 checkpoint（原子性）', () => {
-    // 消息 1：正常修改 a.ts，备份存在
-    writeWorkspaceFile('src/a.ts', 'modified a')
-    writeBackupFile('msg_1', 'src/a.ts', 'original a')
-    createManifest('msg_1', {
-      modifiedFiles: ['src/a.ts'],
-      createdAt: 1000
-    })
-
-    // 消息 2：修改 b.ts，但备份缺失
-    writeWorkspaceFile('src/b.ts', 'modified b')
-    // 故意不创建 msg_2 的备份
-    createManifest('msg_2', {
-      modifiedFiles: ['src/b.ts'],
-      createdAt: 2000
-    })
-
-    const allManifests = listManifests(checkpointRoot, sessionId)
-
-    // 从 msg_1 回退会同时处理 msg_2，预检应发现 msg_2 的 b.ts 备份缺失并抛错
-    expect(() =>
-      revertToMessage(checkpointRoot, workspaceRoot, sessionId, 'msg_1', allManifests)
-    ).toThrow('预检失败')
-
-    // 工作区文件应未被改动
-    expect(readWorkspaceFile('src/a.ts')).toBe('modified a')
-    expect(readWorkspaceFile('src/b.ts')).toBe('modified b')
-
-    // 两个 checkpoint 目录都应保留（未执行删除）
-    expect(fs.existsSync(getCheckpointDir(checkpointRoot, sessionId, 'msg_1'))).toBe(true)
-    expect(fs.existsSync(getCheckpointDir(checkpointRoot, sessionId, 'msg_2'))).toBe(true)
-  })
-})
-
 // ── listManifests ─────────────────────────────────────────
 
 describe('listManifests', () => {
@@ -390,32 +259,6 @@ describe('缺失备份硬校验', () => {
     ).toThrow('已被滚动清理')
   })
 
-  it('revertToMessage 遇到缺失备份时抛 Error', () => {
-    writeWorkspaceFile('src/a.ts', 'modified a')
-    createManifest('msg_missing', { modifiedFiles: ['src/a.ts'], createdAt: 1000 })
-
-    expect(() =>
-      revertToMessage(
-        checkpointRoot, workspaceRoot, sessionId, 'msg_missing',
-        listManifests(checkpointRoot, sessionId)
-      )
-    ).toThrow('备份文件不存在')
-  })
-
-  it('backupPruned 的 manifest 触发 revertToMessage 时给出滚动清理提示', () => {
-    writeWorkspaceFile('src/a.ts', 'modified a')
-    const manifest = createManifest('msg_pruned', { modifiedFiles: ['src/a.ts'], createdAt: 1000 })
-    manifest.backupPruned = true
-    manifest.prunedAt = Date.now()
-    writeManifest(checkpointRoot, manifest)
-
-    expect(() =>
-      revertToMessage(
-        checkpointRoot, workspaceRoot, sessionId, 'msg_pruned',
-        listManifests(checkpointRoot, sessionId)
-      )
-    ).toThrow('已被滚动清理')
-  })
 })
 
 describe('C2: 二进制文件回退字节级一致', () => {
@@ -459,31 +302,4 @@ describe('C2: 二进制文件回退字节级一致', () => {
     expect(restored.equals(original)).toBe(true)
   })
 
-  it('revertToMessage 回退多个二进制文件后字节级一致', () => {
-    const png1 = makePngBuffer()
-    const png2 = Buffer.from([0x00, 0xFF, 0x80, 0x7F, 0xC0, 0xAF, 0xFE, 0xDC])
-
-    // workspace 放"损坏"文本
-    fs.writeFileSync(path.join(workspaceRoot, 'a.png'), 'corrupted')
-    fs.writeFileSync(path.join(workspaceRoot, 'b.bin'), 'corrupted')
-
-    // 备份放原始二进制
-    const filesDir = getFilesDir(checkpointRoot, sessionId, 'msg_bin2')
-    fs.mkdirSync(filesDir, { recursive: true })
-    fs.writeFileSync(path.join(filesDir, 'a.png'), png1)
-    fs.writeFileSync(path.join(filesDir, 'b.bin'), png2)
-
-    createManifest('msg_bin2', { modifiedFiles: ['a.png', 'b.bin'] })
-
-    const ok = revertToMessage(
-      checkpointRoot, workspaceRoot, sessionId, 'msg_bin2',
-      listManifests(checkpointRoot, sessionId)
-    )
-    expect(ok).toBe(true)
-
-    const restoredA = fs.readFileSync(path.join(workspaceRoot, 'a.png'))
-    const restoredB = fs.readFileSync(path.join(workspaceRoot, 'b.bin'))
-    expect(restoredA.equals(png1)).toBe(true)
-    expect(restoredB.equals(png2)).toBe(true)
-  })
 })

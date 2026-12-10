@@ -7,6 +7,7 @@ import React, { useCallback, useState } from 'react'
 import { ChatMessage, ChatMessageBubble } from '@astryxdesign/core/Chat'
 import { Thumbnail } from '@astryxdesign/core/Thumbnail'
 import { MarkdownRenderer } from './MarkdownRenderer'
+import { CompactionDivider } from './CompactionDivider'
 import { ThinkingBlock } from './ThinkingBlock'
 import { StreamingTextBlock } from './StreamingTextBlock'
 import { InlineUiScopeProvider, useInlineUiHost } from '../inline-ui/InlineUiScope'
@@ -16,11 +17,11 @@ import { isActiveThinkingBlock } from './renderingPolicy'
 import { shouldEnableTextBlockTypewriter } from './textBlockTypewriterPolicy'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import type { PendingPlanReview } from '../../../shared/planReview'
-import type { ActivityItem, ProcessSegment } from './turnProcessModel'
+import type { ActivityItem, ProcessSegment, TurnTimelineSegment } from './turnProcessModel'
 import type { RendererMessageBlock } from '../../stores/types'
 
 export interface ProcessTraceListProps {
-  segments: ProcessSegment[]
+  segments: TurnTimelineSegment[]
   messageId: string
   blocks: RendererMessageBlock[]
   isTurnActiveForThisMsg: boolean
@@ -69,6 +70,20 @@ export const ProcessTraceList: React.FC<ProcessTraceListProps> = React.memo(func
     setTraceOpen(previous => (previous[key] === open ? previous : { ...previous, [key]: open }))
   }, [])
 
+  const activeThinkingIndex =
+    isTurnActiveForThisMsg &&
+    !isPausedForInput &&
+    blocks.length > 0 &&
+    isActiveThinkingBlock(
+      blocks,
+      blocks.length - 1,
+      true,
+      messageId,
+      messageId
+    )
+      ? blocks.length - 1
+      : -1
+
   const renderThinking = useCallback((item: Extract<ActivityItem, { kind: 'block' }>, key?: string) => {
     const { block, index } = item
     return (
@@ -78,22 +93,19 @@ export const ProcessTraceList: React.FC<ProcessTraceListProps> = React.memo(func
         messageId={messageId}
         blockIndex={index >= 0 ? index : 0}
         durationMs={block.durationMs}
-        active={isActiveThinkingBlock(
-          blocks,
-          index >= 0 ? index : blocks.length - 1,
-          isTurnActiveForThisMsg && !isPausedForInput,
-          messageId,
-          isTurnActiveForThisMsg ? messageId : null
-        )}
+        active={activeThinkingIndex >= 0 && index === activeThinkingIndex}
       />
     )
-  }, [blocks, isPausedForInput, isTurnActiveForThisMsg, messageId])
+  }, [activeThinkingIndex, messageId])
 
   return (
     <div className="turn-process-trace-list">
       {segments.map((segment, idx) => {
         if (segment.kind === 'block') {
           const { block, index } = segment
+          if (block.type === 'compaction') {
+            return <CompactionDivider key={block.compactionId} block={block} />
+          }
           if (block.type === 'runtime_input' && block.inputKind === 'subagent_notification' && sessionId) {
             return <SubagentReportRow key={block.notificationId} block={block} sessionId={sessionId} />
           }
@@ -139,8 +151,8 @@ export const ProcessTraceList: React.FC<ProcessTraceListProps> = React.memo(func
             )
             return (
               <div key={segmentKey(segment, idx)} className="turn-process-text">
-                {/* openui 状态作用域只挂到助手正文文本块；thinking 与工具分支不提供 */}
-                {inlineUiHost && sessionId && index >= 0 ? (
+                {/* 仅外露的最终助手正文块挂 openui 作用域；已退入过程区的旧草稿（如补修前失败块）按代码块展示 */}
+                {inlineUiHost && segment.display === 'persistent' && sessionId && index >= 0 ? (
                   <InlineUiScopeProvider sessionId={sessionId} messageId={messageId} blockIndex={index}>
                     {textBlock}
                   </InlineUiScopeProvider>
@@ -164,6 +176,7 @@ export const ProcessTraceList: React.FC<ProcessTraceListProps> = React.memo(func
               isGenerating={isCurrentAssistantGenerating}
               traceOpen={traceOpen}
               onTraceOpenChange={handleTraceOpenChange}
+              sessionId={sessionId}
             />
           )
         }

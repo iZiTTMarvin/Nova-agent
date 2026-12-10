@@ -14,7 +14,7 @@ import {
 import { resolveCacheProfile } from '../../runtime/model/cacheProfile'
 import { setActiveModelInRegistry } from '../../runtime/model/config'
 import { OpenAICompatibleModelClient } from '../../runtime/model/OpenAICompatibleModelClient'
-import { createModelClient } from './createModelClient'
+import { createModelClient, getProviderCircuitBreaker } from './createModelClient'
 
 let modelClient: ModelClient | null = null
 
@@ -26,8 +26,9 @@ export function setModelClient(client: ModelClient | null): void {
   modelClient = client
 }
 
-/** 用 ModelConfig 更新主进程全局 ModelClient */
+/** 用 ModelConfig 更新主进程全局 ModelClient，并清除旧服务商冷却判断 */
 export function applyModelConfigToClient(config: ModelConfig): void {
+  getProviderCircuitBreaker().clear()
   const profile = resolveCacheProfile(config.baseUrl, config.modelId, {
     cacheProfile: config.cacheProfile,
     cacheStrategy: config.cacheStrategy

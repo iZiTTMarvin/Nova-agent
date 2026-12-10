@@ -25,7 +25,7 @@ const coordinator = vi.hoisted(() => ({
   getSnapshot: vi.fn((runId?: string) =>
     (runId ? snapHolder.byRunId.get(runId) : undefined) ?? snapHolder.current),
   startRun: vi.fn((params: any) => ({
-    runId: 'run-agent', kind: params.kind, status: 'queued',
+    runId: params.runId ?? 'run-agent', kind: params.kind, status: 'queued',
     sessionId: params.sessionId, workspaceId: params.workspaceId
   })),
   transition: vi.fn(),
@@ -62,6 +62,7 @@ const stubAgentLoop = vi.hoisted(() => ({
   setRuntimeInputReceiver: vi.fn(),
   setRunRef: vi.fn(),
   setExecutionIdentity: vi.fn(),
+  setRequestBudgetGuard: vi.fn(),
   setExecutionFence: vi.fn(),
   cancel: vi.fn(),
   dispose: vi.fn(),
@@ -120,7 +121,8 @@ vi.mock('../../../src/main/agent/events', () => ({
 
 vi.mock('../../../src/main/agent/interaction/askQuestionWaiters', () => ({
   pendingAskQuestions: new Map(),
-  dismissPendingAskQuestionsForSession: vi.fn()
+  dismissPendingAskQuestionsForSession: vi.fn(),
+  dismissPendingAskQuestionsForRun: vi.fn()
 }))
 
 vi.mock('../../../src/runtime/memory/MemoryObservationBridge', () => ({
@@ -132,6 +134,7 @@ vi.mock('../../../src/runtime/model/config', () => ({
 }))
 
 vi.mock('../../../src/runtime/settings/novaSettings', () => ({
+  getNovaHomeDir: () => join(sessionsDir, 'nova-home'),
   loadNovaSettings: vi.fn(() => ({
     permissionMode: 'auto',
     memoryEnabled: false,
@@ -140,7 +143,7 @@ vi.mock('../../../src/runtime/settings/novaSettings', () => ({
 }))
 
 vi.mock('../../../src/runtime/settings/syncTavilyApiKey', () => ({
-  syncTavilyApiKeyFromSettings: vi.fn()
+  setRuntimeTavilyApiKey: vi.fn()
 }))
 
 vi.mock('../../../src/shared/diagnostics/stallDetector', () => ({
@@ -348,6 +351,7 @@ describe('空闲接力在 turn 正常收敛后才接管', () => {
     }
 
     await sendAgentMessage({ sessionId, content: '你好' }, deps)
+    await vi.waitFor(() => expect(stubAgentLoop.sendMessage).toHaveBeenCalledTimes(2))
 
     expect(deliveryCoordinator.admitIdleRelay).toHaveBeenCalledTimes(1)
     expect(deliveryCoordinator.admitIdleRelay).toHaveBeenCalledWith(sessionId)

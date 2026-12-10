@@ -71,6 +71,32 @@ export function getReasoningDefault(modelId: string): ReasoningEffort | undefine
   return capability?.kind === 'effort' || capability?.kind === 'toggle' ? capability.default : undefined
 }
 
+/**
+ * 按模型真实能力解析最低安全推理档（用于后台探索、大纲构建与 minimal 翻译）：
+ * - 可调档模型：仅在明确支持 low 档时选 low；否则允许关闭且支持 canDisable 时选 none，其余走 auto
+ * - 开关型模型：允许关闭时选 none，否则走 auto
+ * - 固定思考 / 不支持 / 未知模型：一律安全回落 auto，不猜测也不抛错
+ */
+export function resolveLowestReasoningEffort(
+  modelId: string,
+  options?: { allowDisable?: boolean }
+): ReasoningEffort {
+  const capability = resolveReasoningCapability(modelId)
+  if (!capability || capability.kind === 'unsupported' || capability.kind === 'fixed') {
+    return 'auto'
+  }
+  if (capability.kind === 'toggle') {
+    return options?.allowDisable ? 'none' : 'auto'
+  }
+  if (capability.levels.includes('low')) {
+    return 'low'
+  }
+  if (options?.allowDisable && capability.canDisable) {
+    return 'none'
+  }
+  return 'auto'
+}
+
 export function reasoningSelectionLabel(modelId: string, selection: ReasoningEffort): string {
   if (selection === 'auto' && resolveReasoningCapability(modelId)?.kind === 'fixed') return '固定思考'
   const knownDefault = getReasoningDefault(modelId)

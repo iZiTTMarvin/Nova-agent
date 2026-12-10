@@ -62,11 +62,7 @@ export interface SettingsState {
   dismissPilotEntryGuide: () => void
   /** 持久化并更新主题模式；调用方不得维护第二份主题状态 */
   setTheme: (theme: SettingsTheme) => Promise<void>
-  /** @deprecated 请使用 loadLlmRegistry */
-  loadModelConfig: () => Promise<void>
   saveLlmRegistry: (registry: LlmRegistry) => Promise<void>
-  /** @deprecated 请使用 saveLlmRegistry */
-  saveModelConfig: (config: ModelConfig) => Promise<void>
   setActiveModel: (providerId: string, modelEntryId: string) => Promise<void>
   fetchProviderModels: (baseUrl: string, apiKey: string, providerId?: string) => Promise<
     { ok: true; modelIds: string[] } | { ok: false; message: string }
@@ -163,10 +159,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     }
   },
 
-  loadModelConfig: async () => {
-    await get().loadLlmRegistry()
-  },
-
   loadTheme: async () => {
     try {
       const settings = await window.api.invoke('settings:get')
@@ -244,17 +236,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       set({ llmRegistry: registry, ...derived })
     } catch (err) {
       console.error('保存 LLM 注册表失败:', err)
-      throw err
-    }
-  },
-
-  saveModelConfig: async (config: ModelConfig) => {
-    try {
-      await window.api.invoke('save-model-config', config)
-      await get().loadLlmRegistry()
-      set({ isConfigModalOpen: false })
-    } catch (err) {
-      console.error('保存模型配置失败:', err)
       throw err
     }
   },

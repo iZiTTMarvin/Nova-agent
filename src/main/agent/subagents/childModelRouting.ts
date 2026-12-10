@@ -1,6 +1,8 @@
 import {
   getSupportedReasoningEfforts,
+  normalizeReasoningEffort,
   resolveContextWindow,
+  resolveLowestReasoningEffort,
   resolveModelReasoningEffort,
   resolveModelReference,
   resolveSupportsVision,
@@ -15,7 +17,6 @@ import type {
   SubagentSessionHeader
 } from '../../../shared/subagents'
 import { resolveCacheProfile } from '../../../runtime/model/cacheProfile'
-import { normalizeReasoningEffort } from '../../../shared/config'
 
 export interface ResolvedChildModel {
   readonly header: SubagentSessionHeader
@@ -48,7 +49,12 @@ export function resolveChildModelFromProfile(
       ? { providerId: model.providerId, modelEntryId: model.modelEntryId }
       : registry.activeModel
   const resolved = resolveAvailableModel(registry, ref)
-  const requestedEffort = options.reasoningEffortOverride ?? model?.reasoningEffort ?? resolveModelReasoningEffort(resolved.entry)
+  const explicitEffort = options.reasoningEffortOverride ?? model?.reasoningEffort
+  const requestedEffort =
+    explicitEffort ??
+    (profile.reasoningPreference === 'low'
+      ? resolveLowestReasoningEffort(resolved.entry.modelId, { allowDisable: false })
+      : resolveModelReasoningEffort(resolved.entry))
   const reasoningEffort = normalizeReasoningEffort(resolved.entry.modelId, requestedEffort) ?? requestedEffort
   if (reasoningEffort !== 'auto') {
     const supported = getSupportedReasoningEfforts(resolved.entry)

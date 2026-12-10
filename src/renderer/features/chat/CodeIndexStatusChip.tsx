@@ -5,7 +5,7 @@ import {
 } from '../../stores/useCodeIndexStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 
-export const CodeIndexStatusChip: React.FC = () => {
+export const CodeIndexStatusChip: React.FC = React.memo(() => {
   const snapshot = useCodeIndexStore(selectCurrentCodeIndexStatus)
   const openSettings = useSettingsStore(state => state.openCodeIndexSettings)
 
@@ -40,7 +40,7 @@ export const CodeIndexStatusChip: React.FC = () => {
   }
 
   return null
-}
+})
 
 function CodeIndexRing({ ratio }: { ratio: number }) {
   const size = 16

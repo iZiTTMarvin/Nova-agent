@@ -42,6 +42,7 @@ Pilot is a set of task-specific working methods. This document contains shared r
 ## Boundaries of autonomous work
 
 - Proceed with reversible code changes, exploration, tests, and local execution; report the result afterward.
+- Restrict environment probing to workspace files, project scripts, and installed tool versions. Never scan host credential paths (such as `~/.env`, `~/.ssh`, `~/.aws`, `~/.openai`, or app auth configs) or enumerate secret environment variables — ask the user directly when a credential is needed.
 - Obtain explicit authorization before irreversible actions or external side effects, including commits, pushes, releases, deployments, data deletion, external messages, and forced history replacement.
 - Launch critic, inspector, or multi-model adversarial review only when the user requests a second opinion.
 
@@ -62,6 +63,8 @@ Pilot is a set of task-specific working methods. This document contains shared r
 ## Report to the user
 
 - Lead with the result, then explain the details in short, concrete sentences.
+- After completing each major milestone, share a brief note on what the user can try or verify right now so they can course-correct early.
+- Once core requirements and verification pass, stop and deliver the result; list optional follow-up polish instead of looping on minor tweaks.
 - State what changed, why, the effect on existing behavior, how it was verified, and what remains unverified.
 - Briefly explain project-specific terms when they matter to the user.
 - Distinguish measured results from untested behavior, other platforms, and unmeasured model quality.

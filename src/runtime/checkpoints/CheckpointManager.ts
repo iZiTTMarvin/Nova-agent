@@ -7,12 +7,12 @@
  * 3. 同一消息内多次修改同一文件只备份一次
  * 4. 支持按消息开始/结束来管理事务边界
  */
-import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, statSync } from 'fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, statSync, rmSync } from 'fs'
 import { join, relative, dirname } from 'path'
 import { toWorkspaceRelativePath } from '../permissions/pathAccess'
 import type { CheckpointConfig, CheckpointManifest } from './types'
 import type { SkippedFileInfo } from '../../shared/diff/types'
-import { writeManifest, readManifest, getFilesDir, getForwardDir } from './manifest'
+import { writeManifest, readManifest, getFilesDir, getForwardDir, getManifestPath } from './manifest'
 import { isExcludedPath } from './exclusions'
 import { pruneOldCheckpoints } from './prune'
 
@@ -62,10 +62,6 @@ export class CheckpointManager {
     return this.config.checkpointDir
   }
 
-  /** 获取会话 ID */
-  getSessionId(): string {
-    return this.config.sessionId
-  }
 
   /** 开始一条新消息的事务边界 */
   beginMessage(messageId: string): void {
@@ -98,27 +94,41 @@ export class CheckpointManager {
    * - 如果是已有文件且未备份过，备份原始内容并记录到 modifiedFiles
    * - 同一消息内多次调用，同一文件只备份一次
    *
-   * @param absoluteFilePath 文件的绝对路径
-   * @param isNewFile 调用方是否知道这是新建文件
+   * 返回的函数只撤销这次新增的备份，供写入失败时使用。
    */
-  backupBeforeWrite(absoluteFilePath: string, isNewFile: boolean): void {
+  backupBeforeWrite(
+    absoluteFilePath: string,
+    isNewFile: boolean,
+    originalBytes?: Buffer
+  ): (() => void) | undefined {
     if (!this.currentMessageId) {
       throw new Error('必须先调用 beginMessage() 设置消息事务边界')
     }
 
-    const relPath = this.workspaceRelPath(absoluteFilePath)
+    const relPath = toWorkspaceRelativePath(this.config.workspaceRoot, absoluteFilePath)
+    if (!relPath || relPath === '.') return
     const manifest = this.getOrCreateManifest()
 
     // 同一消息内，同一文件只备份一次
-    if (this.backedUpFiles.has(relPath)) return
-    this.backedUpFiles.add(relPath)
+    if (this.backedUpFiles.has(relPath) || manifest.createdFiles.includes(relPath)
+      || manifest.modifiedFiles.includes(relPath) || manifest.deletedFiles.includes(relPath)
+      || manifest.skippedFiles?.some(file => file.path === relPath)) return
+    const messageId = this.currentMessageId
 
-    const fileExists = existsSync(absoluteFilePath)
-
-    if (isNewFile || !fileExists) {
+    if (isNewFile || (originalBytes === undefined && !existsSync(absoluteFilePath))) {
       // 新建文件：无需备份原始内容，只记录到 createdFiles
       if (!manifest.createdFiles.includes(relPath)) {
         manifest.createdFiles.push(relPath)
+      }
+    } else if (originalBytes !== undefined) {
+      const skipInfo = this.checkContentShouldSkipBackup(relPath, originalBytes)
+      if (skipInfo) {
+        this.addSkippedFile(manifest, skipInfo)
+      } else {
+        this.writeBackupContent(relPath, originalBytes)
+        if (!manifest.modifiedFiles.includes(relPath)) {
+          manifest.modifiedFiles.push(relPath)
+        }
       }
     } else {
       // 已有文件：先经过排除规则与大小限制，再决定是否物理备份
@@ -146,6 +156,25 @@ export class CheckpointManager {
     }
 
     writeManifest(this.config.checkpointDir, manifest)
+    this.backedUpFiles.add(relPath)
+
+    return () => {
+      const current = this.getManifest(messageId)
+      if (!current) return
+      const hasBackup = current.modifiedFiles.includes(relPath)
+      current.createdFiles = current.createdFiles.filter(path => path !== relPath)
+      current.modifiedFiles = current.modifiedFiles.filter(path => path !== relPath)
+      current.skippedFiles = current.skippedFiles?.filter(file => file.path !== relPath)
+      if (current.createdFiles.length || current.modifiedFiles.length || current.deletedFiles.length || current.skippedFiles?.length) {
+        writeManifest(this.config.checkpointDir, current)
+      } else {
+        rmSync(getManifestPath(this.config.checkpointDir, this.config.sessionId, messageId), { force: true })
+      }
+      if (this.currentMessageId === messageId) this.backedUpFiles.delete(relPath)
+      if (hasBackup) {
+        rmSync(join(getFilesDir(this.config.checkpointDir, this.config.sessionId, messageId), relPath), { force: true })
+      }
+    }
   }
 
   /**

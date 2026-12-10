@@ -86,4 +86,69 @@ describe('branchSlice', () => {
     expect(useChatStore.getState().sendInFlight).toBe(true)
     expect(useChatStore.getState().rollbackErrors).toEqual({})
   })
+
+  it('撤销后重发：全部文件撤销成功后才发送分支消息', async () => {
+    seedMessages(2)
+    useChatStore.setState({
+      messageDiffs: {
+        msg_1: {
+          diffs: [{ filePath: 'src/a.ts', status: 'modified', additions: 1, deletions: 0, hunks: [], currentDigest: 'dig-a' }],
+          reviews: {}
+        }
+      }
+    })
+    mockInvoke.mockImplementation(async (channel: string) => {
+      if (channel === 'reject-all-files') return { restored: ['src/a.ts'], failed: [] }
+      if (channel === 'send-message') return { accepted: true }
+      return undefined
+    })
+
+    const ok = await useChatStore.getState().editResend('sess-1', 'msg_0', '改写需求', { undoTurnMessageId: 'msg_1' })
+    expect(ok).toBe(true)
+    expect(mockInvoke).toHaveBeenNthCalledWith(1, 'reject-all-files', {
+      sessionId: 'sess-1',
+      messageId: 'msg_1',
+      files: [{ filePath: 'src/a.ts', expectedDigest: 'dig-a' }]
+    })
+    expect(mockInvoke).toHaveBeenNthCalledWith(2, 'send-message', {
+      sessionId: 'sess-1',
+      branch: { kind: 'edit', messageId: 'msg_0' },
+      content: '改写需求'
+    })
+  })
+
+  it('撤销后重发：部分文件撤销失败时中止重发且不建分支，并准确报告已撤销与失败文件', async () => {
+    seedMessages(2)
+    useChatStore.setState({
+      messageDiffs: {
+        msg_1: {
+          diffs: [
+            { filePath: 'src/a.ts', status: 'modified', additions: 1, deletions: 0, hunks: [], currentDigest: 'dig-a' },
+            { filePath: 'src/b.ts', status: 'modified', additions: 1, deletions: 0, hunks: [], currentDigest: 'dig-b' }
+          ],
+          reviews: {}
+        }
+      }
+    })
+    mockInvoke.mockImplementation(async (channel: string) => {
+      if (channel === 'reject-all-files') {
+        return {
+          restored: ['src/a.ts'],
+          failed: [{ filePath: 'src/b.ts', error: '文件已被后续修改' }]
+        }
+      }
+      if (channel === 'get-message-diffs') {
+        return { diffs: [], reviews: {} }
+      }
+      if (channel === 'send-message') return { accepted: true }
+      return undefined
+    })
+
+    const ok = await useChatStore.getState().editResend('sess-1', 'msg_0', '改写需求', { undoTurnMessageId: 'msg_1' })
+    expect(ok).toBe(false)
+    expect(mockInvoke.mock.calls.some(([ch]) => ch === 'send-message')).toBe(false)
+    const err = useChatStore.getState().rollbackErrors.msg_0 ?? ''
+    expect(err).toContain('已撤销：src/a.ts')
+    expect(err).toContain('src/b.ts（文件已被后续修改）')
+  })
 })

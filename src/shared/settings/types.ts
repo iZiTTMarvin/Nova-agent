@@ -32,6 +32,8 @@ export interface SubAgentSpec {
   prompt: string
   /** 缺省绑定 = 跟随默认模型（派遣时确定）；旧 modelId 形状仅可只读加载。 */
   model?: SubagentProfileModel
+  /** 未显式指定 reasoningEffort 时的推理偏好；low 仅在模型支持时选择低档，不猜测也不抛错。 */
+  reasoningPreference?: 'default' | 'low'
   maxToolRounds?: number
   contextWindow?: number
 }
@@ -145,6 +147,16 @@ export interface NovaSettingsDto {
   memoryEpisodicSummaryEnabled: boolean
   /** 可选的后台自动学习，会额外调用模型。 */
   memoryAutoExtractEnabled: boolean
+  /** 可选的任务树共享预算上限（主任务与所有派生子任务共享）；null 表示不限制 */
+  runTreeBudget?: RunTreeBudgetSettingsDto | null
+}
+
+/** 任务树预算设置（持久化在 settings.json；各维度缺省表示不限） */
+export interface RunTreeBudgetSettingsDto {
+  maxTotalTokens?: number
+  maxRequests?: number
+  maxSteps?: number
+  maxConcurrentInflight?: number
 }
 
 export interface RulesListParams {

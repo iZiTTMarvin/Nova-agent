@@ -34,6 +34,34 @@ function copyAgentPrompts(): Plugin {
   }
 }
 
+/** 构建时为主窗口生产 HTML 注入 CSP（开发态由主进程响应头注入，避免阻断 Vite HMR）。 */
+function injectProductionMainWindowCsp(): Plugin {
+  const prodCsp = [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: nova-image: https: http:",
+    "font-src 'self' data: blob:",
+    "media-src 'self' data: blob:",
+    "connect-src 'self' data: blob: nova-image:",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'"
+  ].join('; ')
+
+  return {
+    name: 'inject-production-main-window-csp',
+    apply: 'build',
+    transformIndexHtml(html) {
+      return html.replace(
+        '<meta charset="UTF-8" />',
+        `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${prodCsp}" />`
+      )
+    }
+  }
+}
+
 export default defineConfig({
   main: {
     plugins: [
@@ -57,7 +85,8 @@ export default defineConfig({
           'src/main/index.ts',
           'src/runtime/code-mode/quickjs/codeModeWorker.ts',
           'src/runtime/code-graph/worker/codeGraphWorker.ts',
-          'src/runtime/learning/storage/learningDbWorker.ts'
+          'src/runtime/learning/storage/learningDbWorker.ts',
+          'src/runtime/checkpoints/diffWorker.ts'
         ]
       }
     }
@@ -77,7 +106,7 @@ export default defineConfig({
         '@shared': resolve('src/shared')
       }
     },
-    plugins: [react()],
+    plugins: [react(), injectProductionMainWindowCsp()],
     worker: {
       format: 'es'
     },

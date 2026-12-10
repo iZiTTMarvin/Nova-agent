@@ -40,6 +40,9 @@ export const MEMORY_KEY_MAX_CHARS = 64
 /** 内容规范化相似度等价判定阈值（keyless 等价与同 key 内容比对共用） */
 export const MEMORY_CONTENT_EQUIVALENCE_THRESHOLD = 0.6
 
+/** 跨不同 memoryKey（或 keyed/keyless 间）内容等价判定阈值：须高度近似，防止相似句式的独立事实误合并 */
+export const MEMORY_CROSS_KEY_EQUIVALENCE_THRESHOLD = 0.85
+
 /** MERGE 时置信度温和上调的步长与上限（只升不降） */
 export const MEMORY_CONFIDENCE_STEP = 0.05
 export const MEMORY_CONFIDENCE_CAP = 0.95

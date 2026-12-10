@@ -322,4 +322,47 @@ describe('shellSessionTool', () => {
     expect(ok.success).toBe(true)
     expect(writes).toEqual(['hi\n'])
   })
+
+  it('list 仅返回当前会话进程会话且支持无 ref 调用', async () => {
+    const empty = await execute({ action: 'list' })
+    expect(empty.success).toBe(true)
+    expect(empty.output).toContain('暂无')
+
+    const childExited = fakeChild()
+    const running = registerSession({ command: 'npm run dev' })
+    const exited = registerSession({ command: 'echo done', child: childExited })
+    childExited.emitClose(0)
+    const otherSession = registerSession({
+      owner: { sessionId: 'sess-OTHER', runId: 'run-other' },
+      command: 'secret-other-cmd'
+    })
+
+    const listed = await execute({ action: 'list' })
+    expect(listed.success).toBe(true)
+    expect(listed.output).toContain(running.ref)
+    expect(listed.output).toContain('运行中')
+    expect(listed.output).toContain(exited.ref)
+    expect(listed.output).toContain('已退出')
+    expect(listed.output).not.toContain(otherSession.ref)
+    expect(listed.output).not.toContain('secret-other-cmd')
+  })
+
+  it('stop 连续调用两次保持幂等终态，第二次返回已结束回执且不重复杀进程', async () => {
+    const child = fakeChild()
+    const killTree = vi.fn(async () => {
+      child.emitClose(1)
+    })
+    const h = registerSession({ child, killTree })
+
+    const first = await execute({ ref: h.ref, action: 'stop' })
+    expect(first.success).toBe(true)
+    expect(first.processHandle).toEqual({ ref: h.ref, state: 'exited' })
+    expect(killTree).toHaveBeenCalledTimes(1)
+
+    const second = await execute({ ref: h.ref, action: 'stop' })
+    expect(second.success).toBe(true)
+    expect(second.output).toContain('此前已结束')
+    expect(second.processHandle).toEqual({ ref: h.ref, state: 'exited' })
+    expect(killTree).toHaveBeenCalledTimes(1)
+  })
 })

@@ -34,11 +34,16 @@ import { createGrepTool } from '../runtime/tools/grepTool'
 import { findTool } from '../runtime/tools/findTool'
 import { editTool } from '../runtime/tools/editTool'
 import { writeTool } from '../runtime/tools/writeTool'
-import { bashTool } from '../runtime/tools/bashTool'
+import { bashTool } from '../runtime/tools/bash'
 import { shellSessionTool } from '../runtime/tools/shellSession'
 import { setPersistentShellEnabled } from '../runtime/tools/bash'
 import { processRegistry } from '../runtime/process'
 import { loadNovaSettings } from '../runtime/settings/novaSettings'
+import {
+  RunTreeBudgetLedger,
+  formatBudgetExhaustedReason,
+  resolveRunTreeBudgetLimit
+} from '../runtime/run'
 import { archiveReadTool } from '../runtime/tools/archiveRead'
 import { historyReadTool } from '../runtime/tools/historyRead'
 import type { AgentEvent } from '../runtime/agent/types'
@@ -50,9 +55,16 @@ import {
   type HeadlessTurnReport
 } from './summary'
 import { buildAtifTrajectory } from './atif'
-import { parseArgs, type CliOptions } from './cliOptions'
+import { parseArgs } from './cliOptions'
 import { PermissionManager } from '../runtime/permissions/PermissionManager'
 import { listPermissionRules } from '../runtime/permissions/PermissionService'
+import { isWorkspaceMcpConfigApproved, isWorkspaceTrusted } from '../runtime/workspace'
+import {
+  McpApprovalLedger,
+  StdioMcpClient,
+  loadWorkspaceMcpConfig,
+  registerMcpToolsIntoRegistry
+} from '../runtime/mcp'
 import { isMetricsEnabled, registerMetricSink } from '../shared/diagnostics/metrics'
 import {
   disabledHeadlessCodeGraphDiagnostics,
@@ -183,6 +195,38 @@ async function main(): Promise<void> {
   let compactionCount = 0
   let toolResultBytes = 0
   let activeLoop: AgentLoop | null = null
+  const novaSettings = loadNovaSettings()
+  // headless 与桌面共用 runtime bash 工具：持久会话部署开关同样生效
+  setPersistentShellEnabled(novaSettings.persistentShellSessions)
+  const budgetLimit = resolveRunTreeBudgetLimit(novaSettings.runTreeBudget, {
+    ...(options.maxBudgetRequests !== undefined ? { maxRequests: options.maxBudgetRequests } : {}),
+    ...(options.maxBudgetTokens !== undefined ? { maxTotalTokens: options.maxBudgetTokens } : {}),
+    ...(options.maxBudgetSteps !== undefined ? { maxSteps: options.maxBudgetSteps } : {}),
+    ...(options.maxBudgetInflight !== undefined ? { maxConcurrentInflight: options.maxBudgetInflight } : {})
+  })
+  const budgetLedger = budgetLimit ? new RunTreeBudgetLedger() : null
+  if (budgetLedger && budgetLimit) {
+    budgetLedger.configure(runId, budgetLimit)
+  }
+  const workspaceTrusted = isWorkspaceTrusted(options.workdir)
+  // 权限按显式 --permission-mode 生效并加载持久化规则；
+  // headless 没有交互授权通道，需要批准的操作直接拒绝而不是挂死等待。
+  const permissionManager = new PermissionManager()
+  permissionManager.setRules(listPermissionRules(options.workdir))
+  const contextWindow = options.contextWindow ?? resolveContextWindow(options.model)
+  const stablePromptLayers = {
+    agentRole: buildStableSystemPrompt({
+      workingDir: options.workdir,
+      surface: 'headless'
+    }),
+    baseRules: renderBaseRules(),
+    projectRules: resolveSessionRuleText(options.workdir, undefined, { trusted: workspaceTrusted }),
+    modeInstruction: '',
+    taskPolicy: taskPolicy.systemLayerText
+  }
+  // 传输路径写入汇总，便于隔离环境网络问题的现场诊断（不含代理凭据）
+  const proxyTransport = describeEnvProxy()
+
   const deadlineAbortController = new AbortController()
   const deadlineTimer = options.deadlineSeconds === undefined
     ? undefined
@@ -193,135 +237,195 @@ async function main(): Promise<void> {
       }, options.deadlineSeconds * 1000)
 
   let codeGraphController: HeadlessCodeGraphController | null = null
-  if (options.codeGraph === true) {
-    codeGraphController = await startHeadlessCodeGraph({
-      workspaceRoot: options.workdir,
-      logsDir: options.logsDir,
-      runtimeRoot: __dirname,
-      abortSignal: deadlineAbortController.signal
-    })
-  }
-  // headless 与桌面共用 runtime bash 工具：持久会话部署开关同样生效
-  setPersistentShellEnabled(loadNovaSettings().persistentShellSessions)
-  const registry = await createCodingTools(
-    toolEconomyEnabled ? toolAvailability : null,
-    codeGraphController?.queryPort ?? null
-  )
-  const baselineDefinitions = projectBaselineToolDefinitions(
-    'default',
-    registry.getToolDefinitions(),
-    toolAvailability
-  )
-  const eventBus = new EventBus()
-  eventBus.on(event => {
-    events.push(event)
-    appendFileSync(eventsPath, `${JSON.stringify(event)}\n`, 'utf8')
-    if (event.type === 'usage') addUsage(usage, event.usage)
-  })
-  const contextWindow = options.contextWindow ?? resolveContextWindow(options.model)
-  const stablePromptLayers = {
-    agentRole: buildStableSystemPrompt({
-      workingDir: options.workdir,
-      surface: 'headless'
-    }),
-    baseRules: renderBaseRules(),
-    projectRules: resolveSessionRuleText(options.workdir),
-    modeInstruction: '',
-    taskPolicy: taskPolicy.systemLayerText
-  }
-  const systemPromptLayers = {
-    ...stablePromptLayers,
-    toolSummary: renderModeToolInventory(
-      'default',
-      applyLedgerToolVisibility(baselineDefinitions, 0),
-      { dialect: 'native' }
-    )
-  }
-  const modelClient = new OpenAICompatibleModelClient({
-    apiKey,
-    baseUrl: options.baseUrl,
-    modelId: options.model,
-    cacheProfile: resolveCacheProfile(options.baseUrl, options.model).id,
-    reasoningEffort: options.reasoningEffort,
-    supportsVision: false
-  }, {
-    // 隔离评测 / 企业内网只放行代理出网；无代理环境变量时返回 undefined，行为不变
-    fetchImpl: createEnvProxyFetch()
-  })
-  // 传输路径写入汇总，便于隔离环境网络问题的现场诊断（不含代理凭据）
-  const proxyTransport = describeEnvProxy()
-  // 权限按显式 --permission-mode 生效并加载持久化规则；
-  // headless 没有交互授权通道，需要批准的操作直接拒绝而不是挂死等待。
-  const permissionManager = new PermissionManager()
-  permissionManager.setRules(listPermissionRules(options.workdir))
-  const loop = new AgentLoop(modelClient, eventBus, {
-    systemPromptLayers,
-    maxToolRounds: options.maxToolRounds,
-    // 显式参数优先；缺省时由模型元数据解析（不再硬编码 1M，避免压缩阈值永不触发）
-    contextWindow,
-    // NOVA_PROJECTION_ECONOMICS=off 关闭归档经济门槛（A/B 对照臂）
-    projectionEconomics: process.env.NOVA_PROJECTION_ECONOMICS === 'off' ? 'off' : 'auto',
-    supportsVision: false,
-    permissionMode: options.permissionMode,
-    permissionManager,
-    permissionAskDeniedReason: 'headless 无交互授权通道，需要用户批准的操作已拒绝',
-    toolExecution: 'parallel',
-    maxParallelToolCalls: 4,
-    onCompaction: () => {
-      compactionCount += 1
-    },
-    onToolResultCommitted: (content) => {
-      const serialized = typeof content === 'string' ? content : JSON.stringify(content)
-      toolResultBytes += Buffer.byteLength(serialized, 'utf8')
-    }
-  })
-  activeLoop = loop
-  loop.setToolRegistry(registry)
-  loop.setToolAvailability(toolAvailability)
-  loop.setArtifactStore(new ArtifactStore(options.logsDir))
-  loop.setSessionId(runId)
-  loop.setWorkingDir(options.workdir)
-  loop.setWorkspaceRoot(options.workdir)
-  loop.setRunRef(runId)
-  loop.setMode('default')
-  loop.setModeInstructionProvider(getHeadlessExecutionInstruction)
-  loop.setAssistantCompletionPolicy(createAssistantCompletionPolicy())
-
+  const mcpClients: StdioMcpClient[] = []
+  let registry: Awaited<ReturnType<typeof createCodingTools>> | null = null
+  let loop: AgentLoop | null = null
   let error: string | undefined
-  let report: HeadlessTurnReport
+  let report: HeadlessTurnReport = { status: 'failed', deadlineReached: false }
+  let reachedExecution = false
+
   try {
-    if (deadlineReached) {
-      report = { status: 'cancelled', deadlineReached: true }
-    } else {
-      const outcome = await loop.sendMessage(instruction, agentRoute())
-      if (outcome.status === 'incomplete') {
-        report = { status: 'incomplete', reason: outcome.reason, deadlineReached }
-      } else if (outcome.status === 'failed') {
-        report = { status: 'failed', deadlineReached }
-        error = outcome.error.message
-      } else if (outcome.status === 'interrupted') {
-        report = { status: 'failed', deadlineReached }
-        error = outcome.reason
-      } else {
-        report = { status: outcome.status, deadlineReached }
+    if (options.codeGraph === true) {
+      codeGraphController = await startHeadlessCodeGraph({
+        workspaceRoot: options.workdir,
+        logsDir: options.logsDir,
+        runtimeRoot: __dirname,
+        abortSignal: deadlineAbortController.signal
+      })
+    }
+
+    registry = await createCodingTools(
+      toolEconomyEnabled ? toolAvailability : null,
+      codeGraphController?.queryPort ?? null
+    )
+    const mcpApprovalLedger = new McpApprovalLedger()
+    const mcpConfig = loadWorkspaceMcpConfig({
+      workspaceRoot: options.workdir,
+      trustedWorkspace: workspaceTrusted,
+      ...(options.mcpConfigPath ? { explicitConfigPath: options.mcpConfigPath } : {})
+    })
+    for (const diag of mcpConfig.diagnostics) {
+      process.stderr.write(`[nova-headless] MCP 配置提示${diag.serverId ? ` (${diag.serverId})` : ''}: ${diag.message}\n`)
+    }
+    const mcpApproved = Boolean(options.mcpConfigPath) ||
+      isWorkspaceMcpConfigApproved(options.workdir, mcpConfig.fingerprint)
+    if (mcpConfig.servers.length > 0 && !mcpApproved) {
+      process.stderr.write('[nova-headless] 项目 MCP 配置待确认。请在工作区信任设置中确认，或显式指定 --mcp-config。\n')
+    }
+    for (const serverCfg of mcpApproved ? mcpConfig.servers : []) {
+      const client = new StdioMcpClient(serverCfg)
+      mcpClients.push(client)
+      try {
+        await registerMcpToolsIntoRegistry({
+          registry,
+          client,
+          trustedWorkspace: workspaceTrusted,
+          mode: 'default',
+          permissionMode: options.permissionMode,
+          permissionManager,
+          approvalLedger: mcpApprovalLedger,
+          signal: deadlineAbortController.signal
+        })
+      } catch (mcpErr) {
+        await client.close().catch(() => undefined)
+        process.stderr.write(
+          `[nova-headless] MCP 服务 "${serverCfg.id}" 初始化失败，已跳过: ${mcpErr instanceof Error ? mcpErr.message : String(mcpErr)}\n`
+        )
       }
     }
-  } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause)
-    report = { status: 'failed', deadlineReached }
+    if (toolEconomyEnabled) {
+      toolAvailability.bindRegisteredToolNames(
+        registry.getToolDefinitions().map(def => def.name)
+      )
+    }
+    const baselineDefinitions = projectBaselineToolDefinitions(
+      'default',
+      registry.getToolDefinitions(),
+      toolAvailability
+    )
+    const eventBus = new EventBus()
+    eventBus.on(event => {
+      events.push(event)
+      appendFileSync(eventsPath, `${JSON.stringify(event)}\n`, 'utf8')
+      if (event.type === 'usage') addUsage(usage, event.usage)
+    })
+    const systemPromptLayers = {
+      ...stablePromptLayers,
+      toolSummary: renderModeToolInventory(
+        'default',
+        applyLedgerToolVisibility(baselineDefinitions, 0),
+        { dialect: 'native' }
+      )
+    }
+    const modelClient = new OpenAICompatibleModelClient({
+      apiKey,
+      baseUrl: options.baseUrl,
+      modelId: options.model,
+      cacheProfile: resolveCacheProfile(options.baseUrl, options.model).id,
+      reasoningEffort: options.reasoningEffort,
+      supportsVision: false
+    }, {
+      // 隔离评测 / 企业内网只放行代理出网；无代理环境变量时返回 undefined，行为不变
+      fetchImpl: createEnvProxyFetch()
+    })
+    loop = new AgentLoop(modelClient, eventBus, {
+      systemPromptLayers,
+      maxToolRounds: options.maxToolRounds,
+      // 显式参数优先；缺省时由模型元数据解析（不再硬编码 1M，避免压缩阈值永不触发）
+      contextWindow,
+      // NOVA_PROJECTION_ECONOMICS=off 关闭归档经济门槛（A/B 对照臂）
+      projectionEconomics: process.env.NOVA_PROJECTION_ECONOMICS === 'off' ? 'off' : 'auto',
+      supportsVision: false,
+      permissionMode: options.permissionMode,
+      permissionManager,
+      permissionAskDeniedReason: 'headless 无交互授权通道，需要用户批准的操作已拒绝',
+      toolExecution: 'parallel',
+      maxParallelToolCalls: 4,
+      onCompaction: () => {
+        compactionCount += 1
+      },
+      onToolResultCommitted: (content) => {
+        const serialized = typeof content === 'string' ? content : JSON.stringify(content)
+        toolResultBytes += Buffer.byteLength(serialized, 'utf8')
+      }
+    })
+    activeLoop = loop
+    loop.setToolRegistry(registry)
+    loop.setToolAvailability(toolAvailability)
+    loop.setArtifactStore(new ArtifactStore(options.logsDir))
+    loop.setSessionId(runId)
+    loop.setWorkingDir(options.workdir)
+    loop.setWorkspaceRoot(options.workdir)
+    loop.setRunRef(runId)
+    loop.setMode('default')
+    loop.setModeInstructionProvider(getHeadlessExecutionInstruction)
+    loop.setAssistantCompletionPolicy(createAssistantCompletionPolicy())
+    if (budgetLedger) {
+      loop.setRequestBudgetGuard({
+        reserve: ({ runId: reqRunId, requestId, estimatedTokens, steps }) => {
+          const res = budgetLedger.reserve(runId, {
+            runId: reqRunId || runId,
+            requestId,
+            estimatedTokens,
+            steps
+          })
+          if (!res.allowed) {
+            return {
+              allowed: false,
+              reason: formatBudgetExhaustedReason(res.reason, res.snapshot)
+            }
+          }
+          return { allowed: true }
+        },
+        settle: ({ requestId, actualTokens, steps }) => {
+          budgetLedger.settle(runId, requestId, { actualTokens, steps })
+        },
+        release: ({ requestId }) => {
+          budgetLedger.release(runId, requestId)
+        }
+      })
+    }
+
+    reachedExecution = true
+    try {
+      if (deadlineReached) {
+        report = { status: 'cancelled', deadlineReached: true }
+      } else {
+        const outcome = await loop.sendMessage(instruction, agentRoute())
+        if (outcome.status === 'incomplete') {
+          report = { status: 'incomplete', reason: outcome.reason, deadlineReached }
+        } else if (outcome.status === 'failed') {
+          report = { status: 'failed', deadlineReached }
+          error = outcome.error.message
+        } else if (outcome.status === 'interrupted') {
+          report = { status: 'failed', deadlineReached }
+          error = outcome.reason
+        } else {
+          report = { status: outcome.status, deadlineReached }
+        }
+      }
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause)
+      report = { status: 'failed', deadlineReached }
+    }
   } finally {
     clearTimeout(deadlineTimer)
     activeLoop = null
-    loop.dispose()
-    // headless 无 will-quit，持久进程须在此统一终止
+    loop?.dispose()
+    // headless 无 will-quit，持久进程与 MCP/code-graph 子进程须在任意早退路径下统一终止
     try {
       await processRegistry.terminateAll()
     } catch (cause) {
-      report = { status: 'failed', deadlineReached }
-      const cleanupError = cause instanceof Error ? cause.message : String(cause)
-      error = error ? `${error}\n${cleanupError}` : cleanupError
+      if (reachedExecution) {
+        report = { status: 'failed', deadlineReached }
+        const cleanupError = cause instanceof Error ? cause.message : String(cause)
+        error = error ? `${error}\n${cleanupError}` : cleanupError
+      }
     } finally {
-      await codeGraphController?.close()
+      await Promise.allSettled([
+        ...mcpClients.map(client => client.close()),
+        codeGraphController?.close()
+      ])
     }
   }
 
@@ -339,6 +443,9 @@ async function main(): Promise<void> {
       step.tool_calls?.map((call) => call.function_name) ?? []
     )
   )
+  if (!loop || !registry) {
+    throw new Error('headless 运行时未初始化')
+  }
   const cacheDiagnostic = loop.getCacheDiagnosticObservation()
 
   writeJson(trajectoryPath, {
@@ -384,7 +491,8 @@ async function main(): Promise<void> {
     deadline_seconds: options.deadlineSeconds ?? null,
     deadline_reached: deadlineReached,
     status: report.status,
-    budget_exhausted: summaryDerivation.budgetExhausted,
+    budget_exhausted: summaryDerivation.budgetExhausted || (budgetLedger?.getSnapshot(runId)?.exhausted === true),
+    ...(budgetLedger ? { budget_ledger: budgetLedger.getSnapshot(runId) } : {}),
     failure_class: summaryDerivation.failureClass,
     error: error ?? null,
     started_at: startedAt.toISOString(),

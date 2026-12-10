@@ -11,7 +11,12 @@ import type { MessageBlock } from '../../../shared/session/types'
 import type { SubagentExecutionStatus } from '../../../shared/subagents'
 import { isSafeArtifactId } from '../../artifacts/artifactRef'
 import type { RunCoordinator } from '../../run'
-import { isSubagentOnActiveBranch, projectSubagentRunSummary } from '../../subagents'
+import {
+  fallbackSubagentSummary,
+  isDescendantSubagentSession,
+  isSubagentOnActiveBranch,
+  projectSubagentRunSummary
+} from '../../subagents'
 import type { ToolContext, ToolExecutor, ToolResult } from '../types'
 
 const DEFAULT_READ_CHARS = 8_000
@@ -88,26 +93,6 @@ function collectReferencedArtifactIds(messages: readonly SessionMessage[]): stri
   )]
 }
 
-function isDescendantOf(
-  store: SessionStore,
-  candidate: SessionData,
-  ancestorSessionId: string
-): boolean {
-  let current: SessionData | null = candidate
-  const seen = new Set<string>()
-
-  while (current?.kind === 'subagent') {
-    if (seen.has(current.id)) return false
-    seen.add(current.id)
-
-    const parentId = current.subagent.lineage.parentSessionId
-    if (parentId === ancestorSessionId) return true
-    current = store.load(parentId)
-  }
-
-  return false
-}
-
 function resolveReadableChild(
   context: ToolContext,
   childSessionId: string
@@ -122,7 +107,7 @@ function resolveReadableChild(
   if (!session || session.kind !== 'subagent') {
     return { error: '目标子代理会话不存在' }
   }
-  if (!isDescendantOf(store, session, currentSessionId)) {
+  if (!isDescendantSubagentSession(store, session, currentSessionId)) {
     return { error: '只能读取当前会话派生出的子代理记录' }
   }
   return { session }
@@ -142,7 +127,12 @@ function parseOperation(value: unknown): SubagentReadOperation | null {
   return null
 }
 
-function normalizeListRange(args: Record<string, unknown>, total: number): {
+function normalizePageRange(
+  args: Record<string, unknown>,
+  total: number,
+  defaultLimit: number,
+  maxLimit: number
+): {
   offset: number
   limit: number
   end: number
@@ -153,8 +143,8 @@ function normalizeListRange(args: Record<string, unknown>, total: number): {
   const offset = Math.max(0, Math.min(rawOffset, total))
   const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit)
     ? Math.floor(args.limit)
-    : DEFAULT_LIST_LIMIT
-  const limit = Math.max(1, Math.min(rawLimit, MAX_LIST_LIMIT))
+    : defaultLimit
+  const limit = Math.max(1, Math.min(rawLimit, maxLimit))
   const end = Math.min(offset + limit, total)
   return { offset, limit, end }
 }
@@ -209,23 +199,6 @@ function summarizeSessionWithoutRun(childSession: SessionData | null): string {
     ? textBlocks.at(-1)!
     : extractTextFromSerializableContent(lastAssistant.content).trim()
   return raw ? boundTailPreview(raw, MAX_LIST_SUMMARY_CHARS) : '暂无输出'
-}
-
-function fallbackTerminalSummary(status: SubagentExecutionStatus): string {
-  switch (status) {
-    case 'accepted':
-      return '子代理任务已接纳，后台执行中'
-    case 'completed':
-      return '子代理未产生文本输出'
-    case 'incomplete':
-      return '子代理未完成任务'
-    case 'failed':
-      return '子代理执行出错'
-    case 'cancelled':
-      return '子代理执行已取消'
-    case 'interrupted':
-      return '子代理执行已中断'
-  }
 }
 
 function listActiveBranchSubagents(
@@ -300,7 +273,7 @@ function listActiveBranchSubagents(
     left.summary.id.localeCompare(right.summary.id)
   )
 
-  const { offset, end } = normalizeListRange(args, eligible.length)
+  const { offset, end } = normalizePageRange(args, eligible.length, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT)
   const page = eligible.slice(offset, end).map(entry => {
     const childSession = store.load(entry.summary.id)
     const presentation = entry.summary.subagent.presentation
@@ -318,7 +291,7 @@ function listActiveBranchSubagents(
         failureReason = latestRun.status === 'failed' ? latestRun.terminalReason?.trim().slice(0, 300) || undefined : undefined
         summary = childSession
           ? projectSubagentRunSummary(childSession, latestRun, MAX_LIST_SUMMARY_CHARS)
-          : fallbackTerminalSummary(terminalStatus)
+          : fallbackSubagentSummary(terminalStatus)
       } else {
         status = latestRun.status
         summary = summarizeNonTerminalRun(latestRun)
@@ -358,23 +331,6 @@ function listActiveBranchSubagents(
   })
 }
 
-function normalizeReadRange(args: Record<string, unknown>, totalChars: number): {
-  offset: number
-  limit: number
-  end: number
-} {
-  const rawOffset = typeof args.offset === 'number' && Number.isFinite(args.offset)
-    ? Math.floor(args.offset)
-    : 0
-  const offset = Math.max(0, Math.min(rawOffset, totalChars))
-  const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit)
-    ? Math.floor(args.limit)
-    : DEFAULT_READ_CHARS
-  const limit = Math.max(1, Math.min(rawLimit, MAX_READ_CHARS))
-  const end = Math.min(offset + limit, totalChars)
-  return { offset, limit, end }
-}
-
 function buildReadPayload(
   operation: 'read' | 'artifact_read',
   childSessionId: string,
@@ -382,7 +338,7 @@ function buildReadPayload(
   args: Record<string, unknown>,
   extra: Record<string, unknown> = {}
 ): ToolResult {
-  const { offset, end } = normalizeReadRange(args, content.length)
+  const { offset, end } = normalizePageRange(args, content.length, DEFAULT_READ_CHARS, MAX_READ_CHARS)
   return jsonResult({
     ok: true,
     operation,

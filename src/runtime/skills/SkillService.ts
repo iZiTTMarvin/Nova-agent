@@ -10,6 +10,7 @@ import { resolveBuiltinSkillsDir } from './SkillLoader'
 import { createSkillId } from '../../shared/skills/identity'
 import { describeThirdPartySources, resolveThirdPartySkillDirs } from './thirdPartySources'
 import { loadNovaSettings } from '../settings/novaSettings'
+import { isWorkspaceTrusted } from '../workspace/WorkspaceTrustStore'
 import {
   createTempSkillDir,
   createZipFromDirectory,
@@ -38,6 +39,8 @@ export interface SkillServiceOptions {
   getAppPath?: () => string
   /** 全局技能目录，默认 ~/.nova/skills */
   globalDir?: string
+  /** 工作区信任检查，默认读取 WorkspaceTrustStore */
+  isWorkspaceTrusted?: (workspaceRoot: string) => boolean
 }
 
 /** 将完整 manifest 转为 IPC 安全摘要 */
@@ -112,12 +115,25 @@ export function toCatalogDiagnostics(registry: SkillRegistry): SkillCatalogDiagn
 export class SkillService {
   private registry: SkillRegistry | null = null
   private workspaceRoot: string | null = null
+  private loadedWorkspaceTrusted = false
   private readonly getAppPath?: () => string
   private readonly globalDir: string
+  private readonly checkWorkspaceTrusted: (workspaceRoot: string) => boolean
 
   constructor(opts: SkillServiceOptions = {}) {
     this.getAppPath = opts.getAppPath
     this.globalDir = opts.globalDir ?? join(homedir(), '.nova', 'skills')
+    this.checkWorkspaceTrusted = opts.isWorkspaceTrusted ?? ((root) => isWorkspaceTrusted(root))
+  }
+
+  private isCurrentWorkspaceTrusted(): boolean {
+    return this.workspaceRoot !== null && this.checkWorkspaceTrusted(this.workspaceRoot)
+  }
+
+  /** 检查当前已加载的 registry 是否仍与工作区实时信任态一致 */
+  isProjectTrustStateAligned(): boolean {
+    if (!this.registry) return false
+    return this.loadedWorkspaceTrusted === this.isCurrentWorkspaceTrusted()
   }
 
   /** 切换工作区但推迟扫描，下次读取目录时按新工作区加载 */
@@ -125,6 +141,7 @@ export class SkillService {
     if (workspaceRoot === this.workspaceRoot) return
     this.workspaceRoot = workspaceRoot
     this.registry = null
+    this.loadedWorkspaceTrusted = false
   }
 
   /** 加载或切换工作区 */
@@ -135,14 +152,17 @@ export class SkillService {
     return this.reload()
   }
 
-  /** 按当前 workspace 重新扫描；用户已同意的第三方目录原地读取 */
+  /** 按当前 workspace 重新扫描；受限工作区关闭项目 Skill 与项目第三方来源 */
   reload(): SkillRegistry {
     const builtinDir = resolveBuiltinSkillsDir(this.getAppPath)
+    const trusted = this.isCurrentWorkspaceTrusted()
+    this.loadedWorkspaceTrusted = trusted
     this.registry = SkillRegistry.load({
       workspaceRoot: this.workspaceRoot ?? undefined,
+      allowProjectSkills: trusted,
       builtinDir,
       globalDir: this.globalDir,
-      thirdPartyDirs: this.thirdPartyDirs()
+      thirdPartyDirs: this.thirdPartyDirs(trusted)
     })
     // 诊断：builtin 为空时 `/` 补全会无候选项，便于排查打包路径错位
     const builtinCount = this.registry
@@ -158,19 +178,26 @@ export class SkillService {
     return this.registry
   }
 
-  private thirdPartyDirs(): string[] {
-    return resolveThirdPartySkillDirs(loadNovaSettings().thirdPartySkillSources, this.workspaceRoot)
+  private thirdPartyDirs(trusted: boolean = this.isCurrentWorkspaceTrusted()): string[] {
+    return resolveThirdPartySkillDirs(
+      loadNovaSettings().thirdPartySkillSources,
+      trusted ? this.workspaceRoot : null
+    )
   }
 
   /** 设置页展示用：各第三方来源的路径、是否存在与技能数 */
   getThirdPartySources(): ThirdPartySkillSourceStatus[] {
-    return describeThirdPartySources(loadNovaSettings().thirdPartySkillSources, this.workspaceRoot)
+    return describeThirdPartySources(
+      loadNovaSettings().thirdPartySkillSources,
+      this.isCurrentWorkspaceTrusted() ? this.workspaceRoot : null
+    )
   }
 
-  /** 需要监听文件变化的技能根目录（不含只读的内置目录） */
+  /** 需要监听文件变化的技能根目录（不含只读的内置目录与未信任项目目录） */
   getWatchRoots(): string[] {
-    const project = this.workspaceRoot ? [join(this.workspaceRoot, '.nova', 'skills')] : []
-    return [this.globalDir, ...project, ...this.thirdPartyDirs()]
+    const trusted = this.isCurrentWorkspaceTrusted()
+    const project = trusted && this.workspaceRoot ? [join(this.workspaceRoot, '.nova', 'skills')] : []
+    return [this.globalDir, ...project, ...this.thirdPartyDirs(trusted)]
   }
 
   getRegistry(): SkillRegistry {

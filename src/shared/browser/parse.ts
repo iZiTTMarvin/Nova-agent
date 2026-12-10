@@ -10,7 +10,6 @@ import {
   type BrowserNavigateAction,
   type BrowserNavigateIpcParams,
   type BrowserNotApplied,
-  type BrowserObserveCommand,
   type BrowserObservationFocus,
   type BrowserObserveIpcParams,
   type BrowserOpenIpcParams,
@@ -195,16 +194,6 @@ export function parseBrowserActCommand(input: unknown): BrowserParseResult<Brows
     value: Object.freeze({ observation: observation.value, action: action.value })
   }
 }
-
-export function parseBrowserObserveCommand(input: unknown): BrowserParseResult<BrowserObserveCommand> {
-  if (!isRecord(input) || !hasExactKeys(input, ['browserId'])) {
-    return failed('观察命令只能包含 browserId')
-  }
-  const browserId = readNonEmptyString(input, 'browserId')
-  if (browserId === null) return failed('观察命令需要非空 browserId')
-  return { ok: true, value: Object.freeze({ browserId }) }
-}
-
 function parseSessionBrowserId(
   input: unknown,
   label: string

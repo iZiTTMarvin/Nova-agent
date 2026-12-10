@@ -69,11 +69,12 @@ export const askQuestionTool: ToolExecutor = {
   },
 
   async execute(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
-    // 没有 askQuestion 回调（非 agentHandler 上下文）→ 降级 no-op，避免卡死
+    // 没有可见 askQuestion 入口（派生子代理 / 非交互宿主）→ 不阻塞，明确交回父会话处理
     if (!context.askQuestion) {
       return {
         success: true,
-        output: 'askQuestion skipped: no askQuestion context.'
+        output:
+          'askQuestion skipped: no interactive question UI in current context. State the blocking question or missing decision clearly in your final response to the parent session.'
       }
     }
 

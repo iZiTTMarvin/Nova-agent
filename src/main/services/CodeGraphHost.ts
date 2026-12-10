@@ -9,7 +9,6 @@ import type {
   CodeGraphCacheGcResult,
   CodeIndexCoordinator,
   CodeIndexWorkerWorkspace,
-  CodeGraphStateReaderProvider,
   CodeIndexSnapshot,
   WorkspaceChangeSource,
   CodeGraphRuntimeReaderProvider
@@ -132,9 +131,9 @@ export async function rebuildCodeGraphForWorkspace(workspaceRoot: string): Promi
 export async function getCodeGraphDirectoryForWorkspace(
   workspaceRoot: string
 ): Promise<string> {
-  const codeGraph = await import('../../runtime/code-graph')
-  const workspaceIdentity = codeGraph.computeCodeGraphWorkspaceIdentity(workspaceRoot)
-  const workspaceDir = codeGraph.getCodeGraphWorkspaceDir(
+  const { computeCodeGraphWorkspaceIdentity, getCodeGraphWorkspaceDir } = await import('../../runtime/code-graph/CodeGraphPaths')
+  const workspaceIdentity = computeCodeGraphWorkspaceIdentity(workspaceRoot)
+  const workspaceDir = getCodeGraphWorkspaceDir(
     app.getPath('userData'),
     workspaceIdentity
   )
@@ -151,14 +150,17 @@ export function scheduleCodeGraphStartupGc(
   startupGcScheduled = true
   const workspaceRoot = activeWorkspaceRoot === null ? null : cacheKey(activeWorkspaceRoot)
   setImmediate(() => {
-    void import('../../runtime/code-graph')
-      .then(async (codeGraph) => {
+    void Promise.all([
+      import('../../runtime/code-graph/CodeGraphPaths'),
+      import('../../runtime/code-graph/graph/CodeGraphCacheGc')
+    ])
+      .then(async ([paths, gc]) => {
         // 启动回收只维护既有可重建缓存，不装配 watcher、查询连接或索引 Worker。
-        const result = await (startupGcRunner ?? codeGraph.runCodeGraphCacheGc)({
+        const result = await (startupGcRunner ?? gc.runCodeGraphCacheGc)({
           appDataPath: app.getPath('userData'),
           activeWorkspaceIdentity: workspaceRoot === null
             ? null
-            : codeGraph.computeCodeGraphWorkspaceIdentity(workspaceRoot)
+            : paths.computeCodeGraphWorkspaceIdentity(workspaceRoot)
         })
         if (result.freedBytes > 0) {
           console.info(`[CodeGraphGC] 已释放 ${result.freedBytes} bytes`)
@@ -249,6 +251,7 @@ class LazyProductionCodeGraphRuntime implements CodeGraphRuntimeHandle {
 
 export class InitializedCodeGraphRuntime implements CodeGraphRuntimeHandle {
   private opening: Promise<void> | null = null
+  private closed = false
   private changeSource: WorkspaceChangeSource | null = null
   private unsubscribeChange: (() => void) | null = null
   private unsubscribeError: (() => void) | null = null
@@ -295,16 +298,20 @@ export class InitializedCodeGraphRuntime implements CodeGraphRuntimeHandle {
   }
 
   async close(): Promise<void> {
-    await this.opening?.catch(() => undefined)
+    this.closed = true
     this.unsubscribeChange?.()
     this.unsubscribeError?.()
     this.unsubscribeStatus?.()
     this.unsubscribeChange = null
     this.unsubscribeError = null
     this.unsubscribeStatus = null
-    const changeSource = this.changeSource
+    const existingChangeSource = this.changeSource
     this.changeSource = null
-    await changeSource?.close()
+    await existingChangeSource?.close()
+    await this.opening?.catch(() => undefined)
+    const lateChangeSource = this.changeSource as WorkspaceChangeSource | null
+    this.changeSource = null
+    await lateChangeSource?.close()
     await this.coordinator.closeWorkspace(this.workspace.workspaceIdentity)
     await this.readerProvider.close()
   }
@@ -314,8 +321,13 @@ export class InitializedCodeGraphRuntime implements CodeGraphRuntimeHandle {
       this.workspace,
       this.readerProvider
     )
+    if (this.closed) return
     try {
       const changeSource = await this.createChangeSource()
+      if (this.closed) {
+        await changeSource.close()
+        return
+      }
       this.changeSource = changeSource
       this.unsubscribeChange = changeSource.subscribe((change) => {
         this.coordinator.notifyWorkspaceChange(change)
@@ -350,12 +362,12 @@ export class InitializedCodeGraphRuntime implements CodeGraphRuntimeHandle {
 async function initializeProductionRuntime(
   workspaceRoot: string
 ): Promise<InitializedCodeGraphRuntime> {
-  // 重量索引模块只在功能实际启用后加载，默认关闭时不打开 DB 或 Worker。
-  const codeGraph = await import('../../runtime/code-graph')
+  // 仅按需加载轻量主进程装配与监听模块，避免把解析器与构建器代码载入主进程。
+  const { createCodeGraphRuntimeAssembly } = await import('../../runtime/code-graph/CodeGraphRuntimeAssembly')
   const { createCodeGraphWorkspaceWatcher } = await import('./CodeGraphWorkspaceWatcher')
   const workerPath = join(__dirname, 'codeGraphWorker.js')
   const grammarRoot = resolveCodeGraphGrammarRoot()
-  const assembly = codeGraph.createCodeGraphRuntimeAssembly({
+  const assembly = createCodeGraphRuntimeAssembly({
     workspaceRoot,
     appDataPath: app.getPath('userData'),
     workerPath,

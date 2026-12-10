@@ -17,6 +17,7 @@
  *    替换为固定占位文本，权威上下文仍保留原图；「哪些图可降」的策略由调用方拥有。
  */
 import { extractTextFromContent, type ChatMessage, type ContentBlock } from '../model/types'
+import { estimateGenericImageTokens, estimateImageBlockBudgetTokens } from '../model/imageTokens'
 import { buildArtifactRef, sha256Hex } from '../artifacts/artifactRef'
 import { planToolResultSupersession } from './toolResultSupersession'
 import { estimateTextTokens } from '../../shared/model/tokenEstimate'
@@ -230,6 +231,8 @@ export interface RequestProjectionInput {
    * 投影只做机械替换：命中复合键的 tool 图片块 → 固定占位文本；user 图片与无 toolCallId 的消息不受影响。
    */
   omittedImages?: ReadonlySet<string>
+  /** 可选目标模型 id；用于复用模型侧图片 token 估算口径，未传时使用通用视觉估算。 */
+  modelId?: string
 }
 
 export interface RequestProjectionDiagnostics {
@@ -309,38 +312,45 @@ function imageRequestBytes(block: Extract<ContentBlock, { type: 'image_url' }>):
   return Buffer.byteLength(JSON.stringify(block), 'utf8')
 }
 
-/** 在不改写权威上下文的前提下，按消息顺序限制图片请求体积。 */
+/** 在不改写权威上下文的前提下，由新到旧分配图片请求体积预算，并保留原消息和块顺序。 */
 function projectImagesWithinBudget(messages: ChatMessage[]): ChatMessage[] {
   let usedBytes = 0
-  let changed = false
+  let omittedAny = false
+  const omittedByMessage = new Map<number, Set<number>>()
 
-  const projected = messages.map(message => {
-    if (!Array.isArray(message.content)) return message
-
-    let messageChanged = false
-    const content: ContentBlock[] = []
-    for (const block of message.content) {
-      if (block.type !== 'image_url') {
-        content.push(block)
-        continue
-      }
-
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const content = messages[i]!.content
+    if (!Array.isArray(content)) continue
+    for (let j = content.length - 1; j >= 0; j--) {
+      const block = content[j]!
+      if (block.type !== 'image_url') continue
       const bytes = imageRequestBytes(block)
       if (usedBytes + bytes <= MAX_PROVIDER_IMAGE_REQUEST_BYTES) {
         usedBytes += bytes
-        content.push(block)
       } else {
-        messageChanged = true
-        content.push({ type: 'text', text: IMAGE_REQUEST_BUDGET_PLACEHOLDER })
+        omittedAny = true
+        let omittedBlocks = omittedByMessage.get(i)
+        if (!omittedBlocks) {
+          omittedBlocks = new Set<number>()
+          omittedByMessage.set(i, omittedBlocks)
+        }
+        omittedBlocks.add(j)
       }
     }
+  }
 
-    if (!messageChanged) return message
-    changed = true
+  if (!omittedAny) return messages
+
+  return messages.map((message, messageIndex) => {
+    const omittedBlocks = omittedByMessage.get(messageIndex)
+    if (!omittedBlocks || !Array.isArray(message.content)) return message
+    const content: ContentBlock[] = message.content.map((block, blockIndex) =>
+      omittedBlocks.has(blockIndex)
+        ? { type: 'text', text: IMAGE_REQUEST_BUDGET_PLACEHOLDER }
+        : block
+    )
     return { ...message, content }
   })
-
-  return changed ? projected : messages
 }
 
 /** 占位符 JSON 外壳（kind/ref/指令等字段）的估算 token，约 600 字符 */
@@ -526,7 +536,7 @@ export async function projectRequestMessages(
     if (!suffixTokensAfter) {
       suffixTokensAfter = new Array(sourceMessages.length).fill(0)
       for (let j = sourceMessages.length - 2; j >= 0; j--) {
-        suffixTokensAfter[j] = suffixTokensAfter[j + 1]! + estimateDeliveredMessageTokens(sourceMessages[j + 1]!)
+        suffixTokensAfter[j] = suffixTokensAfter[j + 1]! + estimateDeliveredMessageTokens(sourceMessages[j + 1]!, input.modelId)
       }
     }
     return suffixTokensAfter[index] ?? 0
@@ -632,7 +642,7 @@ export async function projectRequestMessages(
   )
   const newTailStart = deferredHead >= 0 ? deferredHead : sourceMessages.length
   const tokensFrom = (index: number): number =>
-    index >= sourceMessages.length ? 0 : estimateDeliveredMessageTokens(sourceMessages[index]!) + suffixAfter(index)
+    index >= sourceMessages.length ? 0 : estimateDeliveredMessageTokens(sourceMessages[index]!, input.modelId) + suffixAfter(index)
 
   // 平均每请求增长：用总量 / assistant 步数估算；含系统提示会略高估，即偏保守
   let averageGrowthTokens = 0
@@ -761,15 +771,17 @@ export async function projectRequestMessages(
 
 /**
  * 本请求实际投递形态的 token 估算：冻结归档按占位符计（不是原文），
- * reasoningContent 计入（回放档案真实携带该字节），image_url 块按 URL 线上字节计
- * （上下文构建期 nova-image:// 已解析为 data URL）。深位守卫与离线回放共用此口径。
+ * reasoningContent 计入（回放档案真实携带该字节），image_url 块复用模型侧视觉
+ * token 估算规则（避免把整段 base64 当普通文本高估）。深位守卫与离线回放共用此口径。
  */
-export function estimateDeliveredMessageTokens(msg: ChatMessage): number {
+export function estimateDeliveredMessageTokens(msg: ChatMessage, modelId?: string): number {
   const content = msg.toolDelivery?.kind === 'archive' ? msg.toolDelivery.placeholder : msg.content
   let total = estimateTextTokens(extractTextFromContent(content))
   if (Array.isArray(content)) {
     for (const block of content) {
-      if (block.type === 'image_url') total += estimateTextTokens(block.image_url.url)
+      if (block.type === 'image_url') {
+        total += estimateImageBlockBudgetTokens(modelId, block.image_url.url) ?? estimateGenericImageTokens(block.image_url.url)
+      }
     }
   }
   if (msg.toolCalls) {

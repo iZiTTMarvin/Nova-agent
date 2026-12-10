@@ -31,6 +31,7 @@ import {
 import { clampBashShellOutputForDisplay } from './bashOutputDisplay'
 import { parsePartialToolArgs } from '../../lib/partialJsonArgs'
 import { useAgentStore } from '../../stores/useAgentStore'
+import { liveToolOutputKey, useRunStore } from '../../stores/useRunStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { InlinePermissionBar } from '../permissions/InlinePermissionBar'
 import { SubagentToolTarget } from '../subagents/SubagentToolTarget'
@@ -61,10 +62,6 @@ export interface ToolTraceRowProps {
   sessionId?: string | null
 }
 
-/** 兼容既有测试：流式入场已改为纯 CSS，常量仅作门控文档 */
-export const LIVE_ENTER_SPRING = { type: 'spring' as const, stiffness: 300, damping: 30, mass: 0.8 }
-export const NO_ANIMATION = { duration: 0 }
-
 /** 授权请求锚定在 toolCallIds 的最后一项，只会有一行（或一组）承载它。 */
 export function selectAnchoredRequest(
   request: PendingPermissionRequest | null,
@@ -74,6 +71,20 @@ export function selectAnchoredRequest(
   const ids = request.toolCallIds
   if (!ids || ids.length === 0) return null
   return ids[ids.length - 1] === toolCallId ? request : null
+}
+
+export function selectAnchoredRequestFromList(
+  requests: readonly PendingPermissionRequest[],
+  fallback: PendingPermissionRequest | null,
+  toolCallId: string | undefined
+): PendingPermissionRequest | null {
+  if (!toolCallId) return null
+  const pool = requests.length > 0 ? requests : fallback ? [fallback] : []
+  for (const request of pool) {
+    const matched = selectAnchoredRequest(request, toolCallId)
+    if (matched) return matched
+  }
+  return null
 }
 
 function TraceFileBadgeOrIcon({
@@ -105,16 +116,29 @@ function ToolTraceDetail({
   name,
   args,
   status,
-  result
+  result,
+  sessionId,
+  toolCallId,
+  active
 }: {
   name: string
   args: Record<string, unknown>
   status: ToolTraceRowProps['status']
   result?: string
+  sessionId?: string | null
+  toolCallId?: string
+  active: boolean
 }) {
   const shouldHideArguments = isPermissionDeniedResult(result)
   const isFileTool = name === 'write' || name === 'edit' || name === 'save_plan'
   const filePreview = isFileTool ? getFileToolPreviewText(name, args) : ''
+
+  const liveOutput = useRunStore(state => {
+    if (!active || name !== 'bash' || status !== 'running' || result || !sessionId || !toolCallId) {
+      return null
+    }
+    return state.liveToolOutputByKey[liveToolOutputKey(sessionId, toolCallId)] ?? null
+  })
 
   const bashDisplay = useMemo(() => {
     if (name !== 'bash' || !result) return null
@@ -152,6 +176,16 @@ function ToolTraceDetail({
           ) : (
             <pre className="tool-trace-row__pre">{result}</pre>
           )}
+        </div>
+      )}
+
+      {name === 'bash' && status === 'running' && !result && liveOutput && (
+        <div className="tool-trace-row__section" data-live-tool-output="true">
+          <div className="tool-trace-row__sec-title">实时输出</div>
+          {liveOutput.truncated && (
+            <div className="tool-trace-row__hint">已仅保留末尾 64 KiB 实时输出缓冲</div>
+          )}
+          <pre className="tool-trace-row__pre">{liveOutput.text}</pre>
         </div>
       )}
 
@@ -249,7 +283,7 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
   const actionText = getToolTraceActionChinese(name)
 
   const anchoredRequest = useAgentStore(state =>
-    selectAnchoredRequest(state.pendingPermissionRequest, toolCallId)
+    selectAnchoredRequestFromList(state.pendingPermissionRequests, state.pendingPermissionRequest, toolCallId)
   )
 
   const isFileTool =
@@ -314,8 +348,13 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
     }
   }
 
+  const planTitleFallback = name === 'save_plan'
+    ? (typeof args.title === 'string' && args.title.trim() ? args.title.trim() : '实施计划')
+    : ''
+  const resolvedFilename = fileParts?.filename || planTitleFallback
+  const canOpenFileTarget = isLs || Boolean(rawPath)
   const fileTargetLabel = isFileTool
-    ? `在侧边栏查看 ${fileParts?.filename || rawPath}`
+    ? (resolvedFilename || rawPath ? `在侧边栏查看 ${resolvedFilename || rawPath}` : '正在解析文件路径')
     : `在侧边栏查看目录 ${fileParts?.filename || fileParts?.dir || '.'}`
 
   /*
@@ -346,6 +385,7 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
             type="button"
             className="tool-trace-row__file-target"
             onClick={isLs ? handleOpenDir : handleOpenFile}
+            disabled={!canOpenFileTarget}
             title={fileTargetLabel}
             aria-label={fileTargetLabel}
           >
@@ -358,7 +398,11 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
               </>
             ) : (
               <>
-                <span className="tool-trace-row__filename">{fileParts?.filename || 'file'}</span>
+                {resolvedFilename ? (
+                  <span className="tool-trace-row__filename">{resolvedFilename}</span>
+                ) : (
+                  <span className="tool-trace-row__filename-skeleton" aria-hidden="true" />
+                )}
                 {diffSummary && (
                   <span
                     className="tool-trace-row__diff-stat"
@@ -416,7 +460,15 @@ export const ToolTraceRow: React.FC<ToolTraceRowProps> = React.memo(function Too
         className="tool-trace-row__collapsible"
         pinHeaderRef={headerRef}
       >
-        <ToolTraceDetail name={name} args={args} status={status} result={result} />
+        <ToolTraceDetail
+          name={name}
+          args={args}
+          status={status}
+          result={result}
+          sessionId={sessionId}
+          toolCallId={toolCallId}
+          active={isOpen}
+        />
       </TurnProcessCollapsible>
 
       {nestedActivities && nestedActivities.length > 0 && (

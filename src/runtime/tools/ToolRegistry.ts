@@ -55,6 +55,12 @@ export function resolveAndValidatePath(
   if (resolved.scope === 'external') {
     return { ok: false, error: `路径越界: "${inputPath}" 位于工作区 "${workingDir}" 之外` }
   }
+  if (resolved.scope === 'protected') {
+    return {
+      ok: false,
+      error: resolved.protectedReason ?? `受保护配置文件写入需要明确授权: "${inputPath}"`
+    }
+  }
   return { ok: true, path: resolved.canonical }
 }
 

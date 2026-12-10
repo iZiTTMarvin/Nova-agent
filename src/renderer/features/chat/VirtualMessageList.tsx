@@ -22,7 +22,7 @@ const ESTIMATED_MESSAGE_HEIGHT_PX = 120
 /** 消息间距（替代 flex gap，绝对定位下需手动留白） */
 const MESSAGE_GAP_PX = 14
 /** 视口外额外挂载条数 */
-const OVERSCAN = 6
+const OVERSCAN = 3
 
 export interface VirtualMessageListProps {
   messages: ExtendedMessage[]
@@ -35,7 +35,7 @@ export interface VirtualMessageListProps {
   onResume?: () => void
   onRegenerate: (messageId: string) => void | Promise<void>
   onSwitchBranch: (targetMessageId: string) => void | Promise<void>
-  onEditResend: (messageId: string, newContent: string) => Promise<boolean>
+  onEditResend: (messageId: string, newContent: string, options?: { undoTurnMessageId?: string }) => Promise<boolean>
   rollbackErrors: Record<string, string | undefined>
   onRenderPoolTick: () => void
   /** 该行刚被用户点开/收起：它的高度变化不应反向推动 scrollTop */
@@ -70,6 +70,9 @@ function renderMessageRow(
 
   const renderMode = resolveMessageRenderMode(rowIndex, total, isGenerating)
   const prevMsg = rowIndex > 0 ? messages[rowIndex - 1] : undefined
+  const nextMsg = rowIndex + 1 < messages.length ? messages[rowIndex + 1] : undefined
+  const adjacentAssistantMessageId =
+    msg.role === 'user' && nextMsg?.role === 'assistant' ? nextMsg.id : undefined
   const regenerateBlocked =
     msg.role === 'assistant'
     && prevMsg?.role === 'user'
@@ -95,6 +98,7 @@ function renderMessageRow(
       regenerateBlocked={regenerateBlocked}
       onSwitchBranch={onSwitchBranch}
       onEditResend={onEditResend}
+      adjacentAssistantMessageId={adjacentAssistantMessageId}
       rollbackError={rollbackErrors[msg.id]}
       onRenderPoolTick={onRenderPoolTick}
       turnProcessOpen={turnProcessOpen}
@@ -108,11 +112,18 @@ function renderMessageRow(
 /** 滚动容器是否有真实布局：pending = 尚未测量（挂载首个提交内），none = 无布局环境 */
 type ViewportState = 'pending' | 'ready' | 'none'
 
-export const VirtualMessageList: React.FC<VirtualMessageListProps> = (props) => {
+export const VirtualMessageList: React.FC<VirtualMessageListProps> = React.memo((props) => {
   const { messages, scrollElement, isGenerating } = props
   const [viewport, setViewport] = useState<ViewportState>('pending')
   const viewportReady = viewport === 'ready'
   const [turnProcessOpenByMessageId, setTurnProcessOpenByMessageId] = useState<Record<string, boolean>>({})
+
+  const messagesRef = React.useRef(messages)
+  messagesRef.current = messages
+  const scrollElementRef = React.useRef(scrollElement)
+  scrollElementRef.current = scrollElement
+  const isGeneratingRef = React.useRef(isGenerating)
+  isGeneratingRef.current = isGenerating
 
   useEffect(() => {
     setTurnProcessOpenByMessageId({})
@@ -142,29 +153,52 @@ export const VirtualMessageList: React.FC<VirtualMessageListProps> = (props) => 
     return () => ro.disconnect()
   }, [scrollElement])
 
-  const estimateMessageSize = useCallback(
-    (index: number): number => {
-      const msg = messages[index]
-      if (!msg) return 40 + MESSAGE_GAP_PX
-      if (msg.role === 'user') return 38 + MESSAGE_GAP_PX
-      // 正在生成中的尾部消息或简短单行步骤：初始精准预估 32px，杜绝 140px 导致的剧烈高度抖动
-      if (index === messages.length - 1 && isGenerating) {
-        return 32 + MESSAGE_GAP_PX
+  const getScrollElement = useCallback(() => scrollElementRef.current, [])
+  // 仅当消息 ID 序列实际变化（分支切换、重生成、编辑重发或等长会话切换）时更新 getItemKey 引用，
+  // 既避免流式 delta 期间重建测量表，又确保 @tanstack/virtual-core 在等长替换时失效旧 key/高度缓存。
+  const prevMessageIdsRef = React.useRef<string[]>([])
+  const idVersionRef = React.useRef(0)
+  const prevIds = prevMessageIdsRef.current
+  let idsChanged = prevIds.length !== messages.length
+  if (!idsChanged) {
+    for (let i = 0; i < messages.length; i++) {
+      if (prevIds[i] !== messages[i]?.id) {
+        idsChanged = true
+        break
       }
-      if (msg.blocks && msg.blocks.length <= 2 && (!msg.content || msg.content.length < 60)) {
-        return 36 + MESSAGE_GAP_PX
-      }
-      return ESTIMATED_MESSAGE_HEIGHT_PX + MESSAGE_GAP_PX
-    },
-    [messages, isGenerating]
+    }
+  }
+  if (idsChanged) {
+    prevMessageIdsRef.current = messages.map(m => m.id)
+    idVersionRef.current += 1
+  }
+  const idSequenceVersion = idVersionRef.current
+  const getItemKey = useCallback(
+    (index: number) => (idSequenceVersion >= 0 ? (messagesRef.current[index]?.id ?? index) : index),
+    [idSequenceVersion]
   )
+
+  const estimateMessageSize = useCallback((index: number): number => {
+    const list = messagesRef.current
+    const msg = list[index]
+    if (!msg) return 40 + MESSAGE_GAP_PX
+    if (msg.role === 'user') return 38 + MESSAGE_GAP_PX
+    // 正在生成中的尾部消息或简短单行步骤：初始精准预估 32px，杜绝 140px 导致的剧烈高度抖动
+    if (index === list.length - 1 && isGeneratingRef.current) {
+      return 32 + MESSAGE_GAP_PX
+    }
+    if (msg.blocks && msg.blocks.length <= 2 && (!msg.content || msg.content.length < 60)) {
+      return 36 + MESSAGE_GAP_PX
+    }
+    return ESTIMATED_MESSAGE_HEIGHT_PX + MESSAGE_GAP_PX
+  }, [])
 
   const virtualizer = useVirtualizer({
     count: messages.length,
-    getScrollElement: () => scrollElement,
+    getScrollElement,
     estimateSize: estimateMessageSize,
     overscan: OVERSCAN,
-    getItemKey: useCallback((index: number) => messages[index]?.id ?? index, [messages]),
+    getItemKey,
     enabled: viewportReady && messages.length > 0
   })
 
@@ -269,4 +303,4 @@ export const VirtualMessageList: React.FC<VirtualMessageListProps> = (props) => 
       ))}
     </div>
   )
-}
+})

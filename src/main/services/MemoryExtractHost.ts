@@ -18,7 +18,12 @@ import {
 } from '../../runtime/memory/memoryConfig'
 import { loadNovaSettings } from '../../runtime/settings/novaSettings'
 import { getMemoryService, getMemoryCandidateProcessor, getMemoryRepository } from './MemoryServiceHost'
-import { drainAndPersistSync, drainAndSchedulePersist } from './MemoryConsolidationHost'
+import {
+  clearObservationsForExtract,
+  drainAndPersistSync,
+  drainAndSchedulePersist,
+  peekObservationsForExtract
+} from './MemoryConsolidationHost'
 import { isMemoryExcludedSession, isMemoryExcludedMode } from './MemorySessionExclusion'
 import { getSessionStore } from './SessionStoreHost'
 import { MemoryExtractScheduler, type MemoryExtractCursor, type MemoryExtractOutcome } from './MemoryExtractScheduler'
@@ -72,6 +77,7 @@ export function resetExtractTurnCountersForTests(): void {
   scheduler?.dispose(); scheduler = null
   if (backfillTimer) clearTimeout(backfillTimer)
   backfillTimer = undefined
+  clearObservationsForExtract?.()
 }
 
 export function shutdownMemoryExtractHost(): void {
@@ -84,6 +90,7 @@ export function skipMemoryExtractionThroughCurrentTail(sessionId: string, store:
   const meta = store.loadMetadata(sessionId)
   if (!meta) return
   userTurnsSinceExtract.delete(sessionId)
+  clearObservationsForExtract?.(sessionId)
   const tailId = meta.currentLeafId !== undefined
     ? meta.currentLeafId
     : (getSessionActiveMessages(store.load(sessionId) ?? meta).at(-1)?.id ?? null)
@@ -98,6 +105,7 @@ function skipOptedOutTail(sessionId: string): void {
 }
 export function clearMemoryExtractSession(sessionId: string): void {
   userTurnsSinceExtract.delete(sessionId)
+  clearObservationsForExtract?.(sessionId)
   try { getScheduler().removeSession(sessionId) } catch { console.error('[MemoryExtract] cursor cleanup unavailable') }
 }
 
@@ -143,8 +151,9 @@ async function executeExtract(sessionId: string, workspaceRoot: string, sessionS
   // The selected range forms its own projection root without changing durable messages.
   const messages = range.map((message, index) => index === 0 ? { ...message, parentId: null } : message)
   const recentMessages = excludeMemoryToolMessages(projectExtractionMessages(buildConversationContext({ ...session, messages, currentLeafId: lastMessageId }, session.mode))).slice(-MEMORY_EXTRACT_WINDOW_SIZE)
+  const observations = (peekObservationsForExtract?.(sessionId, workspaceRoot) ?? []).slice(-MEMORY_EXTRACT_WINDOW_SIZE)
   const userChars = recentMessages.filter(message => message.role === 'user').reduce((sum, message) => sum + extractTextFromContent(message.content).replace(/\s/g, '').length, 0)
-  if (userChars < MEMORY_EXTRACT_MIN_NEW_USER_CHARS) return { lastMessageId }
+  if (userChars < MEMORY_EXTRACT_MIN_NEW_USER_CHARS && observations.length === 0) return { lastMessageId }
   try {
     const service = getMemoryService(), scopeId = service.registerWorkspace(workspaceRoot)
     const repository = getMemoryRepository()
@@ -152,17 +161,21 @@ async function executeExtract(sessionId: string, workspaceRoot: string, sessionS
       ...repository.listByScope({ scopeKind: 'project', scopeId }, { status: 'active', limit: MEMORY_EXTRACT_EXISTING_LIST_MAX }),
       ...repository.listByScope({ scopeKind: 'global', scopeId: 'user' }, { status: 'active', limit: MEMORY_EXTRACT_EXISTING_LIST_MAX })
     ].sort((a, b) => b.lastSeenAt - a.lastSeenAt).slice(0, MEMORY_EXTRACT_EXISTING_LIST_MAX).map(entry => `[${entry.kind}] ${entry.memoryKey ?? ''} — ${entry.content}`)
-    const candidates = await new MemoryExtractor({ chat: createExtractChatFn() }).extract({ sessionId, recentMessages, observations: [], existingEntries, abortSignal: signal })
+    const candidates = await new MemoryExtractor({ chat: createExtractChatFn() }).extract({ sessionId, recentMessages, observations, existingEntries, abortSignal: signal })
     // Deletion, opt-out and switch changes during the model call must prevent writes.
     const current = sessionStore.loadMetadata(sessionId)
     if (current?.memoryOptOut) { skipMemoryExtractionThroughCurrentTail(sessionId, sessionStore); return { lastMessageId, excluded: true } }
-    if (signal.aborted || !autoExtractEnabled() || !current || current.kind !== 'primary' || current.memoryOptOut || isMemoryExcludedMode(current.mode)) return { lastMessageId: cursor?.lastMessageId ?? null, excluded: true }
+    if (signal.aborted || !autoExtractEnabled() || !current || current.kind !== 'primary' || current.memoryOptOut || isMemoryExcludedMode(current.mode)) {
+      clearObservationsForExtract?.(sessionId)
+      return { lastMessageId: cursor?.lastMessageId ?? null, excluded: true }
+    }
     if (candidates === null) return { lastMessageId, failed: true }
     if (candidates.length) {
       const counts = getMemoryCandidateProcessor().process({ sessionId, projectScopeId: computeWorkspaceHash(workspaceRoot), workspaceRoot, candidates, via: 'extract' })
       console.log(`[MemoryExtract] ${JSON.stringify(counts)}`)
       if (counts.failed > 0) return { lastMessageId, failed: true }
     }
+    clearObservationsForExtract?.(sessionId)
     await organizeMemoryAfterExtract(scopeId)
     return { lastMessageId }
   } catch { return { lastMessageId, failed: true } }

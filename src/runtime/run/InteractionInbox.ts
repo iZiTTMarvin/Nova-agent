@@ -15,8 +15,7 @@ import type {
   InteractionCommandAck,
   InteractionStatus,
   InteractionType,
-  PendingInteraction,
-  RunSnapshot
+  PendingInteraction
 } from '../../shared/run/types'
 
 export interface EnqueueInteractionParams {
@@ -185,12 +184,6 @@ export class InteractionInbox {
     }
   }
 
-  /** 从 snapshot 投影当前会话应展示的交互（供测试 / 诊断） */
-  projectPendingFromSnapshot(snapshot: RunSnapshot): PendingInteraction[] {
-    return snapshot.pendingInteractions.filter(
-      i => i.status === 'pending' || i.status === 'submitting'
-    )
-  }
 
   private cacheAndPersist(
     cmd: InteractionAnswerCommand,

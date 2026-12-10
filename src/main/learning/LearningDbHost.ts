@@ -1,5 +1,5 @@
 import { join } from 'path'
-import { mkdirSync } from 'fs'
+import { existsSync, mkdirSync } from 'fs'
 import { app } from 'electron'
 import { LearningDbWorkerClient } from '../../runtime/learning/storage/LearningDbWorkerClient'
 import { LearningProgressRepository } from '../../runtime/learning/progress/LearningProgressRepository'
@@ -35,6 +35,16 @@ export function getLearningKnowledgeOrNull(): ProjectKnowledge | null {
 
 export function getLearnerProfileOrNull(): LearnerProfile | null {
   return profile
+}
+
+/** 未打开过学习功能且磁盘上尚无 learning.db 时返回 false，避免普通开发轮次空启 learningDbWorker。 */
+export function hasExistingLearningDatabase(): boolean {
+  if (reader !== null || client !== null) return true
+  try {
+    return existsSync(join(app.getPath('userData'), 'learning', 'learning.db'))
+  } catch {
+    return false
+  }
 }
 
 export function learningDbWorkerPath(): string {

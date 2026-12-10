@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { SubagentActivityProjection } from '../../../shared/subagents'
 import { useLayoutStore } from '../../stores/useLayoutStore'
 import { isSubagentActive } from '../subagents/projection'
@@ -81,7 +81,10 @@ export function SubagentSection({ sessionId, subagents }: SubagentSectionProps) 
   useEffect(() => {
     if (!hasActive) return
     setNowMs(Date.now())
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      setNowMs(Date.now())
+    }, 1000)
     return () => window.clearInterval(timer)
   }, [hasActive])
 

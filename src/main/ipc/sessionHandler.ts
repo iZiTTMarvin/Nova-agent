@@ -16,18 +16,18 @@ import {
   SESSION_EXPORT_MARKDOWN,
   LOAD_SESSION,
   LOAD_SESSION_MESSAGES,
-  CREATE_SESSION,
   ACCEPT_FILE,
   REJECT_FILE,
   ACCEPT_ALL_FILES,
   REJECT_ALL_FILES
 } from '../../shared/ipc/channels'
 import { initSessionStoreHost } from '../services/SessionStoreHost'
-import { buildMessageDiffState } from '../../runtime/checkpoints/diffState'
-import { buildSessionDiffState } from '../../runtime/checkpoints/sessionDiffState'
+import {
+  computeMessageDiffsAsync,
+  computeSessionDiffsAsync
+} from '../services/DiffWorkerHost'
 import type { MessageDiffsState } from '../../shared/diff/types'
 import type { SessionDetail, Message, BranchMeta } from '../../shared/session'
-import type { Mode } from '../../shared/session'
 import type { SessionUsageSnapshot } from '../../shared/session/usage'
 import {
   extractTextFromSerializableContent,
@@ -93,6 +93,7 @@ function toSessionDetail(
     currentLeafId,
     // 会话级待办随详情水合，renderer 恢复 TodoPanel；旧会话为 undefined
     todos: data.todos,
+    ...(data.todoMeta ? { todoMeta: data.todoMeta } : {}),
     messages: withBranch.map(msg => ({
       ...toMessage(msg),
       sessionId: data.id
@@ -237,19 +238,6 @@ export function registerSessionHandler(): void {
     }
   )
 
-  // 创建新会话
-  handle(CREATE_SESSION, async (_event, params: { workspaceRoot: string; mode?: Mode }) => {
-    const state = getWorkspaceService().createSession({
-      workspaceRoot: params.workspaceRoot,
-      mode: params.mode ?? 'default'
-    })
-    const data = state.currentSessionId ? sessionStore.load(state.currentSessionId) : null
-    if (!data) {
-      throw new Error('新会话创建后无法读取')
-    }
-    return toSessionDetail(data, { isDraft: sessionStore.isDraft(data.id) })
-  })
-
   // 接受文件改动：标记为已审查（委托 WorkspaceService → DiffReviewService）
   handle(ACCEPT_FILE, async (
     _event,
@@ -291,7 +279,7 @@ export function registerSessionHandler(): void {
       throw new Error(`会话 ${params.sessionId} 不存在`)
     }
 
-    return buildMessageDiffState(
+    return computeMessageDiffsAsync(
       sessionStore.getSessionsDir(),
       session.workspaceRoot,
       params.sessionId,
@@ -308,7 +296,7 @@ export function registerSessionHandler(): void {
       throw new Error(`会话 ${params.sessionId} 不存在`)
     }
 
-    return buildSessionDiffState(
+    return computeSessionDiffsAsync(
       sessionStore.getSessionsDir(),
       session.workspaceRoot,
       params.sessionId

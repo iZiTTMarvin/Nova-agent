@@ -6,23 +6,54 @@ import { dialog } from 'electron'
 import { handle } from './secureIpc'
 import { SETTINGS_GET, SETTINGS_SET, SETTINGS_PICK_DIRECTORY } from '../../shared/ipc/channels'
 import { loadNovaSettings, saveNovaSettings } from '../../runtime/settings/novaSettings'
-import { syncTavilyApiKeyFromSettings } from '../../runtime/settings/syncTavilyApiKey'
+import {
+  refreshRuntimeTavilyApiKey,
+  saveTavilyApiKeyToSecureStore
+} from '../services/tavilyCredentialStore'
 import { getWorkspaceService } from '../services/WorkspaceService'
 import type { NovaSettingsDto } from '../../shared/settings/types'
 
 export function registerSettingsHandler(getMainWindow: () => BrowserWindow | null): void {
   handle(SETTINGS_GET, async (): Promise<NovaSettingsDto> => {
-    return loadNovaSettings()
+    const settings = loadNovaSettings()
+    const { apiKey } = refreshRuntimeTavilyApiKey()
+    return {
+      ...settings,
+      webSearchTavilyApiKey: apiKey
+    }
   })
 
   handle(SETTINGS_SET, async (_event, patch: Partial<NovaSettingsDto>): Promise<NovaSettingsDto> => {
-    const saved = saveNovaSettings(patch)
-    syncTavilyApiKeyFromSettings()
+    const hasTavilyPatch = Object.prototype.hasOwnProperty.call(patch, 'webSearchTavilyApiKey')
+    let nextTavilyKey: string | undefined
+
+    if (hasTavilyPatch) {
+      if (patch.webSearchTavilyApiKey !== undefined && typeof patch.webSearchTavilyApiKey !== 'string') {
+        throw new Error('webSearchTavilyApiKey 必须是字符串')
+      }
+      const savedCred = saveTavilyApiKeyToSecureStore(patch.webSearchTavilyApiKey)
+      if (!savedCred.ok) {
+        throw new Error(savedCred.error)
+      }
+      nextTavilyKey = savedCred.apiKey
+    }
+
+    const sanitizedPatch: Partial<NovaSettingsDto> = hasTavilyPatch
+      ? { ...patch, webSearchTavilyApiKey: undefined }
+      : patch
+
+    const saved = saveNovaSettings(sanitizedPatch)
+    const effectiveKey = hasTavilyPatch
+      ? (refreshRuntimeTavilyApiKey().apiKey ?? nextTavilyKey)
+      : refreshRuntimeTavilyApiKey().apiKey
     if ('defaultWorkspacePath' in patch) {
       // WorkspaceService 是当前工作区投影 Owner；设置只存偏好，由它重新发布解析后的绝对路径。
       getWorkspaceService().refreshProjection()
     }
-    return saved
+    return {
+      ...saved,
+      webSearchTavilyApiKey: effectiveKey
+    }
   })
 
   // 纯取路径：不建会话、不改当前工作区；用户取消返回 null

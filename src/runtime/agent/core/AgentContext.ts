@@ -148,10 +148,14 @@ export function applyLedgerToolVisibility(
     : definitions
 }
 
-export function getEffectiveToolDefinitions(context: AgentContext, entryCount = context.compactionState?.entries.length ?? 0): ToolDefinition[] {
+function resolveToolDefinitions(
+  context: AgentContext,
+  entryCount: number,
+  project: typeof projectEffectiveToolDefinitions
+): ToolDefinition[] {
   const definitions =
     context.effectiveToolDefinitions?.() ?? context.toolRegistry?.getToolDefinitions() ?? []
-  const projected = projectEffectiveToolDefinitions(
+  const projected = project(
     context.mode,
     definitions,
     context.toolAvailability,
@@ -161,15 +165,10 @@ export function getEffectiveToolDefinitions(context: AgentContext, entryCount = 
   return applyLedgerToolVisibility(projected, entryCount)
 }
 
+export function getEffectiveToolDefinitions(context: AgentContext, entryCount = context.compactionState?.entries.length ?? 0): ToolDefinition[] {
+  return resolveToolDefinitions(context, entryCount, projectEffectiveToolDefinitions)
+}
+
 export function getBaselineToolDefinitions(context: AgentContext, entryCount = context.compactionState?.entries.length ?? 0): ToolDefinition[] {
-  const definitions =
-    context.effectiveToolDefinitions?.() ?? context.toolRegistry?.getToolDefinitions() ?? []
-  const projected = projectBaselineToolDefinitions(
-    context.mode,
-    definitions,
-    context.toolAvailability,
-    context.toolPresentation,
-    context.permissionCeiling
-  )
-  return applyLedgerToolVisibility(projected, entryCount)
+  return resolveToolDefinitions(context, entryCount, projectBaselineToolDefinitions)
 }

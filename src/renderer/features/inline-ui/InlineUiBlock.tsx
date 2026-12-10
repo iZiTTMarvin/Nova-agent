@@ -5,7 +5,7 @@
  * 始终用初始值渲染、控件全部禁用，不涉及任何读写——流式期间的重渲染因此不碰用户状态。
  * 由流式切到可交互时原地换用已保存的变量，不重挂、不重播入场动画。
  */
-import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ErrorBoundary } from '../../components/ErrorBoundary'
 import { Button } from '@astryxdesign/core/Button'
 import { Dialog } from '@astryxdesign/core/Dialog'
@@ -16,22 +16,32 @@ import { formatVisualizationEventMessage, formatVisualizationRepairMessage } fro
 import {
   adoptInlineUiVars,
   initialInlineUiVars,
-  parseInlineUi,
+  parseInlineUiWithDiagnostics,
   renderInlineUi,
   runInlineUiActions,
   type InlineUiAsk,
   type InlineUiNode,
+  type InlineUiParseError,
   type InlineUiPrimitive,
   type InlineUiVars
-} from './inlineUiLanguage'
-import { clearInlineUiState, inlineUiStateKey, readInlineUiState, writeInlineUiState } from './inlineUiState'
+} from '../../../shared/inline-ui/inlineUiLanguage'
+import {
+  clearInlineUiState,
+  clearInlineUiViewState,
+  inlineUiStateKey,
+  readInlineUiState,
+  readInlineUiViewState,
+  writeInlineUiState,
+  writeInlineUiViewState
+} from './inlineUiState'
 import { recordInterfaceState } from '../../lib/interfaceStateOutbox'
 import { summarizeInlineUiChanges } from './inlineUiChangeSummary'
 import { InlineUiTree } from './InlineUiComponents'
 import type { InlineUiHandlers } from './inlineUiViewState'
 import { recordInlineUiFailure, recordInlineUiShown } from './inlineUiDiagnostics'
-import type { InlineUiScopeValue } from './InlineUiScope'
+import { useInlineUiHost, type InlineUiScopeValue } from './InlineUiScope'
 import { LEARNING_MAX_TEXT_LENGTH } from '../../../shared/learning/limits'
+import type { PythonRunRequest, PythonRunResult } from '../../../shared/learning/pythonSandbox'
 import './InlineUiBlock.css'
 
 export interface InlineUiBlockProps {
@@ -44,6 +54,7 @@ export interface InlineUiBlockProps {
 const ASK_NOTICE_MS = 2400
 const ASK_MIN_INTERVAL_MS = 1000
 const EMPTY_VARS: InlineUiVars = Object.freeze({})
+const EMPTY_VIEW_STATE: Readonly<Record<string, unknown>> = Object.freeze({})
 
 /**
  * 入场动画只播一次：流式尾部出现过的文本块、已经完整挂载过的组件，
@@ -61,39 +72,27 @@ function remember(set: Set<string>, key: string): void {
   }
 }
 
-function inlineUiFailure(code: string): { line: number; reason: string } {
+function inlineUiFailure(code: string, errors?: readonly InlineUiParseError[]): { line: number; reason: string } {
+  if (errors && errors.length > 0) {
+    const rootError = errors.find(err => err.statementName === 'root') ?? errors[0]!
+    return { line: rootError.line, reason: rootError.reason }
+  }
   const lines = code.split('\n')
   const rootLine = lines.findIndex(line => /^\s*root\s*=/.test(line))
   const line = Math.max(0, rootLine) + 1
   if (code.length > 24_000) return { line, reason: '脚本超过长度上限' }
-  let depth = 0
-  let quote = ''
-  for (const text of lines) {
-    for (let index = 0; index < text.length; index++) {
-      const char = text[index]
-      if (quote) {
-        if (char === '\\') index++
-        else if (char === quote) quote = ''
-        continue
-      }
-      if (char === '"' || char === "'") quote = char
-      else if (char === '/' && text[index + 1] === '/') break
-      else if (char === '(' || char === '[' || char === '{') depth++
-      else if (char === ')' || char === ']' || char === '}') depth--
-    }
-  }
   return {
     line,
-    reason: quote || depth !== 0 ? '括号或字符串没有闭合' : '组件语法或引用无效，无法生成可展示的内容'
+    reason: '组件语法或引用无效，无法生成可展示的内容'
   }
 }
 
-const InlineUiFailure: React.FC<{ code: string }> = ({ code }) => {
+const InlineUiFailure: React.FC<{ code: string; errors?: readonly InlineUiParseError[] }> = ({ code, errors }) => {
   const [status, setStatus] = useState<'idle' | 'pending' | 'sent' | 'queued' | 'unknown'>('idle')
   const repairLocked = useRef(false)
   const [notice, setNotice] = useState<string | null>(null)
   const submitter = useVisualizationMessageSubmitter()
-  const failure = inlineUiFailure(code)
+  const failure = inlineUiFailure(code, errors)
   const requestRepair = (): void => {
     if (repairLocked.current) return
     repairLocked.current = true
@@ -156,7 +155,10 @@ const EXPANDABLE_NODE_TYPES = new Set<string>([
   'table',
   'compare',
   'compare-media',
-  'tabs'
+  'tabs',
+  'quiz',
+  'svg',
+  'codetrace'
 ])
 
 function isExpandableTree(node: InlineUiNode): boolean {
@@ -179,10 +181,23 @@ export const InlineUiBlock: React.FC<InlineUiBlockProps> = props => (
 
 const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interactive }) => {
   const [expanded, setExpanded] = useState(false)
-  const [viewState, setViewState] = useState<Readonly<Record<string, unknown>>>({})
-  const program = useMemo(() => parseInlineUi(code), [code])
+  const deferredCode = useDeferredValue(code)
+  const effectiveCode = interactive ? code : deferredCode
+  const parseResult = useMemo(() => parseInlineUiWithDiagnostics(effectiveCode), [effectiveCode])
+  const program = parseResult.program
   const stateKey = inlineUiStateKey(scope.blockKey, code)
   const [local, setLocal] = useState<{ key: string; vars: InlineUiVars } | null>(null)
+  const [localViewState, setLocalViewState] = useState<{
+    key: string
+    state: Readonly<Record<string, unknown>>
+  } | null>(null)
+  const viewState = useMemo<Readonly<Record<string, unknown>>>(() => {
+    if (!interactive) return EMPTY_VIEW_STATE
+    if (localViewState?.key === stateKey) return localViewState.state
+    return readInlineUiViewState(stateKey) ?? EMPTY_VIEW_STATE
+  }, [interactive, stateKey, localViewState])
+  const viewStateRef = useRef(viewState)
+  viewStateRef.current = viewState
   const [animate] = useState(() => {
     if (!interactive) return true
     return !streamedBlocks.has(scope.blockKey) && !settledWidgets.has(stateKey)
@@ -191,6 +206,37 @@ const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interac
   const lastAskAtRef = useRef(0)
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const submitter = useVisualizationMessageSubmitter()
+  const isLearningHost = useInlineUiHost()
+  const loadSourceSlice = useCallback(async (fileRef: string) => {
+    if (typeof window === 'undefined' || !window.api?.invoke) {
+      return { ok: false as const, reason: 'unavailable' as const, message: '当前环境不支持读取源码' }
+    }
+    return window.api.invoke('learning:get-workspace-slice', {
+      sessionId: scope.sessionId,
+      fileRef
+    })
+  }, [scope.sessionId])
+
+  const runPython = useCallback(async (req: PythonRunRequest): Promise<PythonRunResult> => {
+    if (typeof window === 'undefined' || !window.api?.invoke) {
+      return {
+        ok: false,
+        stdout: '',
+        stderr: '',
+        error: '当前环境不支持运行离线 Python 沙箱',
+        errorLine: null,
+        steps: [],
+        durationMs: 0
+      }
+    }
+    return window.api.invoke('learning:run-python', {
+      sessionId: scope.sessionId,
+      code: req.code,
+      trace: req.trace,
+      maxSteps: req.maxSteps,
+      ...(req.stdin !== undefined ? { stdin: req.stdin } : {})
+    })
+  }, [scope.sessionId])
 
   const vars = useMemo<InlineUiVars>(() => {
     if (!program) return EMPTY_VARS
@@ -218,7 +264,7 @@ const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interac
 
   // 流式中 root 还没写出来时给占位；完成后仍无效则提供修复出口。
   if (!program || !tree) {
-    return interactive ? <InlineUiFailure code={code} /> : (
+    return interactive ? <InlineUiFailure code={code} errors={parseResult.errors} /> : (
       <div className="inline-ui inline-ui--pending" role="status" aria-live="polite">
         <span className="inline-ui__pending-bar" aria-hidden="true" />
         <span className="inline-ui__pending-text">正在生成交互组件…</span>
@@ -270,10 +316,23 @@ const InlineUiBlockInner: React.FC<InlineUiBlockProps> = ({ scope, code, interac
     onAsk: (request: InlineUiAsk) => {
       if (interactive) ask(request)
     },
-    readViewState: key => (interactive ? viewState[key] : undefined),
+    ...(isLearningHost ? { onLoadSourceSlice: loadSourceSlice, onRunPython: runPython } : {}),
+    onReportState: widget => {
+      if (!interactive) return
+      recordInterfaceState(scope.sessionId, `${stateKey}:view`, widget)
+    },
+    readViewState: key => (interactive ? viewStateRef.current[key] : undefined),
     writeViewState: (key, value) => {
       if (!interactive) return
-      setViewState(prev => (Object.is(prev[key], value) ? prev : { ...prev, [key]: value }))
+      const current = viewStateRef.current
+      if (Object.is(current[key], value)) return
+      const next = { ...current }
+      if (value === undefined) delete next[key]
+      else next[key] = value
+      viewStateRef.current = next
+      setLocalViewState({ key: stateKey, state: next })
+      if (Object.keys(next).length === 0) clearInlineUiViewState(stateKey)
+      else writeInlineUiViewState(stateKey, next)
     }
   }
 

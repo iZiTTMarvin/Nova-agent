@@ -4,7 +4,9 @@ import * as path from 'path'
 import * as os from 'os'
 import {
   SessionStore,
-  deriveChildSessionId
+  deriveChildSessionId,
+  __takeMetadataDiskReads,
+  __takeJsonlFullReads
 } from '../../../../src/runtime/sessions/SessionStore'
 import { CURRENT_SESSION_SCHEMA_VERSION } from '../../../../src/runtime/sessions/migrations'
 import { resetSessionIndexHostForTests, getSessionIndex, sessionIndexCacheSizeForTests } from '../../../../src/runtime/sessions/SessionIndexHost'
@@ -1702,6 +1704,112 @@ describe('SessionStore', () => {
       const store = new SessionStore(tmpDir)
       const session = store.create('/project/root')
       expect(store.findSubagentNotificationReceipt(session.id, '')).toBeNull()
+    })
+  })
+
+  describe('热路径摘要缓存与失效', () => {
+    it('热 list() 与 loadMetadata() 命中缓存时不重新解析元数据', () => {
+      const writer = new SessionStore(tmpDir)
+      const ids: string[] = []
+      for (let i = 0; i < 8; i++) {
+        const s = writer.create('/project/root')
+        writer.appendMessageFast(s.id, { id: `m_${i}`, role: 'user', content: `hello ${i}`, timestamp: i + 1 })
+        ids.push(s.id)
+      }
+
+      const reader = new SessionStore(tmpDir)
+      __takeMetadataDiskReads()
+      __takeJsonlFullReads()
+      const cold = reader.list()
+      expect(cold).toHaveLength(8)
+      expect(__takeMetadataDiskReads()).toBe(8)
+
+      const hot = reader.list()
+      expect(hot).toEqual(cold)
+      for (const id of ids) {
+        const meta = reader.loadMetadata(id)
+        expect(meta?.id).toBe(id)
+        expect(meta?.messageCount).toBe(1)
+      }
+      expect(__takeMetadataDiskReads()).toBe(0)
+      expect(__takeJsonlFullReads()).toBe(0)
+    })
+
+    it('保存、迁移、外部修改、消息文件异常与删除均准确失效缓存', () => {
+      const store = new SessionStore(tmpDir)
+      const s1 = store.create('/project/root')
+      const s2 = store.create('/project/root')
+      store.appendMessageFast(s1.id, { id: 'm1', role: 'user', content: 'first', timestamp: 1 })
+
+      // 首次预热缓存（含空会话 s2 与非空会话 s1）
+      const initial = store.list()
+      expect(initial.find(item => item.id === s1.id)?.messageCount).toBe(1)
+      expect(initial.find(item => item.id === s2.id)?.messageCount).toBe(0)
+
+      // 1. 内部写入：updateTitle 写通后无陈旧值且不需二次读盘
+      store.updateTitle(s1.id, '新标题', 'manual')
+      __takeMetadataDiskReads()
+      const afterTitle = store.list()
+      expect(afterTitle.find(item => item.id === s1.id)?.title).toBe('新标题')
+      expect(__takeMetadataDiskReads()).toBe(0)
+
+      // 2. 外部修改 session.json（改标题并增加字节长度，确保时间戳/大小变化）
+      const s1MetaPath = path.join(store.getSessionsDir(), s1.id, 'session.json')
+      const rawS1 = JSON.parse(fs.readFileSync(s1MetaPath, 'utf8')) as Record<string, unknown>
+      rawS1.title = '外部改写后的标题-v2'
+      rawS1.updatedAt = Date.now() + 5000
+      fs.writeFileSync(s1MetaPath, JSON.stringify(rawS1, null, 2), 'utf8')
+      expect(store.list().find(item => item.id === s1.id)?.title).toBe('外部改写后的标题-v2')
+      expect(store.loadMetadata(s1.id)?.title).toBe('外部改写后的标题-v2')
+
+      // 3. 外部仅改坏 s1 的 messages.jsonl（不碰 session.json）：双戳校对立即失效并识别损坏
+      const s1JsonlPath = path.join(store.getSessionsDir(), s1.id, 'messages.jsonl')
+      const originalS1Jsonl = fs.readFileSync(s1JsonlPath, 'utf8')
+      fs.writeFileSync(s1JsonlPath, '{corrupted jsonl line\n', 'utf8')
+      const futureTime = new Date(Date.now() + 10_000)
+      fs.utimesSync(s1JsonlPath, futureTime, futureTime)
+      expect(store.list().find(item => item.id === s1.id)?.loadError).toBe('corrupt-messages')
+      // 外部恢复完好 messages.jsonl 后列表再次刷新恢复正常
+      fs.writeFileSync(s1JsonlPath, originalS1Jsonl, 'utf8')
+      const recoveredTime = new Date(Date.now() - 10_000)
+      fs.utimesSync(s1JsonlPath, recoveredTime, recoveredTime)
+      expect(store.list().find(item => item.id === s1.id)?.loadError).toBeUndefined()
+      expect(store.list().find(item => item.id === s1.id)?.messageCount).toBe(1)
+
+      // 4. 外部注入旧 schemaVersion=2 会话并触发迁移：迁移后写通并刷新
+      const legacyId = 'sess_legacy_cache_01'
+      const legacyDir = path.join(store.getSessionsDir(), legacyId)
+      fs.mkdirSync(legacyDir, { recursive: true })
+      fs.writeFileSync(
+        path.join(legacyDir, 'session.json'),
+        JSON.stringify({
+          id: legacyId,
+          workspaceRoot: '/project/root',
+          mode: 'default',
+          schemaVersion: 2,
+          createdAt: 1,
+          updatedAt: 2,
+          messages: [{ id: 'leg_1', role: 'user', content: 'from v2', timestamp: 2 }]
+        }),
+        'utf8'
+      )
+      const afterLegacy = store.list()
+      expect(afterLegacy.find(item => item.id === legacyId)?.messageCount).toBe(1)
+      expect(store.loadMetadata(legacyId)?.schemaVersion).toBe(CURRENT_SESSION_SCHEMA_VERSION)
+
+      // 5. 外部删除 messages.jsonl：已缓存的非空会话立即识别为损坏
+      fs.unlinkSync(path.join(store.getSessionsDir(), s1.id, 'messages.jsonl'))
+      const afterCorrupt = store.list()
+      expect(afterCorrupt.find(item => item.id === s1.id)?.loadError).toBe('corrupt-messages')
+
+      // 6. 内部 delete 与外部删目录均正确清除
+      expect(store.delete(s2.id)).toBe(true)
+      resetSessionIndexHostForTests()
+      fs.rmSync(legacyDir, { recursive: true, force: true })
+      const finalList = store.list()
+      expect(finalList.map(item => item.id)).toEqual([s1.id])
+      expect(store.loadMetadata(s2.id)).toBeNull()
+      expect(store.loadMetadata(legacyId)).toBeNull()
     })
   })
 })

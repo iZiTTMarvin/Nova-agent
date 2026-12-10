@@ -45,6 +45,29 @@ export type TurnStreamResult =
   | { kind: 'error'; error: string }
 
 /**
+ * 实际模型请求前的任务树预算端口。
+ * 由宿主（RunCoordinator / Headless）注入，agent 层不反向依赖 run 存储。
+ */
+export interface RunRequestBudgetGuard {
+  reserve(input: {
+    runId?: string | null
+    requestId: string
+    estimatedTokens?: number
+    steps?: number
+  }): { allowed: true } | { allowed: false; reason: string }
+  settle(input: {
+    runId?: string | null
+    requestId: string
+    actualTokens: number
+    steps?: number
+  }): void
+  release(input: {
+    runId?: string | null
+    requestId: string
+  }): void
+}
+
+/**
  * StreamProcessor 的依赖注入契约（PRD §6.3 StreamProcessorDeps）。
  *
  * emit / emitContextBreakdown / runOverflowCompaction 由 Facade 提供，
@@ -86,20 +109,4 @@ export interface StreamRunParams {
    * 策略与集合 Owner 是 Agent turn；StreamProcessor 只负责调用时机。
    */
   requestOverflowImageDegradation?: () => boolean
-}
-
-/**
- * StreamProcessor 契约（PRD §6.3）。
- *
- * 实现：内部封装 dialect 策略选择、scanner 生命周期、三层兜底解析、
- * RecoveryStateMachine 重试、FallbackDecider 降级、context_overflow 压缩重试。
- * 所有流式事件由内部经 deps.emit 发射，时机与现状 §4.2 一致。
- *
- * 关键约定（PRD §6.3）：run 返回 retry 等价于现状的 shouldRetryChat=true; continue；
- * 返回 error 等价于现状在流内 return 的终态；返回 assistant 后由 runAgentLoop 接管。
- *
- * 本阶段仅为类型占位，StreamProcessor 类在后续创建。
- */
-export interface StreamProcessorLike {
-  run(params: StreamRunParams): Promise<TurnStreamResult>
 }

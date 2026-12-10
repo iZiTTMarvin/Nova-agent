@@ -14,9 +14,9 @@
   border-radius: var(--radius-lg);
   background-color: var(--bg-card);
   box-shadow: var(--shadow-card);
-  /* 限制 dock 最大高度，避免选项过多时挤压消息流 */
+  /* 限制 dock 最大高度；卡片自身不滚，只让中间选项区滚动，固定顶部标题与底部操作栏 */
   max-height: min(40vh, 360px);
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .ask-question-header {
@@ -25,6 +25,7 @@
   justify-content: space-between;
   gap: 10px;
   line-height: 1.3;
+  flex-shrink: 0;
 }
 
 .ask-question-title {
@@ -44,6 +45,10 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .ask-question-text {
@@ -120,6 +125,7 @@
   align-items: center;
   gap: 8px;
   margin-top: 2px;
+  flex-shrink: 0;
 }
 
 .ask-question-nav {

@@ -16,7 +16,8 @@ import {
 } from '../../../src/renderer/stores/useWorkspaceStore'
 import {
   dispatchWorkspaceChange,
-  resetWorkspaceDispatcherForTests
+  resetWorkspaceDispatcherForTests,
+  startWorkspaceDispatcher
 } from '../../../src/renderer/stores/workspaceDispatcher'
 import type { WorkspaceState } from '../../../src/shared/workspace/types'
 import type { CodeIndexStatusDto } from '../../../src/shared/code-index'
@@ -144,6 +145,65 @@ describe('workspaceDispatcher 代码索引同步', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(useCodeIndexStore.getState().snapshotsByWorkspaceRoot['C:\\repo']?.enabled).toBe(false)
+  })
+
+  it('启动、清理并重挂载两轮后仍可同步，且旧清理句柄不能使新绑定失效', () => {
+    type Listener = (data: { state: WorkspaceState }) => void
+    const listeners = new Set<Listener>()
+    Object.assign(window, {
+      api: {
+        invoke,
+        on: vi.fn((_channel: string, cb: Listener) => {
+          listeners.add(cb)
+          return () => {
+            listeners.delete(cb)
+          }
+        }),
+        removeAllListeners: vi.fn()
+      }
+    })
+
+    const emit = (sessionId: string, projectPath: string) => {
+      const state = workspaceState({
+        currentSessionId: sessionId,
+        currentProjectPath: projectPath,
+        availableSessions: [sessionSummary(sessionId)]
+      })
+      for (const cb of [...listeners]) cb({ state })
+    }
+
+    // 第 1 轮：启动并清理（模拟 StrictMode 卸载或重挂载）
+    const stop1 = startWorkspaceDispatcher()
+    expect(listeners.size).toBe(1)
+    stop1()
+    expect(listeners.size).toBe(0)
+
+    // 第 2 轮：重新绑定后恢复监听，且旧句柄 stop1 重复调用不会破坏新绑定
+    const stop2 = startWorkspaceDispatcher()
+    expect(listeners.size).toBe(1)
+    stop1()
+    expect(listeners.size).toBe(1)
+
+    emit('sess-rebound-1', 'C:\\repo-1')
+    expect(useWorkspaceStore.getState().currentSessionId).toBe('sess-rebound-1')
+
+    // 再经历一轮清理和重绑定，每次切换只触发一次
+    stop2()
+    expect(listeners.size).toBe(0)
+    const stop3 = startWorkspaceDispatcher()
+    expect(listeners.size).toBe(1)
+
+    let changeCount = 0
+    const unsubStore = useWorkspaceStore.subscribe(() => {
+      changeCount += 1
+    })
+    emit('sess-rebound-2', 'C:\\repo-2')
+    unsubStore()
+
+    expect(useWorkspaceStore.getState().currentSessionId).toBe('sess-rebound-2')
+    expect(changeCount).toBe(1)
+    stop3()
+    expect(listeners.size).toBe(0)
   })
 })
 

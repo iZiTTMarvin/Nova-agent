@@ -1,4 +1,5 @@
 import React from 'react'
+import { getTotalInputTokens } from '../../../shared/model/types'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 
 interface UsageStatsProps {
@@ -17,7 +18,14 @@ export const UsageStats: React.FC<UsageStatsProps> = ({ variant = 'compact' }) =
   const sessionUsageByProfile = useSettingsStore(state => state.sessionUsageByProfile)
 
   const profileEntries = Object.entries(sessionUsageByProfile)
-  const hasData = Boolean(sessionUsage && sessionUsage.totalPromptTokens > 0)
+  const totalInputTokens = sessionUsage
+    ? getTotalInputTokens({
+        uncachedInputTokens: sessionUsage.totalUncachedInputTokens,
+        cacheReadTokens: sessionUsage.totalCacheReadTokens,
+        cacheWriteTokens: sessionUsage.totalCacheWriteTokens
+      })
+    : 0
+  const hasData = totalInputTokens > 0
 
   if (!hasData) {
     if (variant === 'panel') {

@@ -170,4 +170,65 @@ describe('WorkspaceWriterLeaseRegistry', () => {
     writerLeaseRegistry.release('runA')
     expect(writerLeaseRegistry.holder('/ws')).toBeNull()
   })
+
+  it('瞬态单文件短锁与整仓写锁双向互斥，短锁释放后保留 run 归属且不阻塞后续整仓锁', async () => {
+    // 1. 单文件 I/O 短锁持有期间，整仓写锁等待；短锁释放后整仓锁立即获得，同时粘性 path 归属保留
+    const pathIo = await writerLeaseRegistry.acquire({
+      scope: { kind: 'path', workspaceRoot: '/ws', targetPath: '/ws/src/a.ts' },
+      ownerRunId: 'runA',
+      treeRootRunId: 'tree',
+      transientIo: true
+    })
+    expect(pathIo.ok).toBe(true)
+    if (!pathIo.ok) return
+
+    const wsPending = writerLeaseRegistry.acquire({
+      scope: { kind: 'workspace', workspaceRoot: '/ws' },
+      ownerRunId: 'runB',
+      treeRootRunId: 'tree'
+    })
+    const stillBlocked = await Promise.race([
+      wsPending.then(() => 'granted'),
+      new Promise<'pending'>(r => setTimeout(() => r('pending'), 40))
+    ])
+    expect(stillBlocked).toBe('pending')
+
+    pathIo.release?.()
+    const wsGranted = await wsPending
+    expect(wsGranted.ok).toBe(true)
+    if (!wsGranted.ok) return
+
+    // 2. 整仓写锁持有期间，另一 run 的单文件写入等待；取消不会污染锁表，整仓释放后可再次写入
+    const ac = new AbortController()
+    const blockedEdit = writerLeaseRegistry.acquire({
+      scope: { kind: 'path', workspaceRoot: '/ws', targetPath: '/ws/src/b.ts' },
+      ownerRunId: 'runC',
+      treeRootRunId: 'other',
+      transientIo: true,
+      abortSignal: ac.signal
+    })
+    ac.abort()
+    expect(await blockedEdit).toEqual({ ok: false, reason: 'aborted' })
+
+    const retryEdit = writerLeaseRegistry.acquire({
+      scope: { kind: 'path', workspaceRoot: '/ws', targetPath: '/ws/src/b.ts' },
+      ownerRunId: 'runC',
+      treeRootRunId: 'other',
+      transientIo: true
+    })
+    wsGranted.release?.()
+    const retryRes = await retryEdit
+    expect(retryRes.ok).toBe(true)
+    if (retryRes.ok) retryRes.release?.()
+
+    // runA 的粘性路径归属仍生效
+    expect(
+      await writerLeaseRegistry.acquire({
+        scope: { kind: 'path', workspaceRoot: '/ws', targetPath: '/ws/src/a.ts' },
+        ownerRunId: 'runB',
+        treeRootRunId: 'tree',
+        transientIo: true
+      })
+    ).toMatchObject({ ok: false, reason: 'same_tree_busy', holderRunId: 'runA' })
+  })
 })

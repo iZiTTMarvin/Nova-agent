@@ -29,6 +29,17 @@ export function planPathFromResult(result: string | undefined): string | null {
   return match?.[1] ?? null
 }
 
+/** 去掉与卡片标题重复的首个 Markdown 一级标题，避免标题连显两遍 */
+function stripDuplicateLeadingTitle(markdown: string, title: string): string {
+  const normalizedTitle = title.trim().toLowerCase()
+  if (!normalizedTitle) return markdown
+  const match = markdown.match(/^\s*#\s+([^\r\n]+)(?:\r?\n|$)/)
+  if (!match) return markdown
+  const headingText = match[1]!.replace(/\s+#+\s*$/, '').trim().toLowerCase()
+  if (headingText !== normalizedTitle) return markdown
+  return markdown.slice(match[0].length).replace(/^\s*\r?\n/, '')
+}
+
 export const PlanReviewCard: React.FC<PlanReviewCardProps> = React.memo(function PlanReviewCard({
   sessionId,
   messageId,
@@ -158,7 +169,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = React.memo(function
           </div>
         ) : content ? (
           <div className="plan-review-card__preview">
-            <MarkdownRenderer content={content} />
+            <MarkdownRenderer content={stripDuplicateLeadingTitle(content, title)} />
           </div>
         ) : null}
         {(loadError || status === 'error') && (

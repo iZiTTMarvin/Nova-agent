@@ -672,4 +672,62 @@ describe('knowledge skeleton build', () => {
 
     await harness.close()
   })
+
+  it('大纲构建按模型能力选择推理档，并在取消时绝不提交半成品', async () => {
+    const { harness, workspace } = await openHarness()
+    try {
+      const observedEfforts: Array<string | undefined> = []
+      const buildWithModelId = async (modelId: string) => {
+        const inner = new EvidenceAwareMockModelClient(evidence => compileJsonFromEvidence(evidence))
+        const client: ModelClient = {
+          measureRequest: (messages, tools, opts) => inner.measureRequest!(messages, tools, opts),
+          chat(messages, tools, opts) {
+            observedEfforts.push(opts?.reasoningEffort)
+            return inner.chat(messages, tools, opts)
+          }
+        }
+        return new SkeletonKnowledgeBuild().run({
+          workspaceRoot: workspace,
+          modelClient: client,
+          modelId,
+          knowledge: harness.knowledge,
+          reader: harness.reader
+        })
+      }
+
+      const effortRes = await buildWithModelId('o3')
+      expect(effortRes.ok).toBe(true)
+      const fixedRes = await buildWithModelId('MiniMax-M2.7')
+      expect(fixedRes.ok).toBe(true)
+      const unknownRes = await buildWithModelId('custom-unknown-model')
+      expect(unknownRes.ok).toBe(true)
+
+      expect(observedEfforts).toEqual(['low', undefined, undefined])
+
+      // 取消时不提交新版本
+      const beforeRev = await harness.reader.getCurrentKnowledgeRevision(workspace)
+      const abortController = new AbortController()
+      const cancellingClient: ModelClient = {
+        measureRequest: (messages, tools, opts) =>
+          new EvidenceAwareMockModelClient(e => compileJsonFromEvidence(e)).measureRequest!(messages, tools, opts),
+        async *chat() {
+          abortController.abort(new Error('cancelled-during-build'))
+          yield { type: 'text_delta', delta: '{"nodes":[' }
+        }
+      }
+      await expect(
+        new SkeletonKnowledgeBuild().run({
+          workspaceRoot: workspace,
+          modelClient: cancellingClient,
+          modelId: 'o3',
+          knowledge: harness.knowledge,
+          reader: harness.reader,
+          signal: abortController.signal
+        })
+      ).rejects.toThrow()
+      expect(await harness.reader.getCurrentKnowledgeRevision(workspace)).toBe(beforeRev)
+    } finally {
+      await harness.close()
+    }
+  })
 })

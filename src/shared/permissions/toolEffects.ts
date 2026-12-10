@@ -63,9 +63,24 @@ const DESCRIPTORS: Record<string, ToolPermissionDescriptor> = {
   learning_assess: { effects: ['session.write'], pathScope: 'none' }
 }
 
+export const MCP_TOOL_PREFIX = 'mcp__'
+
+const MCP_QUALIFIED_TOOL_PATTERN = /^mcp__([a-z0-9][a-z0-9_-]{0,48})__([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})$/
+
+const MCP_EXTERNAL_TOOL_DESCRIPTOR: ToolPermissionDescriptor = {
+  effects: ['network.write'],
+  pathScope: 'none'
+}
+
+export function isMcpToolName(toolName: string): boolean {
+  return MCP_QUALIFIED_TOOL_PATTERN.test(toolName)
+}
 export function getToolPermissionDescriptor(
   toolName: string
 ): ToolPermissionDescriptor | undefined {
+  if (isMcpToolName(toolName)) {
+    return MCP_EXTERNAL_TOOL_DESCRIPTOR
+  }
   return DESCRIPTORS[toolName]
 }
 

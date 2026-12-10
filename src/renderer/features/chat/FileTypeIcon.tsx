@@ -4,7 +4,6 @@
  * 按扩展名归为文档、代码、标记样式、数据四类，用图形与色调区分；
  * 不再用文字徽标，避免 HTML 等长扩展名在 16px 槽位里被裁切。
  */
-import React from 'react'
 import { FileBracesIcon, FileCodeIcon, FileIcon, FileTextIcon } from '../../components/Icons'
 import './FileTypeIcon.css'
 

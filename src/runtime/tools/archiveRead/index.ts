@@ -11,6 +11,13 @@ import {
 export const ARCHIVE_READ_MAX_RESPONSE_CHARS = 40_000
 export const ARCHIVE_READ_DEFAULT_LIMIT = 4000
 export const ARCHIVE_READ_MAX_LIMIT = 6000
+export const ARCHIVE_READ_MAX_LINE_CHARS = 2000
+
+function clampLine(line: string): string {
+  return line.length > ARCHIVE_READ_MAX_LINE_CHARS
+    ? `${line.slice(0, ARCHIVE_READ_MAX_LINE_CHARS)}...[截断]`
+    : line
+}
 
 function shrinkLimitToFit(
   buildResponse: (limit: number) => string,
@@ -102,12 +109,15 @@ const archiveReadTool: ToolExecutor = {
 
     if (operation === 'inspect') {
       const lines = content.split('\n')
+      const preview = lines.slice(0, 10).map(clampLine).join('\n')
       const result = {
         ok: true,
         operation: 'inspect',
         totalBytes: Buffer.byteLength(content, 'utf8'),
         totalLines: lines.length,
-        preview: lines.slice(0, 10).join('\n'),
+        preview: preview.length > ARCHIVE_READ_MAX_RESPONSE_CHARS - 1024
+          ? `${preview.slice(0, ARCHIVE_READ_MAX_RESPONSE_CHARS - 1024)}...[截断]`
+          : preview,
         hint: 'operation: "read" with offset/limit for full text; "search" with keyword to locate lines'
       }
       return { success: true, output: JSON.stringify(result) }
@@ -123,7 +133,7 @@ const archiveReadTool: ToolExecutor = {
       const buildReadResponse = (limit: number) => {
         const start = Math.min(offset - 1, totalLines)
         const end = Math.min(start + limit, totalLines)
-        const pageLines = lines.slice(start, end)
+        const pageLines = lines.slice(start, end).map(clampLine)
         const hasMore = end < totalLines
         const nextOffset = hasMore ? end + 1 : null
         const obj = {
@@ -137,19 +147,8 @@ const archiveReadTool: ToolExecutor = {
         return JSON.stringify(obj)
       }
 
-      const { limit, serialized } = shrinkLimitToFit(buildReadResponse, effectiveLimit)
-      const start = Math.min(offset - 1, totalLines)
-      const pageLines = lines.slice(start, Math.min(start + limit, totalLines))
-      const hasMore = start + limit < totalLines
-      const result = {
-        lines: pageLines,
-        offset,
-        limit,
-        nextOffset: hasMore ? start + limit + 1 : null,
-        hasMore,
-        totalLines
-      }
-      return { success: true, output: JSON.stringify(result) }
+      const { serialized } = shrinkLimitToFit(buildReadResponse, effectiveLimit)
+      return { success: true, output: serialized }
     }
 
     if (operation === 'search') {
@@ -170,9 +169,9 @@ const archiveReadTool: ToolExecutor = {
         if (lines[i].includes(keyword)) {
           matches.push({
             line: i + 1,
-            content: lines[i],
-            contextBefore: i > 0 ? lines[i - 1] : null,
-            contextAfter: i < lines.length - 1 ? lines[i + 1] : null
+            content: clampLine(lines[i]),
+            contextBefore: i > 0 ? clampLine(lines[i - 1]) : null,
+            contextAfter: i < lines.length - 1 ? clampLine(lines[i + 1]) : null
           })
         }
       }

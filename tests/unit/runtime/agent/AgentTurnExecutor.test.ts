@@ -17,6 +17,7 @@ function fakeLoop(sendMessage: () => Promise<AgentTurnOutcome>) {
   let fence = (): boolean => false
   const loop = {
     setExecutionIdentity: vi.fn(),
+    setRequestBudgetGuard: vi.fn(),
     setExecutionFence: vi.fn((next: () => boolean) => { fence = next }),
     cancel: vi.fn(),
     sendMessage: vi.fn(sendMessage)

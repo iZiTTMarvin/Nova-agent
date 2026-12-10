@@ -8,6 +8,7 @@ import { appendTerminalErrorToBlocks, formatTerminalErrorMessage } from '../../.
 import { retainCommittedBlocksForRetry } from '../../../shared/session/retainCommittedBlocksForRetry'
 import { getSessionStore } from '../../services/SessionStoreHost'
 import { getRunCoordinator } from '../../services/RunCoordinatorHost'
+import { computeLiveDiffStatsAsync, isDiffWorkerBundleAvailable } from '../../services/DiffWorkerHost'
 import { settleSubagentToolCall } from '../../../runtime/subagents/toolSettlement'
 import { hasSubstantiveContinuationOutput } from '../../../runtime/sessions/turnDraftRecovery'
 import { applyToolDeliveryToBlocks, type ActiveTurnIdentity } from '../../../runtime/sessions'
@@ -18,6 +19,21 @@ import { sanitizeToolInput } from '../../../shared/tool-input-sanitizer'
 
 /** 当前正在累积的流式消息映射：messageId → 累积器（按 turn identity fencing） */
 export const activeStreams = new Map<string, StreamAccumulator>()
+
+/** 运行中后台计算逐文件增删行的防抖定时器与代次守卫（messageId → timer / generation） */
+const liveDiffStatsTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const liveDiffStatsGenerations = new Map<string, number>()
+
+function cancelLiveDiffStatsTimer(messageId: string, clearGeneration = false): void {
+  const timer = liveDiffStatsTimers.get(messageId)
+  if (timer) {
+    clearTimeout(timer)
+    liveDiffStatsTimers.delete(messageId)
+  }
+  if (clearGeneration) {
+    liveDiffStatsGenerations.delete(messageId)
+  }
+}
 
 export function persistToolDeliveryFact(sessionId: string, turn: ActiveTurnIdentity, target: ToolDeliveryTarget): boolean {
   const coordinator = getRunCoordinator()
@@ -182,6 +198,7 @@ export function disposeTurnStreams(runId: string, executionGeneration?: number):
       continue
     }
     activeStreams.delete(messageId)
+    cancelLiveDiffStatsTimer(messageId, true)
   }
 }
 
@@ -241,7 +258,9 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
       stampThinkingDuration(stream)
       const thinking = [...stream.blocks].reverse().find(block => block.type === 'thinking' && block.responseStep === undefined)
       stream.blocks = stream.blocks.filter(block =>
-        block.type === 'runtime_input' || (block.type !== 'image' && block.responseStep !== undefined))
+        block.type === 'runtime_input' ||
+        block.type === 'compaction' ||
+        (block.type !== 'image' && block.responseStep !== undefined))
       if (event.reasoningContent) stream.blocks.push({ type: 'thinking', content: event.reasoningContent,
         responseStep: event.step,
         ...(event.reasoningProviderId ? { providerId: event.reasoningProviderId } : {}),
@@ -326,7 +345,62 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
           status: 'running'
         })
         // 工具参数就绪即落盘草稿，崩溃后可恢复「已准备未执行」边界
-        persistTurnDraft(ctx.runId, event.messageId, stream.blocks, false, ctx.executionGeneration)
+        persistTurnDraft(ctx.runId, event.messageId, dropTransientCompactionBlocks(stream.blocks), false, ctx.executionGeneration)
+      }
+      break
+    }
+    case 'compaction_status': {
+      const stream = resolveStreamForEvent(event.messageId, ctx)
+      if (!stream) break
+      const existingIdx = stream.blocks.findIndex(
+        block => block.type === 'compaction' && block.compactionId === event.compactionId
+      )
+      if (event.phase === 'started') {
+        if (existingIdx >= 0) {
+          const existing = stream.blocks[existingIdx]
+          if (existing.type === 'compaction' && existing.status === 'completed') break
+        }
+        stampThinkingDuration(stream)
+        const runningBlock: MessageBlock = {
+          type: 'compaction',
+          compactionId: event.compactionId,
+          trigger: event.trigger,
+          status: 'running',
+          ...(event.beforePercent !== undefined ? { beforePercent: event.beforePercent } : {}),
+          ...(event.beforeTokens !== undefined ? { beforeTokens: event.beforeTokens } : {}),
+          ...(event.contextWindow !== undefined ? { contextWindow: event.contextWindow } : {}),
+          createdAt: event.createdAt
+        }
+        if (existingIdx >= 0) stream.blocks[existingIdx] = runningBlock
+        else stream.blocks.push(runningBlock)
+      } else if (event.phase === 'completed') {
+        const completedBlock: MessageBlock = {
+          type: 'compaction',
+          compactionId: event.compactionId,
+          trigger: event.trigger,
+          status: 'completed',
+          ...(event.beforePercent !== undefined ? { beforePercent: event.beforePercent } : {}),
+          ...(event.afterPercent !== undefined ? { afterPercent: event.afterPercent } : {}),
+          ...(event.beforeTokens !== undefined ? { beforeTokens: event.beforeTokens } : {}),
+          ...(event.afterTokens !== undefined ? { afterTokens: event.afterTokens } : {}),
+          ...(event.contextWindow !== undefined ? { contextWindow: event.contextWindow } : {}),
+          createdAt: event.createdAt
+        }
+        if (existingIdx >= 0) stream.blocks[existingIdx] = completedBlock
+        else stream.blocks.push(completedBlock)
+        persistTurnDraft(
+          ctx.runId,
+          event.messageId,
+          dropTransientCompactionBlocks(stream.blocks),
+          false,
+          ctx.executionGeneration,
+          stream.userDelivery
+        )
+      } else if (event.phase === 'aborted' && existingIdx >= 0) {
+        const existing = stream.blocks[existingIdx]
+        if (existing.type === 'compaction' && existing.status !== 'completed') {
+          stream.blocks.splice(existingIdx, 1)
+        }
       }
       break
     }
@@ -360,11 +434,11 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
           }
         }
         // 工具结果边界：turnDraft 是执行中唯一事实源（fsync via RunStore）
-        persistTurnDraft(ctx.runId, event.messageId, stream.blocks, false, ctx.executionGeneration)
+        persistTurnDraft(ctx.runId, event.messageId, dropTransientCompactionBlocks(stream.blocks), false, ctx.executionGeneration)
       }
       // 异步调度：让 tool_result 当前的 EventBus 调用栈（含其他订阅者、IPC 转发）
       // 先全部跑完，避免 manifest 读盘阻塞下一个 thinking_delta 的处理。
-      scheduleLiveDiffUpdate(sessionId, event.messageId, ctx)
+      scheduleLiveDiffUpdate(sessionId, event.messageId, ctx, event.toolName)
       break
     }
     case 'message_end': {
@@ -372,11 +446,14 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
       if (stream) {
         stampThinkingDuration(stream)
         activeStreams.delete(event.messageId)
+        cancelLiveDiffStatsTimer(event.messageId, true)
 
-        // cancel 期间残留的"权限拒绝"工具块不应进入持久化历史
-        const blocks = stream.cancelled
-          ? dropPermissionDeniedResidualBlocks(stream.blocks)
-          : stream.blocks
+        // cancel 期间残留的"权限拒绝"工具块与未完成压缩占位均不应进入持久化历史
+        const blocks = dropTransientCompactionBlocks(
+          stream.cancelled
+            ? dropPermissionDeniedResidualBlocks(stream.blocks)
+            : stream.blocks
+        )
 
         // 原地续跑在产生任何实质内容前即被中断：不追加新的空壳助手消息，保留原中断锚点。
         const continuationParentId = stream.continuationParentId ?? ctx.continuationParentId
@@ -425,9 +502,12 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
         // 错误也是封存边界：未收口的思考块同样要写入耗时，否则落盘后显示 0s
         stampThinkingDuration(stream)
         activeStreams.delete(event.messageId)
-        let blocks = stream.cancelled
-          ? dropPermissionDeniedResidualBlocks(stream.blocks)
-          : [...stream.blocks]
+        cancelLiveDiffStatsTimer(event.messageId, true)
+        let blocks = dropTransientCompactionBlocks(
+          stream.cancelled
+            ? dropPermissionDeniedResidualBlocks(stream.blocks)
+            : [...stream.blocks]
+        )
 
         // attempt_failed 可能已清空内存块；用 turnDraft（工具边界已 fsync）回补
         if (blocks.length === 0 && ctx.runId) {
@@ -474,6 +554,11 @@ export function accumulateStreamEvent(sessionId: string, event: AgentEvent, ctx:
       break
     }
   }
+}
+
+/** 过滤仅在流式期间展示的 running 压缩占位，避免崩溃/中断落盘脏态 */
+function dropTransientCompactionBlocks(blocks: readonly MessageBlock[]): MessageBlock[] {
+  return blocks.filter(block => !(block.type === 'compaction' && block.status !== 'completed'))
 }
 
 /**
@@ -531,6 +616,36 @@ function emitLiveDiffUpdate(sessionId: string, messageId: string, ctx: MessageCo
       diffs: liveDiffs,
       reviews
     })
+
+      // 在独立 Worker 线程中防抖计算逐文件增删行数，零阻塞主线程地刷新运行中净改动计数。
+    if (isDiffWorkerBundleAvailable()) {
+      cancelLiveDiffStatsTimer(messageId)
+      const generation = (liveDiffStatsGenerations.get(messageId) ?? 0) + 1
+      liveDiffStatsGenerations.set(messageId, generation)
+      const timer = setTimeout(() => {
+        liveDiffStatsTimers.delete(messageId)
+        if (!activeStreams.has(messageId) || liveDiffStatsGenerations.get(messageId) !== generation) return
+        void computeLiveDiffStatsAsync(ctx.sessionsDir, ctx.workspaceRoot, sessionId, messageId)
+          .then(stats => {
+            if (
+              !activeStreams.has(messageId) ||
+              liveDiffStatsGenerations.get(messageId) !== generation ||
+              stats.diffs.length === 0
+            ) return
+            ctx.eventBus.emit({
+              type: 'diff_update',
+              messageId,
+              phase: 'live',
+              diffs: stats.diffs,
+              reviews: stats.reviews
+            })
+          })
+          .catch(() => {
+            // 后台统计失败不打断主流程，终态 loadMessageDiffs 会补齐权威数据
+          })
+      }, 250)
+      liveDiffStatsTimers.set(messageId, timer)
+    }
   } catch (err) {
     console.error('实时 diff 占位更新失败:', err)
   }
@@ -545,7 +660,23 @@ function emitLiveDiffUpdate(sessionId: string, messageId: string, ctx: MessageCo
  *
  * 同时埋点 tool_result → diff_update 之间的间隔，便于排查阻塞回归。
  */
-function scheduleLiveDiffUpdate(sessionId: string, messageId: string, ctx: MessageContext): void {
+/** 明确不修改工作区文件的只读/规划工具：其 tool_result 不必触发 manifest 读盘与 DiffWorker 重算 */
+const READ_ONLY_DIFF_SKIP_TOOLS = new Set<string>([
+  'read', 'grep', 'glob', 'code_context', 'web_search', 'web_fetch',
+  'memory_search', 'memory_read', 'memory_manage', 'history_read', 'archive_read',
+  'subagent_read', 'task_wait', 'agent_list', 'model_list', 'load_tools',
+  'learning_context', 'learning_assess', 'learning_checkpoint', 'present_evidence',
+  'todo_write', 'switch_mode',
+  'browser_open', 'browser_observe', 'browser_act', 'browser_capture', 'browser_close'
+])
+
+function scheduleLiveDiffUpdate(
+  sessionId: string,
+  messageId: string,
+  ctx: MessageContext,
+  toolName?: string
+): void {
+  if (toolName && READ_ONLY_DIFF_SKIP_TOOLS.has(toolName)) return
   const t0 = performance.now()
   setImmediate(() => {
     emitLiveDiffUpdate(sessionId, messageId, ctx)
@@ -713,7 +844,7 @@ function persistTurnDraft(
   // 落盘失败必须抛出，不得吞掉后继续宣称可恢复
   return coord.upsertTurnDraft(runId, {
     messageId,
-    blocks,
+    blocks: dropTransientCompactionBlocks(blocks),
     continuationParentId: continuationParentId ?? activeStreams.get(messageId)?.continuationParentId,
     userDelivery: userDelivery ?? activeStreams.get(messageId)?.userDelivery,
     finalized
@@ -756,6 +887,7 @@ export function persistLocalFailureNotice(
   if (stream) {
     stampThinkingDuration(stream)
     activeStreams.delete(messageId)
+    cancelLiveDiffStatsTimer(messageId, true)
     const blocks = stream.cancelled
       ? dropPermissionDeniedResidualBlocks(stream.blocks)
       : [...stream.blocks]

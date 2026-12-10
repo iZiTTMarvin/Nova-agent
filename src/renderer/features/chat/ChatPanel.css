@@ -120,6 +120,8 @@
   overflow-y: auto;
   overflow-x: hidden;
   overflow-anchor: none;
+  /* 尺寸完全由外层 flex 布局决定；隔离内部尺寸变化，不阻断 top-layer popover 的 anchor-name */
+  contain: size style;
   padding: 24px 16px;
   display: flex;
   flex-direction: column;
@@ -145,7 +147,6 @@
 .chat-messages {
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
-  transition: scrollbar-color var(--transition-normal);
 }
 
 .chat-messages:hover {
@@ -193,6 +194,18 @@
 }
 
 /* 浮层展开或避让过渡期间统一由 GPU 合成器驱动平移；收起落定后撤掉 transform 释放合成层 */
+@container session-workspace (max-width: 1128px) {
+  .chat-workspace[data-status-expanded="true"] :is(
+    .chat-messages,
+    .chat-panel__composer-area,
+    .chat-memory-notice,
+    .chat-width-handle
+  ) {
+    /* 1200×800 默认窗口下聊天区宽约 936px，展开右侧 288px 浮窗时同步收窄正文与输入列让出 312px 净空，防止压字 */
+    --chat-content-max-width: min(48rem, max(320px, calc(100cqi - 360px)));
+  }
+}
+
 .chat-workspace[data-status-expanded="true"] :is(
   .chat-messages__flow-inner,
   .chat-memory-notice,
@@ -258,6 +271,7 @@ html[data-pane-dragging='true'] .chat-workspace :is(
 .chat-messages__virtual-row {
   width: 100%;
   min-width: 0;
+  contain: style;
 }
 
 /* 回到底部：绝对悬浮在 composer 栈顶上方；实心底 + 边框 + 阴影，
@@ -383,187 +397,14 @@ html[data-pane-dragging='true'] .chat-workspace :is(
   font-size: 0.86rem;
 }
 
-.assistant-pending__dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 16px;
-}
-
-.assistant-pending__dots span {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background-color: var(--color-brand);
-  opacity: 0.35;
-  animation: assistant-pending-dot 1.2s ease-in-out infinite;
-}
-
-.assistant-pending__dots span:nth-child(2) {
-  animation-delay: 0.16s;
-}
-
-.assistant-pending__dots span:nth-child(3) {
-  animation-delay: 0.32s;
-}
-
 .assistant-pending__label {
   font-size: 0.82rem;
   color: var(--text-muted);
 }
 
-.assistant-pending__text {
-  display: inline-flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.assistant-pending__log {
-  font-size: 0.75rem;
-  color: var(--text-secondary);
-  max-width: 420px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-@keyframes assistant-pending-dot {
-  0%, 80%, 100% {
-    transform: translateY(0);
-    opacity: 0.3;
-  }
-  40% {
-    transform: translateY(-3px);
-    opacity: 0.9;
-  }
-}
-
-/* ──────────────────────────────────────────────────────────
-   Tool Call Box (工具调用展示卡片)
-   ────────────────────────────────────────────────────────── */
-.tool-box {
-  background-color: var(--bg-sidebar);
-  border: 1px solid var(--border-warm);
-  border-radius: var(--radius-md);
-  margin: 12px 0;
-  overflow: hidden;
-  box-shadow: 0 1px 4px rgba(20, 20, 19, 0.02);
-  max-width: 100%;
-  min-width: 0;
-}
-
-.tool-box__header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
-  cursor: pointer;
-  user-select: none;
-  background-color: var(--bg-card);
-  transition: background-color var(--transition-fast);
-}
-
-.tool-box__header:hover {
-  background-color: var(--bg-sand);
-}
-
-.tool-box__status-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.tool-box__status-icon--running {
-  color: var(--color-brand);
-  animation: spin 1.5s linear infinite;
-}
-
 @keyframes spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
-}
-
-.tool-box__status-icon--success {
-  color: var(--color-success);
-}
-
-.tool-box__status-icon--error {
-  color: var(--color-error);
-}
-
-.tool-box__title {
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--text-charcoal);
-  flex-shrink: 0;
-}
-
-.tool-box__summary {
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-  flex: 1;
-}
-
-.tool-box__arrow {
-  color: var(--text-muted);
-}
-
-.tool-box__body {
-  padding: 12px 14px;
-  border-top: 1px solid var(--border-cream);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  background-color: var(--bg-sidebar);
-}
-
-/* 内联放行容器：位于卡片底部，承载 InlinePermissionBar */
-.tool-box__permission {
-  padding: 0 14px 12px;
-}
-
-.tool-box__section {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.tool-box__sec-title {
-  font-size: 0.75rem;
-  font-weight: 700;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.tool-box__content {
-  font-family: var(--font-mono);
-  font-size: 0.8rem;
-  padding: 8px 10px;
-  background-color: var(--bg-card);
-  border: 1px solid var(--border-cream);
-  border-radius: var(--radius-sm);
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 200px;
-  overflow-y: auto;
-  color: var(--text-primary);
-}
-
-.tool-box__truncation-hint {
-  font-size: 0.75rem;
-  color: var(--text-muted);
-  padding: 4px 2px 6px;
-  line-height: 1.4;
 }
 
 /* 虚拟列表已经限制历史消息 DOM 数量。正文不能再使用 content-visibility，
@@ -716,12 +557,12 @@ html[data-pane-dragging='true'] .chat-workspace :is(
 
 /* metadata 槽外层是组件库无 class 的裸 div（flex item 会缩成内容宽），
    拉满整行后内部 margin-inline-start:auto 才能把右侧时间戳推到消息右缘 */
-.chat-msg-row div:has(> .chat-msg__footer--assistant) {
+.chat-msg-row > div > div:has(> .chat-msg__footer--assistant) {
   align-self: stretch;
 }
 
 /* 气泡 metadata 槽自带的 16px 内边距会把按钮簇从气泡右缘内推，去掉以对齐气泡边缘 */
-.chat-msg-row div:has(> .chat-msg__footer--user) {
+.chat-msg--user + div:has(> .chat-msg__footer--user) {
   padding-inline: 0;
 }
 
@@ -1018,8 +859,7 @@ button.code-index-status-chip:hover {
 }
 
 .context-popover {
-  position: absolute;
-  bottom: 100%;
+  position: fixed;
   box-sizing: border-box;
   width: max-content;
   min-width: 180px;
@@ -1033,20 +873,32 @@ button.code-index-status-chip:hover {
   font-size: 12px;
   color: var(--text-primary);
   user-select: none;
+  animation: context-popover-in 0.14s ease-out both;
+}
+
+@keyframes context-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .context-popover {
+    animation: none;
+  }
 }
 
 /* 根据 context ring 在 composer 中的位置自动向左/右展开,避免遮挡回到底部按钮 */
 .context-popover--right {
-  left: 100%;
-  right: auto;
-  margin: 0 0 8px 8px;
   transform-origin: bottom left;
 }
 
 .context-popover--left {
-  right: 100%;
-  left: auto;
-  margin: 0 8px 8px 0;
   transform-origin: bottom right;
 }
 
@@ -1142,25 +994,6 @@ button.code-index-status-chip:hover {
   font-variant-numeric: tabular-nums;
 }
 
-.context-popover__divider {
-  height: 1px;
-  background: var(--border-warm);
-  margin: 10px 0 8px;
-}
-
-.context-popover__footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.context-popover__hitrate {
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-  font-weight: 500;
-}
 
 .context-usage {
   margin-top: 10px;
@@ -1215,25 +1048,6 @@ button.code-index-status-chip:hover {
   height: 100%;
 }
 
-.context-usage__grid {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 6px 12px;
-  align-items: center;
-}
-
-.context-usage__label {
-  color: var(--text-secondary);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.context-usage__value {
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-}
 
 .context-usage__profile {
   margin-top: 8px;
@@ -1298,19 +1112,6 @@ button.code-index-status-chip:hover {
   color: var(--text-secondary);
 }
 
-.usage-stats__sep {
-  color: var(--border-warm);
-}
-
-.usage-stats__total {
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-}
-
-.usage-stats__write {
-  font-variant-numeric: tabular-nums;
-  color: var(--color-focus);
-}
 
 /* ── 拖拽高亮遮罩 ────────────────────────────────────────── */
 .chat-panel__drag-overlay {
@@ -1336,16 +1137,17 @@ button.code-index-status-chip:hover {
    Composer 区域 + AskQuestion Dock
    ────────────────────────────────────────────────────────── */
 /*
- * 底栏左右两组各自不换行：放不下时整组落到第二行，不会出现参差折行；
- * 宽度逐级收窄时先收起文字只留图标，发送/停止按钮始终保留完整命中区。
+ * 底栏严格单行不折行：窄窗下按优先级渐进降级（模型名截断 → 思考强度/模式与权限标签收为图标），
+ * 发送/停止按钮始终保留完整命中区。
  */
 .chat-composer__footer {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
   width: 100%;
   min-width: 0;
+  /* 不对底栏设 overflow clip/hidden，避免裁切锚定提示（如 Esc 停止提示）与焦点环 */
   margin-top: 8px;
   padding-top: 4px;
 }
@@ -1367,7 +1169,6 @@ button.code-index-status-chip:hover {
   flex: 1 1 auto;
   margin-left: auto;
   justify-content: flex-end;
-  /* 撑满行高：底栏左侧控件换行变高时，小耳的定位锚点仍以卡片内容底边为基准 */
   align-self: stretch;
 }
 
@@ -1380,27 +1181,40 @@ button.code-index-status-chip:hover {
   order: 4;
 }
 
-.chat-composer__footer-end > button[aria-label='发送'],
-.chat-composer__footer-end > button[aria-label='中断生成'],
-.chat-composer__footer-end > button[aria-label='正在停止'] {
+.chat-composer__primary-action {
+  display: inline-flex;
+  align-items: center;
   flex: 0 0 auto;
 }
 
-/* 发送钮：深色下唯一纯白圆钮焦点；浅色保持原样。
+.chat-composer__footer-end > button[aria-label='发送'],
+.chat-composer__footer-end > button[aria-label='中断生成'],
+.chat-composer__footer-end > button[aria-label='正在停止'],
+.chat-composer__primary-action > button[aria-label='发送'],
+.chat-composer__primary-action > button[aria-label='中断生成'],
+.chat-composer__primary-action > button[aria-label='正在停止'] {
+  flex: 0 0 auto;
+}
+
+/* 发送钮：深色下唯一纯白圆钮焦点；浅色保持原样，开发与学习双面一致。
    圆角走组件预留的 --_button-radius 钩子；该 Electron 的 border-radius 不支持 light-dark()，按主题分支；
    背景用同级特异性压过 StyleX 的 :not(#\#) 提升，只覆写启用态，禁用态半透明语义保留 */
-.chat-composer__footer-end > button[aria-label='发送'] {
+.chat-composer__footer-end > button[aria-label='发送'],
+.chat-composer__primary-action > button[aria-label='发送'] {
   --_button-radius: var(--radius-md);
 }
-html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送'] {
+html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送'],
+html[data-theme='dark'] .chat-composer__primary-action > button[aria-label='发送'] {
   --_button-radius: 999px;
 }
 @media (prefers-color-scheme: dark) {
-  html:not([data-theme]) .chat-composer__footer-end > button[aria-label='发送'] {
+  html:not([data-theme]) .chat-composer__footer-end > button[aria-label='发送'],
+  html:not([data-theme]) .chat-composer__primary-action > button[aria-label='发送'] {
     --_button-radius: 999px;
   }
 }
-.chat-composer__footer-end > button[aria-label='发送']:not(#\#):not(#\#):not([aria-disabled='true']):not(:disabled) {
+.chat-composer__footer-end > button[aria-label='发送']:not(#\#):not(#\#):not([aria-disabled='true']):not(:disabled),
+.chat-composer__primary-action > button[aria-label='发送']:not(#\#):not(#\#):not([aria-disabled='true']):not(:disabled) {
   background-color: light-dark(var(--color-accent), #ffffff);
   color: light-dark(var(--color-on-accent), #070708);
 }
@@ -1419,14 +1233,15 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
   outline-offset: 2px;
 }
 
-/* 中等宽度：代码索引只留图标，文字转为读屏可读；模型名再收窄 */
+/* 中等宽度：代码索引只留图标，模型名先截断 */
 @container chat-composer (max-width: 560px) {
-  .chat-composer__footer-start {
-    flex: 0 0 auto;
+  .chat-composer__footer {
+    gap: 6px;
   }
 
+  .chat-composer__footer-start,
   .chat-composer__footer-end {
-    flex: 1 0 auto;
+    gap: 4px;
   }
 
   .chat-composer__footer .code-index-status-chip {
@@ -1447,20 +1262,31 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
   }
 }
 
-/* 窄宽度：思考强度后缀与模式标签只留图标，名称由按钮可访问名与 tooltip 提供 */
-@container chat-composer (max-width: 420px) {
-  .chat-composer__footer {
-    gap: 6px;
+/* 窄宽度（含 1200×800 左右栏同时展开）：先隐藏思考强度并截断模型名，保留权限与模式文字单行完整显示 */
+@container chat-composer (max-width: 480px) {
+  .chat-composer__footer-end .model-selector__effort {
+    display: none;
   }
 
-  .chat-composer__footer-start,
-  .chat-composer__footer-end {
-    gap: 4px;
+  .chat-composer__footer-end .model-selector__label {
+    max-width: 84px;
   }
+}
 
-  .chat-composer__footer-end .model-selector__effort,
+/* 更窄宽度：再把模式标签与权限文字收为图标，保持单行不折行 */
+@container chat-composer (max-width: 390px) {
   .chat-composer__footer .mode-switch__chip-label {
     display: none;
+  }
+
+  .chat-composer__footer .permission-mode__trigger {
+    font-size: 0;
+    gap: 0;
+    padding-inline: 6px;
+  }
+
+  .chat-composer__footer .permission-mode__trigger svg {
+    font-size: 16px;
   }
 
   .chat-composer__footer-end .model-selector__label {
@@ -1468,19 +1294,14 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
   }
 }
 
-/* 最窄：左右两组各占一整行，右组两端对齐，发送按钮固定在行尾 */
-@container chat-composer (max-width: 320px) {
-  .chat-composer__footer-start,
-  .chat-composer__footer-end {
-    flex-basis: 100%;
-  }
-
-  .chat-composer__footer-end {
-    justify-content: space-between;
+/* 极窄宽度：进一步压窄模型名，仍保持单行不折行 */
+@container chat-composer (max-width: 360px) {
+  .chat-composer__footer {
+    gap: 4px;
   }
 
   .chat-composer__footer-end .model-selector__label {
-    max-width: 64px;
+    max-width: 56px;
   }
 }
 
@@ -1624,22 +1445,6 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
 
 
 
-/* ──────────────────────────────────────────────────────────
-   Tool Box Live Enter（流式期间的入场动画）
-
-   仅用 CSS opacity 做入场（96ms，64% 处 opacity 1），走合成器、开销极低。
-   历史上 scale 由 framer-motion spring 驱动，但其 JS 动画每帧写内联 transform，
-   会触发主线程 Recalculate style，bash/流式期间大量卡片叠加巨大 DOM 时拖垮合成循环，
-   已移除（见 ToolBox.tsx）。
-
-   注意：这里不再加 will-change。will-change 会为每张 live 卡片常驻一个合成层，
-   卡片一多会显著抬高 Layerize 成本；而 96ms 的 opacity 动画并不需要持久提层。
-   ────────────────────────────────────────────────────────── */
-
-.tool-box--live-enter {
-  animation: tool-box-live-enter 96ms ease-out both;
-}
-
 @keyframes tool-box-live-enter {
   0% {
     opacity: 0;
@@ -1649,12 +1454,6 @@ html[data-theme='dark'] .chat-composer__footer-end > button[aria-label='发送']
   }
   100% {
     opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .tool-box--live-enter {
-    animation: none;
   }
 }
 

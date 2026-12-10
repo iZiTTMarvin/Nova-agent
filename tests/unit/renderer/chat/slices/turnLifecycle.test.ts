@@ -244,7 +244,7 @@ describe('turnLifecycleSlice', () => {
 
   it('handleError 追加终态错误块并清理该消息的恢复态字段', async () => {
     useChatStore.getState().handleMessageStart('msg_err')
-    useChatStore.getState().handleTextDelta('msg_err', '部分输出')
+    useChatStore.getState().applyStreamDeltas([{ kind: 'text', messageId: 'msg_err', delta: '部分输出' }])
     useChatStore.getState().handleRecoveryState('msg_err', 'recovering')
     useChatStore.getState().handleHookError('msg_err', 'tool_before', 'hook 崩了')
     useChatStore.setState({

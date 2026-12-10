@@ -10,7 +10,7 @@
  */
 import type { Mode } from '../../../shared/session/types'
 import { shouldRenderToolBlock } from './renderingPolicy'
-import { getToolGroupKind, getToolGroupTraceParts } from './toolTraceDisplay'
+import { getToolGroupKind } from './toolTraceDisplay'
 import type { RendererMessageBlock, RendererToolBlock } from '../../stores/types'
 
 /** 可聚合的过程工具；同一族的相邻调用合并为一个摘要组。 */
@@ -97,36 +97,4 @@ export function buildBlockRenderUnits(
 
   flushBuffer()
   return units
-}
-
-/** 从路径参数提取文件名（用于聚合摘要 pill） */
-export function basenameFromPath(path: string): string {
-  const normalized = path.replace(/\\/g, '/')
-  const parts = normalized.split('/')
-  return parts[parts.length - 1] || path
-}
-
-export interface ToolGroupSummaryParts {
-  /** 折叠头动作 */
-  prefix: string
-  /** 折叠头数量与附加说明 */
-  pill: string
-  suffix: string
-}
-
-/**
- * 生成工具聚合行的摘要片段。
- */
-export function getToolGroupSummaryParts(
-  toolName: string,
-  blocks: RendererToolBlock[]
-): ToolGroupSummaryParts {
-  const { action, target, suffix } = getToolGroupTraceParts(toolName, blocks)
-  return { prefix: action, pill: target, suffix }
-}
-
-/** 纯文本摘要（测试与无障碍用） */
-export function getToolGroupSummary(toolName: string, blocks: RendererToolBlock[]): string {
-  const { prefix, pill, suffix } = getToolGroupSummaryParts(toolName, blocks)
-  return [prefix, pill, suffix].filter(Boolean).join(' ')
 }

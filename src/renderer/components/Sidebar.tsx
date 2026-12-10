@@ -408,12 +408,12 @@ const SidebarSessions = React.memo(function SidebarSessions() {
       clearTimeout(closeTimerRef.current)
       closeTimerRef.current = null
     }
-    const rect = e.currentTarget.getBoundingClientRect()
+    const target = e.currentTarget
     hoverTimerRef.current = setTimeout(() => {
-      if (openMenuProjectPath || sidebarCollapsed) return
+      if (openMenuProjectPath || sidebarCollapsed || !target.isConnected) return
       setHoveredProject({
         path,
-        rect,
+        rect: target.getBoundingClientRect(),
         sessions: projectSessions,
         indexStatus
       })
@@ -441,8 +441,9 @@ const SidebarSessions = React.memo(function SidebarSessions() {
     setHoveredProject(null)
   }
 
-  // 页面滚动时立即关闭项目悬浮窗，卸载时清理所有定时器
+  // 仅在项目悬浮窗打开期间监听滚动关闭，避免全局捕获期监听影响消息流滚动；卸载时清理定时器。
   useEffect(() => {
+    if (!hoveredProject) return
     const handleScroll = () => {
       if (hoverTimerRef.current) {
         clearTimeout(hoverTimerRef.current)
@@ -450,12 +451,15 @@ const SidebarSessions = React.memo(function SidebarSessions() {
       }
       setHoveredProject(null)
     }
-    window.addEventListener('scroll', handleScroll, true)
+    window.addEventListener('scroll', handleScroll, { capture: true, passive: true })
     return () => {
       window.removeEventListener('scroll', handleScroll, true)
-      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
-      if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
     }
+  }, [hoveredProject])
+
+  useEffect(() => () => {
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
   }, [])
 
   useEffect(() => {
@@ -517,25 +521,34 @@ const SidebarSessions = React.memo(function SidebarSessions() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [currentMode, currentProject])
 
-  // 项目分组派生：会话抽屉按面过滤（§20.2）
-  const rootSessions = listSidebarSessionsForSurface(sessions, surface)
-  const projectGroups = useMemo(() => {
-    const groups = rootSessions.reduce((acc, session) => {
+  // 项目分组派生：会话抽屉按面过滤（§20.2）；同时记录各工作区最新活动时间（含新建草稿），避免新工作区沉底。
+  const rootSessions = useMemo(() => listSidebarSessionsForSurface(sessions, surface), [sessions, surface])
+  const { projectGroups, projectLatestActivity } = useMemo(() => {
+    const groups: Record<string, ReturnType<typeof listSidebarRootSessions>> = {}
+    const latestActivity: Record<string, number> = {}
+    const bumpActivity = (workspaceRoot: string, ts: number) => {
+      if (!workspaceRoot) return
+      if ((latestActivity[workspaceRoot] ?? 0) < ts) {
+        latestActivity[workspaceRoot] = ts
+      }
+    }
+    for (const session of rootSessions) {
       const p = session.workspaceRoot
-      if (!p) return acc
-      if (!acc[p]) acc[p] = []
-      acc[p].push(session)
-      return acc
-    }, {} as Record<string, ReturnType<typeof listSidebarRootSessions>>)
+      if (!p) continue
+      if (!groups[p]) groups[p] = []
+      groups[p].push(session)
+      bumpActivity(p, session.updatedAt || session.createdAt || 0)
+    }
     for (const session of sessions) {
       if (session.kind === 'primary' && session.isDraft && (session.mode === 'learn') === (surface === 'learn')) {
         groups[session.workspaceRoot] ??= []
+        bumpActivity(session.workspaceRoot, session.updatedAt || session.createdAt || 0)
       }
     }
-    return groups
+    return { projectGroups: groups, projectLatestActivity: latestActivity }
   }, [rootSessions, sessions, surface])
 
-  // 项目分组与排序（分离归档与置顶排序，置顶项目遵循 pinnedProjectOrder 顺序）
+  // 项目分组与排序（分离归档与置顶排序，置顶项目遵循 pinnedProjectOrder 顺序；未置顶按最新活动降序）
   const { activeProjectEntries, archivedProjectEntries, pinnedProjectPaths } = useMemo(() => {
     const entries = Object.entries(projectGroups)
     const pinnedEntries: [string, PrimarySession[]][] = []
@@ -552,6 +565,10 @@ const SidebarSessions = React.memo(function SidebarSessions() {
       }
     }
 
+    unpinnedEntries.sort(
+      ([pathA], [pathB]) => (projectLatestActivity[pathB] ?? 0) - (projectLatestActivity[pathA] ?? 0)
+    )
+
     const orderedPinned = orderPinnedItems(
       pinnedEntries,
       pinnedProjectOrder,
@@ -563,7 +580,7 @@ const SidebarSessions = React.memo(function SidebarSessions() {
       archivedProjectEntries: archived,
       pinnedProjectPaths: orderedPinned.map(([projectPath]) => projectPath)
     }
-  }, [projectGroups, pinnedProjects, archivedProjects, pinnedProjectOrder])
+  }, [projectGroups, projectLatestActivity, pinnedProjects, archivedProjects, pinnedProjectOrder])
 
   // 项目展开持久化状态：渲染对缺省键视为展开，故初始化只需还原持久化记录，
   // 不必等会话加载完补齐键（会话异步到达前项目表为空，补键会丢持久化值）

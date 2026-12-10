@@ -13,7 +13,6 @@ import { ChatPanel } from '../../../src/renderer/features/chat/ChatPanel'
 import type { ModelConfig } from '../../../src/shared/config'
 import { act, renderDom } from './renderDom'
 
-vi.mock('framer-motion', () => import('./_framerMotionMock'))
 import { createNovaSkillMock } from './_novaSkillMock'
 
 const mockInvoke = vi.fn()

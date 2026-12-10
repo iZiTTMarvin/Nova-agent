@@ -8,6 +8,7 @@ interface ThinkingTimingEntry {
   endedAt?: number
 }
 
+const MAX_THINKING_TIMING_ENTRIES = 256
 const byKey = new Map<string, ThinkingTimingEntry>()
 /** 每个 message 当前未结束的思考块 key */
 const openKeyByMessage = new Map<string, string>()
@@ -23,7 +24,15 @@ export function markThinkingStarted(
 ): void {
   const key = thinkingTimingKey(messageId, blockIndex)
   if (!byKey.has(key)) {
+    if (byKey.size >= MAX_THINKING_TIMING_ENTRIES) {
+      const oldest = byKey.keys().next().value
+      if (oldest !== undefined) byKey.delete(oldest)
+    }
     byKey.set(key, { startedAt: now })
+  }
+  if (!openKeyByMessage.has(messageId) && openKeyByMessage.size >= MAX_THINKING_TIMING_ENTRIES) {
+    const oldestMsg = openKeyByMessage.keys().next().value
+    if (oldestMsg !== undefined) openKeyByMessage.delete(oldestMsg)
   }
   openKeyByMessage.set(messageId, key)
 }

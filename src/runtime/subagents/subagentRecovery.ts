@@ -76,3 +76,21 @@ export function resolveSubagentRunOwnership(
 export function isDetachedSubagentDispatch(dispatch: SubagentRunDispatch | undefined): boolean {
   return isBackgroundSubagentExecution(dispatch?.execution) || dispatch?.callKind === 'direct_resume'
 }
+
+/** 判断 candidate session 是否是 ancestorSessionId 的后代（沿 lineage.parentSessionId 上溯）。 */
+export function isDescendantSubagentSession(
+  store: { load(sessionId: string): SessionData | null },
+  candidate: SessionData,
+  ancestorSessionId: string
+): boolean {
+  let current: SessionData | null = candidate
+  const seen = new Set<string>()
+  while (current?.kind === 'subagent') {
+    if (seen.has(current.id)) return false
+    seen.add(current.id)
+    const parentId = current.subagent.lineage.parentSessionId
+    if (parentId === ancestorSessionId) return true
+    current = store.load(parentId)
+  }
+  return false
+}
